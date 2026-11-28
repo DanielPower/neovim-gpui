@@ -204,6 +204,43 @@ impl Neovim {
         Ok(n.as_u64().unwrap_or(0))
     }
 
+    /// Fire-and-forget versions of the input calls, for the UI thread. They're
+    /// sent as notifications, so they never wait on Neovim, and their order is
+    /// preserved because every message goes through the same pipe. Errors come
+    /// back as `nvim_error_event` notifications.
+    pub fn send_input(&self, keys: &str) -> Result<(), RpcError> {
+        self.client.notify("nvim_input", vec![keys.into()])
+    }
+
+    /// `nvim_input_mouse`. With `ext_multigrid`, `grid` is the grid under the
+    /// pointer and `row`/`col` are relative to it.
+    pub fn send_mouse(
+        &self,
+        button: &str,
+        action: &str,
+        modifiers: &str,
+        grid: u64,
+        row: u64,
+        col: u64,
+    ) -> Result<(), RpcError> {
+        self.client.notify(
+            "nvim_input_mouse",
+            vec![
+                button.into(),
+                action.into(),
+                modifiers.into(),
+                grid.into(),
+                row.into(),
+                col.into(),
+            ],
+        )
+    }
+
+    /// Tell Neovim whether the GUI has focus, for `FocusGained`/`FocusLost`.
+    pub fn send_focus(&self, gained: bool) -> Result<(), RpcError> {
+        self.client.notify("nvim_ui_set_focus", vec![gained.into()])
+    }
+
     pub async fn command(&self, command: &str) -> Result<(), RpcError> {
         self.client
             .request("nvim_command", vec![command.into()])

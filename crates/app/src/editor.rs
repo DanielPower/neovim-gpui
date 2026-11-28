@@ -1,14 +1,34 @@
 //! The editor view: owns the embedded Neovim, folds its redraw stream into a
 //! [`UiState`], and paints that state with GPUI.
 
+use std::ops::Range;
 use std::sync::Arc;
 
-use gpui::{AsyncWindowContext, Context, WeakEntity, Window, canvas, div, prelude::*, rgb};
-use nvim_ui::redraw::{RedrawEvent, decode_redraw};
+use gpui::{
+    AsyncWindowContext, Bounds, Context, ElementInputHandler, EntityInputHandler, FocusHandle,
+    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
+    ScrollDelta, ScrollEvent, UTF16Selection, WeakEntity, Window, canvas, div, point, prelude::*,
+    rgb,
+};
+use nvim_ui::redraw::{GridId, RedrawEvent, decode_redraw};
 use nvim_ui::ui::UiState;
 use nvim_ui::{MIN_VERSION, Neovim, Notification, SpawnConfig, UiOptions};
 
-use crate::renderer::{FontSettings, Metrics, build_frame};
+use crate::input::{escape_text, keystroke_to_nvim, mouse_modifiers};
+use crate::renderer::{FontSettings, Metrics, build_frame, cursor_bounds};
+
+/// Whether Alt/Option sends Meta (`<M-x>`) rather than typing a character. On
+/// macOS Option is how people type é, ß and friends, so it types there.
+const ALT_IS_META: bool = !cfg!(target_os = "macos");
+
+/// A mouse button being held, and the grid the press landed on. Drags keep
+/// reporting against that grid, which is how Neovim resizes splits.
+#[derive(Clone, Copy)]
+struct MouseDrag {
+    button: &'static str,
+    grid: GridId,
+    last_cell: (i64, i64),
+}
 
 pub struct Editor {
     ui: UiState,
@@ -21,7 +41,14 @@ pub struct Editor {
     metrics: Metrics,
     /// The grid size we last asked Neovim for, so we only send changes.
     requested_size: (u64, u64),
+    focus_handle: FocusHandle,
+    /// Uncommitted IME composition text.
+    preedit: Option<String>,
+    drag: Option<MouseDrag>,
+    /// Scroll distance not yet sent, in wheel notches.
+    scroll_remainder: Point<f32>,
     _io_task: Option<gpui::Task<()>>,
+    _subscriptions: Vec<gpui::Subscription>,
 }
 
 impl Editor {
@@ -32,6 +59,34 @@ impl Editor {
         let metrics = Metrics::new(default_font.clone(), 0, window);
         let initial_size = metrics.grid_size(window.viewport_size());
 
+        let focus_handle = cx.focus_handle();
+        focus_handle.focus(window, cx);
+        let subscriptions = vec![
+            cx.on_focus_in(&focus_handle, window, |editor: &mut Self, _, _| {
+                editor.send(|nvim| nvim.send_focus(true))
+            }),
+            cx.on_blur(&focus_handle, window, |editor: &mut Self, _, _| {
+                editor.send(|nvim| nvim.send_focus(false))
+            }),
+        ];
+
+        // Closing the window asks Neovim to quit, so unsaved changes get the
+        // usual prompt instead of being lost. Neovim exiting closes the window.
+        let this = cx.weak_entity();
+        window.on_window_should_close(cx, move |_, cx| {
+            this.update(cx, |editor, _| match &editor.nvim {
+                Some(nvim) if editor.attached => {
+                    if let Err(err) = nvim.send_input("<Cmd>confirm qall<CR>") {
+                        log::warn!("could not ask Neovim to quit: {err}");
+                        return true;
+                    }
+                    false
+                }
+                _ => true,
+            })
+            .unwrap_or(true)
+        });
+
         let mut editor = Editor {
             ui: UiState::new(),
             error: None,
@@ -41,7 +96,12 @@ impl Editor {
             installed_fonts,
             metrics,
             requested_size: initial_size,
+            focus_handle,
+            preedit: None,
+            drag: None,
+            scroll_remainder: Point::default(),
             _io_task: None,
+            _subscriptions: subscriptions,
         };
 
         match Neovim::spawn(&config) {
@@ -94,6 +154,140 @@ impl Editor {
             );
             self.metrics = Metrics::new(settings, linespace, window);
         }
+    }
+
+    /// Send something to Neovim if it's running, logging failures.
+    fn send(&self, f: impl FnOnce(&Neovim) -> Result<(), nvim_ui::RpcError>) {
+        if let Some(nvim) = &self.nvim
+            && self.attached
+            && let Err(err) = f(nvim)
+        {
+            log::warn!("failed to send input to Neovim: {err}");
+        }
+    }
+
+    fn key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        // While an IME is composing, keys like Enter and Escape belong to it.
+        if self.preedit.is_some() {
+            return;
+        }
+        let k = &event.keystroke;
+        if event.prefer_character_input && k.key_char.is_some() {
+            return;
+        }
+        if let Some(keys) = keystroke_to_nvim(k, ALT_IS_META) {
+            self.send(|nvim| nvim.send_input(&keys));
+            cx.stop_propagation();
+        }
+    }
+
+    /// The global-grid cell under a window position, fractional.
+    fn cell_at(&self, position: Point<Pixels>) -> (f64, f64) {
+        (
+            (position.y / self.metrics.cell_height) as f64,
+            (position.x / self.metrics.cell_width) as f64,
+        )
+    }
+
+    fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_handle.focus(window, cx);
+        let button = match event.button {
+            MouseButton::Left => "left",
+            MouseButton::Right => "right",
+            MouseButton::Middle => "middle",
+            MouseButton::Navigate(_) => return,
+        };
+        if !self.ui.mouse_enabled {
+            return;
+        }
+        let (row, col) = self.cell_at(event.position);
+        let Some((grid, r, c)) = self.ui.grid_at(row, col) else {
+            return;
+        };
+        let mods = mouse_modifiers(&event.modifiers);
+        self.send(|nvim| nvim.send_mouse(button, "press", &mods, grid, r, c));
+        self.drag = Some(MouseDrag {
+            button,
+            grid,
+            last_cell: (r as i64, c as i64),
+        });
+    }
+
+    fn mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, _: &mut Context<Self>) {
+        let Some(drag) = self.drag else { return };
+        let Some((r, c)) = self.cell_in_grid(drag.grid, event.position) else {
+            return;
+        };
+        if (r, c) == drag.last_cell {
+            return;
+        }
+        let mods = mouse_modifiers(&event.modifiers);
+        let (row, col) = (r.max(0) as u64, c.max(0) as u64);
+        self.send(|nvim| nvim.send_mouse(drag.button, "drag", &mods, drag.grid, row, col));
+        self.drag = Some(MouseDrag {
+            last_cell: (r, c),
+            ..drag
+        });
+    }
+
+    fn mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
+        let Some(drag) = self.drag.take() else { return };
+        let (r, c) = self
+            .cell_in_grid(drag.grid, event.position)
+            .unwrap_or(drag.last_cell);
+        let mods = mouse_modifiers(&event.modifiers);
+        let (row, col) = (r.max(0) as u64, c.max(0) as u64);
+        self.send(|nvim| nvim.send_mouse(drag.button, "release", &mods, drag.grid, row, col));
+    }
+
+    /// A window position as a cell of `grid`, which may lie outside it.
+    fn cell_in_grid(&self, grid: GridId, position: Point<Pixels>) -> Option<(i64, i64)> {
+        let (r0, c0) = self.ui.grid_origin(grid)?;
+        let (row, col) = self.cell_at(position);
+        Some(((row - r0).floor() as i64, (col - c0).floor() as i64))
+    }
+
+    fn scroll(&mut self, event: &ScrollEvent, _: &mut Window, _: &mut Context<Self>) {
+        if !self.ui.mouse_enabled {
+            return;
+        }
+        // Each `wheel` event scrolls by Neovim's 'mousescroll' (3 rows by
+        // default), so convert the platform's delta into wheel notches.
+        // Linux reports 3 lines per notch, macOS about 1; trackpads report
+        // pixels, which we count against three rows.
+        const LINES_PER_NOTCH: f32 = if cfg!(target_os = "macos") { 1.0 } else { 3.0 };
+        const ROWS_PER_NOTCH: f32 = 3.0;
+        let delta = match event.delta {
+            ScrollDelta::Lines(lines) => {
+                point(lines.x / LINES_PER_NOTCH, lines.y / LINES_PER_NOTCH)
+            }
+            ScrollDelta::Pixels(p) => point(
+                p.x / (self.metrics.cell_width * ROWS_PER_NOTCH),
+                p.y / (self.metrics.cell_height * ROWS_PER_NOTCH),
+            ),
+        };
+        self.scroll_remainder += delta;
+        let (row, col) = self.cell_at(event.position);
+        let Some((grid, r, c)) = self.ui.grid_at(row, col) else {
+            return;
+        };
+        let mods = mouse_modifiers(&event.modifiers);
+        // Whole notches only; the remainder carries over so trackpad scrolling
+        // adds up over many small events.
+        let steps = |amount: &mut f32| -> i32 {
+            let whole = amount.trunc();
+            *amount -= whole;
+            whole as i32
+        };
+        let dy = steps(&mut self.scroll_remainder.y);
+        let dx = steps(&mut self.scroll_remainder.x);
+        let send = |action: &str, n: i32| {
+            for _ in 0..n.unsigned_abs() {
+                self.send(|nvim| nvim.send_mouse("wheel", action, &mods, grid, r, c));
+            }
+        };
+        send(if dy > 0 { "up" } else { "down" }, dy);
+        send(if dx > 0 { "left" } else { "right" }, dx);
     }
 
     /// Ask Neovim to match the window size, if it changed.
@@ -194,17 +388,132 @@ impl Render for Editor {
         self.update_metrics(window);
         self.sync_size(window, cx);
 
-        let frame = build_frame(&self.ui, &self.metrics, window);
+        let frame = build_frame(&self.ui, &self.metrics, self.preedit.as_deref(), window);
+        let entity = cx.entity();
+        let focus_handle = self.focus_handle.clone();
         div()
             .size_full()
             .bg(frame.background)
+            .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(Self::key_down))
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::mouse_down))
+            .on_mouse_down(MouseButton::Middle, cx.listener(Self::mouse_down))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
+            .on_mouse_up(MouseButton::Right, cx.listener(Self::mouse_up))
+            .on_mouse_up(MouseButton::Middle, cx.listener(Self::mouse_up))
+            .on_mouse_move(cx.listener(Self::mouse_move))
+            .on_scroll(cx.listener(Self::scroll))
             .child(
                 canvas(
                     |_, _, _| {},
-                    move |bounds, (), window, cx| frame.paint(bounds.origin, window, cx),
+                    move |bounds, (), window, cx| {
+                        // Text typed or composed with an IME arrives through this.
+                        window.handle_input(
+                            &focus_handle,
+                            ElementInputHandler::new(bounds, entity),
+                            cx,
+                        );
+                        frame.paint(bounds.origin, window, cx)
+                    },
                 )
                 .size_full(),
             )
             .into_any_element()
+    }
+}
+
+/// Text input from the platform: typed characters, dead keys, and IME
+/// composition. Neovim owns the buffer, so there's no document to expose; we
+/// only track the composition (marked) text and forward committed text.
+impl EntityInputHandler for Editor {
+    fn text_for_range(
+        &mut self,
+        range: Range<usize>,
+        adjusted_range: &mut Option<Range<usize>>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<String> {
+        let text = self.preedit.as_ref()?;
+        let utf16: Vec<u16> = text.encode_utf16().collect();
+        let range = range.start.min(utf16.len())..range.end.min(utf16.len());
+        *adjusted_range = Some(range.clone());
+        Some(String::from_utf16_lossy(&utf16[range]))
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _: bool,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        let end = self
+            .preedit
+            .as_ref()
+            .map_or(0, |t| t.encode_utf16().count());
+        Some(UTF16Selection {
+            range: end..end,
+            reversed: false,
+        })
+    }
+
+    fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
+        self.preedit.as_ref().map(|t| 0..t.encode_utf16().count())
+    }
+
+    fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        if self.preedit.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        _: Option<Range<usize>>,
+        text: &str,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.preedit.take().is_some() {
+            cx.notify();
+        }
+        if !text.is_empty() {
+            let keys = escape_text(text);
+            self.send(|nvim| nvim.send_input(&keys));
+        }
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        _: Option<Range<usize>>,
+        new_text: &str,
+        _: Option<Range<usize>>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.preedit = (!new_text.is_empty()).then(|| new_text.to_string());
+        cx.notify();
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        range_utf16: Range<usize>,
+        element_bounds: Bounds<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        let mut bounds = cursor_bounds(&self.ui, &self.metrics)?;
+        bounds.origin += element_bounds.origin;
+        bounds.origin.x += self.metrics.cell_width * range_utf16.start as f32;
+        Some(bounds)
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        _: Point<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<usize> {
+        None
     }
 }

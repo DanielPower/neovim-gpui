@@ -9,15 +9,24 @@ in GPUI.
 
 ## Status
 
-Early. The app starts Neovim and draws its windows, floats, highlights and
-cursor natively in GPUI, and keeps Neovim's grid in step with the window size.
-It doesn't take keyboard or mouse input yet, so for now you can only look.
+Early, but usable as a basic editor. Neovim's windows, floats, highlights and
+cursor are drawn natively in GPUI. Keyboard (including dead keys and IME
+composition), mouse clicks, drags and scrolling are passed to Neovim, and
+closing the window runs `:confirm qall`, so unsaved changes prompt first.
+
+Key notes:
+
+- Alt sends `<M-…>` on Linux. On macOS, Option types characters (é, ß), except on
+  special keys like arrows, where it's `<M-…>`.
+- Cmd sends `<D-…>`, so `<D-s>`, `<D-v>` and friends are yours to map.
+- The clipboard uses Neovim's own providers (`pbcopy` on macOS, `wl-copy` or
+  `xclip` on Linux).
 
 Roadmap:
 
 1. Scaffold, spawn Neovim, attach as a UI *(done)*
 2. Render grids: text, highlights, cursor *(done)*
-3. Input: keyboard, mouse, IME, clipboard
+3. Input: keyboard, mouse, IME, clipboard *(done)*
 4. Native command line, completion menu, messages and tabline (`ext_cmdline`,
    `ext_popupmenu`, `ext_messages`, `ext_tabline`)
 

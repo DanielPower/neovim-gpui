@@ -1,4 +1,5 @@
 mod editor;
+mod input;
 mod renderer;
 
 use gpui::{App, Bounds, WindowBounds, WindowOptions, prelude::*, px, size};

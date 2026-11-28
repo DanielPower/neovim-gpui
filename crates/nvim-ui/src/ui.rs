@@ -230,6 +230,8 @@ pub struct UiState {
     pub mode: String,
     pub mode_idx: usize,
     pub busy: bool,
+    /// Whether Neovim wants mouse events (`mouse_on`/`mouse_off`, from 'mouse').
+    pub mouse_enabled: bool,
     pub title: Option<String>,
     pub options: HashMap<String, Value>,
 }
@@ -368,6 +370,8 @@ impl UiState {
                 self.mode = mode;
                 self.mode_idx = mode_idx as usize;
             }
+            E::MouseOn => self.mouse_enabled = true,
+            E::MouseOff => self.mouse_enabled = false,
             E::BusyStart => self.busy = true,
             E::BusyStop => self.busy = false,
             E::SetTitle { title } => self.title = Some(title),
@@ -408,6 +412,27 @@ impl UiState {
             col -= w;
         }
         (row.max(0.0), col.max(0.0))
+    }
+
+    /// The topmost grid at a position given in global-grid cells, with the cell
+    /// relative to that grid. Falls back to the global grid.
+    pub fn grid_at(&self, row: f64, col: f64) -> Option<(GridId, u64, u64)> {
+        for (grid_id, (r0, c0)) in self.draw_order().into_iter().rev() {
+            let grid = &self.grids[&grid_id];
+            let (r, c) = (row - r0, col - c0);
+            if r >= 0.0 && c >= 0.0 && r < grid.height as f64 && c < grid.width as f64 {
+                return Some((grid_id, r as u64, c as u64));
+            }
+        }
+        None
+    }
+
+    /// Where a grid's top-left corner is, in global-grid cells.
+    pub fn grid_origin(&self, grid: GridId) -> Option<(f64, f64)> {
+        if grid == GLOBAL_GRID {
+            return Some((0.0, 0.0));
+        }
+        self.placements.get(&grid).map(Placement::origin)
     }
 
     /// Grids to draw, bottom to top: the global grid, windows, then floats and the
@@ -681,6 +706,50 @@ mod tests {
         assert_eq!(ui.placements[&4].origin(), (8.0, 25.0));
         let order: Vec<_> = ui.draw_order().into_iter().map(|(g, _)| g).collect();
         assert_eq!(order, [2, 4]);
+    }
+
+    #[test]
+    fn grid_at_finds_the_topmost_grid() {
+        let mut ui = UiState::new();
+        ui.apply(RedrawEvent::GridResize {
+            grid: 1,
+            width: 80,
+            height: 24,
+        });
+        ui.apply(RedrawEvent::GridResize {
+            grid: 2,
+            width: 80,
+            height: 22,
+        });
+        ui.apply(RedrawEvent::GridResize {
+            grid: 4,
+            width: 10,
+            height: 3,
+        });
+        ui.apply(RedrawEvent::WinPos {
+            grid: 2,
+            win: Handle(1000),
+            start_row: 0,
+            start_col: 0,
+            width: 80,
+            height: 22,
+        });
+        ui.apply(RedrawEvent::WinFloatPos {
+            grid: 4,
+            win: Handle(1001),
+            anchor: "NW".into(),
+            anchor_grid: 1,
+            anchor_row: 5.0,
+            anchor_col: 20.0,
+            mouse_enabled: true,
+            zindex: Some(50),
+            screen_pos: Some((5, 20)),
+        });
+        assert_eq!(ui.grid_at(6.5, 21.2), Some((4, 1, 1)));
+        assert_eq!(ui.grid_at(3.0, 4.0), Some((2, 3, 4)));
+        // The statusline row belongs to the global grid.
+        assert_eq!(ui.grid_at(22.0, 4.0), Some((1, 22, 4)));
+        assert_eq!(ui.grid_at(30.0, 4.0), None);
     }
 
     #[test]

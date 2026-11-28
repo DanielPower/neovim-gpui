@@ -171,6 +171,16 @@ fn symbol_fallbacks(installed: &[String]) -> Vec<String> {
     out
 }
 
+/// Rough East Asian Wide check for IME preedit text, which hasn't been through
+/// Neovim's own width calculation yet.
+fn is_wide_char(c: char) -> bool {
+    matches!(c as u32,
+        0x1100..=0x115F | 0x2E80..=0x303E | 0x3041..=0x33FF | 0x3400..=0x4DBF
+        | 0x4E00..=0x9FFF | 0xA000..=0xA4CF | 0xAC00..=0xD7A3 | 0xF900..=0xFAFF
+        | 0xFE30..=0xFE4F | 0xFF00..=0xFF60 | 0xFFE0..=0xFFE6 | 0x1F300..=0x1F64F
+        | 0x1F900..=0x1F9FF | 0x20000..=0x3FFFD)
+}
+
 /// Codepoints Nerd Fonts and Powerline put their icons at: the Private Use Areas.
 ///
 /// These have no standard meaning, so the main font or a system fallback may
@@ -351,7 +361,15 @@ struct Builder<'a> {
 }
 
 /// Build the frame for the current UI state.
-pub fn build_frame(ui: &UiState, metrics: &Metrics, window: &Window) -> Frame {
+///
+/// `preedit` is uncommitted IME text, drawn over the cursor until the input
+/// method commits it.
+pub fn build_frame(
+    ui: &UiState,
+    metrics: &Metrics,
+    preedit: Option<&str>,
+    window: &Window,
+) -> Frame {
     let mut b = Builder {
         ui,
         m: metrics,
@@ -366,10 +384,22 @@ pub fn build_frame(ui: &UiState, metrics: &Metrics, window: &Window) -> Frame {
         let grid = &ui.grids[&grid_id];
         b.grid(grid, metrics.cell_origin(row, col), grid_id == GLOBAL_GRID);
     }
-    if !ui.busy {
-        b.cursor();
+    match preedit {
+        Some(text) if !text.is_empty() => b.preedit(text),
+        _ if !ui.busy => b.cursor(),
+        _ => {}
     }
     b.frame
+}
+
+/// The cursor cell's bounds relative to the editor origin, for placing the IME
+/// candidate window.
+pub fn cursor_bounds(ui: &UiState, m: &Metrics) -> Option<Bounds<Pixels>> {
+    let (row, col) = ui.cursor_screen_pos()?;
+    Some(Bounds::new(
+        m.cell_origin(row, col),
+        size(m.cell_width, m.cell_height),
+    ))
 }
 
 impl Builder<'_> {
@@ -524,6 +554,42 @@ impl Builder<'_> {
             log_icon_font(&line.text, &line, self.window);
         }
         self.frame.items.push(Item::Text(pos, Box::new(line)));
+    }
+
+    /// IME composition text at the cursor: underlined, on an opaque background,
+    /// one cell per character (two for wide ones).
+    fn preedit(&mut self, text: &str) {
+        let Some((row, col)) = self.ui.cursor_screen_pos() else {
+            return;
+        };
+        let m = self.m;
+        let mut x = m.cell_origin(row, col);
+        let colors = self.ui.colors(0);
+        for ch in text.chars() {
+            let cells = if is_wide_char(ch) { 2 } else { 1 };
+            let bounds = Bounds::new(x, size(m.cell_width * cells as f32, m.cell_height));
+            self.frame.rect(bounds, color(colors.bg));
+            let run = TextRun {
+                len: ch.len_utf8(),
+                font: m.font.clone(),
+                color: color(colors.fg),
+                background_color: None,
+                underline: Some(UnderlineStyle {
+                    thickness: px(1.0),
+                    color: Some(color(colors.fg)),
+                    wavy: false,
+                }),
+                strikethrough: None,
+            };
+            let line = self.window.text_system().shape_line(
+                SharedString::from(ch.to_string()),
+                m.settings.size,
+                &[run],
+                Some(m.cell_width * cells as f32),
+            );
+            self.frame.items.push(Item::Text(x, Box::new(line)));
+            x.x += m.cell_width * cells as f32;
+        }
     }
 
     fn cursor(&mut self) {
