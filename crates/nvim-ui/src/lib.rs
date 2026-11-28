@@ -268,7 +268,11 @@ impl BufferState {
     /// Decode a [`STATE_NOTIFICATION`] payload.
     pub fn from_value(value: &Value) -> Option<Self> {
         let map = value.as_map()?;
-        let get = |key: &str| map.iter().find(|(k, _)| k.as_str() == Some(key)).map(|(_, v)| v);
+        let get = |key: &str| {
+            map.iter()
+                .find(|(k, _)| k.as_str() == Some(key))
+                .map(|(_, v)| v)
+        };
         let string = |key: &str| get(key).and_then(Value::as_str).unwrap_or("").to_string();
         let modified_tabs = match get("modified_tabs") {
             Some(Value::Array(tabs)) => tabs.iter().filter_map(Value::as_i64).collect(),
@@ -526,6 +530,19 @@ impl Neovim {
                 grid.into(),
                 row.into(),
                 col.into(),
+            ],
+        )
+    }
+
+    /// Show a warning in Neovim's message area (and `:messages`).
+    pub fn echo_warning(&self, message: &str) -> Result<(), RpcError> {
+        let chunk = Value::Array(vec![message.into(), "WarningMsg".into()]);
+        self.client.notify(
+            "nvim_echo",
+            vec![
+                Value::Array(vec![chunk]),
+                true.into(),
+                Value::Map(Vec::new()),
             ],
         )
     }

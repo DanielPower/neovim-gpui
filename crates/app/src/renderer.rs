@@ -30,14 +30,17 @@ pub struct FontSettings {
     /// Preferred family first, then fallbacks.
     pub families: Vec<String>,
     pub size: Pixels,
+    /// `:b` and `:i` in `guifont`: the whole editor in bold or italic.
+    pub bold: bool,
+    pub italic: bool,
 }
 
 const DEFAULT_FONT_SIZE: f32 = 14.0;
 
 impl FontSettings {
     /// Parse `guifont`, e.g. `JetBrains Mono,Symbols Nerd Font:h13`. Underscores
-    /// stand for spaces, as in other Neovim GUIs. Options other than `:h` are
-    /// ignored for now.
+    /// stand for spaces, as in other Neovim GUIs. Supports `:h` (size), `:b`
+    /// (bold) and `:i` (italic); other options are ignored.
     pub fn from_guifont(guifont: &str) -> Option<Self> {
         let guifont = guifont.trim();
         if guifont.is_empty() || guifont == "*" {
@@ -51,17 +54,26 @@ impl FontSettings {
             .filter(|f| !f.is_empty())
             .collect();
         let mut size = DEFAULT_FONT_SIZE;
+        let (mut bold, mut italic) = (false, false);
         for opt in parts {
-            if let Some(h) = opt.strip_prefix('h')
-                && let Ok(h) = h.parse::<f32>()
-                && h > 0.0
-            {
-                size = h;
+            match opt {
+                "b" => bold = true,
+                "i" => italic = true,
+                _ => {
+                    if let Some(h) = opt.strip_prefix('h')
+                        && let Ok(h) = h.parse::<f32>()
+                        && h > 0.0
+                    {
+                        size = h;
+                    }
+                }
             }
         }
         Some(FontSettings {
             families,
             size: px(size),
+            bold,
+            italic,
         })
     }
 
@@ -69,14 +81,22 @@ impl FontSettings {
     /// (`JetBrainsMono Nerd Font` and `JetBrainsMono  nerd font` are the same
     /// font to a user), and drop the ones that aren't. Neovim's default `guifont`
     /// lists several candidates, and GPUI won't fall back from a missing primary
-    /// family. Returns `None` if nothing is left.
-    pub fn installed_only(mut self, installed: &[String]) -> Option<Self> {
+    /// family. Returns what's left (`None` if nothing is), and the families
+    /// that aren't installed, so the user can be told.
+    pub fn split_installed(mut self, installed: &[String]) -> (Option<Self>, Vec<String>) {
+        let mut missing = Vec::new();
         self.families = self
             .families
             .iter()
-            .filter_map(|f| find_installed(f, installed))
+            .filter_map(|f| {
+                let found = find_installed(f, installed);
+                if found.is_none() {
+                    missing.push(f.clone());
+                }
+                found
+            })
             .collect();
-        (!self.families.is_empty()).then_some(self)
+        ((!self.families.is_empty()).then_some(self), missing)
     }
 
     /// Append installed symbol fonts as fallbacks, so Powerline separators and
@@ -123,11 +143,19 @@ impl FontSettings {
         FontSettings {
             families,
             size: px(DEFAULT_FONT_SIZE),
+            bold: false,
+            italic: false,
         }
     }
 
     fn font(&self) -> Font {
         let mut f = font(self.families[0].clone());
+        if self.bold {
+            f.weight = FontWeight::BOLD;
+        }
+        if self.italic {
+            f.style = FontStyle::Italic;
+        }
         if self.families.len() > 1 {
             f.fallbacks = Some(FontFallbacks::from_fonts(self.families[1..].to_vec()));
         }
@@ -831,6 +859,7 @@ mod tests {
         let f = FontSettings::from_guifont("JetBrains_Mono,Symbols Nerd Font:h13.5:b").unwrap();
         assert_eq!(f.families, ["JetBrains Mono", "Symbols Nerd Font"]);
         assert_eq!(f.size, px(13.5));
+        assert!(f.bold && !f.italic);
         assert_eq!(FontSettings::from_guifont(""), None);
         assert_eq!(
             FontSettings::from_guifont("Menlo").unwrap().size,
@@ -847,11 +876,17 @@ mod tests {
         let installed = names(&["JetBrainsMono Nerd Font", "Menlo"]);
         let f = FontSettings::from_guifont("jetbrainsmono_nerd_font,Missing Font:h12")
             .unwrap()
-            .installed_only(&installed)
+            .split_installed(&installed)
+            .0
             .unwrap();
         assert_eq!(f.families, ["JetBrainsMono Nerd Font"]);
         let missing = FontSettings::from_guifont("Missing").unwrap();
-        assert!(missing.installed_only(&installed).is_none());
+        assert!(missing.split_installed(&installed).0.is_none());
+        let (found, missing) = FontSettings::from_guifont("Menlo,Nope:h12")
+            .unwrap()
+            .split_installed(&installed);
+        assert_eq!(found.unwrap().families, ["Menlo"]);
+        assert_eq!(missing, ["Nope"]);
     }
 
     #[test]
@@ -866,6 +901,8 @@ mod tests {
         let menlo = || FontSettings {
             families: names(&["Menlo"]),
             size: px(14.),
+            bold: false,
+            italic: false,
         };
         assert_eq!(
             menlo().with_symbol_fallbacks(&installed).families,

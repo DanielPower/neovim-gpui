@@ -7,16 +7,16 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AsyncWindowContext, Bounds, Context, CursorStyle, ElementInputHandler, EntityInputHandler, FocusHandle,
-    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
-    ScrollDelta, ScrollEvent, UTF16Selection, WeakEntity, Window, canvas, div, point, prelude::*,
-    px, rgb,
+    AsyncWindowContext, Bounds, Context, CursorStyle, ElementInputHandler, EntityInputHandler,
+    FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
+    Point, ScrollDelta, ScrollEvent, UTF16Selection, WeakEntity, Window, canvas, div, point,
+    prelude::*, px, rgb,
 };
 use nvim_ui::redraw::{GridId, Handle, RedrawEvent, decode_redraw};
 use nvim_ui::ui::{GLOBAL_GRID, UiState};
 use nvim_ui::{
-    CONFIG_NOTIFICATION, MIN_VERSION, Neovim, Notification, SpawnConfig, UiOptions,
-    STATE_NOTIFICATION, ZOOM_NOTIFICATION, BufferState, config_disabled_extensions,
+    BufferState, CONFIG_NOTIFICATION, MIN_VERSION, Neovim, Notification, STATE_NOTIFICATION,
+    SpawnConfig, UiOptions, ZOOM_NOTIFICATION, config_disabled_extensions,
 };
 
 use crate::input::{escape_text, keystroke_to_nvim, mouse_modifiers};
@@ -69,6 +69,9 @@ pub struct Editor {
     attached: bool,
     /// Keys typed before Neovim attached, sent once it has.
     queued_keys: Vec<String>,
+    /// The 'guifont' value last checked for missing fonts, so each is
+    /// reported once.
+    warned_guifont: Option<String>,
     /// Font size change from zooming, in points.
     zoom: i32,
     /// Whether the window has keyboard focus.
@@ -179,6 +182,7 @@ impl Editor {
             attached: false,
             queued_keys: Vec::new(),
             zoom: 0,
+            warned_guifont: None,
             focused: true,
             cursor_activity: Instant::now(),
             _blink_task: None,
@@ -269,13 +273,25 @@ impl Editor {
 
     /// Recompute cell metrics if `guifont` or `linespace` changed.
     fn update_metrics(&mut self, window: &Window) {
-        let settings = self
-            .ui
-            .option_str("guifont")
-            .and_then(FontSettings::from_guifont)
-            .and_then(|f| f.installed_only(&self.installed_fonts))
+        let guifont = self.ui.option_str("guifont").unwrap_or("").to_string();
+        let (settings, missing) = match FontSettings::from_guifont(&guifont) {
+            Some(f) => f.split_installed(&self.installed_fonts),
+            None => (None, Vec::new()),
+        };
+        let settings = settings
             .map(|f| f.with_symbol_fallbacks(&self.installed_fonts))
             .unwrap_or_else(|| self.default_font.clone());
+        if self.warned_guifont.as_deref() != Some(&guifont) {
+            self.warned_guifont = Some(guifont);
+            if !missing.is_empty() {
+                let message = format!(
+                    "neovim-gpui: font not installed: {}. Using {}.",
+                    missing.join(", "),
+                    settings.families[0]
+                );
+                self.send(|nvim| nvim.echo_warning(&message));
+            }
+        }
         let mut settings = settings;
         settings.size = (settings.size + px(self.zoom as f32)).max(px(MIN_FONT_SIZE));
         let linespace = self.ui.option_i64("linespace").unwrap_or(0);
@@ -503,7 +519,11 @@ impl Editor {
         if grid != GLOBAL_GRID {
             return CursorStyle::IBeam;
         }
-        let Some(cell) = self.ui.grids.get(&grid).and_then(|g| g.cell(r as usize, c as usize))
+        let Some(cell) = self
+            .ui
+            .grids
+            .get(&grid)
+            .and_then(|g| g.cell(r as usize, c as usize))
         else {
             return CursorStyle::Arrow;
         };
