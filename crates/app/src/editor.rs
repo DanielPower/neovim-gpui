@@ -12,12 +12,13 @@ use gpui::{
     Point, ScrollDelta, ScrollEvent, TouchPhase, UTF16Selection, WeakEntity, Window, canvas, div,
     prelude::*, px, rgb,
 };
+use nvim_ui::gesture::{Axis, Phase, ScrollRequest, Scroller};
 use nvim_ui::redraw::{GridId, Handle, RedrawEvent, decode_redraw};
 use nvim_ui::ui::{GLOBAL_GRID, UiState};
 use nvim_ui::{
-    BufferState, CONFIG_NOTIFICATION, MIN_VERSION, Neovim, Notification, SIDEWAYS_NOTIFICATION,
+    BufferState, CONFIG_NOTIFICATION, MIN_VERSION, Neovim, Notification, SCROLLED_NOTIFICATION,
     STATE_NOTIFICATION, SpawnConfig, UiOptions, VIEW_NOTIFICATION, ZOOM_NOTIFICATION,
-    config_disabled_extensions, decode_sideways, decode_view,
+    config_disabled_extensions, decode_scrolled, decode_view,
 };
 
 use crate::input::{escape_text, keystroke_to_nvim, mouse_modifiers};
@@ -29,38 +30,6 @@ use crate::renderer::{
 /// Whether Alt/Option sends Meta (`<M-x>`) rather than typing a character. On
 /// macOS Option is how people type é, ß and friends, so it types there.
 const ALT_IS_META: bool = !cfg!(target_os = "macos");
-
-#[derive(Clone, Copy, Debug)]
-struct DeferredScroll {
-    grid: GridId,
-    win: Handle,
-    axis: Axis,
-    amount: f32,
-    precise: bool,
-    since: Instant,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Axis {
-    Vertical,
-    Horizontal,
-}
-
-impl Axis {
-    fn other(self) -> Self {
-        match self {
-            Axis::Vertical => Axis::Horizontal,
-            Axis::Horizontal => Axis::Vertical,
-        }
-    }
-}
-
-/// How long after the last scroll event a scroll lines up with a row.
-const SETTLE_AFTER: Duration = Duration::from_millis(150);
-
-/// The longest a scroll along one axis waits for the other to finish; after
-/// that the other is cut short.
-const DEFER_LIMIT: Duration = Duration::from_millis(300);
 
 /// The smallest font zooming out goes to, in points.
 const MIN_FONT_SIZE: f32 = 6.0;
@@ -144,13 +113,8 @@ pub struct Editor {
     /// Each window's last seen scroll serial, and when it changed, for
     /// showing scrollbars after a scroll.
     scroll_seen: HashMap<GridId, (u64, Option<Instant>)>,
-    /// Bumped by each scroll event; a scroll settles onto a row once
-    /// it has been quiet for [`SETTLE_AFTER`].
-    settle_serial: u64,
-    /// The axis the current trackpad gesture scrolls along.
-    scroll_axis: Option<Axis>,
-    /// Scrolling held back until the other axis has settled.
-    deferred_scroll: Option<DeferredScroll>,
+    /// Turns scroll input into smooth scrolling.
+    scroller: Scroller,
     _io_task: Option<gpui::Task<()>>,
     _subscriptions: Vec<gpui::Subscription>,
 }
@@ -243,9 +207,7 @@ impl Editor {
             timed_messages: Default::default(),
             last_scroll_frame: None,
             scroll_seen: HashMap::new(),
-            settle_serial: 0,
-            scroll_axis: None,
-            deferred_scroll: None,
+            scroller: Scroller::default(),
             _io_task: None,
             _subscriptions: subscriptions,
         };
@@ -648,7 +610,7 @@ impl Editor {
         let Some((grid, r, c)) = self.ui.grid_at(row, col) else {
             return;
         };
-        let (mut down, mut right, precise) = match event.delta {
+        let (down, right, precise) = match event.delta {
             ScrollDelta::Pixels(p) => (
                 -p.y / self.metrics.cell_height,
                 -p.x / self.metrics.cell_width,
@@ -660,26 +622,6 @@ impl Editor {
                 false,
             ),
         };
-
-        // A trackpad gesture scrolls along one axis, chosen by how it starts,
-        // as in native views: a sideways swipe always drifts up or down a
-        // little, and that mustn't scroll the window vertically.
-        if precise {
-            if event.touch_phase == TouchPhase::Started {
-                self.scroll_axis = None;
-            }
-            if self.scroll_axis.is_none() && (down != 0.0 || right != 0.0) {
-                self.scroll_axis = Some(if right.abs() > down.abs() {
-                    Axis::Horizontal
-                } else {
-                    Axis::Vertical
-                });
-            }
-            match self.scroll_axis {
-                Some(Axis::Horizontal) => down = 0.0,
-                _ => right = 0.0,
-            }
-        }
 
         let Some(win) = self.ui.scroll.get(&grid).and_then(|s| s.win) else {
             // Not a window (or Neovim hasn't described it yet): plain wheel
@@ -704,102 +646,51 @@ impl Editor {
             send(if dx > 0 { "left" } else { "right" }, dx);
             return;
         };
-        if down != 0.0 {
-            self.smooth_scroll(grid, win, Axis::Vertical, down, precise, cx);
-        }
-        if right != 0.0 {
-            self.smooth_scroll(grid, win, Axis::Horizontal, right, precise, cx);
+        let phase = match event.touch_phase {
+            TouchPhase::Started => Phase::Started,
+            TouchPhase::Moved => Phase::Moved,
+            TouchPhase::Ended | TouchPhase::Cancelled => Phase::Ended,
+        };
+        let now = Instant::now();
+        let requests = self.scroller.scroll(
+            &mut self.ui,
+            now,
+            (grid, win),
+            (down, right),
+            precise,
+            phase,
+        );
+        self.send_scroll_requests(requests, cx);
+        self.schedule_scroll_tick(cx);
+        cx.notify();
+    }
+
+    /// Wake the scroller when it next has something to do.
+    fn schedule_scroll_tick(&mut self, cx: &mut Context<Self>) {
+        let Some(at) = self.scroller.next_deadline() else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let wait = at.saturating_duration_since(Instant::now());
+            cx.background_executor().timer(wait).await;
+            this.update(cx, |editor, cx| editor.tick_scroller(cx)).ok();
+        })
+        .detach();
+    }
+
+    fn tick_scroller(&mut self, cx: &mut Context<Self>) {
+        let requests = self.scroller.tick(&mut self.ui, Instant::now());
+        if !requests.is_empty() {
+            self.send_scroll_requests(requests, cx);
+            self.schedule_scroll_tick(cx);
+            cx.notify();
         }
     }
 
-    /// Scroll a window by a (fractional) number of rows or columns: move
-    /// what's shown now, and ask Neovim for the whole rows or columns that
-    /// brings into view.
-    fn smooth_scroll(
-        &mut self,
-        grid: GridId,
-        win: Handle,
-        axis: Axis,
-        amount: f32,
-        precise: bool,
-        cx: &mut Context<Self>,
-    ) {
-        let width = self.ui.grids.get(&grid).map_or(0, |g| g.width);
-        let Some(scroll) = self.ui.scroll.get_mut(&grid) else {
-            return;
-        };
-        // Only one axis moves at a time. Rows kept from before a vertical
-        // scroll don't move sideways (and columns kept from before a sideways
-        // one belong to other lines), so the other axis has to finish first:
-        // quickly, while this motion waits.
-        let other_idle = match axis {
-            Axis::Vertical => scroll.h.is_idle(),
-            Axis::Horizontal => scroll.vertical_idle(),
-        };
-        if !other_idle {
-            let other = match axis {
-                Axis::Vertical => {
-                    scroll.h.hurry();
-                    scroll.h.settle()
-                }
-                Axis::Horizontal => {
-                    scroll.hurry();
-                    scroll.settle()
-                }
-            };
-            self.request_scroll(grid, win, axis.other(), other, cx);
-            match &mut self.deferred_scroll {
-                Some(d) if d.grid == grid && d.axis == axis => d.amount += amount,
-                _ => {
-                    self.deferred_scroll = Some(DeferredScroll {
-                        grid,
-                        win,
-                        axis,
-                        amount,
-                        precise,
-                        since: Instant::now(),
-                    });
-                    // In case the other axis never gets there.
-                    cx.spawn(async move |this, cx| {
-                        cx.background_executor().timer(DEFER_LIMIT).await;
-                        this.update(cx, |editor, cx| editor.resume_deferred_scroll(cx))
-                            .ok();
-                    })
-                    .detach();
-                }
-            }
-            cx.notify();
-            return;
+    fn send_scroll_requests(&self, requests: Vec<ScrollRequest>, cx: &mut Context<Self>) {
+        for r in requests {
+            self.request_scroll(r.grid, r.win, r.axis, r.amount, cx);
         }
-        let request = match axis {
-            Axis::Vertical => scroll.nudge(amount, precise),
-            Axis::Horizontal => scroll.h.nudge(amount, precise, width),
-        };
-        cx.notify();
-        self.request_scroll(grid, win, axis, request, cx);
-
-        // Once the scrolling (and any momentum) stops, bring Neovim back from
-        // its lookahead and line up with a row and column.
-        self.settle_serial += 1;
-        let serial = self.settle_serial;
-        cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(SETTLE_AFTER).await;
-            this.update(cx, |editor, cx| {
-                if editor.settle_serial != serial {
-                    return;
-                }
-                editor.scroll_axis = None;
-                if let Some(scroll) = editor.ui.scroll.get_mut(&grid) {
-                    let rows = scroll.settle();
-                    let cols = scroll.h.settle();
-                    cx.notify();
-                    editor.request_scroll(grid, win, Axis::Vertical, rows, cx);
-                    editor.request_scroll(grid, win, Axis::Horizontal, cols, cx);
-                }
-            })
-            .ok();
-        })
-        .detach();
     }
 
     /// Ask Neovim to scroll a window by whole rows or columns for smooth
@@ -818,59 +709,28 @@ impl Editor {
         let Some(nvim) = self.nvim.clone().filter(|_| self.attached) else {
             return;
         };
+        // How far it went comes back as a notification, in order with the
+        // redraws; only a failure is handled here.
         cx.spawn(async move |this, cx| {
             let result = match axis {
-                Axis::Vertical => nvim.scroll_window(win, request).await.map(|d| (d, 0)),
-                Axis::Horizontal => nvim.scroll_window_sideways(win, request).await,
+                Axis::Vertical => nvim.scroll_window(win, request).await.map(drop),
+                Axis::Horizontal => nvim.scroll_window_sideways(win, request).await.map(drop),
             };
-            let (done, textoff) = result.unwrap_or_else(|err| {
+            if let Err(err) = result {
                 log::warn!("scrolling window {win:?} failed: {err}");
-                (0, 0)
-            });
-            this.update(cx, |editor, cx| {
-                if let Some(scroll) = editor.ui.scroll.get_mut(&grid) {
-                    match axis {
-                        Axis::Vertical => scroll.request_done(request, done),
-                        Axis::Horizontal => scroll.h.request_done(request, done, textoff as usize),
+                this.update(cx, |editor, cx| {
+                    if let Some(scroll) = editor.ui.scroll.get_mut(&grid) {
+                        match axis {
+                            Axis::Vertical => scroll.request_done(request, 0),
+                            Axis::Horizontal => scroll.h.request_done(request, 0, scroll.h.textoff),
+                        }
+                        cx.notify();
                     }
-                    cx.notify();
-                }
-            })
-            .ok();
+                })
+                .ok();
+            }
         })
         .detach();
-    }
-
-    /// Carry on with a scroll that waited for the other axis to settle.
-    fn resume_deferred_scroll(&mut self, cx: &mut Context<Self>) {
-        let Some(d) = self.deferred_scroll else {
-            return;
-        };
-        let Some(scroll) = self.ui.scroll.get_mut(&d.grid) else {
-            self.deferred_scroll = None;
-            return;
-        };
-        let mut ready = match d.axis {
-            Axis::Vertical => scroll.h.is_idle(),
-            Axis::Horizontal => scroll.vertical_idle(),
-        };
-        if !ready && d.since.elapsed() >= DEFER_LIMIT {
-            // Still not there (an answer from Neovim that never came, say):
-            // jump the other axis to where it is and go on.
-            log::debug!(
-                "{:?} scroll waited too long; stopping the other axis",
-                d.axis
-            );
-            match d.axis {
-                Axis::Vertical => scroll.h.stop(),
-                Axis::Horizontal => scroll.stop(),
-            }
-            ready = true;
-        }
-        if ready {
-            self.deferred_scroll = None;
-            self.smooth_scroll(d.grid, d.win, d.axis, d.amount, d.precise, cx);
-        }
     }
 
     /// Advance smooth scrolling to now. Returns whether it needs more frames.
@@ -1078,23 +938,18 @@ async fn run(
                     return;
                 }
             }
-            SIDEWAYS_NOTIFICATION => {
-                let Some(sw) = decode_sideways(&note.params) else {
+            SCROLLED_NOTIFICATION => {
+                let Some(sc) = decode_scrolled(&note.params) else {
                     continue;
                 };
                 if !pending.is_empty() {
                     // Neovim finishes a redraw before running our request, so
                     // this shouldn't happen.
-                    log::debug!("sideways scroll reported mid-redraw");
+                    log::debug!("scroll reported mid-redraw");
                 }
-                let alive = this.update(cx, |editor, _| {
-                    editor.ui.sideways_scrolled(
-                        sw.win,
-                        sw.shift,
-                        sw.textoff,
-                        sw.leftcol,
-                        sw.max_leftcol,
-                    );
+                let alive = this.update(cx, |editor, cx| {
+                    editor.ui.scrolled(sc);
+                    cx.notify();
                 });
                 if alive.is_err() {
                     return;
@@ -1144,10 +999,6 @@ impl Render for Editor {
         self.schedule_message_dismissal(cx);
 
         let animating = self.step_scroll_animation();
-        if self.deferred_scroll.is_some() {
-            let this = cx.entity();
-            cx.defer(move |cx| this.update(cx, |editor, cx| editor.resume_deferred_scroll(cx)));
-        }
         let (scrollbars, fading) = self.scrollbar_opacity();
         if animating || fading {
             window.request_animation_frame();

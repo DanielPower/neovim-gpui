@@ -5,6 +5,7 @@
 //! turns into typed [`redraw::RedrawEvent`]s.
 
 pub mod env;
+pub mod gesture;
 pub mod redraw;
 pub mod rpc;
 pub mod scroll;
@@ -101,11 +102,22 @@ impl SpawnConfig {
 }
 
 const SCROLL_WINDOW_LUA: &str = r#"
-local win, n = ...
-if not vim.api.nvim_win_is_valid(win) then return 0 end
+local win, n, chan, method = ...
+if not vim.api.nvim_win_is_valid(win) then
+  vim.rpcnotify(chan, method, win, false, n, 0, 0, 0, -1, false)
+  return 0
+end
 local key = vim.keycode(n > 0 and "<C-e>" or "<C-y>")
 local done = 0
 vim.api.nvim_win_call(win, function()
+  local start = vim.fn.winsaveview()
+  -- Scrolled sideways, the cursor dragged along onto a line too short to
+  -- reach the left edge would make Neovim scroll sideways to show it (and
+  -- redraw the whole window). So let it sit past the end of lines while
+  -- scrolling, then put it on the nearest line that does reach.
+  local keep = not vim.wo.wrap and start.leftcol > 0
+  local ve = vim.api.nvim_get_option_value("virtualedit", { scope = "local" })
+  if keep then vim.cmd("noautocmd setlocal virtualedit=all") end
   for _ = 1, math.abs(n) do
     local before = vim.fn.winsaveview()
     vim.cmd("normal! " .. key)
@@ -116,14 +128,58 @@ vim.api.nvim_win_call(win, function()
     end
     done = done + 1
   end
+  if not keep then return end
+  local view = vim.fn.winsaveview()
+  local so = math.min(vim.api.nvim_get_option_value("scrolloff", {}),
+    math.floor((vim.api.nvim_win_get_height(0) - 1) / 2))
+  local bottom, last = vim.fn.line("w$"), vim.fn.line("$")
+  local lo = view.topline == 1 and 1 or view.topline + so
+  local hi = bottom == last and last or bottom - so
+  local best, best_width
+  for d = 0, math.max(hi - lo, 0) do
+    for _, l in ipairs({ view.lnum + d, view.lnum - d }) do
+      if l >= lo and l <= hi and vim.fn.foldclosed(l) == -1 then
+        local width = vim.fn.strdisplaywidth(vim.fn.getline(l))
+        if width > start.leftcol then
+          best, best_width = l, width
+          goto found
+        end
+      end
+    end
+  end
+  ::found::
+  if best then
+    local vcol = math.min(math.max(vim.fn.virtcol(".") - 1, start.leftcol), best_width - 1)
+    vim.api.nvim_win_set_cursor(0, { best, vim.fn.virtcol2col(0, best, vcol + 1) - 1 })
+  end
+  vim.cmd("noautocmd setlocal virtualedit=" .. ve)
+  local now = vim.fn.winsaveview()
+  if now.leftcol ~= start.leftcol then
+    -- No line in view reaches that far: it had to move sideways after all.
+    -- Say so before the redraw.
+    vim.cmd("normal! 99999zl")
+    local max = vim.fn.winsaveview().leftcol
+    vim.fn.winrestview(now)
+    vim.rpcnotify(chan, method, win, true, 0, now.leftcol - start.leftcol,
+      vim.fn.getwininfo(win)[1].textoff, now.leftcol, max, true)
+  end
 end)
-return n > 0 and done or -done
+done = n > 0 and done or -done
+-- Before the redraw that shows it, so the GUI knows those rows are ours.
+vim.rpcnotify(chan, method, win, false, n, done, 0, 0, -1, false)
+return done
 "#;
 
 const SCROLL_SIDEWAYS_LUA: &str = r#"
 local win, n, chan, method = ...
-if not vim.api.nvim_win_is_valid(win) then return { 0, 0, 0, 0 } end
+if not vim.api.nvim_win_is_valid(win) then
+  vim.rpcnotify(chan, method, win, true, n, 0, 0, 0, -1, false)
+  return { 0, 0, 0, 0 }
+end
 local done, leftcol, max = 0, 0, 0
+-- Anything else pending is drawn first, in a redraw of its own, so the next
+-- one is only this scroll.
+vim.cmd("redraw")
 vim.api.nvim_win_call(win, function()
   if vim.wo.wrap then return end
   local before = vim.fn.winsaveview().leftcol
@@ -139,20 +195,19 @@ vim.api.nvim_win_call(win, function()
   vim.fn.winrestview(view)
 end)
 local textoff = vim.fn.getwininfo(win)[1].textoff
-if done ~= 0 then
-  -- Say exactly how far it moved, then redraw it right away, so the GUI
-  -- knows which redraw is the scroll (and the grid as it was before).
-  vim.rpcnotify(chan, method, win, done, textoff, leftcol, max)
-  vim.cmd("redraw")
-end
+-- Say exactly how far it moved, then redraw it right away, so the GUI knows
+-- which redraw is the scroll (and the grid as it was before).
+vim.rpcnotify(chan, method, win, true, n, done, textoff, leftcol, max, false)
+if done ~= 0 then vim.cmd("redraw") end
 return { done, textoff, leftcol, max }
 "#;
 
-/// Notification sent by [`Neovim::scroll_window_sideways`] when the window
-/// did scroll: the window, the columns it moved (positive: right), its text
-/// offset, and its `leftcol` and the most that can be. The redraw for that
-/// scroll comes next.
-pub const SIDEWAYS_NOTIFICATION: &str = "neovim_gpui.sideways";
+/// Notification sent by [`Neovim::scroll_window`] and
+/// [`Neovim::scroll_window_sideways`] with how far the window scrolled (see
+/// [`Scrolled`]), always just before the redraw that shows it. Coming in
+/// order with the redraws (unlike the requests' answers), it tells which
+/// redraws are the scrolls asked for.
+pub const SCROLLED_NOTIFICATION: &str = "neovim_gpui.scrolled";
 
 /// Notification with the current window's `leftcol` and the most it can be
 /// (`-1`: no limit), whenever they may have changed.
@@ -337,25 +392,38 @@ fn max_leftcol(max: i64) -> Option<i64> {
     (0..99_999).contains(&max).then_some(max)
 }
 
-/// A decoded [`SIDEWAYS_NOTIFICATION`].
+/// A decoded [`SCROLLED_NOTIFICATION`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Sideways {
+pub struct Scrolled {
     pub win: Handle,
-    pub shift: i64,
+    /// Columns rather than rows.
+    pub sideways: bool,
+    /// What was asked for (0 for a jump).
+    pub requested: i64,
+    /// How far it went (positive: down or right).
+    pub done: i64,
     pub textoff: usize,
+    /// For sideways: `leftcol` after, and the most it can be.
     pub leftcol: i64,
     pub max_leftcol: Option<i64>,
+    /// Neovim moved sideways on its own, during a vertical scroll, rather
+    /// than for a sideways scroll we asked for.
+    pub jump: bool,
 }
 
-/// Decode a [`SIDEWAYS_NOTIFICATION`]'s params.
-pub fn decode_sideways(params: &[Value]) -> Option<Sideways> {
+/// Decode a [`SCROLLED_NOTIFICATION`]'s params.
+pub fn decode_scrolled(params: &[Value]) -> Option<Scrolled> {
     let int = |i| int_param(params, i);
-    Some(Sideways {
+    let flag = |i: usize| params.get(i).and_then(Value::as_bool);
+    Some(Scrolled {
         win: Handle(int(0)?),
-        shift: int(1)?,
-        textoff: int(2)?.max(0) as usize,
-        leftcol: int(3)?,
-        max_leftcol: max_leftcol(int(4)?),
+        sideways: flag(1)?,
+        requested: int(2)?,
+        done: int(3)?,
+        textoff: int(4)?.max(0) as usize,
+        leftcol: int(5)?,
+        max_leftcol: max_leftcol(int(6)?),
+        jump: flag(7).unwrap_or(false),
     })
 }
 
@@ -611,7 +679,15 @@ impl Neovim {
     /// fewer at the top or bottom of the buffer.
     pub async fn scroll_window(&self, win: Handle, rows: i64) -> Result<i64, RpcError> {
         let done = self
-            .exec_lua(SCROLL_WINDOW_LUA, vec![win.0.into(), rows.into()])
+            .exec_lua(
+                SCROLL_WINDOW_LUA,
+                vec![
+                    win.0.into(),
+                    rows.into(),
+                    self.channel_id().await?.into(),
+                    SCROLLED_NOTIFICATION.into(),
+                ],
+            )
             .await?;
         Ok(done.as_i64().unwrap_or(0))
     }
@@ -620,7 +696,7 @@ impl Neovim {
     /// like `zl`/`zh`. Returns how far it actually scrolled (nothing with
     /// 'wrap' set) and the window's text offset: the width of the number,
     /// sign and fold columns, which don't scroll. If it scrolled, a
-    /// [`SIDEWAYS_NOTIFICATION`] says so first, just before the redraw.
+    /// [`SCROLLED_NOTIFICATION`] says so first, just before the redraw.
     pub async fn scroll_window_sideways(
         &self,
         win: Handle,
@@ -633,7 +709,7 @@ impl Neovim {
                     win.0.into(),
                     cols.into(),
                     self.channel_id().await?.into(),
-                    SIDEWAYS_NOTIFICATION.into(),
+                    SCROLLED_NOTIFICATION.into(),
                 ],
             )
             .await?;

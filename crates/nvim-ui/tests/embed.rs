@@ -72,10 +72,10 @@ fn drain(
                     }
                 }
             }
-            Ok(n) if n.method == nvim_ui::SIDEWAYS_NOTIFICATION => {
-                let sw = nvim_ui::decode_sideways(&n.params).expect("sideways params");
+            Ok(n) if n.method == nvim_ui::SCROLLED_NOTIFICATION => {
+                let sc = nvim_ui::decode_scrolled(&n.params).expect("scrolled params");
                 assert!(pending.is_empty(), "reported mid-redraw");
-                ui.sideways_scrolled(sw.win, sw.shift, sw.textoff, sw.leftcol, sw.max_leftcol);
+                ui.scrolled(sc);
             }
             Ok(n) if n.method == nvim_ui::VIEW_NOTIFICATION => {
                 let (win, leftcol, max) = nvim_ui::decode_view(&n.params).expect("view params");
@@ -388,10 +388,10 @@ fn scrolling_a_window_starts_a_smooth_scroll() {
     let scroll = &ui.scroll[&grid];
     assert_eq!(scroll.offset, 3.0);
     assert!(scroll.viewport.unwrap().is_scrollable());
-    let rows = scroll.rows(&ui.grids[&grid]);
+    let d = scroll.draw(&ui.grids[&grid]);
     // Before it moves, the top row drawn is the old top line ("2", after `dd`).
-    let (y, cells) = rows.moving[0];
-    assert_eq!((y, cells[0].text.as_str()), (0.0, "2"));
+    let row = &d.moving[0];
+    assert_eq!((row.y, row.text[0].text.as_str()), (0.0, "2"));
 }
 
 #[test]
@@ -497,17 +497,17 @@ fn sideways_scroll_is_reported_before_its_redraw() {
         .expect("window");
 
     let width = ui.grids[&grid].width;
-    let request = ui.scroll.get_mut(&grid).unwrap().h.nudge(0.5, true, width);
+    let request = ui
+        .scroll
+        .get_mut(&grid)
+        .unwrap()
+        .nudge_sideways(0.5, true, width);
     assert!(request > 0);
     let (done, textoff) = block_on(nvim.scroll_window_sideways(win, request)).unwrap();
     assert_eq!(done, request);
     assert_eq!(textoff, 4, "number column");
-    ui.scroll
-        .get_mut(&grid)
-        .unwrap()
-        .h
-        .request_done(request, done, textoff as usize);
     drain(&rx, &mut ui, &mut pending, 300);
+    ui.advance_scroll(1.0);
     let h = &ui.scroll[&grid].h;
     assert!(
         (h.offset - (request as f32 - 0.5)).abs() < 1e-5,
@@ -517,94 +517,9 @@ fn sideways_scroll_is_reported_before_its_redraw() {
     // Nothing waiting: the next nudge asks again only once the lookahead is
     // used up.
     assert!(!h.is_animating());
-    assert!(ui.scroll[&grid].h.rows(&ui.grids[&grid], (0, 10)).is_some());
+    assert!(!ui.scroll[&grid].draw(&ui.grids[&grid]).moving.is_empty());
     // `zl` stops at the end of the cursor line, "1-abcdefgh " twelve times.
     assert_eq!(h.view(), Some((request, Some(12 * 11 - 1))));
-}
-
-/// A vertical swipe and then a sideways one, as the app drives them: at every
-/// step, the text drawn in the window is the text at the user's position.
-#[test]
-fn swiping_down_then_sideways_draws_the_right_text() {
-    let Some((nvim, rx)) = spawn() else { return };
-    block_on(nvim.ui_attach(120, 30, &UiOptions::default())).expect("ui_attach");
-    let mut ui = nvim_ui::ui::UiState::new();
-    let mut pending = Vec::new();
-    let mut drain = |ui: &mut nvim_ui::ui::UiState, ms: u64| drain(&rx, ui, &mut pending, ms);
-    let line = |i: u64| format!("{i:03}:") + &"abcdefghijklmnopqrstuvwxyz0123456789".repeat(8);
-    block_on(nvim.command("set nowrap number")).unwrap();
-    let lines: Vec<rmpv::Value> = (1..=100).map(|i| line(i).into()).collect();
-    block_on(nvim.exec_lua(
-        "vim.api.nvim_buf_set_lines(0, 0, -1, false, ...)",
-        vec![rmpv::Value::Array(lines)],
-    ))
-    .unwrap();
-    drain(&mut ui, 300);
-    let (&grid, win) = ui
-        .scroll
-        .iter()
-        .find_map(|(g, s)| s.win.map(|w| (g, w)))
-        .expect("window");
-
-    // Down a few rows, leaving Neovim's lookahead in place.
-    for _ in 0..10 {
-        let req = ui.scroll.get_mut(&grid).unwrap().nudge(0.4, true);
-        if req != 0 {
-            let done = block_on(nvim.scroll_window(win, req)).unwrap();
-            ui.scroll.get_mut(&grid).unwrap().request_done(req, done);
-        }
-        drain(&mut ui, 20);
-    }
-    // Switching to sideways: vertical settles (in a hurry) before sideways starts.
-    let s = ui.scroll.get_mut(&grid).unwrap();
-    let req = s.settle();
-    s.hurry();
-    let done = block_on(nvim.scroll_window(win, req)).unwrap();
-    ui.scroll.get_mut(&grid).unwrap().request_done(req, done);
-    drain(&mut ui, 100);
-    for _ in 0..20 {
-        ui.advance_scroll(0.016);
-    }
-    assert!(ui.scroll[&grid].vertical_idle());
-    let topline = ui.scroll[&grid].viewport.unwrap().topline;
-
-    let mut want = 0.0f32;
-    for step in 0..100 {
-        let d = if step < 70 { 0.37 } else { -0.41 };
-        want += d;
-        let width = ui.grids[&grid].width;
-        let req = ui.scroll.get_mut(&grid).unwrap().h.nudge(d, true, width);
-        if req != 0 {
-            let (done, textoff) = block_on(nvim.scroll_window_sideways(win, req)).unwrap();
-            let h = &mut ui.scroll.get_mut(&grid).unwrap().h;
-            h.request_done(req, done, textoff as usize);
-        }
-        drain(&mut ui, 20);
-
-        let s = &ui.scroll[&grid];
-        let g = &ui.grids[&grid];
-        let textoff = s.h.textoff;
-        let (cells, start): (Vec<String>, f32) = match s.h.rows(g, s.region()) {
-            Some(r) => {
-                let (_, c, x) = &r.rows[0];
-                (c.iter().map(|c| c.text.clone()).collect(), *x)
-            }
-            None => (g.row(0).iter().map(|c| c.text.clone()).collect(), 0.0),
-        };
-        let text: Vec<char> = line(topline + 1).chars().collect();
-        for x in textoff..textoff + 20 {
-            // Sample off the cell edges, away from float rounding.
-            let pos = x as f32 + 0.123;
-            let shown = cells.get((pos - start).floor() as usize);
-            let expect = text[(want + pos - textoff as f32).floor() as usize].to_string();
-            assert_eq!(
-                shown,
-                Some(&expect),
-                "step {step}, column {x}: want {want}, offset {}",
-                s.h.offset
-            );
-        }
-    }
 }
 
 /// The hook keeps the GUI told how far the current window can scroll

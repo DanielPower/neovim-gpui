@@ -790,23 +790,29 @@ impl UiState {
         }
     }
 
-    /// Neovim scrolled window `win` sideways by `shift` columns for us and is
-    /// about to redraw it (see [`crate::SIDEWAYS_NOTIFICATION`]). `leftcol`
-    /// and `max_leftcol` are as of after it.
-    pub fn sideways_scrolled(
-        &mut self,
-        win: Handle,
-        shift: i64,
-        textoff: usize,
-        leftcol: i64,
-        max_leftcol: Option<i64>,
-    ) {
-        self.views.insert(win, (leftcol, max_leftcol));
-        let Some((grid, scroll)) = self.scroll.iter_mut().find(|(_, s)| s.win == Some(win)) else {
+    /// Neovim scrolled a window for us (see [`crate::SCROLLED_NOTIFICATION`]);
+    /// the redraw showing it comes next.
+    pub fn scrolled(&mut self, sc: crate::Scrolled) {
+        if sc.sideways {
+            self.views.insert(sc.win, (sc.leftcol, sc.max_leftcol));
+        }
+        let Some((grid, scroll)) = self.scroll.iter_mut().find(|(_, s)| s.win == Some(sc.win))
+        else {
             return;
         };
-        if let Some(g) = self.grids.get(grid) {
-            scroll.h.expect(shift, textoff, leftcol, max_leftcol, g);
+        if !sc.sideways {
+            scroll.request_done(sc.requested, sc.done);
+        } else if sc.jump {
+            scroll.h.jumped(sc.done, sc.leftcol, sc.max_leftcol);
+        } else {
+            scroll.h.request_done(sc.requested, sc.done, sc.textoff);
+            if sc.done != 0
+                && let Some(g) = self.grids.get(grid)
+            {
+                scroll
+                    .h
+                    .expect(sc.done, sc.textoff, sc.leftcol, sc.max_leftcol, g);
+            }
         }
     }
 
