@@ -6,11 +6,8 @@ edition.workspace = true
 repository.workspace = true
 
 [features]
-default = ["runtime-shaders"]
-# Compile GPUI's Metal shaders when the app starts instead of at build time, so a
-# macOS build needs only the Command Line Tools, not Xcode's Metal toolchain.
-# Release builds can turn this off (`--no-default-features`) to ship precompiled
-# shaders. It has no effect on Linux.
+# Compile GPUI's Metal shaders when the app starts instead of at build time. Only
+# for a Mac without Xcode's Metal toolchain; no effect on Linux.
 runtime-shaders = ["gpui_platform/runtime_shaders"]
 
 [[bin]]
