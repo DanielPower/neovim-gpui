@@ -1,0 +1,439 @@
+//! Turns [`UiState`] into things GPUI can paint.
+//!
+//! Each frame we build a [`Frame`]: background rectangles and shaped text, laid out
+//! in pixels relative to the editor's top-left corner. The editor view hands the
+//! frame to a `canvas`, which offsets it by the canvas bounds and paints it.
+//!
+//! Text is shaped in runs of cells that share a highlight. Every glyph in a run is
+//! forced onto the cell grid (`force_width`), so fallback fonts and ligature-less
+//! glyphs can't drift out of their columns. A double-width character gets a run of
+//! its own, two cells wide.
+
+use gpui::{
+    App, Bounds, Font, FontFallbacks, FontStyle, FontWeight, Hsla, Pixels, Point, ShapedLine,
+    SharedString, StrikethroughStyle, TextAlign, TextRun, UnderlineStyle, Window, fill, font,
+    point, px, rgb, size,
+};
+use nvim_ui::redraw::{CursorShape, HlId};
+use nvim_ui::ui::{Cell, GLOBAL_GRID, Grid, UiState};
+
+/// Font family and size, from Neovim's `guifont` option or our defaults.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FontSettings {
+    /// Preferred family first, then fallbacks.
+    pub families: Vec<String>,
+    pub size: Pixels,
+}
+
+const DEFAULT_FONT_SIZE: f32 = 14.0;
+
+impl FontSettings {
+    /// Parse `guifont`, e.g. `JetBrains Mono,Symbols Nerd Font:h13`. Underscores
+    /// stand for spaces, as in other Neovim GUIs. Options other than `:h` are
+    /// ignored for now.
+    pub fn from_guifont(guifont: &str) -> Option<Self> {
+        let guifont = guifont.trim();
+        if guifont.is_empty() || guifont == "*" {
+            return None;
+        }
+        let mut parts = guifont.split(':');
+        let families: Vec<String> = parts
+            .next()?
+            .split(',')
+            .map(|f| f.trim().replace('_', " "))
+            .filter(|f| !f.is_empty())
+            .collect();
+        let mut size = DEFAULT_FONT_SIZE;
+        for opt in parts {
+            if let Some(h) = opt.strip_prefix('h')
+                && let Ok(h) = h.parse::<f32>()
+                && h > 0.0
+            {
+                size = h;
+            }
+        }
+        Some(FontSettings {
+            families,
+            size: px(size),
+        })
+    }
+
+    /// Drop families that aren't installed. Neovim's default `guifont` lists
+    /// several candidates, and GPUI won't fall back from a missing primary family.
+    /// Returns `None` if nothing is left.
+    pub fn installed_only(mut self, installed: &[String]) -> Option<Self> {
+        self.families
+            .retain(|f| installed.iter().any(|name| name == f));
+        (!self.families.is_empty()).then_some(self)
+    }
+
+    /// The platform's usual monospace fonts, filtered to what's installed.
+    pub fn platform_default(cx: &App) -> Self {
+        let candidates: &[&str] = if cfg!(target_os = "macos") {
+            &["SF Mono", "Menlo", "Monaco"]
+        } else if cfg!(target_os = "windows") {
+            &["Cascadia Mono", "Consolas"]
+        } else {
+            &[
+                "DejaVu Sans Mono",
+                "Liberation Mono",
+                "Noto Sans Mono",
+                "Ubuntu Mono",
+                "FreeMono",
+            ]
+        };
+        let installed = cx.text_system().all_font_names();
+        let mut families: Vec<String> = candidates
+            .iter()
+            .filter(|c| installed.iter().any(|name| name == *c))
+            .map(|c| c.to_string())
+            .collect();
+        if families.is_empty() {
+            families.push(candidates[0].to_string());
+        }
+        FontSettings {
+            families,
+            size: px(DEFAULT_FONT_SIZE),
+        }
+    }
+
+    fn font(&self) -> Font {
+        let mut f = font(self.families[0].clone());
+        if self.families.len() > 1 {
+            f.fallbacks = Some(FontFallbacks::from_fonts(self.families[1..].to_vec()));
+        }
+        f
+    }
+}
+
+/// Font and cell size for the current settings.
+#[derive(Debug, Clone)]
+pub struct Metrics {
+    pub settings: FontSettings,
+    pub linespace: i64,
+    pub font: Font,
+    pub cell_width: Pixels,
+    pub cell_height: Pixels,
+}
+
+impl Metrics {
+    /// `linespace` is Neovim's extra pixels between rows.
+    pub fn new(settings: FontSettings, linespace: i64, window: &Window) -> Self {
+        let font = settings.font();
+        let text_system = window.text_system();
+        let font_id = text_system.resolve_font(&font);
+        let size = settings.size;
+        let cell_width = text_system
+            .advance(font_id, size, 'm')
+            .map(|s| s.width)
+            .unwrap_or(size * 0.6);
+        let natural = text_system.ascent(font_id, size) + text_system.descent(font_id, size).abs();
+        let cell_height = (natural + px(linespace as f32)).max(px(1.0));
+        Metrics {
+            settings,
+            linespace,
+            font,
+            // Whole pixels keep cell edges crisp and backgrounds seamless.
+            cell_width: cell_width.round().max(px(1.0)),
+            cell_height: cell_height.ceil(),
+        }
+    }
+
+    /// How many cells fit in `bounds`.
+    pub fn grid_size(&self, bounds: gpui::Size<Pixels>) -> (u64, u64) {
+        let cols = (bounds.width / self.cell_width).floor().max(1.0) as u64;
+        let rows = (bounds.height / self.cell_height).floor().max(1.0) as u64;
+        (cols, rows)
+    }
+
+    fn cell_origin(&self, row: f64, col: f64) -> Point<Pixels> {
+        point(self.cell_width * col as f32, self.cell_height * row as f32)
+    }
+}
+
+/// Everything to paint for one frame, relative to the editor's origin.
+///
+/// Items paint in order, so a float's background covers the text of the window
+/// beneath it.
+pub struct Frame {
+    pub background: Hsla,
+    items: Vec<Item>,
+    line_height: Pixels,
+}
+
+enum Item {
+    Rect(Bounds<Pixels>, Hsla),
+    Text(Point<Pixels>, Box<ShapedLine>),
+}
+
+impl Frame {
+    pub fn paint(self, origin: Point<Pixels>, window: &mut Window, cx: &mut App) {
+        for item in self.items {
+            match item {
+                Item::Rect(bounds, color) => window.paint_quad(fill(bounds + origin, color)),
+                Item::Text(pos, line) => {
+                    if let Err(err) = line.paint(
+                        origin + pos,
+                        self.line_height,
+                        TextAlign::Left,
+                        None,
+                        window,
+                        cx,
+                    ) {
+                        log::warn!("failed to paint text: {err}");
+                    }
+                }
+            }
+        }
+    }
+
+    fn rect(&mut self, bounds: Bounds<Pixels>, color: Hsla) {
+        self.items.push(Item::Rect(bounds, color));
+    }
+}
+
+fn color(c: u32) -> Hsla {
+    rgb(c).into()
+}
+
+struct Builder<'a> {
+    ui: &'a UiState,
+    m: &'a Metrics,
+    window: &'a Window,
+    frame: Frame,
+}
+
+/// Build the frame for the current UI state.
+pub fn build_frame(ui: &UiState, metrics: &Metrics, window: &Window) -> Frame {
+    let mut b = Builder {
+        ui,
+        m: metrics,
+        window,
+        frame: Frame {
+            background: color(ui.default_colors.bg),
+            items: Vec::new(),
+            line_height: metrics.cell_height,
+        },
+    };
+    for (grid_id, (row, col)) in ui.draw_order() {
+        let grid = &ui.grids[&grid_id];
+        b.grid(grid, metrics.cell_origin(row, col), grid_id == GLOBAL_GRID);
+    }
+    if !ui.busy {
+        b.cursor();
+    }
+    b.frame
+}
+
+impl Builder<'_> {
+    fn grid(&mut self, grid: &Grid, origin: Point<Pixels>, is_global: bool) {
+        let m = self.m;
+        // Windows and floats are opaque: cover whatever is beneath them.
+        if !is_global {
+            let bounds = Bounds::new(
+                origin,
+                size(
+                    m.cell_width * grid.width as f32,
+                    m.cell_height * grid.height as f32,
+                ),
+            );
+            self.frame.rect(bounds, color(self.ui.default_colors.bg));
+        }
+        // All backgrounds first, so one row's background can't clip the descenders
+        // or underlines of the row above.
+        for (r, row) in grid.rows().enumerate() {
+            self.row_backgrounds(row, origin + point(px(0.), m.cell_height * r as f32));
+        }
+        for (r, row) in grid.rows().enumerate() {
+            self.row_text(row, origin + point(px(0.), m.cell_height * r as f32));
+        }
+    }
+
+    fn row_backgrounds(&mut self, row: &[Cell], origin: Point<Pixels>) {
+        let default_bg = self.ui.default_colors.bg;
+        let mut start = 0;
+        while start < row.len() {
+            let bg = self.ui.colors(row[start].hl).bg;
+            let mut end = start + 1;
+            while end < row.len() && self.ui.colors(row[end].hl).bg == bg {
+                end += 1;
+            }
+            if bg != default_bg {
+                let x = self.m.cell_width * start as f32;
+                let bounds = Bounds::new(
+                    origin + point(x, px(0.)),
+                    size(self.m.cell_width * (end - start) as f32, self.m.cell_height),
+                );
+                self.frame.rect(bounds, color(bg));
+            }
+            start = end;
+        }
+    }
+
+    fn row_text(&mut self, row: &[Cell], origin: Point<Pixels>) {
+        let mut col = 0;
+        while col < row.len() {
+            let cell = &row[col];
+            if cell.is_continuation() {
+                col += 1;
+                continue;
+            }
+            let wide = row.get(col + 1).is_some_and(Cell::is_continuation);
+            let start = col;
+            let mut text = String::new();
+            if wide {
+                text.push_str(&cell.text);
+                col += 2;
+            } else {
+                // Extend over following single-width cells with the same highlight.
+                while col < row.len()
+                    && row[col].hl == cell.hl
+                    && !row[col].is_continuation()
+                    && !row.get(col + 1).is_some_and(Cell::is_continuation)
+                {
+                    text.push_str(&row[col].text);
+                    col += 1;
+                }
+            }
+            let width_cells = if wide { 2 } else { 1 };
+            let pos = origin + point(self.m.cell_width * start as f32, px(0.));
+            self.push_text(text, cell.hl, pos, width_cells, None);
+        }
+    }
+
+    /// Shape `text` in highlight `hl`, one glyph per `width_cells` cells.
+    fn push_text(
+        &mut self,
+        text: String,
+        hl: HlId,
+        pos: Point<Pixels>,
+        width_cells: usize,
+        fg_override: Option<u32>,
+    ) {
+        let attrs = self.ui.attrs(hl);
+        let decorated = attrs.is_some_and(|a| {
+            a.underline
+                || a.undercurl
+                || a.underdouble
+                || a.underdotted
+                || a.underdashed
+                || a.strikethrough
+        });
+        if !decorated && text.chars().all(|c| c == ' ') {
+            return;
+        }
+        let colors = self.ui.colors(hl);
+        let fg = fg_override.unwrap_or(colors.fg);
+
+        let mut f = self.m.font.clone();
+        if attrs.is_some_and(|a| a.bold) {
+            f.weight = FontWeight::BOLD;
+        }
+        if attrs.is_some_and(|a| a.italic) {
+            f.style = FontStyle::Italic;
+        }
+        let underline = attrs.and_then(|a| {
+            let any = a.underline || a.undercurl || a.underdouble || a.underdotted || a.underdashed;
+            any.then(|| UnderlineStyle {
+                thickness: px(1.0),
+                color: Some(color(colors.sp)),
+                // GPUI draws straight or wavy lines; double, dotted and dashed
+                // underlines fall back to a straight one for now.
+                wavy: a.undercurl,
+            })
+        });
+        let strikethrough = attrs.and_then(|a| {
+            a.strikethrough.then(|| StrikethroughStyle {
+                thickness: px(1.0),
+                color: Some(color(fg)),
+            })
+        });
+        let run = TextRun {
+            len: text.len(),
+            font: f,
+            color: color(fg),
+            background_color: None,
+            underline,
+            strikethrough,
+        };
+        let line = self.window.text_system().shape_line(
+            SharedString::from(text),
+            self.m.settings.size,
+            &[run],
+            Some(self.m.cell_width * width_cells as f32),
+        );
+        self.frame.items.push(Item::Text(pos, Box::new(line)));
+    }
+
+    fn cursor(&mut self) {
+        let ui = self.ui;
+        let Some(cursor) = ui.cursor else { return };
+        let Some((row, col)) = ui.cursor_screen_pos() else {
+            return;
+        };
+        let Some(grid) = ui.grids.get(&cursor.grid) else {
+            return;
+        };
+        let Some(cell) = grid.cell(cursor.row as usize, cursor.col as usize) else {
+            return;
+        };
+        let wide = grid
+            .cell(cursor.row as usize, cursor.col as usize + 1)
+            .is_some_and(Cell::is_continuation);
+
+        let style = ui.cursor_style();
+        let cell_colors = ui.colors(cell.hl);
+        // A cursor highlight without its own colors means "invert the cell".
+        let (cursor_bg, cursor_fg) = match ui.attrs(style.hl) {
+            Some(a) if style.hl != 0 && (a.background.is_some() || a.foreground.is_some()) => {
+                let c = ui.colors(style.hl);
+                (c.bg, c.fg)
+            }
+            _ => (cell_colors.fg, cell_colors.bg),
+        };
+
+        let m = self.m;
+        let origin = m.cell_origin(row, col);
+        let cell_w = m.cell_width * if wide { 2.0 } else { 1.0 };
+        let bounds = match style.shape {
+            CursorShape::Block => Bounds::new(origin, size(cell_w, m.cell_height)),
+            CursorShape::Vertical => Bounds::new(
+                origin,
+                size((cell_w * style.fraction).max(px(1.0)), m.cell_height),
+            ),
+            CursorShape::Horizontal => {
+                let h = (m.cell_height * style.fraction).max(px(1.0));
+                Bounds::new(origin + point(px(0.), m.cell_height - h), size(cell_w, h))
+            }
+        };
+        self.frame.rect(bounds, color(cursor_bg));
+
+        // Redraw the character on top of a block cursor in the contrasting color.
+        if style.shape == CursorShape::Block {
+            self.push_text(
+                cell.text.clone(),
+                cell.hl,
+                origin,
+                if wide { 2 } else { 1 },
+                Some(cursor_fg),
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn guifont_parsing() {
+        let f = FontSettings::from_guifont("JetBrains_Mono,Symbols Nerd Font:h13.5:b").unwrap();
+        assert_eq!(f.families, ["JetBrains Mono", "Symbols Nerd Font"]);
+        assert_eq!(f.size, px(13.5));
+        assert_eq!(FontSettings::from_guifont(""), None);
+        assert_eq!(
+            FontSettings::from_guifont("Menlo").unwrap().size,
+            px(DEFAULT_FONT_SIZE)
+        );
+    }
+}

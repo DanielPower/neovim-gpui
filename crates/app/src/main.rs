@@ -1,4 +1,5 @@
 mod editor;
+mod renderer;
 
 use gpui::{App, Bounds, WindowBounds, WindowOptions, prelude::*, px, size};
 use nvim_ui::SpawnConfig;

@@ -152,3 +152,47 @@ fn resize_reaches_the_global_grid() {
         })
     });
 }
+
+#[test]
+fn ui_state_tracks_a_floating_window() {
+    let Some((nvim, rx)) = spawn() else { return };
+    block_on(nvim.ui_attach(80, 20, &UiOptions::default())).expect("ui_attach");
+    let mut ui = nvim_ui::ui::UiState::new();
+    for e in redraw_until(&rx, |evs| {
+        evs.iter().any(|e| matches!(e, RedrawEvent::Flush))
+    }) {
+        ui.apply(e);
+    }
+
+    block_on(nvim.command(
+        "lua local b = vim.api.nvim_create_buf(false, true) \
+         vim.api.nvim_buf_set_lines(b, 0, -1, false, {'hi'}) \
+         vim.api.nvim_open_win(b, false, {relative='editor', row=4, col=30, \
+           width=10, height=2, border='rounded'})",
+    ))
+    .expect("open float");
+    let events = redraw_until(&rx, |evs| {
+        evs.iter()
+            .any(|e| matches!(e, RedrawEvent::WinFloatPos { .. }))
+            && evs.iter().any(|e| matches!(e, RedrawEvent::Flush))
+    });
+    for e in events {
+        ui.apply(e);
+    }
+
+    let (&grid, placement) = ui
+        .placements
+        .iter()
+        .find(|(_, p)| matches!(p, nvim_ui::ui::Placement::Float { .. }))
+        .expect("float placement");
+    assert_eq!(placement.origin(), (4.0, 30.0));
+    let g = &ui.grids[&grid];
+    // The border is part of the float's grid.
+    assert_eq!((g.width, g.height), (12, 4));
+    assert_eq!(g.row_text(0), "╭──────────╮");
+    assert_eq!(g.row_text(1), "│hi        │");
+    // Floats draw above regular windows (the message grid may still be above them).
+    let order: Vec<_> = ui.draw_order().into_iter().map(|(g, _)| g).collect();
+    let pos = |id| order.iter().position(|g| *g == id).unwrap();
+    assert!(pos(grid) > pos(2), "draw order {order:?}");
+}

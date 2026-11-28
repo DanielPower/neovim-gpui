@@ -9,13 +9,14 @@ in GPUI.
 
 ## Status
 
-Early. The app starts Neovim, attaches as a UI and tracks the grids and windows
-Neovim reports. Drawing text and the cursor, and forwarding input, are next.
+Early. The app starts Neovim and draws its windows, floats, highlights and
+cursor natively in GPUI, and keeps Neovim's grid in step with the window size.
+It doesn't take keyboard or mouse input yet, so for now you can only look.
 
 Roadmap:
 
 1. Scaffold, spawn Neovim, attach as a UI *(done)*
-2. Render grids: text, highlights, cursor
+2. Render grids: text, highlights, cursor *(done)*
 3. Input: keyboard, mouse, IME, clipboard
 4. Native command line, completion menu, messages and tabline (`ext_cmdline`,
    `ext_popupmenu`, `ext_messages`, `ext_tabline`)
@@ -50,10 +51,16 @@ cargo run -- path/to/file    # arguments are passed through to nvim
 cargo test --workspace       # includes tests against a real nvim --embed
 ```
 
-Set `RUST_LOG=debug` to see unhandled UI events and RPC traffic.
+The font comes from Neovim's `guifont` option (e.g. `set guifont=JetBrains\ Mono:h14`),
+falling back to the platform's usual monospace font. `linespace` is honoured too.
+
+Set `RUST_LOG=debug` to see RPC traffic, and `RUST_LOG=trace` for unhandled UI events.
 
 ## Layout
 
-- `crates/nvim-ui`: runtime-agnostic msgpack-RPC client, process spawning, and
-  typed decoding of `redraw` events. No GPUI dependency, so it's testable on its own.
-- `crates/app`: the GPUI application.
+- `crates/nvim-ui`: runtime-agnostic msgpack-RPC client, process spawning, typed
+  decoding of `redraw` events, and `UiState`, which folds those events into grids,
+  highlights, window placements and cursor state. No GPUI dependency, so it's
+  testable on its own.
+- `crates/app`: the GPUI application. `renderer.rs` turns `UiState` into painted
+  backgrounds and shaped text; `editor.rs` owns Neovim and the view.
