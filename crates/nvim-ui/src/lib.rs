@@ -122,14 +122,69 @@ return n > 0 and done or -done
 /// Notification carrying the user's `g:neovim_gpui` settings once startup is done.
 pub const CONFIG_NOTIFICATION: &str = "neovim_gpui.config";
 
+/// Notification asking the GUI to change the font size: a step of `1`, `-1`,
+/// or `0` to reset. Sent by the default zoom mappings.
+pub const ZOOM_NOTIFICATION: &str = "neovim_gpui.zoom";
+
 const CONFIG_HOOK_LUA: &str = r#"
-local chan, method = ...
+local chan, method, zoom_method, platform = ...
 vim.g.neovim_gpui_running = 1
+
+-- Shortcuts people expect from a GUI app. Each applies only where the user
+-- (or a plugin) hasn't mapped the key, and `default_mappings = false` in
+-- g:neovim_gpui turns them all off.
+local function default_mappings()
+  local function map(modes, lhs, rhs, desc)
+    for _, mode in ipairs(modes) do
+      if vim.fn.maparg(lhs, mode) == "" then
+        vim.keymap.set(mode, lhs, rhs, { desc = "neovim-gpui: " .. desc, silent = true })
+      end
+    end
+  end
+  local function paste()
+    local text = vim.fn.getreg("+")
+    if text ~= "" then
+      vim.api.nvim_paste(text, true, -1)
+    end
+  end
+  local function zoom(step)
+    return function() vim.rpcnotify(chan, zoom_method, step) end
+  end
+  local all = { "n", "v", "i", "c", "t" }
+  if platform == "macos" then
+    map({ "n", "v", "i" }, "<D-s>", "<Cmd>write<CR>", "save")
+    map({ "v" }, "<D-c>", '"+y', "copy")
+    map({ "v" }, "<D-x>", '"+d', "cut")
+    map(all, "<D-v>", paste, "paste")
+    map({ "n" }, "<D-z>", "u", "undo")
+    map({ "i" }, "<D-z>", "<C-o>u", "undo")
+    map({ "n" }, "<D-S-z>", "<C-r>", "redo")
+    map({ "i" }, "<D-S-z>", "<C-o><C-r>", "redo")
+    map({ "n", "v", "i" }, "<D-a>", "<C-\\><C-n>ggVG", "select all")
+    map(all, "<D-w>", "<Cmd>confirm quit<CR>", "close window")
+    map(all, "<D-q>", "<Cmd>confirm qall<CR>", "quit")
+    map(all, "<D-=>", zoom(1), "zoom in")
+    map(all, "<D-+>", zoom(1), "zoom in")
+    map(all, "<D-->", zoom(-1), "zoom out")
+    map(all, "<D-0>", zoom(0), "reset zoom")
+  else
+    map({ "v" }, "<C-S-c>", '"+y', "copy")
+    map(all, "<C-S-v>", paste, "paste")
+    map(all, "<C-=>", zoom(1), "zoom in")
+    map(all, "<C-+>", zoom(1), "zoom in")
+    map(all, "<C-->", zoom(-1), "zoom out")
+    map(all, "<C-0>", zoom(0), "reset zoom")
+  end
+end
+
 vim.api.nvim_create_autocmd("VimEnter", {
   once = true,
   callback = function()
     local config = vim.g.neovim_gpui
     if type(config) ~= "table" then config = {} end
+    if config.default_mappings ~= false then
+      default_mappings()
+    end
     vim.rpcnotify(chan, method, vim.tbl_isempty(config) and vim.empty_dict() or config)
   end,
 })
@@ -298,12 +353,19 @@ impl Neovim {
     /// `--embed`, Neovim sources init.lua only once a UI attaches, so this runs
     /// first. It sets `g:neovim_gpui_running`, and on `VimEnter` (after the
     /// config and plugins have loaded) sends [`CONFIG_NOTIFICATION`] with the
-    /// contents of `g:neovim_gpui`.
+    /// contents of `g:neovim_gpui`. At that point it also adds the default GUI
+    /// shortcuts (Cmd+S, Cmd+V, zoom, ...) to keys nothing else has mapped,
+    /// unless `g:neovim_gpui.default_mappings` is false.
     /// `channel` is ours, from [`Neovim::get_api_info`].
     pub async fn install_config_hook(&self, channel: u64) -> Result<(), RpcError> {
         self.exec_lua(
             CONFIG_HOOK_LUA,
-            vec![channel.into(), CONFIG_NOTIFICATION.into()],
+            vec![
+                channel.into(),
+                CONFIG_NOTIFICATION.into(),
+                ZOOM_NOTIFICATION.into(),
+                std::env::consts::OS.into(),
+            ],
         )
         .await
         .map(drop)

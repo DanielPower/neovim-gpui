@@ -16,10 +16,11 @@ use nvim_ui::redraw::{GridId, Handle, RedrawEvent, decode_redraw};
 use nvim_ui::ui::UiState;
 use nvim_ui::{
     CONFIG_NOTIFICATION, MIN_VERSION, Neovim, Notification, SpawnConfig, UiOptions,
-    config_disabled_extensions,
+    ZOOM_NOTIFICATION, config_disabled_extensions,
 };
 
 use crate::input::{escape_text, keystroke_to_nvim, mouse_modifiers};
+use crate::menu;
 use crate::renderer::{
     FontSettings, Layout, Metrics, build_frame, status_row_height, tabline_height,
 };
@@ -30,6 +31,9 @@ const ALT_IS_META: bool = !cfg!(target_os = "macos");
 
 /// How long after the last scroll event a scroll lines up with a row.
 const SETTLE_AFTER: Duration = Duration::from_millis(150);
+
+/// The smallest font zooming out goes to, in points.
+const MIN_FONT_SIZE: f32 = 6.0;
 
 /// A mouse button being held, and the grid the press landed on. Drags keep
 /// reporting against that grid, which is how Neovim resizes splits.
@@ -65,6 +69,8 @@ pub struct Editor {
     attached: bool,
     /// Keys typed before Neovim attached, sent once it has.
     queued_keys: Vec<String>,
+    /// Font size change from zooming, in points.
+    zoom: i32,
     default_font: FontSettings,
     installed_fonts: Vec<String>,
     metrics: Metrics,
@@ -142,6 +148,7 @@ impl Editor {
             nvim: None,
             attached: false,
             queued_keys: Vec::new(),
+            zoom: 0,
             default_font,
             installed_fonts,
             metrics,
@@ -234,6 +241,8 @@ impl Editor {
             .and_then(|f| f.installed_only(&self.installed_fonts))
             .map(|f| f.with_symbol_fallbacks(&self.installed_fonts))
             .unwrap_or_else(|| self.default_font.clone());
+        let mut settings = settings;
+        settings.size = (settings.size + px(self.zoom as f32)).max(px(MIN_FONT_SIZE));
         let linespace = self.ui.option_i64("linespace").unwrap_or(0);
         if settings != self.metrics.settings || linespace != self.metrics.linespace {
             log::info!(
@@ -255,6 +264,25 @@ impl Editor {
         }
     }
 
+    /// Change the font size by `step` points, or back to normal for 0.
+    fn zoom(&mut self, step: i64, cx: &mut Context<Self>) {
+        self.zoom = if step == 0 {
+            0
+        } else {
+            (self.zoom + step as i32).clamp(-20, 60)
+        };
+        cx.notify();
+    }
+
+    /// Run a command for a menu item, in whatever mode Neovim is in.
+    fn menu_command(&mut self, keys: &str) {
+        self.send(|nvim| nvim.send_input(keys));
+    }
+
+    fn in_visual_mode(&self) -> bool {
+        self.ui.mode.starts_with("visual") || self.ui.mode.starts_with("select")
+    }
+
     /// Send typed keys, holding on to them until Neovim has attached so that
     /// typing right after launch isn't lost.
     fn send_keys(&mut self, keys: String) {
@@ -268,7 +296,10 @@ impl Editor {
     /// Mark Neovim as attached and send anything typed while it started.
     fn attached(&mut self) {
         self.attached = true;
-        log::debug!("sending {} keys typed during startup", self.queued_keys.len());
+        log::debug!(
+            "sending {} keys typed during startup",
+            self.queued_keys.len()
+        );
         for keys in std::mem::take(&mut self.queued_keys) {
             self.send(|nvim| nvim.send_input(&keys));
         }
@@ -668,6 +699,12 @@ async fn run(
                     }
                 }
             }
+            ZOOM_NOTIFICATION => {
+                let step = note.params.first().and_then(|v| v.as_i64()).unwrap_or(0);
+                if this.update(cx, |editor, cx| editor.zoom(step, cx)).is_err() {
+                    return;
+                }
+            }
             other => log::debug!("ignoring notification {other}"),
         }
     }
@@ -719,6 +756,42 @@ impl Render for Editor {
             .bg(frame.background)
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::key_down))
+            .on_action(cx.listener(|editor, _: &menu::Quit, window, _| {
+                if editor.attached {
+                    editor.menu_command("<Cmd>confirm qall<CR>");
+                } else {
+                    window.remove_window();
+                }
+            }))
+            .on_action(cx.listener(|editor, _: &menu::CloseWindow, window, _| {
+                if editor.attached {
+                    editor.menu_command("<Cmd>confirm quit<CR>");
+                } else {
+                    window.remove_window();
+                }
+            }))
+            .on_action(cx.listener(|e, _: &menu::Save, _, _| e.menu_command("<Cmd>write<CR>")))
+            .on_action(cx.listener(|e, _: &menu::Undo, _, _| e.menu_command("<Cmd>undo<CR>")))
+            .on_action(cx.listener(|e, _: &menu::Redo, _, _| e.menu_command("<Cmd>redo<CR>")))
+            .on_action(cx.listener(|e, _: &menu::Cut, _, _| {
+                if e.in_visual_mode() {
+                    e.menu_command("\"+d");
+                }
+            }))
+            .on_action(cx.listener(|e, _: &menu::Copy, _, _| {
+                if e.in_visual_mode() {
+                    e.menu_command("\"+y");
+                }
+            }))
+            .on_action(cx.listener(|e, _: &menu::Paste, _, _| {
+                e.menu_command("<Cmd>lua vim.api.nvim_paste(vim.fn.getreg('+'), true, -1)<CR>")
+            }))
+            .on_action(
+                cx.listener(|e, _: &menu::SelectAll, _, _| e.menu_command("<C-\\><C-n>ggVG")),
+            )
+            .on_action(cx.listener(|e, _: &menu::ZoomIn, _, cx| e.zoom(1, cx)))
+            .on_action(cx.listener(|e, _: &menu::ZoomOut, _, cx| e.zoom(-1, cx)))
+            .on_action(cx.listener(|e, _: &menu::ResetZoom, _, cx| e.zoom(0, cx)))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::mouse_down))
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::mouse_down))

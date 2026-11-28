@@ -389,3 +389,55 @@ fn scroll_window_scrolls_in_any_mode_and_stops_at_the_ends() {
     let done = block_on(nvim.scroll_window(win, 100)).unwrap();
     assert!(done > 0 && done < 100, "scrolled {done}");
 }
+
+/// Start Neovim with `extra` before VimEnter, attach with the config hook, and
+/// wait until the hook has run.
+fn spawn_with_hook(extra: &str) -> Option<Neovim> {
+    let config = SpawnConfig {
+        args: ["--clean", "-n", "--cmd", extra].map(Into::into).to_vec(),
+        ..Default::default()
+    };
+    let (nvim, rx) = Neovim::spawn(&config).ok()?;
+    let info = block_on(nvim.get_api_info()).expect("api info");
+    block_on(nvim.install_config_hook(info.channel_id)).expect("hook");
+    block_on(nvim.ui_attach(40, 10, &UiOptions::default())).expect("ui_attach");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        assert!(Instant::now() < deadline, "no config notification");
+        match rx.try_recv() {
+            Ok(note) if note.method == nvim_ui::CONFIG_NOTIFICATION => return Some(nvim),
+            Ok(_) => {}
+            Err(_) => std::thread::sleep(Duration::from_millis(10)),
+        }
+    }
+}
+
+fn mapping_desc(nvim: &Neovim, lhs: &str, mode: &str) -> String {
+    let code = "local lhs, mode = ... local m = vim.fn.maparg(lhs, mode, false, true) \
+                return m.desc or m.rhs or ''";
+    block_on(nvim.exec_lua(code, vec![lhs.into(), mode.into()]))
+        .unwrap()
+        .as_str()
+        .unwrap_or_default()
+        .to_string()
+}
+
+#[test]
+fn default_mappings_fill_unmapped_keys_only() {
+    let (paste, zoom) = if cfg!(target_os = "macos") {
+        ("<D-v>", "<D-0>")
+    } else {
+        ("<C-S-v>", "<C-0>")
+    };
+    // The user's own paste mapping in insert mode wins; the rest get defaults.
+    let Some(nvim) = spawn_with_hook(&format!("inoremap {paste} user-paste")) else {
+        eprintln!("skipping: no nvim");
+        return;
+    };
+    assert_eq!(mapping_desc(&nvim, paste, "i"), "user-paste");
+    assert_eq!(mapping_desc(&nvim, paste, "n"), "neovim-gpui: paste");
+    assert_eq!(mapping_desc(&nvim, zoom, "n"), "neovim-gpui: reset zoom");
+
+    let nvim = spawn_with_hook("let g:neovim_gpui = {'default_mappings': v:false}").unwrap();
+    assert_eq!(mapping_desc(&nvim, paste, "n"), "");
+}
