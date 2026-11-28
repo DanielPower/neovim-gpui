@@ -73,10 +73,13 @@ fn drain(
                 }
             }
             Ok(n) if n.method == nvim_ui::SIDEWAYS_NOTIFICATION => {
-                let (win, shift, textoff) =
-                    nvim_ui::decode_sideways(&n.params).expect("sideways params");
+                let sw = nvim_ui::decode_sideways(&n.params).expect("sideways params");
                 assert!(pending.is_empty(), "reported mid-redraw");
-                ui.sideways_scrolled(win, shift, textoff);
+                ui.sideways_scrolled(sw.win, sw.shift, sw.textoff, sw.leftcol, sw.max_leftcol);
+            }
+            Ok(n) if n.method == nvim_ui::VIEW_NOTIFICATION => {
+                let (win, leftcol, max) = nvim_ui::decode_view(&n.params).expect("view params");
+                ui.window_view(win, leftcol, max);
             }
             Ok(_) => {}
             Err(_) => std::thread::sleep(Duration::from_millis(2)),
@@ -515,6 +518,8 @@ fn sideways_scroll_is_reported_before_its_redraw() {
     // used up.
     assert!(!h.is_animating());
     assert!(ui.scroll[&grid].h.rows(&ui.grids[&grid], (0, 10)).is_some());
+    // `zl` stops at the end of the cursor line, "1-abcdefgh " twelve times.
+    assert_eq!(h.view(), Some((request, Some(12 * 11 - 1))));
 }
 
 /// A vertical swipe and then a sideways one, as the app drives them: at every
@@ -600,4 +605,35 @@ fn swiping_down_then_sideways_draws_the_right_text() {
             );
         }
     }
+}
+
+/// The hook keeps the GUI told how far the current window can scroll
+/// sideways, so smooth scrolling stops at the edges.
+#[test]
+fn sideways_limits_follow_the_cursor_line() {
+    let config = SpawnConfig {
+        args: ["--clean", "-n"].map(Into::into).to_vec(),
+        ..Default::default()
+    };
+    let Ok((nvim, rx)) = Neovim::spawn(&config) else {
+        return;
+    };
+    let info = block_on(nvim.get_api_info()).expect("api info");
+    block_on(nvim.install_config_hook(info.channel_id)).expect("hook");
+    block_on(nvim.ui_attach(40, 10, &UiOptions::default())).expect("ui_attach");
+    let mut ui = nvim_ui::ui::UiState::new();
+    let mut pending = Vec::new();
+    block_on(nvim.command("set nowrap | call setline(1, ['short', repeat('x', 80)])")).unwrap();
+    drain(&rx, &mut ui, &mut pending, 300);
+    let grid = *ui
+        .scroll
+        .iter()
+        .find(|(_, s)| s.win.is_some())
+        .expect("window")
+        .0;
+    assert_eq!(ui.scroll[&grid].h.view(), Some((0, Some(4))));
+
+    block_on(nvim.command("normal! 2G")).unwrap();
+    drain(&rx, &mut ui, &mut pending, 300);
+    assert_eq!(ui.scroll[&grid].h.view(), Some((0, Some(79))));
 }

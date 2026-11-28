@@ -69,6 +69,18 @@ pub const LOOKAHEAD_ROWS: usize = 5;
 /// direction mid-gesture still has real lines to show.
 const SPARE_ROWS: usize = 2;
 
+/// How much of a move by `delta` (which lowers `target`) stays within
+/// `[lo, hi]`. A target already outside isn't pushed further out, nor pulled in.
+fn within(target: f32, delta: f32, lo: f32, hi: f32) -> f32 {
+    let moved = target - delta;
+    let moved = if delta > 0.0 {
+        moved.max(lo.min(target))
+    } else {
+        moved.min(hi.max(target))
+    };
+    target - moved
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct WindowScroll {
     pub viewport: Option<Viewport>,
@@ -136,12 +148,26 @@ pub struct HorizontalScroll {
     /// which don't scroll sideways.
     pub textoff: usize,
     /// A sideways scroll Neovim reported but hasn't finished redrawing: its
-    /// shift (positive: scrolled right) and the grid from before it.
-    expected: Option<(i64, Vec<Vec<Cell>>)>,
+    /// shift (positive: scrolled right), the grid from before it, and the
+    /// `leftcol` and its limit after it.
+    expected: Option<Expected>,
+    /// Neovim's `leftcol` for what the grid shows, when known.
+    leftcol: Option<i64>,
+    /// The most `leftcol` can be (`zl` stops at the cursor line's end), or
+    /// `None` for no limit.
+    max_leftcol: Option<i64>,
     /// Per row: columns just left of the text area, left to right.
     left: Vec<Vec<Cell>>,
     /// Per row: columns just right of the grid, left to right.
     right: Vec<Vec<Cell>>,
+}
+
+#[derive(Debug, Clone)]
+struct Expected {
+    shift: i64,
+    before: Vec<Vec<Cell>>,
+    leftcol: i64,
+    max_leftcol: Option<i64>,
 }
 
 /// What to draw for a window that's mid sideways scroll.
@@ -191,15 +217,52 @@ impl HorizontalScroll {
     }
 
     pub fn stop(&mut self) {
+        let (leftcol, max_leftcol) = match &self.expected {
+            // The redraw on its way shows this.
+            Some(e) => (Some(e.leftcol), e.max_leftcol),
+            None => (self.leftcol, self.max_leftcol),
+        };
         *self = HorizontalScroll {
             textoff: self.textoff,
+            leftcol,
+            max_leftcol,
             ..Default::default()
         };
+    }
+
+    /// Where the window is scrolled sideways and how far it could go, as
+    /// Neovim last said. Taken only while nothing is under way, when it
+    /// describes what the grid shows.
+    pub(crate) fn set_view(&mut self, leftcol: i64, max_leftcol: Option<i64>) {
+        if self.requested == 0 && self.expected.is_none() {
+            self.leftcol = Some(leftcol);
+            self.max_leftcol = max_leftcol;
+        }
+    }
+
+    pub(crate) fn has_view(&self) -> bool {
+        self.leftcol.is_some()
+    }
+
+    /// Neovim's `leftcol` for what the grid shows, and the most it can be
+    /// (`None`: no limit), when known.
+    pub fn view(&self) -> Option<(i64, Option<i64>)> {
+        self.leftcol.map(|l| (l, self.max_leftcol))
     }
 
     /// The user scrolled `cols` columns right (negative: left). Like
     /// [`WindowScroll::nudge`]; `width` is the window's.
     pub fn nudge(&mut self, cols: f32, immediate: bool, width: usize) -> i64 {
+        // Stop at the left edge and where `zl` stops.
+        let cols = match self.leftcol {
+            Some(left) => {
+                let lo = self
+                    .max_leftcol
+                    .map_or(f32::NEG_INFINITY, |m| (left - m) as f32);
+                within(self.target, cols, lo, left as f32)
+            }
+            None => cols,
+        };
         if cols == 0.0 {
             return 0;
         }
@@ -257,7 +320,15 @@ impl HorizontalScroll {
 
     /// Neovim moved the window's `leftcol` by `shift` columns and is about
     /// to redraw it; `grid` is still as it was before.
-    pub(crate) fn expect(&mut self, shift: i64, textoff: usize, grid: &Grid) {
+    /// `leftcol` and `max_leftcol` are as of after the scroll.
+    pub(crate) fn expect(
+        &mut self,
+        shift: i64,
+        textoff: usize,
+        leftcol: i64,
+        max_leftcol: Option<i64>,
+        grid: &Grid,
+    ) {
         if textoff != self.textoff {
             self.textoff = textoff;
             self.left.clear();
@@ -265,18 +336,35 @@ impl HorizontalScroll {
         }
         match &mut self.expected {
             // Two before one redraw: both against the grid from before the first.
-            Some((s, _)) => *s += shift,
+            Some(e) => {
+                e.shift += shift;
+                e.leftcol = leftcol;
+                e.max_leftcol = max_leftcol;
+            }
             None => {
-                self.expected = Some((shift, grid.rows().map(<[Cell]>::to_vec).collect()));
+                self.expected = Some(Expected {
+                    shift,
+                    before: grid.rows().map(<[Cell]>::to_vec).collect(),
+                    leftcol,
+                    max_leftcol,
+                });
             }
         }
     }
 
     /// End of a batch: finish a sideways scroll Neovim reported, if any.
     pub(crate) fn flush(&mut self, grid: &Grid) {
-        let Some((shift, before)) = self.expected.take() else {
+        let Some(Expected {
+            shift,
+            before,
+            leftcol,
+            max_leftcol,
+        }) = self.expected.take()
+        else {
             return;
         };
+        self.leftcol = Some(leftcol);
+        self.max_leftcol = max_leftcol;
         if shift == 0 {
             return;
         }
@@ -432,6 +520,18 @@ impl WindowScroll {
     /// stays [`LOOKAHEAD_ROWS`] or more ahead of what's shown. Report the outcome with
     /// [`WindowScroll::request_done`].
     pub fn nudge(&mut self, rows: f32, immediate: bool) -> i64 {
+        // Stop at the ends rather than go past and spring back: the first
+        // line at the top, or the last (as far as `<C-e>` goes). Rows are
+        // counted as lines, which folds make generous; Neovim's answer
+        // still catches that.
+        let rows = match self.viewport {
+            Some(v) => {
+                let top = v.topline as f32;
+                let last = v.line_count.saturating_sub(1) as f32;
+                within(self.target, rows, top - last, top)
+            }
+            None => rows,
+        };
         if rows == 0.0 {
             return 0;
         }
@@ -902,8 +1002,35 @@ mod tests {
     }
 
     #[test]
-    fn hitting_the_top_springs_back() {
+    fn the_first_and_last_lines_are_hard_stops() {
         let mut ui = setup_tall();
+        let s = ui.scroll.get_mut(&GRID).unwrap();
+        // At the top, scrolling up does nothing at all.
+        assert_eq!(s.nudge(-0.4, true), 0);
+        assert_eq!(s.offset, 0.0);
+        assert!(!s.is_animating());
+        // Down a little, then up past the top: it stops at the top.
+        assert_eq!(s.nudge(0.4, true), 6);
+        s.nudge(-1.0, true);
+        assert_eq!((s.offset, s.target), (0.0, 0.0));
+
+        // With the last line at the top, down does nothing.
+        let mut ui = setup_tall();
+        ui.apply(viewport(99, 0));
+        ui.apply(RedrawEvent::Flush);
+        let s = ui.scroll.get_mut(&GRID).unwrap();
+        assert_eq!(s.nudge(0.4, true), 0);
+        assert_eq!(s.offset, 0.0);
+        // Up from there is fine.
+        assert_eq!(s.nudge(-0.4, true), -6);
+    }
+
+    #[test]
+    fn a_stop_only_neovim_knows_of_springs_back() {
+        // Folds above: fewer rows than lines, so the stop isn't foreseen.
+        let mut ui = setup_tall();
+        ui.apply(viewport(3, 0));
+        ui.apply(RedrawEvent::Flush);
         let s = ui.scroll.get_mut(&GRID).unwrap();
         assert_eq!(s.nudge(-0.4, true), -6);
         assert!((s.offset - 0.4).abs() < 1e-6);
@@ -1004,7 +1131,7 @@ mod tests {
         assert_eq!(shifted_text(&ui, 0), ("abcdefghij".into(), 1.5));
 
         // Neovim says it scrolled six columns, then redraws every line.
-        ui.sideways_scrolled(crate::redraw::Handle(1000), 6, 2);
+        ui.sideways_scrolled(crate::redraw::Handle(1000), 6, 2, 6, None);
         wide_lines(&mut ui, 6);
         let h = &ui.scroll[&GRID].h;
         assert!((h.offset - 5.5).abs() < 1e-6, "offset {}", h.offset);
@@ -1020,7 +1147,7 @@ mod tests {
         // Settling brings Neovim back to the nearest column and lines up.
         let s = &mut ui.scroll.get_mut(&GRID).unwrap().h;
         assert_eq!(s.settle(), -6);
-        ui.sideways_scrolled(crate::redraw::Handle(1000), -6, 2);
+        ui.sideways_scrolled(crate::redraw::Handle(1000), -6, 2, 0, None);
         wide_lines(&mut ui, 0);
         ui.advance_scroll(1.0);
         assert!(!ui.scroll[&GRID].h.is_shifted());
@@ -1055,12 +1182,31 @@ mod tests {
         // The fingers turn round before Neovim answers.
         assert_eq!(s.nudge(-8.0, true, 12), -19);
         // The first answer lands, in two steps within one redraw.
-        ui.sideways_scrolled(win, 4, 2);
-        ui.sideways_scrolled(win, 2, 2);
+        ui.sideways_scrolled(win, 4, 2, 4, None);
+        ui.sideways_scrolled(win, 2, 2, 6, None);
         wide_lines(&mut ui, 6);
         let h = &ui.scroll[&GRID].h;
         assert_eq!(h.requested, -19);
         assert!((h.offset - 13.5).abs() < 1e-6, "offset {}", h.offset);
         assert_eq!(shifted_text(&ui, 0).0, "abcdefghijklmnop");
+    }
+
+    #[test]
+    fn sideways_stops_at_the_edges() {
+        let mut ui = setup_wide();
+        let win = crate::redraw::Handle(1000);
+        ui.window_view(win, 0, Some(20));
+        let s = &mut ui.scroll.get_mut(&GRID).unwrap().h;
+        // Already at the left edge.
+        assert_eq!(s.nudge(-0.5, true, 12), 0);
+        assert_eq!(s.offset, 0.0);
+        // Right as far as `zl` goes, and no further.
+        s.nudge(30.0, true, 12);
+        assert_eq!((s.offset, s.target), (-20.0, -20.0));
+        assert_eq!(s.nudge(1.0, true, 12), 0);
+
+        // Not told while a scroll is under way: it may not match the grid.
+        ui.window_view(win, 5, Some(20));
+        assert_eq!(ui.scroll[&GRID].h.leftcol, Some(0));
     }
 }

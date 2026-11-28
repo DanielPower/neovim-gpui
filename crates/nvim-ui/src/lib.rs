@@ -122,29 +122,41 @@ return n > 0 and done or -done
 
 const SCROLL_SIDEWAYS_LUA: &str = r#"
 local win, n, chan, method = ...
-if not vim.api.nvim_win_is_valid(win) then return { 0, 0 } end
-local done = 0
+if not vim.api.nvim_win_is_valid(win) then return { 0, 0, 0, 0 } end
+local done, leftcol, max = 0, 0, 0
 vim.api.nvim_win_call(win, function()
-  if not vim.wo.wrap and n ~= 0 then
-    local before = vim.fn.winsaveview().leftcol
+  if vim.wo.wrap then return end
+  local before = vim.fn.winsaveview().leftcol
+  if n ~= 0 then
     vim.cmd("normal! " .. math.abs(n) .. (n > 0 and "zl" or "zh"))
-    done = vim.fn.winsaveview().leftcol - before
   end
+  local view = vim.fn.winsaveview()
+  leftcol = view.leftcol
+  done = leftcol - before
+  -- How far it could go: `zl` stops at the end of the cursor line.
+  vim.cmd("normal! 99999zl")
+  max = vim.fn.winsaveview().leftcol
+  vim.fn.winrestview(view)
 end)
 local textoff = vim.fn.getwininfo(win)[1].textoff
 if done ~= 0 then
   -- Say exactly how far it moved, then redraw it right away, so the GUI
   -- knows which redraw is the scroll (and the grid as it was before).
-  vim.rpcnotify(chan, method, win, done, textoff)
+  vim.rpcnotify(chan, method, win, done, textoff, leftcol, max)
   vim.cmd("redraw")
 end
-return { done, textoff }
+return { done, textoff, leftcol, max }
 "#;
 
 /// Notification sent by [`Neovim::scroll_window_sideways`] when the window
-/// did scroll: the window, the columns it moved (positive: right) and its
-/// text offset. The redraw for that scroll comes next.
+/// did scroll: the window, the columns it moved (positive: right), its text
+/// offset, and its `leftcol` and the most that can be. The redraw for that
+/// scroll comes next.
 pub const SIDEWAYS_NOTIFICATION: &str = "neovim_gpui.sideways";
+
+/// Notification with the current window's `leftcol` and the most it can be
+/// (`-1`: no limit), whenever they may have changed.
+pub const VIEW_NOTIFICATION: &str = "neovim_gpui.view";
 
 /// Notification carrying the user's `g:neovim_gpui` settings once startup is done.
 pub const CONFIG_NOTIFICATION: &str = "neovim_gpui.config";
@@ -158,8 +170,42 @@ pub const ZOOM_NOTIFICATION: &str = "neovim_gpui.zoom";
 pub const STATE_NOTIFICATION: &str = "neovim_gpui.state";
 
 const CONFIG_HOOK_LUA: &str = r#"
-local chan, method, zoom_method, platform, state_method = ...
+local chan, method, zoom_method, platform, state_method, view_method = ...
 vim.g.neovim_gpui_running = 1
+
+-- Tell the GUI how far the current window is scrolled sideways and how far
+-- `zl` could take it (to the end of the cursor line), so smooth scrolling
+-- stops at the edges.
+local sent_view, view_pending = {}, false
+local function send_view()
+  view_pending = false
+  local win = vim.api.nvim_get_current_win()
+  local leftcol, max = 0, 0
+  if not vim.wo[win].wrap then
+    leftcol = vim.fn.winsaveview().leftcol
+    if vim.api.nvim_get_option_value("virtualedit", {}):find("all") then
+      max = -1
+    else
+      max = math.max(0, vim.fn.strdisplaywidth(vim.api.nvim_get_current_line()) - 1)
+    end
+  end
+  local key = leftcol .. ":" .. max
+  if sent_view[win] ~= key then
+    sent_view[win] = key
+    vim.rpcnotify(chan, view_method, win, leftcol, max)
+  end
+end
+vim.api.nvim_create_autocmd({
+  "WinScrolled", "CursorMoved", "CursorMovedI", "BufWinEnter", "WinEnter",
+  "TextChanged", "TextChangedI", "OptionSet",
+}, {
+  callback = function()
+    if not view_pending then
+      view_pending = true
+      vim.schedule(send_view)
+    end
+  end,
+})
 
 -- Tell the GUI about the current buffer and modified tabs whenever they may
 -- have changed, at most once per event loop turn.
@@ -278,13 +324,45 @@ pub fn config_disabled_extensions(config: &Value) -> Vec<String> {
         .collect()
 }
 
-/// Decode a [`SIDEWAYS_NOTIFICATION`]'s params: window, shift, text offset.
-pub fn decode_sideways(params: &[Value]) -> Option<(Handle, i64, usize)> {
-    let int = |i: usize| match params.get(i)? {
+fn int_param(params: &[Value], i: usize) -> Option<i64> {
+    match params.get(i)? {
         Value::Ext(_, data) => rmpv::decode::read_value(&mut &data[..]).ok()?.as_i64(),
         v => v.as_i64(),
-    };
-    Some((Handle(int(0)?), int(1)?, int(2)?.max(0) as usize))
+    }
+}
+
+/// A `leftcol` limit as the Lua sends it: negative (or absurdly large, with
+/// 'virtualedit' set to all) means none.
+fn max_leftcol(max: i64) -> Option<i64> {
+    (0..99_999).contains(&max).then_some(max)
+}
+
+/// A decoded [`SIDEWAYS_NOTIFICATION`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Sideways {
+    pub win: Handle,
+    pub shift: i64,
+    pub textoff: usize,
+    pub leftcol: i64,
+    pub max_leftcol: Option<i64>,
+}
+
+/// Decode a [`SIDEWAYS_NOTIFICATION`]'s params.
+pub fn decode_sideways(params: &[Value]) -> Option<Sideways> {
+    let int = |i| int_param(params, i);
+    Some(Sideways {
+        win: Handle(int(0)?),
+        shift: int(1)?,
+        textoff: int(2)?.max(0) as usize,
+        leftcol: int(3)?,
+        max_leftcol: max_leftcol(int(4)?),
+    })
+}
+
+/// Decode a [`VIEW_NOTIFICATION`]'s params: window, `leftcol`, its limit.
+pub fn decode_view(params: &[Value]) -> Option<(Handle, i64, Option<i64>)> {
+    let int = |i| int_param(params, i);
+    Some((Handle(int(0)?), int(1)?, max_leftcol(int(2)?)))
 }
 
 /// What the GUI shows about the current buffer outside the grid: the window
@@ -520,6 +598,7 @@ impl Neovim {
                 ZOOM_NOTIFICATION.into(),
                 std::env::consts::OS.into(),
                 STATE_NOTIFICATION.into(),
+                VIEW_NOTIFICATION.into(),
             ],
         )
         .await

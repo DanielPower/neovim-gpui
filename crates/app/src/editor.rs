@@ -16,8 +16,8 @@ use nvim_ui::redraw::{GridId, Handle, RedrawEvent, decode_redraw};
 use nvim_ui::ui::{GLOBAL_GRID, UiState};
 use nvim_ui::{
     BufferState, CONFIG_NOTIFICATION, MIN_VERSION, Neovim, Notification, SIDEWAYS_NOTIFICATION,
-    STATE_NOTIFICATION, SpawnConfig, UiOptions, ZOOM_NOTIFICATION, config_disabled_extensions,
-    decode_sideways,
+    STATE_NOTIFICATION, SpawnConfig, UiOptions, VIEW_NOTIFICATION, ZOOM_NOTIFICATION,
+    config_disabled_extensions, decode_sideways, decode_view,
 };
 
 use crate::input::{escape_text, keystroke_to_nvim, mouse_modifiers};
@@ -1079,7 +1079,7 @@ async fn run(
                 }
             }
             SIDEWAYS_NOTIFICATION => {
-                let Some((win, shift, textoff)) = decode_sideways(&note.params) else {
+                let Some(sw) = decode_sideways(&note.params) else {
                     continue;
                 };
                 if !pending.is_empty() {
@@ -1088,7 +1088,24 @@ async fn run(
                     log::debug!("sideways scroll reported mid-redraw");
                 }
                 let alive = this.update(cx, |editor, _| {
-                    editor.ui.sideways_scrolled(win, shift, textoff);
+                    editor.ui.sideways_scrolled(
+                        sw.win,
+                        sw.shift,
+                        sw.textoff,
+                        sw.leftcol,
+                        sw.max_leftcol,
+                    );
+                });
+                if alive.is_err() {
+                    return;
+                }
+            }
+            VIEW_NOTIFICATION => {
+                let Some((win, leftcol, max)) = decode_view(&note.params) else {
+                    continue;
+                };
+                let alive = this.update(cx, |editor, _| {
+                    editor.ui.window_view(win, leftcol, max);
                 });
                 if alive.is_err() {
                     return;

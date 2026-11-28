@@ -386,6 +386,9 @@ pub struct UiState {
     pub ext_messages_disabled: bool,
     /// Viewport and smooth-scroll state for each window grid.
     pub scroll: HashMap<GridId, WindowScroll>,
+    /// Each window's `leftcol` and its limit, as Neovim last reported them
+    /// (see [`crate::VIEW_NOTIFICATION`]).
+    views: HashMap<Handle, (i64, Option<i64>)>,
 }
 
 impl UiState {
@@ -562,10 +565,13 @@ impl UiState {
                     botline,
                     line_count,
                 };
-                self.scroll
-                    .entry(grid)
-                    .or_default()
-                    .set_viewport(win, viewport, scroll_delta);
+                let scroll = self.scroll.entry(grid).or_default();
+                scroll.set_viewport(win, viewport, scroll_delta);
+                if !scroll.h.has_view()
+                    && let Some(&(leftcol, max)) = self.views.get(&win)
+                {
+                    scroll.h.set_view(leftcol, max);
+                }
             }
             E::WinViewportMargins {
                 grid, top, bottom, ..
@@ -785,13 +791,31 @@ impl UiState {
     }
 
     /// Neovim scrolled window `win` sideways by `shift` columns for us and is
-    /// about to redraw it (see [`crate::SIDEWAYS_NOTIFICATION`]).
-    pub fn sideways_scrolled(&mut self, win: Handle, shift: i64, textoff: usize) {
+    /// about to redraw it (see [`crate::SIDEWAYS_NOTIFICATION`]). `leftcol`
+    /// and `max_leftcol` are as of after it.
+    pub fn sideways_scrolled(
+        &mut self,
+        win: Handle,
+        shift: i64,
+        textoff: usize,
+        leftcol: i64,
+        max_leftcol: Option<i64>,
+    ) {
+        self.views.insert(win, (leftcol, max_leftcol));
         let Some((grid, scroll)) = self.scroll.iter_mut().find(|(_, s)| s.win == Some(win)) else {
             return;
         };
         if let Some(g) = self.grids.get(grid) {
-            scroll.h.expect(shift, textoff, g);
+            scroll.h.expect(shift, textoff, leftcol, max_leftcol, g);
+        }
+    }
+
+    /// Where window `win` is scrolled sideways and how far it could go (see
+    /// [`crate::VIEW_NOTIFICATION`]), so scrolling stops at the edges.
+    pub fn window_view(&mut self, win: Handle, leftcol: i64, max_leftcol: Option<i64>) {
+        self.views.insert(win, (leftcol, max_leftcol));
+        if let Some(scroll) = self.scroll.values_mut().find(|s| s.win == Some(win)) {
+            scroll.h.set_view(leftcol, max_leftcol);
         }
     }
 
