@@ -1,0 +1,37 @@
+mod editor;
+
+use gpui::{App, Bounds, WindowBounds, WindowOptions, prelude::*, px, size};
+use nvim_ui::SpawnConfig;
+
+use editor::Editor;
+
+fn main() {
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+
+    // Everything after our own binary name goes to Neovim, so `neovim-gpui foo.txt`
+    // and `neovim-gpui -u NONE` behave like plain `nvim`.
+    let config = SpawnConfig {
+        args: std::env::args_os().skip(1).collect(),
+        ..Default::default()
+    };
+
+    gpui_platform::application().run(move |cx: &mut App| {
+        cx.on_window_closed(|cx, _window_id| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
+
+        let bounds = Bounds::centered(None, size(px(960.), px(640.)), cx);
+        cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                ..Default::default()
+            },
+            |window, cx| cx.new(|cx| Editor::new(config, window, cx)),
+        )
+        .expect("failed to open window");
+        cx.activate(true);
+    });
+}

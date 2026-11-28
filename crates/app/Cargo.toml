@@ -1,0 +1,19 @@
+[package]
+name = "neovim-gpui"
+version = "0.1.0"
+description = "A Neovim GUI built on GPUI"
+edition.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "neovim-gpui"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+async-channel.workspace = true
+env_logger.workspace = true
+gpui.workspace = true
+gpui_platform.workspace = true
+log.workspace = true
+nvim-ui.workspace = true

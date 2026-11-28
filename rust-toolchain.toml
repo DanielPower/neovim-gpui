@@ -1,0 +1,5 @@
+[toolchain]
+# Kept in step with the Zed revision we take GPUI from (see Cargo.toml).
+channel = "1.100.0"
+profile = "minimal"
+components = ["rustfmt", "clippy"]

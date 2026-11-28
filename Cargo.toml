@@ -1,0 +1,22 @@
+[workspace]
+resolver = "3"
+members = ["crates/app", "crates/nvim-ui"]
+default-members = ["crates/app"]
+
+[workspace.package]
+edition = "2024"
+repository = "https://github.com/DanielPower/neovim-gpui"
+
+[workspace.dependencies]
+anyhow = "1.0"
+async-channel = "2.5"
+env_logger = "0.11"
+futures = "0.3"
+# GPUI is taken from Zed's repository: the crates.io release lags far behind and no
+# longer builds against current dependencies. Bump `rev` and rust-toolchain.toml together.
+gpui = { git = "https://github.com/zed-industries/zed", rev = "0f009536a0262b3c0e1e10d25ad87162bab43a7f" }
+gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "0f009536a0262b3c0e1e10d25ad87162bab43a7f", features = ["font-kit", "wayland", "x11"] }
+log = "0.4"
+rmpv = "1.3"
+thiserror = "2.0"
+nvim-ui = { path = "crates/nvim-ui" }

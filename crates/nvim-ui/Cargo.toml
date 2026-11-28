@@ -1,0 +1,13 @@
+[package]
+name = "nvim-ui"
+version = "0.1.0"
+description = "Neovim embedding: msgpack-RPC client and UI protocol (redraw) decoding"
+edition.workspace = true
+repository.workspace = true
+
+[dependencies]
+async-channel.workspace = true
+futures.workspace = true
+log.workspace = true
+rmpv.workspace = true
+thiserror.workspace = true
