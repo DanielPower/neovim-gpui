@@ -16,7 +16,7 @@ use nvim_ui::redraw::{GridId, Handle, RedrawEvent, decode_redraw};
 use nvim_ui::ui::{GLOBAL_GRID, UiState};
 use nvim_ui::{
     CONFIG_NOTIFICATION, MIN_VERSION, Neovim, Notification, SpawnConfig, UiOptions,
-    ZOOM_NOTIFICATION, config_disabled_extensions,
+    STATE_NOTIFICATION, ZOOM_NOTIFICATION, BufferState, config_disabled_extensions,
 };
 
 use crate::input::{escape_text, keystroke_to_nvim, mouse_modifiers};
@@ -75,6 +75,10 @@ pub struct Editor {
     focused: bool,
     /// Last time the cursor moved or a key was pressed; blinking restarts.
     cursor_activity: Instant,
+    /// The current buffer, for the window title.
+    buffer_state: BufferState,
+    /// What the window title, edited marker and document path were last set to.
+    shown_title: Option<(String, bool, Option<std::path::PathBuf>)>,
     /// The mouse pointer for where it is now.
     pointer: CursorStyle,
     /// Last cell a plain mouse move was reported in, for 'mousemoveevent'.
@@ -178,6 +182,8 @@ impl Editor {
             focused: true,
             cursor_activity: Instant::now(),
             _blink_task: None,
+            buffer_state: BufferState::default(),
+            shown_title: None,
             pointer: CursorStyle::Arrow,
             last_move_cell: None,
             default_font,
@@ -250,13 +256,11 @@ impl Editor {
 
     /// Apply a redraw batch. Returns true if it ended with `flush`, meaning the
     /// state is consistent and worth drawing.
-    fn apply(&mut self, events: Vec<RedrawEvent>, window: &mut Window) -> bool {
+    fn apply(&mut self, events: Vec<RedrawEvent>) -> bool {
         let mut flushed = false;
         for event in events {
-            match &event {
-                RedrawEvent::SetTitle { title } => window.set_window_title(title),
-                RedrawEvent::Unknown { name, .. } => log::trace!("unhandled redraw event: {name}"),
-                _ => {}
+            if let RedrawEvent::Unknown { name, .. } = &event {
+                log::trace!("unhandled redraw event: {name}");
             }
             flushed |= self.ui.apply(event);
         }
@@ -293,6 +297,29 @@ impl Editor {
         {
             log::warn!("failed to send input to Neovim: {err}");
         }
+    }
+
+    /// Keep the window title, the edited marker (the dot in the macOS close
+    /// button) and the document path (the macOS title bar icon) in step with
+    /// the current buffer. A user who sets 'title' gets Neovim's title.
+    fn sync_title(&mut self, window: &mut Window) {
+        let state = &self.buffer_state;
+        // Neovim only sends a title when 'title' is set.
+        let title = match &self.ui.title {
+            Some(title) if !title.is_empty() => title.clone(),
+            _ => state.title(),
+        };
+        let path = (state.buftype.is_empty() && !state.name.is_empty())
+            .then(|| std::path::PathBuf::from(&state.name))
+            .filter(|p| p.exists());
+        let wanted = (title, state.modified, path);
+        if self.shown_title.as_ref() == Some(&wanted) {
+            return;
+        }
+        window.set_window_title(&wanted.0);
+        window.set_window_edited(wanted.1);
+        window.set_document_path(wanted.2.as_deref());
+        self.shown_title = Some(wanted);
     }
 
     /// Whether a blinking cursor is in its on phase, scheduling a redraw for
@@ -785,8 +812,8 @@ async fn run(
         match note.method.as_str() {
             "redraw" => {
                 let events = decode_redraw(&note.params);
-                let applied = this.update_in(cx, |editor, window, cx| {
-                    if editor.apply(events, window) {
+                let applied = this.update(cx, |editor, cx| {
+                    if editor.apply(events) {
                         editor.cursor_activity = Instant::now();
                         cx.notify();
                     }
@@ -806,6 +833,19 @@ async fn run(
                     if let Err(err) = nvim.set_ui_option(&name, false).await {
                         log::warn!("could not turn off {name}: {err}");
                     }
+                }
+            }
+            STATE_NOTIFICATION => {
+                let Some(state) = note.params.first().and_then(BufferState::from_value) else {
+                    continue;
+                };
+                let alive = this.update(cx, |editor, cx| {
+                    editor.ui.modified_tabs = state.modified_tabs.clone();
+                    editor.buffer_state = state;
+                    cx.notify();
+                });
+                if alive.is_err() {
+                    return;
                 }
             }
             ZOOM_NOTIFICATION => {
@@ -830,6 +870,9 @@ impl Render for Editor {
         }
 
         self.update_metrics(window);
+        if self.attached {
+            self.sync_title(window);
+        }
         self.tabline_height = tabline_height(&self.ui, self.metrics.cell_height);
         let status_height = status_row_height(&self.ui, self.metrics.cell_height);
         let mut area = window.viewport_size();

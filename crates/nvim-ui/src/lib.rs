@@ -126,9 +126,48 @@ pub const CONFIG_NOTIFICATION: &str = "neovim_gpui.config";
 /// or `0` to reset. Sent by the default zoom mappings.
 pub const ZOOM_NOTIFICATION: &str = "neovim_gpui.zoom";
 
+/// Notification describing the current buffer and which tabs have unsaved
+/// changes, for the window title and tabline. See [`BufferState`].
+pub const STATE_NOTIFICATION: &str = "neovim_gpui.state";
+
 const CONFIG_HOOK_LUA: &str = r#"
-local chan, method, zoom_method, platform = ...
+local chan, method, zoom_method, platform, state_method = ...
 vim.g.neovim_gpui_running = 1
+
+-- Tell the GUI about the current buffer and modified tabs whenever they may
+-- have changed, at most once per event loop turn.
+local pending = false
+local function send_state()
+  pending = false
+  local modified_tabs = {}
+  for _, tab in ipairs(vim.api.nvim_list_tabpages()) do
+    for _, win in ipairs(vim.api.nvim_tabpage_list_wins(tab)) do
+      if vim.bo[vim.api.nvim_win_get_buf(win)].modified then
+        table.insert(modified_tabs, tab)
+        break
+      end
+    end
+  end
+  local buf = vim.api.nvim_get_current_buf()
+  vim.rpcnotify(chan, state_method, {
+    name = vim.api.nvim_buf_get_name(buf),
+    buftype = vim.bo[buf].buftype,
+    modified = vim.bo[buf].modified,
+    cwd = vim.fn.getcwd(),
+    modified_tabs = modified_tabs,
+  })
+end
+vim.api.nvim_create_autocmd({
+  "VimEnter", "BufEnter", "BufWinEnter", "BufModifiedSet", "BufWritePost", "BufFilePost",
+  "WinEnter", "TabEnter", "TabNew", "TabClosed", "DirChanged",
+}, {
+  callback = function()
+    if not pending then
+      pending = true
+      vim.schedule(send_state)
+    end
+  end,
+})
 
 -- Shortcuts people expect from a GUI app. Each applies only where the user
 -- (or a plugin) hasn't mapped the key, and `default_mappings = false` in
@@ -210,6 +249,68 @@ pub fn config_disabled_extensions(config: &Value) -> Vec<String> {
             (KNOWN.contains(&name) && v.as_bool() == Some(false)).then(|| name.to_string())
         })
         .collect()
+}
+
+/// What the GUI shows about the current buffer outside the grid: the window
+/// title, the "edited" marker, and modified markers in the tabline.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct BufferState {
+    /// Full path of the current buffer, or empty for an unnamed one.
+    pub name: String,
+    pub buftype: String,
+    pub modified: bool,
+    pub cwd: String,
+    /// Tab handles with a modified buffer in one of their windows.
+    pub modified_tabs: Vec<i64>,
+}
+
+impl BufferState {
+    /// Decode a [`STATE_NOTIFICATION`] payload.
+    pub fn from_value(value: &Value) -> Option<Self> {
+        let map = value.as_map()?;
+        let get = |key: &str| map.iter().find(|(k, _)| k.as_str() == Some(key)).map(|(_, v)| v);
+        let string = |key: &str| get(key).and_then(Value::as_str).unwrap_or("").to_string();
+        let modified_tabs = match get("modified_tabs") {
+            Some(Value::Array(tabs)) => tabs.iter().filter_map(Value::as_i64).collect(),
+            _ => Vec::new(),
+        };
+        Some(BufferState {
+            name: string("name"),
+            buftype: string("buftype"),
+            modified: get("modified").and_then(Value::as_bool).unwrap_or(false),
+            cwd: string("cwd"),
+            modified_tabs,
+        })
+    }
+
+    /// A window title: the file name, then its folder (with `~` for home).
+    pub fn title(&self) -> String {
+        if self.buftype == "terminal" {
+            return "Terminal".into();
+        }
+        if self.name.is_empty() {
+            return "[No Name]".into();
+        }
+        let path = std::path::Path::new(&self.name);
+        let file = path
+            .file_name()
+            .map(|f| f.to_string_lossy().into_owned())
+            .unwrap_or_else(|| self.name.clone());
+        let dir = path
+            .parent()
+            .map(|d| d.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let home = std::env::var("HOME").unwrap_or_default();
+        let dir = match dir.strip_prefix(&home) {
+            Some(rest) if !home.is_empty() => format!("~{rest}"),
+            _ => dir,
+        };
+        if dir.is_empty() {
+            file
+        } else {
+            format!("{file} \u{2014} {dir}")
+        }
+    }
 }
 
 /// UI extensions to request in `nvim_ui_attach`. See `:help ui-option`.
@@ -365,6 +466,7 @@ impl Neovim {
                 CONFIG_NOTIFICATION.into(),
                 ZOOM_NOTIFICATION.into(),
                 std::env::consts::OS.into(),
+                STATE_NOTIFICATION.into(),
             ],
         )
         .await

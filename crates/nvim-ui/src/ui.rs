@@ -365,6 +365,9 @@ pub struct UiState {
     /// `:messages` output, while shown.
     pub message_history: Option<Vec<(String, StyledText)>>,
     pub tabline: Option<Tabline>,
+    /// Tabs with unsaved changes, by handle; kept up to date by the GUI from
+    /// its own notification, since `tabline_update` doesn't say.
+    pub modified_tabs: Vec<i64>,
     /// Set once the user turns `ext_messages` off; Neovim then draws the
     /// mode, showcmd and messages in its own command line row.
     pub ext_messages_disabled: bool,

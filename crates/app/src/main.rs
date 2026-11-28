@@ -40,6 +40,7 @@ fn main() {
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
+                app_id: Some("neovim-gpui".into()),
                 ..Default::default()
             },
             |window, cx| cx.new(|cx| Editor::new(config, window, cx)),
