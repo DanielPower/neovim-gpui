@@ -58,17 +58,39 @@ impl FontSettings {
         })
     }
 
-    /// Drop families that aren't installed. Neovim's default `guifont` lists
-    /// several candidates, and GPUI won't fall back from a missing primary family.
-    /// Returns `None` if nothing is left.
+    /// Match each family against what's installed, ignoring case and spacing
+    /// (`JetBrainsMono Nerd Font` and `JetBrainsMono  nerd font` are the same
+    /// font to a user), and drop the ones that aren't. Neovim's default `guifont`
+    /// lists several candidates, and GPUI won't fall back from a missing primary
+    /// family. Returns `None` if nothing is left.
     pub fn installed_only(mut self, installed: &[String]) -> Option<Self> {
-        self.families
-            .retain(|f| installed.iter().any(|name| name == f));
+        self.families = self
+            .families
+            .iter()
+            .filter_map(|f| find_installed(f, installed))
+            .collect();
         (!self.families.is_empty()).then_some(self)
     }
 
+    /// Append installed symbol fonts as fallbacks, so Powerline separators and
+    /// Nerd Font icons render even when the main font lacks them.
+    ///
+    /// Terminals search every installed font for a missing glyph. The platform
+    /// text systems GPUI uses only search their own cascade lists (on macOS,
+    /// CoreText's system fonts), which never include a user-installed Nerd Font,
+    /// so we name the likely candidates explicitly. The default cascade still
+    /// applies after these.
+    pub fn with_symbol_fallbacks(mut self, installed: &[String]) -> Self {
+        for family in symbol_fallbacks(installed) {
+            if !self.families.contains(&family) {
+                self.families.push(family);
+            }
+        }
+        self
+    }
+
     /// The platform's usual monospace fonts, filtered to what's installed.
-    pub fn platform_default(cx: &App) -> Self {
+    pub fn platform_default(installed: &[String]) -> Self {
         let candidates: &[&str] = if cfg!(target_os = "macos") {
             &["SF Mono", "Menlo", "Monaco"]
         } else if cfg!(target_os = "windows") {
@@ -82,15 +104,15 @@ impl FontSettings {
                 "FreeMono",
             ]
         };
-        let installed = cx.text_system().all_font_names();
-        let mut families: Vec<String> = candidates
+        let families: Vec<String> = candidates
             .iter()
-            .filter(|c| installed.iter().any(|name| name == *c))
-            .map(|c| c.to_string())
+            .filter_map(|c| find_installed(c, installed))
             .collect();
-        if families.is_empty() {
-            families.push(candidates[0].to_string());
-        }
+        let families = if families.is_empty() {
+            vec![candidates[0].to_string()]
+        } else {
+            families
+        };
         FontSettings {
             families,
             size: px(DEFAULT_FONT_SIZE),
@@ -104,6 +126,49 @@ impl FontSettings {
         }
         f
     }
+}
+
+fn normalize_family(name: &str) -> String {
+    name.chars()
+        .filter(|c| !c.is_whitespace())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// The installed family `name` refers to, spelled as the system spells it.
+fn find_installed(name: &str, installed: &[String]) -> Option<String> {
+    let wanted = normalize_family(name);
+    installed
+        .iter()
+        .find(|f| normalize_family(f) == wanted)
+        .cloned()
+}
+
+/// Installed fonts likely to hold Powerline and Nerd Font glyphs, best first:
+/// the symbols-only Nerd Font, then any patched Nerd Font (the "Mono" variants
+/// keep icons to one cell), then the original Powerline-patched fonts.
+fn symbol_fallbacks(installed: &[String]) -> Vec<String> {
+    let mut names: Vec<&String> = installed.iter().collect();
+    names.sort();
+    let mut out = Vec::new();
+    // Add the first installed family matching `pred`; true if one was added.
+    let mut take = |pred: &dyn Fn(&str) -> bool| {
+        let found = names
+            .iter()
+            .find(|name| pred(&normalize_family(name)) && !out.contains(**name));
+        if let Some(name) = found {
+            out.push((*name).clone());
+        }
+        found.is_some()
+    };
+    take(&|n| n == "symbolsnerdfontmono");
+    take(&|n| n == "symbolsnerdfont");
+    // One patched font is enough; prefer its Mono variant.
+    if !take(&|n| n.contains("nerdfontmono") || n.ends_with("nfm")) {
+        take(&|n| n.contains("nerdfont") || n.ends_with("nf"));
+    }
+    take(&|n| n.contains("forpowerline"));
+    out
 }
 
 /// Font and cell size for the current settings.
@@ -435,5 +500,48 @@ mod tests {
             FontSettings::from_guifont("Menlo").unwrap().size,
             px(DEFAULT_FONT_SIZE)
         );
+    }
+
+    fn names(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn guifont_families_match_installed_loosely() {
+        let installed = names(&["JetBrainsMono Nerd Font", "Menlo"]);
+        let f = FontSettings::from_guifont("jetbrainsmono_nerd_font,Missing Font:h12")
+            .unwrap()
+            .installed_only(&installed)
+            .unwrap();
+        assert_eq!(f.families, ["JetBrainsMono Nerd Font"]);
+        let missing = FontSettings::from_guifont("Missing").unwrap();
+        assert!(missing.installed_only(&installed).is_none());
+    }
+
+    #[test]
+    fn symbol_fonts_are_added_as_fallbacks() {
+        let installed = names(&[
+            "Menlo",
+            "Hack Nerd Font",
+            "Hack Nerd Font Mono",
+            "Symbols Nerd Font Mono",
+            "Symbols Nerd Font",
+        ]);
+        let menlo = || FontSettings {
+            families: names(&["Menlo"]),
+            size: px(14.),
+        };
+        assert_eq!(
+            menlo().with_symbol_fallbacks(&installed).families,
+            [
+                "Menlo",
+                "Symbols Nerd Font Mono",
+                "Symbols Nerd Font",
+                "Hack Nerd Font Mono"
+            ]
+        );
+        // Nothing to add when no symbol fonts are installed.
+        let plain = menlo().with_symbol_fallbacks(&names(&["Menlo", "Monaco"]));
+        assert_eq!(plain.families, ["Menlo"]);
     }
 }

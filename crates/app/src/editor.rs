@@ -26,7 +26,9 @@ pub struct Editor {
 
 impl Editor {
     pub fn new(config: SpawnConfig, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let default_font = FontSettings::platform_default(cx);
+        let installed_fonts = cx.text_system().all_font_names();
+        let default_font = FontSettings::platform_default(&installed_fonts)
+            .with_symbol_fallbacks(&installed_fonts);
         let metrics = Metrics::new(default_font.clone(), 0, window);
         let initial_size = metrics.grid_size(window.viewport_size());
 
@@ -36,7 +38,7 @@ impl Editor {
             nvim: None,
             attached: false,
             default_font,
-            installed_fonts: cx.text_system().all_font_names(),
+            installed_fonts,
             metrics,
             requested_size: initial_size,
             _io_task: None,
@@ -81,9 +83,15 @@ impl Editor {
             .option_str("guifont")
             .and_then(FontSettings::from_guifont)
             .and_then(|f| f.installed_only(&self.installed_fonts))
+            .map(|f| f.with_symbol_fallbacks(&self.installed_fonts))
             .unwrap_or_else(|| self.default_font.clone());
         let linespace = self.ui.option_i64("linespace").unwrap_or(0);
         if settings != self.metrics.settings || linespace != self.metrics.linespace {
+            log::info!(
+                "font: {} at {} (linespace {linespace})",
+                settings.families.join(", "),
+                settings.size
+            );
             self.metrics = Metrics::new(settings, linespace, window);
         }
     }
