@@ -33,6 +33,17 @@ sudo apt-get install clang cmake libfontconfig-dev libfreetype-dev libssl-dev \
   libxkbcommon-dev libxkbcommon-x11-dev libzstd-dev
 ```
 
+On macOS, the Xcode Command Line Tools are enough (`xcode-select --install`).
+GPUI's Metal shaders are compiled when the app starts (the default
+`runtime-shaders` feature). To precompile them instead, as a release build
+should, you need full Xcode and its Metal toolchain:
+
+```sh
+sudo xcode-select -s /Applications/Xcode.app
+xcodebuild -downloadComponent MetalToolchain   # Xcode 26 and later
+cargo build --release --no-default-features
+```
+
 Then:
 
 ```sh
