@@ -12,7 +12,7 @@ use gpui::{
     ScrollDelta, ScrollEvent, UTF16Selection, WeakEntity, Window, canvas, div, point, prelude::*,
     px, rgb,
 };
-use nvim_ui::redraw::{GridId, RedrawEvent, decode_redraw};
+use nvim_ui::redraw::{GridId, Handle, RedrawEvent, decode_redraw};
 use nvim_ui::ui::UiState;
 use nvim_ui::{
     CONFIG_NOTIFICATION, MIN_VERSION, Neovim, Notification, SpawnConfig, UiOptions,
@@ -25,6 +25,9 @@ use crate::renderer::{FontSettings, Layout, Metrics, build_frame, tabline_height
 /// Whether Alt/Option sends Meta (`<M-x>`) rather than typing a character. On
 /// macOS Option is how people type é, ß and friends, so it types there.
 const ALT_IS_META: bool = !cfg!(target_os = "macos");
+
+/// How long after the last trackpad event a scroll lines up with a row.
+const SETTLE_AFTER: Duration = Duration::from_millis(150);
 
 /// A mouse button being held, and the grid the press landed on. Drags keep
 /// reporting against that grid, which is how Neovim resizes splits.
@@ -64,6 +67,9 @@ pub struct Editor {
     /// Each window's last seen scroll serial, and when it changed, for
     /// showing scrollbars after a scroll.
     scroll_seen: HashMap<GridId, (u64, Option<Instant>)>,
+    /// Bumped by each precise scroll event; a scroll settles onto a row once
+    /// it has been quiet for [`SETTLE_AFTER`].
+    settle_serial: u64,
     _io_task: Option<gpui::Task<()>>,
     _subscriptions: Vec<gpui::Subscription>,
 }
@@ -124,6 +130,7 @@ impl Editor {
             timed_messages: Default::default(),
             last_scroll_frame: None,
             scroll_seen: HashMap::new(),
+            settle_serial: 0,
             _io_task: None,
             _subscriptions: subscriptions,
         };
@@ -288,33 +295,45 @@ impl Editor {
         Some(((row - r0).floor() as i64, (col - c0).floor() as i64))
     }
 
-    fn scroll(&mut self, event: &ScrollEvent, _: &mut Window, _: &mut Context<Self>) {
+    fn scroll(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
         if !self.ui.mouse_enabled {
             return;
         }
-        // Each `wheel` event scrolls by Neovim's 'mousescroll' (3 rows by
-        // default), so convert the platform's delta into wheel notches.
-        // Linux reports 3 lines per notch, macOS about 1; trackpads report
-        // pixels, which we count against three rows.
+        // Wheels report notches: Linux as 3 lines each, macOS as about 1.
+        // Each is worth 'mousescroll' rows (3 by default). Trackpads and
+        // precise wheels report pixels.
         const LINES_PER_NOTCH: f32 = if cfg!(target_os = "macos") { 1.0 } else { 3.0 };
         const ROWS_PER_NOTCH: f32 = 3.0;
-        let delta = match event.delta {
-            ScrollDelta::Lines(lines) => {
-                point(lines.x / LINES_PER_NOTCH, lines.y / LINES_PER_NOTCH)
-            }
+        let (row, col) = self.cell_at(event.position);
+        let Some((grid, r, c)) = self.ui.grid_at(row, col) else {
+            return;
+        };
+
+        // Vertical: the window under the pointer scrolls smoothly. Pixel
+        // deltas move the content with the fingers; notches slide.
+        let (rows_down, precise) = match event.delta {
+            ScrollDelta::Pixels(p) => (-p.y / self.metrics.cell_height, true),
+            ScrollDelta::Lines(l) => (-l.y / LINES_PER_NOTCH * ROWS_PER_NOTCH, false),
+        };
+        let win = self.ui.scroll.get(&grid).and_then(|s| s.win);
+        if let (Some(win), true) = (win, rows_down != 0.0) {
+            self.smooth_scroll(grid, win, rows_down, precise, cx);
+        }
+
+        // Horizontal (and windows without a viewport): Neovim's own wheel
+        // events, in whole notches; the remainder carries over so trackpad
+        // scrolling adds up over many small events.
+        let notches = match event.delta {
+            ScrollDelta::Lines(l) => point(l.x / LINES_PER_NOTCH, l.y / LINES_PER_NOTCH),
             ScrollDelta::Pixels(p) => point(
                 p.x / (self.metrics.cell_width * ROWS_PER_NOTCH),
                 p.y / (self.metrics.cell_height * ROWS_PER_NOTCH),
             ),
         };
-        self.scroll_remainder += delta;
-        let (row, col) = self.cell_at(event.position);
-        let Some((grid, r, c)) = self.ui.grid_at(row, col) else {
-            return;
-        };
-        let mods = mouse_modifiers(&event.modifiers);
-        // Whole notches only; the remainder carries over so trackpad scrolling
-        // adds up over many small events.
+        self.scroll_remainder.x += notches.x;
+        if win.is_none() {
+            self.scroll_remainder.y += notches.y;
+        }
         let steps = |amount: &mut f32| -> i32 {
             let whole = amount.trunc();
             *amount -= whole;
@@ -322,6 +341,7 @@ impl Editor {
         };
         let dy = steps(&mut self.scroll_remainder.y);
         let dx = steps(&mut self.scroll_remainder.x);
+        let mods = mouse_modifiers(&event.modifiers);
         let send = |action: &str, n: i32| {
             for _ in 0..n.unsigned_abs() {
                 self.send(|nvim| nvim.send_mouse("wheel", action, &mods, grid, r, c));
@@ -329,6 +349,66 @@ impl Editor {
         };
         send(if dy > 0 { "up" } else { "down" }, dy);
         send(if dx > 0 { "left" } else { "right" }, dx);
+    }
+
+    /// Scroll a window by a (fractional) number of rows: move what's shown
+    /// now, and ask Neovim for the whole rows that brings into view.
+    fn smooth_scroll(
+        &mut self,
+        grid: GridId,
+        win: Handle,
+        rows_down: f32,
+        precise: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(scroll) = self.ui.scroll.get_mut(&grid) else {
+            return;
+        };
+        let request = scroll.nudge(rows_down, precise);
+        cx.notify();
+
+        if precise {
+            // Once the fingers (and any momentum) stop, line up with a row.
+            self.settle_serial += 1;
+            let serial = self.settle_serial;
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(SETTLE_AFTER).await;
+                this.update(cx, |editor, cx| {
+                    if editor.settle_serial == serial
+                        && let Some(scroll) = editor.ui.scroll.get_mut(&grid)
+                    {
+                        scroll.settle();
+                        cx.notify();
+                    }
+                })
+                .ok();
+            })
+            .detach();
+        }
+
+        if request == 0 {
+            return;
+        }
+        let Some(nvim) = self.nvim.clone().filter(|_| self.attached) else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let done = match nvim.scroll_window(win, request).await {
+                Ok(done) => done,
+                Err(err) => {
+                    log::warn!("scrolling window {win:?} failed: {err}");
+                    0
+                }
+            };
+            this.update(cx, |editor, cx| {
+                if let Some(scroll) = editor.ui.scroll.get_mut(&grid) {
+                    scroll.request_done(request, done);
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Advance smooth scrolling to now. Returns whether it needs more frames.

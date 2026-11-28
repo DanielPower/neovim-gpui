@@ -356,3 +356,36 @@ fn scrolling_a_window_starts_a_smooth_scroll() {
     let (y, cells) = rows.moving[0];
     assert_eq!((y, cells[0].text.as_str()), (0.0, "2"));
 }
+
+#[test]
+fn scroll_window_scrolls_in_any_mode_and_stops_at_the_ends() {
+    let Some((nvim, _rx)) = spawn() else { return };
+    block_on(nvim.ui_attach(40, 10, &UiOptions::default())).expect("ui_attach");
+    block_on(nvim.command("call setline(1, map(range(1, 30), 'string(v:val)'))")).unwrap();
+    let win =
+        match block_on(nvim.exec_lua("return vim.api.nvim_get_current_win()", vec![])).unwrap() {
+            rmpv::Value::Integer(i) => nvim_ui::redraw::Handle(i.as_i64().unwrap()),
+            other => panic!("{other:?}"),
+        };
+    let topline = || {
+        block_on(nvim.exec_lua("return vim.fn.line('w0')", vec![]))
+            .unwrap()
+            .as_i64()
+            .unwrap()
+    };
+
+    // At the top, scrolling up does nothing.
+    assert_eq!(block_on(nvim.scroll_window(win, -2)).unwrap(), 0);
+    assert_eq!(block_on(nvim.scroll_window(win, 3)).unwrap(), 3);
+    assert_eq!(topline(), 4);
+
+    // Insert mode stays insert mode.
+    block_on(nvim.input("Gi")).unwrap();
+    assert_eq!(block_on(nvim.scroll_window(win, -1)).unwrap(), -1);
+    let mode = block_on(nvim.exec_lua("return vim.api.nvim_get_mode().mode", vec![])).unwrap();
+    assert_eq!(mode.as_str(), Some("i"));
+
+    // At the bottom it stops short.
+    let done = block_on(nvim.scroll_window(win, 100)).unwrap();
+    assert!(done > 0 && done < 100, "scrolled {done}");
+}

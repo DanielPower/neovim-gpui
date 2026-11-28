@@ -16,6 +16,8 @@ use std::sync::Mutex;
 
 use rmpv::Value;
 
+use crate::redraw::Handle;
+
 pub use rpc::{Client, Notification, RpcError};
 
 /// The oldest Neovim we support. 0.10 is where the UI protocol settled into the
@@ -60,6 +62,26 @@ impl Default for SpawnConfig {
         }
     }
 }
+
+const SCROLL_WINDOW_LUA: &str = r#"
+local win, n = ...
+if not vim.api.nvim_win_is_valid(win) then return 0 end
+local key = vim.keycode(n > 0 and "<C-e>" or "<C-y>")
+local done = 0
+vim.api.nvim_win_call(win, function()
+  for _ = 1, math.abs(n) do
+    local before = vim.fn.winsaveview()
+    vim.cmd("normal! " .. key)
+    local after = vim.fn.winsaveview()
+    if after.topline == before.topline and after.topfill == before.topfill
+      and (after.skipcol or 0) == (before.skipcol or 0) then
+      break
+    end
+    done = done + 1
+  end
+end)
+return n > 0 and done or -done
+"#;
 
 /// Notification carrying the user's `g:neovim_gpui` settings once startup is done.
 pub const CONFIG_NOTIFICATION: &str = "neovim_gpui.config";
@@ -242,6 +264,17 @@ impl Neovim {
         )
         .await
         .map(drop)
+    }
+
+    /// Scroll window `win` by `rows` lines (positive is down) without moving
+    /// the cursor unless it would leave the view, like `<C-e>`/`<C-y>`. Works
+    /// in any mode. Returns how many lines it actually scrolled, which is
+    /// fewer at the top or bottom of the buffer.
+    pub async fn scroll_window(&self, win: Handle, rows: i64) -> Result<i64, RpcError> {
+        let done = self
+            .exec_lua(SCROLL_WINDOW_LUA, vec![win.0.into(), rows.into()])
+            .await?;
+        Ok(done.as_i64().unwrap_or(0))
     }
 
     /// Resize the global grid (and with it Neovim's notion of the screen).

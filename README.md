@@ -13,8 +13,10 @@ Early, but usable as a basic editor. Neovim's windows, floats, highlights and
 cursor are drawn natively in GPUI, and so are the command line (a centered
 panel), the completion menu, messages (stacked in the bottom right, timing out
 unless they're a prompt), `:messages` history and the tabline. Windows
-scroll smoothly: Neovim still decides what's in view, and the GUI slides the
-content there by pixels, with an overlay scrollbar that shows while scrolling. Keyboard (including dead keys and IME
+scroll smoothly: Neovim still decides what's in view, and the GUI moves the
+content by pixels. Trackpads and precise wheels move it with your fingers (it
+lines up with a row when the gesture ends); wheel notches and keys like
+`<C-d>` slide. An overlay scrollbar shows while scrolling. Keyboard (including dead keys and IME
 composition), mouse clicks, drags and scrolling are passed to Neovim, and
 closing the window runs `:confirm qall`, so unsaved changes prompt first.
 

@@ -11,7 +11,14 @@
 //! in rows, and the rows that scrolled out of the window, so the gap the offset
 //! opens up shows the lines that were really there. Time is the frontend's:
 //! it calls [`WindowScroll::advance`] each frame while [`WindowScroll::is_animating`].
+//!
+//! Trackpads and precise wheels go further: [`WindowScroll::nudge`] moves the
+//! content with the user's fingers right away, and says how many whole rows to
+//! ask Neovim for, keeping its viewport a row ahead so the lines coming into
+//! view are already there. When Neovim's scroll arrives it lands exactly where
+//! the user is, so nothing jumps.
 
+use crate::redraw::Handle;
 use crate::ui::{Cell, Grid};
 
 /// The part of a buffer a window shows, from `win_viewport`.
@@ -48,14 +55,20 @@ struct PendingScroll {
     lost: Vec<Vec<Cell>>,
 }
 
-/// How long the slide takes to settle: the remaining offset shrinks by a
+/// How long the slide takes to settle: the remaining distance shrinks by a
 /// factor of e every `TIME_CONSTANT` seconds, so it's within a hundredth of a
 /// row after about 0.25s.
 const TIME_CONSTANT: f32 = 0.05;
 
+/// Rows of scrollback kept beyond what the offset shows, so a change of
+/// direction mid-gesture still has real lines to show.
+const SPARE_ROWS: usize = 2;
+
 #[derive(Debug, Clone, Default)]
 pub struct WindowScroll {
     pub viewport: Option<Viewport>,
+    /// The window shown in this grid, from `win_viewport`.
+    pub win: Option<Handle>,
     /// Bumped whenever the viewport moves, so a frontend can show a
     /// scrollbar for a moment after each scroll.
     pub serial: u64,
@@ -65,13 +78,24 @@ pub struct WindowScroll {
     pending: Vec<PendingScroll>,
     pending_delta: i64,
     /// How far below its grid position the scrolling content is drawn, in
-    /// rows. Negative means above. Settles to zero.
+    /// rows. Negative means above.
     pub offset: f32,
+    /// Where `offset` is heading. Zero once Neovim's viewport has caught up
+    /// with the user; a fraction of a row while a trackpad holds the view
+    /// between rows.
+    target: f32,
+    /// Rows asked of Neovim by [`WindowScroll::nudge`] that it hasn't scrolled
+    /// yet (positive is down).
+    requested: i64,
+    /// Which way the user last scrolled: Neovim's viewport is kept a row
+    /// ahead that way, so the lines coming into view are already there.
+    heading_down: bool,
     /// The rows `[top, bot)` that scroll.
     region: (usize, usize),
-    /// Rows that scrolled out of the top of the region, top to bottom.
+    /// Lines just above the region's top row, top to bottom: rows that
+    /// scrolled out of the top.
     above: Vec<Vec<Cell>>,
-    /// Rows that scrolled out of the bottom of the region, top to bottom.
+    /// Lines just below the region's bottom row, top to bottom.
     below: Vec<Vec<Cell>>,
 }
 
@@ -86,7 +110,13 @@ pub struct ScrollRows<'a> {
 }
 
 impl WindowScroll {
+    /// Whether the offset is still moving and needs frames.
     pub fn is_animating(&self) -> bool {
+        self.offset != self.target
+    }
+
+    /// Whether the content is drawn away from its grid position.
+    pub fn is_shifted(&self) -> bool {
         self.offset != 0.0
     }
 
@@ -95,19 +125,72 @@ impl WindowScroll {
         if !self.is_animating() {
             return;
         }
-        self.offset *= (-dt / TIME_CONSTANT).exp();
-        if self.offset.abs() < 0.01 {
-            self.stop();
-        } else {
-            self.trim();
+        let gap = self.offset - self.target;
+        self.offset = self.target + gap * (-dt / TIME_CONSTANT).exp();
+        if (self.offset - self.target).abs() < 0.01 {
+            self.offset = self.target;
         }
+        self.trim();
     }
 
     /// Jump to the end of any animation.
     pub fn stop(&mut self) {
         self.offset = 0.0;
+        self.target = 0.0;
+        self.requested = 0;
         self.above.clear();
         self.below.clear();
+    }
+
+    /// The user scrolled by `rows` (positive is down, toward the end of the
+    /// buffer). With `immediate` (trackpads, precise wheels) the content
+    /// follows exactly; otherwise it slides there.
+    ///
+    /// Returns how many rows to ask Neovim to scroll now, so that its viewport
+    /// stays up to a row ahead of what's shown. Report the outcome with
+    /// [`WindowScroll::request_done`].
+    pub fn nudge(&mut self, rows: f32, immediate: bool) -> i64 {
+        if rows == 0.0 {
+            return 0;
+        }
+        self.target -= rows;
+        if immediate {
+            self.offset -= rows;
+        }
+        self.heading_down = rows > 0.0;
+        // Where the target will be once Neovim has done what's been asked.
+        let ahead = self.target + self.requested as f32;
+        let request = if self.heading_down {
+            (-ahead).ceil() as i64
+        } else {
+            (-ahead).floor() as i64
+        };
+        self.requested += request;
+        self.trim();
+        request
+    }
+
+    /// Neovim scrolled `done` of the `requested` rows from [`nudge`]. Short
+    /// means the view hit the top or bottom of the buffer: the content
+    /// springs back into line.
+    ///
+    /// [`nudge`]: WindowScroll::nudge
+    pub fn request_done(&mut self, requested: i64, done: i64) {
+        let missing = requested - done;
+        if missing == 0 {
+            return;
+        }
+        self.requested -= missing;
+        if self.requested.signum() == requested.signum().saturating_neg() {
+            self.requested = 0; // Reset in between; nothing left to wait for.
+        }
+        self.target = -(self.requested as f32);
+    }
+
+    /// The gesture is over: line the content up with a row. Neovim is already
+    /// a row ahead, so this finishes the motion rather than reversing it.
+    pub fn settle(&mut self) {
+        self.target = -(self.requested as f32);
     }
 
     pub(crate) fn set_margins(&mut self, top: u64, bottom: u64) {
@@ -115,10 +198,11 @@ impl WindowScroll {
         self.margin_bottom = bottom as usize;
     }
 
-    pub(crate) fn set_viewport(&mut self, viewport: Viewport, scroll_delta: i64) {
+    pub(crate) fn set_viewport(&mut self, win: Handle, viewport: Viewport, scroll_delta: i64) {
         if self.viewport.is_some_and(|v| v.topline != viewport.topline) || scroll_delta != 0 {
             self.serial += 1;
         }
+        self.win = Some(win);
         self.viewport = Some(viewport);
         self.pending_delta += scroll_delta;
     }
@@ -157,6 +241,14 @@ impl WindowScroll {
     /// End of a redraw batch: start (or extend) the slide if the batch scrolled
     /// the viewport.
     pub(crate) fn flush(&mut self, grid_height: usize) {
+        let region = (
+            self.margin_top,
+            grid_height.saturating_sub(self.margin_bottom),
+        );
+        if region != self.region {
+            self.stop();
+            self.region = region;
+        }
         let pending = std::mem::take(&mut self.pending);
         let delta = std::mem::take(&mut self.pending_delta);
         if delta == 0 {
@@ -167,10 +259,6 @@ impl WindowScroll {
             }
             return;
         }
-        let region = (
-            self.margin_top,
-            grid_height.saturating_sub(self.margin_bottom),
-        );
         let whole_region = !pending.is_empty()
             && pending
                 .iter()
@@ -181,39 +269,53 @@ impl WindowScroll {
             self.stop();
             return;
         }
-        if region != self.region {
-            self.stop();
-            self.region = region;
-        }
         for p in pending {
+            let shift = p.rows.unsigned_abs() as usize;
             self.offset += p.rows as f32;
+            // Rows we asked for land where the user already is; any others
+            // (`<C-d>`, a search) slide in.
+            let answered = if p.rows.signum() == self.requested.signum() {
+                p.rows.abs().min(self.requested.abs()) * p.rows.signum()
+            } else {
+                0
+            };
+            self.requested -= answered;
+            self.target += answered as f32;
+            // Keep `above` and `below` the lines right next to the region.
             if p.rows > 0 {
                 self.above.extend(p.lost);
+                self.below.drain(..shift.min(self.below.len()));
             } else {
                 let mut lost = p.lost;
                 lost.append(&mut self.below);
                 self.below = lost;
+                self.above.truncate(self.above.len().saturating_sub(shift));
             }
         }
         // Never slide more than a window's worth.
         let height = (region.1 - region.0) as f32;
         self.offset = self.offset.clamp(-height, height);
+        self.target = self.target.clamp(-height, height);
         self.trim();
     }
 
-    /// Drop rows that the remaining offset can no longer bring into view.
+    /// Drop rows that the offset can no longer bring into view.
     fn trim(&mut self) {
-        let keep_above = self.offset.max(0.0).ceil() as usize;
+        let reach = |o: f32| o.max(0.0).ceil() as usize + SPARE_ROWS;
+        let keep_above = reach(self.offset.max(self.target));
         if self.above.len() > keep_above {
             self.above.drain(..self.above.len() - keep_above);
         }
-        let keep_below = (-self.offset).max(0.0).ceil() as usize;
-        self.below.truncate(keep_below);
+        self.below.truncate(reach(-self.offset.min(self.target)));
+        if !self.is_shifted() && !self.is_animating() && self.requested == 0 {
+            self.above.clear();
+            self.below.clear();
+        }
     }
 
     /// The rows to draw for `grid` and where.
     pub fn rows<'a>(&'a self, grid: &'a Grid) -> ScrollRows<'a> {
-        if !self.is_animating() {
+        if !self.is_shifted() {
             return ScrollRows {
                 fixed: grid.rows().enumerate().collect(),
                 region: (0, 0),
@@ -256,7 +358,7 @@ impl WindowScroll {
 
     /// Where a row of the scrolling region is drawn right now.
     pub fn visual_row(&self, row: usize) -> f32 {
-        if self.is_animating() && (self.region.0..self.region.1).contains(&row) {
+        if self.is_shifted() && (self.region.0..self.region.1).contains(&row) {
             row as f32 + self.offset
         } else {
             row as f32
@@ -410,5 +512,73 @@ mod tests {
         // The cursor row moves with the content.
         assert_eq!(ui.visual_row(GRID, 2), 3.0);
         assert_eq!(ui.visual_row(GRID, 0), 0.0);
+    }
+
+    #[test]
+    fn trackpad_moves_the_view_by_fractions_and_stays_a_row_ahead() {
+        let mut ui = setup();
+        let s = ui.scroll.get_mut(&GRID).unwrap();
+        // A third of a row down: shown at once, and one row asked of Neovim.
+        assert_eq!(s.nudge(0.3, true), 1);
+        assert!((s.offset + 0.3).abs() < 1e-6);
+        assert!(!s.is_animating());
+        // Another bit doesn't need another row yet.
+        assert_eq!(s.nudge(0.3, true), 0);
+
+        // Neovim's scroll lands exactly where the user is: no jump, no slide.
+        ui.apply(scroll(0, 4, 1));
+        ui.apply(line(3, "e"));
+        ui.apply(viewport(1, 1));
+        ui.apply(RedrawEvent::Flush);
+        let s = &ui.scroll[&GRID];
+        assert!((s.offset - 0.4).abs() < 1e-6, "offset {}", s.offset);
+        assert!(!s.is_animating());
+        // The row that scrolled out is still partly in view.
+        let d = drawn(&ui);
+        assert_eq!(d[0].1, "a");
+        assert!((d[0].0 + 0.6).abs() < 1e-6);
+
+        // When the gesture ends it finishes onto the row.
+        ui.scroll.get_mut(&GRID).unwrap().settle();
+        ui.advance_scroll(1.0);
+        assert_eq!(ui.scroll[&GRID].offset, 0.0);
+        assert!(drawn(&ui).is_empty());
+    }
+
+    #[test]
+    fn changing_direction_mid_row_asks_for_the_other_way() {
+        let mut ui = setup();
+        let s = ui.scroll.get_mut(&GRID).unwrap();
+        assert_eq!(s.nudge(1.5, true), 2);
+        // Back up 0.8: the view is at 0.7 rows down, so Neovim (2 ahead) should
+        // be at 0, a row ahead going up.
+        assert_eq!(s.nudge(-0.8, true), -2);
+    }
+
+    #[test]
+    fn hitting_the_top_springs_back() {
+        let mut ui = setup();
+        let s = ui.scroll.get_mut(&GRID).unwrap();
+        assert_eq!(s.nudge(-0.4, true), -1);
+        assert!((s.offset - 0.4).abs() < 1e-6);
+        // Neovim couldn't scroll: already at the top.
+        s.request_done(-1, 0);
+        assert!(s.is_animating());
+        ui.advance_scroll(1.0);
+        assert_eq!(ui.scroll[&GRID].offset, 0.0);
+    }
+
+    #[test]
+    fn keyboard_scrolls_still_slide() {
+        let mut ui = setup();
+        ui.scroll.get_mut(&GRID).unwrap().nudge(0.5, true);
+        ui.scroll.get_mut(&GRID).unwrap().request_done(1, 1);
+        // Our row arrives along with two more from, say, `<C-e>`s.
+        ui.apply(scroll(0, 4, 3));
+        ui.apply(viewport(3, 3));
+        ui.apply(RedrawEvent::Flush);
+        let s = &ui.scroll[&GRID];
+        assert!((s.offset - 2.5).abs() < 1e-6);
+        assert!(s.is_animating());
     }
 }

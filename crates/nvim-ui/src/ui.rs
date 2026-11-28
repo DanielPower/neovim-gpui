@@ -492,6 +492,7 @@ impl UiState {
             }
             E::WinViewport {
                 grid,
+                win,
                 topline,
                 botline,
                 line_count,
@@ -506,7 +507,7 @@ impl UiState {
                 self.scroll
                     .entry(grid)
                     .or_default()
-                    .set_viewport(viewport, scroll_delta);
+                    .set_viewport(win, viewport, scroll_delta);
             }
             E::WinViewportMargins {
                 grid, top, bottom, ..
