@@ -26,7 +26,7 @@ use crate::renderer::{FontSettings, Layout, Metrics, build_frame, tabline_height
 /// macOS Option is how people type é, ß and friends, so it types there.
 const ALT_IS_META: bool = !cfg!(target_os = "macos");
 
-/// How long after the last trackpad event a scroll lines up with a row.
+/// How long after the last scroll event a scroll lines up with a row.
 const SETTLE_AFTER: Duration = Duration::from_millis(150);
 
 /// A mouse button being held, and the grid the press landed on. Drags keep
@@ -67,7 +67,7 @@ pub struct Editor {
     /// Each window's last seen scroll serial, and when it changed, for
     /// showing scrollbars after a scroll.
     scroll_seen: HashMap<GridId, (u64, Option<Instant>)>,
-    /// Bumped by each precise scroll event; a scroll settles onto a row once
+    /// Bumped by each scroll event; a scroll settles onto a row once
     /// it has been quiet for [`SETTLE_AFTER`].
     settle_serial: u64,
     _io_task: Option<gpui::Task<()>>,
@@ -366,26 +366,32 @@ impl Editor {
         };
         let request = scroll.nudge(rows_down, precise);
         cx.notify();
+        self.request_scroll(grid, win, request, cx);
 
-        if precise {
-            // Once the fingers (and any momentum) stop, line up with a row.
-            self.settle_serial += 1;
-            let serial = self.settle_serial;
-            cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(SETTLE_AFTER).await;
-                this.update(cx, |editor, cx| {
-                    if editor.settle_serial == serial
-                        && let Some(scroll) = editor.ui.scroll.get_mut(&grid)
-                    {
-                        scroll.settle();
-                        cx.notify();
-                    }
-                })
-                .ok();
+        // Once the scrolling (and any momentum) stops, bring Neovim back from
+        // its lookahead and line up with a row.
+        self.settle_serial += 1;
+        let serial = self.settle_serial;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SETTLE_AFTER).await;
+            this.update(cx, |editor, cx| {
+                if editor.settle_serial != serial {
+                    return;
+                }
+                if let Some(scroll) = editor.ui.scroll.get_mut(&grid) {
+                    let request = scroll.settle();
+                    cx.notify();
+                    editor.request_scroll(grid, win, request, cx);
+                }
             })
-            .detach();
-        }
+            .ok();
+        })
+        .detach();
+    }
 
+    /// Ask Neovim to scroll a window by whole rows for smooth scrolling, and
+    /// report back how far it got.
+    fn request_scroll(&self, grid: GridId, win: Handle, request: i64, cx: &mut Context<Self>) {
         if request == 0 {
             return;
         }
