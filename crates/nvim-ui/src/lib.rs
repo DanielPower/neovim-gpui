@@ -4,6 +4,7 @@
 //! as a UI. Neovim then streams `redraw` notifications, which [`redraw::decode_redraw`]
 //! turns into typed [`redraw::RedrawEvent`]s.
 
+pub mod env;
 pub mod redraw;
 pub mod rpc;
 pub mod scroll;
@@ -49,6 +50,8 @@ pub struct SpawnConfig {
     pub program: PathBuf,
     /// Extra arguments passed after `--embed`, such as files to open.
     pub args: Vec<OsString>,
+    /// Environment variables to set for Neovim, on top of ours.
+    pub env: Vec<(OsString, OsString)>,
 }
 
 impl Default for SpawnConfig {
@@ -59,6 +62,39 @@ impl Default for SpawnConfig {
         SpawnConfig {
             program,
             args: Vec::new(),
+            env: Vec::new(),
+        }
+    }
+}
+
+impl SpawnConfig {
+    /// Get ready to spawn: when we weren't started from a terminal, adopt the
+    /// login shell's environment (see [`env`]), then find `nvim` on its `PATH`
+    /// or in the usual install folders. Blocks for as long as the shell takes,
+    /// up to a few seconds, so call it off the UI thread.
+    pub fn resolve(mut self) -> Result<Self, SpawnError> {
+        if self.env.is_empty()
+            && env::launched_outside_terminal()
+            && let Some(vars) = env::login_shell_env()
+        {
+            log::info!("using the login shell's environment");
+            self.env = vars;
+        }
+        let path = self
+            .env
+            .iter()
+            .find(|(k, _)| k == "PATH")
+            .map(|(_, v)| v.clone())
+            .or_else(|| std::env::var_os("PATH"));
+        match env::find_program(&self.program, path.as_deref()) {
+            Ok(program) => {
+                self.program = program;
+                Ok(self)
+            }
+            Err(searched) => Err(SpawnError::NotFound {
+                program: self.program.display().to_string(),
+                searched,
+            }),
         }
     }
 }
@@ -184,6 +220,12 @@ pub struct ApiInfo {
 
 #[derive(Debug, thiserror::Error)]
 pub enum SpawnError {
+    #[error("could not find {program}")]
+    NotFound {
+        program: String,
+        /// The folders that were searched; empty when `program` was a path.
+        searched: Vec<PathBuf>,
+    },
     #[error("could not start {program}: {source}")]
     Spawn {
         program: String,
@@ -206,6 +248,7 @@ impl Neovim {
         let mut child = Command::new(&config.program)
             .arg("--embed")
             .args(&config.args)
+            .envs(config.env.iter().map(|(k, v)| (k, v)))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())

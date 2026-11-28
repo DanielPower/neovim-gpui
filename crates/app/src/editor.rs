@@ -40,9 +40,26 @@ struct MouseDrag {
     last_cell: (i64, i64),
 }
 
+/// Why Neovim isn't running, for the error screen.
+struct StartError {
+    message: String,
+    /// Folders searched for `nvim`, when it wasn't found.
+    searched: Vec<std::path::PathBuf>,
+}
+
+impl StartError {
+    fn new(message: impl Into<String>) -> Self {
+        StartError {
+            message: message.into(),
+            searched: Vec::new(),
+        }
+    }
+}
+
 pub struct Editor {
     ui: UiState,
-    error: Option<String>,
+    config: SpawnConfig,
+    error: Option<StartError>,
     nvim: Option<Arc<Neovim>>,
     /// Set once `nvim_ui_attach` has succeeded; resizes before that are moot.
     attached: bool,
@@ -120,6 +137,7 @@ impl Editor {
 
         let mut editor = Editor {
             ui: UiState::new(),
+            config,
             error: None,
             nvim: None,
             attached: false,
@@ -143,21 +161,53 @@ impl Editor {
             _subscriptions: subscriptions,
         };
 
-        match Neovim::spawn(&config) {
-            Ok((nvim, notifications)) => {
-                let nvim = Arc::new(nvim);
-                editor._io_task = Some(cx.spawn_in(window, {
-                    let nvim = nvim.clone();
-                    async move |this, cx| run(nvim, notifications, initial_size, this, cx).await
-                }));
-                editor.nvim = Some(nvim);
-            }
-            Err(err) => {
-                log::error!("{err}");
-                editor.error = Some(err.to_string());
-            }
-        }
+        editor.start(window, cx);
         editor
+    }
+
+    /// Find and start Neovim, then attach to it. Also used by the error
+    /// screen's Retry button.
+    fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.error = None;
+        self.attached = false;
+        self.nvim = None;
+        self.ui = UiState::new();
+        let config = self.config.clone();
+        let size = self.requested_size;
+        self._io_task = Some(cx.spawn_in(window, async move |this, cx| {
+            // Reading the login shell's environment can take a moment.
+            let resolved = cx
+                .background_executor()
+                .spawn(async move { config.resolve() })
+                .await;
+            match resolved.and_then(|config| Neovim::spawn(&config)) {
+                Ok((nvim, notifications)) => {
+                    let nvim = Arc::new(nvim);
+                    let alive = this
+                        .update(cx, |editor, _| editor.nvim = Some(nvim.clone()))
+                        .is_ok();
+                    if alive {
+                        run(nvim, notifications, size, this, cx).await;
+                    }
+                }
+                Err(err) => {
+                    log::error!("{err}");
+                    let error = match err {
+                        nvim_ui::SpawnError::NotFound { program, searched } => StartError {
+                            message: format!("Couldn't find {program}."),
+                            searched,
+                        },
+                        other => StartError::new(other.to_string()),
+                    };
+                    this.update(cx, |editor, cx| {
+                        editor.error = Some(error);
+                        cx.notify();
+                    })
+                    .ok();
+                }
+            }
+        }));
+        cx.notify();
     }
 
     /// Apply a redraw batch. Returns true if it ended with `flush`, meaning the
@@ -208,7 +258,7 @@ impl Editor {
     /// Send typed keys, holding on to them until Neovim has attached so that
     /// typing right after launch isn't lost.
     fn send_keys(&mut self, keys: String) {
-        if self.nvim.is_some() && !self.attached {
+        if !self.attached && self.error.is_none() {
             self.queued_keys.push(keys);
             return;
         }
@@ -582,7 +632,7 @@ async fn run(
                 }
                 Err(err) => {
                     log::error!("failed to attach to Neovim: {err:#}");
-                    editor.error = Some(format!("{err:#}"));
+                    editor.error = Some(StartError::new(format!("{err:#}")));
                 }
             }
             cx.notify();
@@ -630,13 +680,7 @@ async fn run(
 impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some(error) = &self.error {
-            return div()
-                .size_full()
-                .p_4()
-                .bg(rgb(0x1e1e2e))
-                .text_color(rgb(0xf38ba8))
-                .child(format!("Could not start Neovim: {error}"))
-                .into_any_element();
+            return self.error_screen(error, cx).into_any_element();
         }
 
         self.update_metrics(window);
@@ -699,6 +743,68 @@ impl Render for Editor {
                 .size_full(),
             )
             .into_any_element()
+    }
+}
+
+impl Editor {
+    /// What to show when Neovim can't be started: what went wrong, where we
+    /// looked, how to fix it, and a way to try again.
+    fn error_screen(&self, error: &StartError, cx: &mut Context<Self>) -> impl IntoElement {
+        let muted = rgb(0xa6adc8);
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .max_w(px(640.))
+            .child(
+                div()
+                    .text_xl()
+                    .text_color(rgb(0xf38ba8))
+                    .child("Couldn't start Neovim"),
+            )
+            .child(div().child(error.message.clone()));
+        body = body
+            .child(div().child(format!(
+                "Install Neovim {MIN_VERSION} or newer, or set NVIM_GPUI_NVIM to the path of the nvim binary, then try again."
+            )))
+            .child(
+                div()
+                    .id("retry")
+                    .px_3()
+                    .py_1()
+                    .w(px(96.))
+                    .flex()
+                    .justify_center()
+                    .rounded_md()
+                    .bg(rgb(0x45475a))
+                    .hover(|s| s.bg(rgb(0x585b70)))
+                    .cursor_pointer()
+                    .child("Try again")
+                    .on_click(cx.listener(|editor, _, window, cx| editor.start(window, cx))),
+            );
+        if !error.searched.is_empty() {
+            let list = error
+                .searched
+                .iter()
+                .map(|dir| div().pl_4().child(dir.display().to_string()));
+            body = body.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .text_sm()
+                    .text_color(muted)
+                    .child("Looked in:")
+                    .children(list),
+            );
+        }
+        div()
+            .id("error")
+            .size_full()
+            .overflow_y_scroll()
+            .p_8()
+            .bg(rgb(0x1e1e2e))
+            .text_color(rgb(0xcdd6f4))
+            .child(body)
     }
 }
 
