@@ -29,6 +29,15 @@ use crate::renderer::{
 /// macOS Option is how people type é, ß and friends, so it types there.
 const ALT_IS_META: bool = !cfg!(target_os = "macos");
 
+#[derive(Clone, Copy, Debug)]
+struct DeferredScroll {
+    grid: GridId,
+    win: Handle,
+    axis: Axis,
+    amount: f32,
+    precise: bool,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Axis {
     Vertical,
@@ -134,6 +143,8 @@ pub struct Editor {
     settle_serial: u64,
     /// The axis the current trackpad gesture scrolls along.
     scroll_axis: Option<Axis>,
+    /// Scrolling held back until the other axis has settled.
+    deferred_scroll: Option<DeferredScroll>,
     _io_task: Option<gpui::Task<()>>,
     _subscriptions: Vec<gpui::Subscription>,
 }
@@ -228,6 +239,7 @@ impl Editor {
             scroll_seen: HashMap::new(),
             settle_serial: 0,
             scroll_axis: None,
+            deferred_scroll: None,
             _io_task: None,
             _subscriptions: subscriptions,
         };
@@ -710,15 +722,47 @@ impl Editor {
         let Some(scroll) = self.ui.scroll.get_mut(&grid) else {
             return;
         };
-        // Only one axis moves at a time: finish the other first, so no rows
-        // or columns kept from before are shown next to fresh ones.
-        let (request, other) = match axis {
-            Axis::Vertical => (scroll.nudge(amount, precise), scroll.h.settle()),
-            Axis::Horizontal => (scroll.h.nudge(amount, precise, width), scroll.settle()),
+        // Only one axis moves at a time. Rows kept from before a vertical
+        // scroll don't move sideways (and columns kept from before a sideways
+        // one belong to other lines), so the other axis has to finish first:
+        // quickly, while this motion waits.
+        let other_idle = match axis {
+            Axis::Vertical => scroll.h.is_idle(),
+            Axis::Horizontal => scroll.vertical_idle(),
+        };
+        if !other_idle {
+            let other = match axis {
+                Axis::Vertical => {
+                    scroll.h.hurry();
+                    scroll.h.settle()
+                }
+                Axis::Horizontal => {
+                    scroll.hurry();
+                    scroll.settle()
+                }
+            };
+            self.request_scroll(grid, win, axis.other(), other, cx);
+            match &mut self.deferred_scroll {
+                Some(d) if d.grid == grid && d.axis == axis => d.amount += amount,
+                _ => {
+                    self.deferred_scroll = Some(DeferredScroll {
+                        grid,
+                        win,
+                        axis,
+                        amount,
+                        precise,
+                    })
+                }
+            }
+            cx.notify();
+            return;
+        }
+        let request = match axis {
+            Axis::Vertical => scroll.nudge(amount, precise),
+            Axis::Horizontal => scroll.h.nudge(amount, precise, width),
         };
         cx.notify();
         self.request_scroll(grid, win, axis, request, cx);
-        self.request_scroll(grid, win, axis.other(), other, cx);
 
         // Once the scrolling (and any momentum) stops, bring Neovim back from
         // its lookahead and line up with a row and column.
@@ -781,6 +825,25 @@ impl Editor {
             .ok();
         })
         .detach();
+    }
+
+    /// Carry on with a scroll that waited for the other axis to settle.
+    fn resume_deferred_scroll(&mut self, cx: &mut Context<Self>) {
+        let Some(d) = self.deferred_scroll else {
+            return;
+        };
+        let Some(scroll) = self.ui.scroll.get(&d.grid) else {
+            self.deferred_scroll = None;
+            return;
+        };
+        let ready = match d.axis {
+            Axis::Vertical => scroll.h.is_idle(),
+            Axis::Horizontal => scroll.vertical_idle(),
+        };
+        if ready {
+            self.deferred_scroll = None;
+            self.smooth_scroll(d.grid, d.win, d.axis, d.amount, d.precise, cx);
+        }
     }
 
     /// Advance smooth scrolling to now. Returns whether it needs more frames.
@@ -1021,6 +1084,10 @@ impl Render for Editor {
         self.schedule_message_dismissal(cx);
 
         let animating = self.step_scroll_animation();
+        if self.deferred_scroll.is_some() {
+            let this = cx.entity();
+            cx.defer(move |cx| this.update(cx, |editor, cx| editor.resume_deferred_scroll(cx)));
+        }
         let (scrollbars, fading) = self.scrollbar_opacity();
         if animating || fading {
             window.request_animation_frame();

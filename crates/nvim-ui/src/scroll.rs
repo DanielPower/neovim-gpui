@@ -104,7 +104,12 @@ pub struct WindowScroll {
     below: Vec<Vec<Cell>>,
     /// Sideways scrolling, for windows with 'nowrap'.
     pub h: HorizontalScroll,
+    /// Settle fast: the user has started scrolling the other way.
+    hurry: bool,
 }
+
+/// How fast a hurried settle goes; see [`WindowScroll::hurry`].
+const HURRY_TIME_CONSTANT: f32 = 0.012;
 
 /// Columns of lookahead for sideways scrolling, like [`LOOKAHEAD_ROWS`].
 pub const LOOKAHEAD_COLS: usize = 8;
@@ -125,6 +130,7 @@ pub struct HorizontalScroll {
     /// right, toward the ends of lines).
     requested: i64,
     heading_right: bool,
+    hurry: bool,
     /// Where the text starts, after the number, sign and fold columns,
     /// which don't scroll sideways.
     pub textoff: usize,
@@ -155,16 +161,27 @@ impl HorizontalScroll {
         self.offset != 0.0
     }
 
-    fn is_idle(&self) -> bool {
+    /// Nothing shifted, moving or asked for.
+    pub fn is_idle(&self) -> bool {
         !self.is_shifted() && !self.is_animating() && self.requested == 0
+    }
+
+    /// Settle quickly from now on, until idle.
+    pub fn hurry(&mut self) {
+        self.hurry = true;
     }
 
     fn advance(&mut self, dt: f32) {
         if !self.is_animating() {
             return;
         }
+        let tau = if self.hurry {
+            HURRY_TIME_CONSTANT
+        } else {
+            TIME_CONSTANT
+        };
         let gap = self.offset - self.target;
-        self.offset = self.target + gap * (-dt / TIME_CONSTANT).exp();
+        self.offset = self.target + gap * (-dt / tau).exp();
         if (self.offset - self.target).abs() < 0.01 {
             self.offset = self.target;
         }
@@ -342,6 +359,7 @@ impl HorizontalScroll {
             self.left.clear();
             self.right.clear();
             self.before = None;
+            self.hurry = false;
         }
     }
 
@@ -402,12 +420,29 @@ impl WindowScroll {
         if self.offset == self.target {
             return;
         }
+        let tau = if self.hurry {
+            HURRY_TIME_CONSTANT
+        } else {
+            TIME_CONSTANT
+        };
         let gap = self.offset - self.target;
-        self.offset = self.target + gap * (-dt / TIME_CONSTANT).exp();
+        self.offset = self.target + gap * (-dt / tau).exp();
         if (self.offset - self.target).abs() < 0.01 {
             self.offset = self.target;
         }
         self.trim();
+    }
+
+    /// Nothing shifted, moving or asked for vertically.
+    pub fn vertical_idle(&self) -> bool {
+        self.offset == 0.0 && self.target == 0.0 && self.requested == 0
+    }
+
+    /// Settle vertically fast from now on, until idle: the user has started
+    /// scrolling sideways, which has to wait until rows kept from before are
+    /// out of view.
+    pub fn hurry(&mut self) {
+        self.hurry = true;
     }
 
     /// Jump to the end of any animation.
@@ -604,9 +639,10 @@ impl WindowScroll {
             self.above.drain(..self.above.len() - keep_above);
         }
         self.below.truncate(reach(-self.offset.min(self.target)));
-        if !self.is_shifted() && !self.is_animating() && self.requested == 0 {
+        if self.vertical_idle() {
             self.above.clear();
             self.below.clear();
+            self.hurry = false;
         }
     }
 

@@ -488,3 +488,100 @@ fn sideways_scroll_is_detected_from_real_redraws() {
     // used up.
     assert!(!h.is_animating());
 }
+
+/// A vertical swipe and then a sideways one, as the app drives them: at every
+/// step, the text drawn in the window is the text at the user's position.
+#[test]
+fn swiping_down_then_sideways_draws_the_right_text() {
+    let Some((nvim, rx)) = spawn() else { return };
+    block_on(nvim.ui_attach(120, 30, &UiOptions::default())).expect("ui_attach");
+    let mut ui = nvim_ui::ui::UiState::new();
+    let drain = |ui: &mut nvim_ui::ui::UiState, ms: u64| {
+        let deadline = Instant::now() + Duration::from_millis(ms);
+        while Instant::now() < deadline {
+            match rx.try_recv() {
+                Ok(n) if n.method == "redraw" => {
+                    for e in decode_redraw(&n.params) {
+                        ui.apply(e);
+                    }
+                }
+                Ok(_) => {}
+                Err(_) => std::thread::sleep(Duration::from_millis(2)),
+            }
+        }
+    };
+    let line = |i: u64| format!("{i:03}:") + &"abcdefghijklmnopqrstuvwxyz0123456789".repeat(8);
+    block_on(nvim.command("set nowrap number")).unwrap();
+    let lines: Vec<rmpv::Value> = (1..=100).map(|i| line(i).into()).collect();
+    block_on(nvim.exec_lua(
+        "vim.api.nvim_buf_set_lines(0, 0, -1, false, ...)",
+        vec![rmpv::Value::Array(lines)],
+    ))
+    .unwrap();
+    drain(&mut ui, 300);
+    let (&grid, win) = ui
+        .scroll
+        .iter()
+        .find_map(|(g, s)| s.win.map(|w| (g, w)))
+        .expect("window");
+
+    // Down a few rows, leaving Neovim's lookahead in place.
+    for _ in 0..10 {
+        let req = ui.scroll.get_mut(&grid).unwrap().nudge(0.4, true);
+        if req != 0 {
+            let done = block_on(nvim.scroll_window(win, req)).unwrap();
+            ui.scroll.get_mut(&grid).unwrap().request_done(req, done);
+        }
+        drain(&mut ui, 20);
+    }
+    // Switching to sideways: vertical settles (in a hurry) before sideways starts.
+    let s = ui.scroll.get_mut(&grid).unwrap();
+    let req = s.settle();
+    s.hurry();
+    let done = block_on(nvim.scroll_window(win, req)).unwrap();
+    ui.scroll.get_mut(&grid).unwrap().request_done(req, done);
+    drain(&mut ui, 100);
+    for _ in 0..20 {
+        ui.advance_scroll(0.016);
+    }
+    assert!(ui.scroll[&grid].vertical_idle());
+    let topline = ui.scroll[&grid].viewport.unwrap().topline;
+
+    let mut want = 0.0f32;
+    for step in 0..100 {
+        let d = if step < 70 { 0.37 } else { -0.41 };
+        want += d;
+        let width = ui.grids[&grid].width;
+        let req = ui.scroll.get_mut(&grid).unwrap().h.nudge(d, true, width);
+        if req != 0 {
+            let (done, textoff) = block_on(nvim.scroll_window_sideways(win, req)).unwrap();
+            let h = &mut ui.scroll.get_mut(&grid).unwrap().h;
+            h.request_done(req, done, textoff as usize);
+        }
+        drain(&mut ui, 20);
+
+        let s = &ui.scroll[&grid];
+        let g = &ui.grids[&grid];
+        let textoff = s.h.textoff;
+        let (cells, start): (Vec<String>, f32) = match s.h.rows(g, s.region()) {
+            Some(r) => {
+                let (_, c, x) = &r.rows[0];
+                (c.iter().map(|c| c.text.clone()).collect(), *x)
+            }
+            None => (g.row(0).iter().map(|c| c.text.clone()).collect(), 0.0),
+        };
+        let text: Vec<char> = line(topline + 1).chars().collect();
+        for x in textoff..textoff + 20 {
+            // Sample off the cell edges, away from float rounding.
+            let pos = x as f32 + 0.123;
+            let shown = cells.get((pos - start).floor() as usize);
+            let expect = text[(want + pos - textoff as f32).floor() as usize].to_string();
+            assert_eq!(
+                shown,
+                Some(&expect),
+                "step {step}, column {x}: want {want}, offset {}",
+                s.h.offset
+            );
+        }
+    }
+}
