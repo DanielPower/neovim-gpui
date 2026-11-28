@@ -11,7 +11,7 @@ use gpui::{Bounds, Pixels, Point, point, px, size};
 use nvim_ui::redraw::{HlId, StyledChunk, styled_plain};
 use nvim_ui::ui::{Cell, PopupmenuAnchor, UiState};
 
-use super::{Builder, Item, color, is_wide_char};
+use super::{Builder, Item, TabHit, color, is_wide_char};
 
 /// Space between a panel's border and its text.
 const PAD_X: Pixels = px(8.);
@@ -48,6 +48,35 @@ pub fn tabline_height(ui: &UiState, cell_height: Pixels) -> Pixels {
     } else {
         px(0.)
     }
+}
+
+/// Names for tabs: the file name, with its parent folder added where two tabs
+/// would otherwise look the same.
+fn tab_names<'a>(paths: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let paths: Vec<&str> = paths.collect();
+    let base = |p: &str| -> String {
+        match p.rsplit(['/', '\\']).next() {
+            Some(n) if !n.is_empty() => n.to_string(),
+            _ => "[No Name]".to_string(),
+        }
+    };
+    let with_parent = |p: &str| -> String {
+        let mut parts = p.rsplit(['/', '\\']).filter(|s| !s.is_empty());
+        match (parts.next(), parts.next()) {
+            (Some(file), Some(dir)) => format!("{dir}/{file}"),
+            _ => base(p),
+        }
+    };
+    let bases: Vec<String> = paths.iter().map(|p| base(p)).collect();
+    paths
+        .iter()
+        .zip(&bases)
+        .map(|(p, b)| {
+            let clash = bases.iter().filter(|o| *o == b).count() > 1
+                && paths.iter().filter(|o| *o == p).count() < bases.iter().filter(|o| *o == b).count();
+            if clash { with_parent(p) } else { b.clone() }
+        })
+        .collect()
 }
 
 /// Combining marks and joiners attach to the previous cell rather than taking
@@ -215,45 +244,133 @@ impl Builder<'_> {
         self.m.cell_width * self.cols as f32
     }
 
-    pub(super) fn tabline(&mut self, height: Pixels) {
+    /// The tabline: a tab per tabpage with its number and file name, a dot
+    /// for unsaved changes that turns into a close button on hover (the
+    /// current tab always shows it), and a button for a new tab. When the
+    /// tabs don't fit, the strip slides to keep the current tab in view.
+    pub(super) fn tabline(&mut self, height: Pixels, hover: Option<Point<Pixels>>) {
         let Some(tabline) = &self.ui.tabline else {
             return;
         };
         let fill = self.hl("TabLineFill");
         let normal = self.hl("TabLine");
         let selected = self.hl("TabLineSel");
-        let bar = Bounds::new(
-            point(px(0.), px(0.)),
-            size(self.area_right().max(px(1.)), height),
-        );
+        let width = self.area_right().max(self.full_width).max(px(1.));
+        let bar = Bounds::new(point(px(0.), px(0.)), size(width, height));
         self.frame.rect(bar, color(self.ui.colors(fill).bg));
 
-        let mut x = px(0.);
+        let names = tab_names(tabline.tabs.iter().map(|t| t.name.as_str()));
+        let cw = self.m.cell_width;
+        // Each tab: " 1 name", then a slot for the dot or close button.
+        let labels: Vec<String> = names
+            .iter()
+            .enumerate()
+            .map(|(i, name)| {
+                let label = format!(" {} {name}", i + 1);
+                label.chars().take(30).collect()
+            })
+            .collect();
+        let widths: Vec<Pixels> = labels
+            .iter()
+            .map(|l| cw * (l.chars().count() + 4) as f32)
+            .collect();
+        let new_w = cw * 3.;
+        let total: Pixels = widths.iter().fold(px(0.), |a, w| a + *w + px(1.));
+        let room = (width - new_w).max(px(0.));
+        let current = tabline
+            .tabs
+            .iter()
+            .position(|t| t.tab == tabline.current_tab)
+            .unwrap_or(0);
+        let current_end = widths[..=current.min(widths.len().saturating_sub(1))]
+            .iter()
+            .fold(px(0.), |a, w| a + *w + px(1.));
+        let shift = if total > room {
+            (current_end - room).max(px(0.))
+        } else {
+            px(0.)
+        };
+
+        let outer = std::mem::take(&mut self.frame.items);
+        let mut x = -shift;
         for (i, tab) in tabline.tabs.iter().enumerate() {
-            let name = match tab.name.rsplit(['/', '\\']).next() {
-                Some(n) if !n.is_empty() => n,
-                _ => "[No Name]",
-            };
-            let label: String = format!(" {} {} ", i + 1, name).chars().take(32).collect();
-            let hl = if tab.tab == tabline.current_tab {
-                selected
+            let is_current = tab.tab == tabline.current_tab;
+            let hl = if is_current { selected } else { normal };
+            let bounds = Bounds::new(point(x, px(0.)), size(widths[i], height));
+            let hovered = hover.is_some_and(|p| bounds.contains(&p) && p.x < room);
+            let modified = self.ui.modified_tabs.contains(&tab.tab.0);
+            let close = point(x + widths[i] - cw * 3.5, px(0.));
+            let close_bounds = Bounds::new(close, size(cw * 2., height));
+            let slot = if hovered || (is_current && !modified) {
+                "\u{00d7}"
+            } else if modified {
+                "\u{25cf}"
             } else {
-                normal
+                " "
             };
-            let row: Vec<Cell> = label
+            let row: Vec<Cell> = labels[i]
                 .chars()
+                .chain([' '])
+                .chain(slot.chars())
+                .chain([' ', ' '])
                 .map(|c| Cell {
                     text: c.to_string(),
                     hl,
                 })
                 .collect();
-            let w = self.m.cell_width * row.len() as f32;
-            let bounds = Bounds::new(point(x, px(0.)), size(w, height));
             self.frame.rect(bounds, color(self.ui.colors(hl).bg));
             self.row_text(&row, point(x, PAD_Y));
-            self.frame.tab_hits.push((bounds, i + 1));
-            x += w + px(1.);
+            // A faint divider, since many colorschemes give tabs and the bar
+            // the same background.
+            let mut divider = color(self.ui.colors(normal).fg);
+            divider.a *= 0.2;
+            self.frame.rect(
+                Bounds::new(
+                    point(x + widths[i], PAD_Y),
+                    size(px(1.), height - PAD_Y * 2.),
+                ),
+                divider,
+            );
+            if x < room {
+                let visible = |b: Bounds<Pixels>| {
+                    let right = (b.origin.x + b.size.width).min(room);
+                    let left = b.origin.x.max(px(0.));
+                    Bounds::new(point(left, px(0.)), size((right - left).max(px(0.)), height))
+                };
+                // The close button first, so it wins over the tab under it.
+                // It's live even before the hover redraw shows it.
+                self.frame
+                    .tab_hits
+                    .push((visible(close_bounds), TabHit::Close(i + 1)));
+                self.frame
+                    .tab_hits
+                    .push((visible(bounds), TabHit::Select(i + 1)));
+            }
+            x += widths[i] + px(1.);
         }
+        let tabs = std::mem::replace(&mut self.frame.items, outer);
+        self.frame.items.push(Item::Clip(
+            Bounds::new(point(px(0.), px(0.)), size(room, height)),
+            tabs,
+        ));
+
+        // The new tab button, after the tabs (or at the right edge when they
+        // overflow).
+        let new_x = (total - shift).min(room);
+        let new_bounds = Bounds::new(point(new_x, px(0.)), size(new_w, height));
+        let row: Vec<Cell> = " + "
+            .chars()
+            .map(|c| Cell {
+                text: c.to_string(),
+                hl: normal,
+            })
+            .collect();
+        if hover.is_some_and(|p| new_bounds.contains(&p)) {
+            self.frame
+                .rect(new_bounds, color(self.ui.colors(normal).bg));
+        }
+        self.row_text(&row, point(new_x, PAD_Y));
+        self.frame.tab_hits.push((new_bounds, TabHit::New));
     }
 
     /// The command line, as a panel near the top of the window. Returns where
@@ -683,6 +800,17 @@ mod tests {
         rows.iter()
             .map(|r| r.iter().map(|c| c.text.as_str()).collect())
             .collect()
+    }
+
+    #[test]
+    fn tab_names_add_a_folder_only_to_tell_files_apart() {
+        let names = tab_names(
+            ["/a/src/lib.rs", "/a/tests/lib.rs", "/a/README.md", "", "/a/README.md"].into_iter(),
+        );
+        assert_eq!(
+            names,
+            ["src/lib.rs", "tests/lib.rs", "README.md", "[No Name]", "README.md"]
+        );
     }
 
     #[test]

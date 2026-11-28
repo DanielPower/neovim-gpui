@@ -22,7 +22,7 @@ use nvim_ui::{
 use crate::input::{escape_text, keystroke_to_nvim, mouse_modifiers};
 use crate::menu;
 use crate::renderer::{
-    FontSettings, Layout, Metrics, build_frame, status_row_height, tabline_height,
+    FontSettings, Layout, Metrics, TabHit, build_frame, status_row_height, tabline_height,
 };
 
 /// Whether Alt/Option sends Meta (`<M-x>`) rather than typing a character. On
@@ -101,7 +101,9 @@ pub struct Editor {
     scroll_remainder: Point<f32>,
     /// From the last frame: where the IME popup goes, and clickable tabs.
     ime_cursor: Option<Bounds<Pixels>>,
-    tab_hits: Vec<(Bounds<Pixels>, usize)>,
+    tab_hits: Vec<(Bounds<Pixels>, TabHit)>,
+    /// The tabline part under the mouse, so hover effects redraw.
+    tab_hover: Option<TabHit>,
     message_hits: Vec<(Bounds<Pixels>, Option<u64>)>,
     /// Height of the tabline in the last frame; the grid area starts below it.
     tabline_height: Pixels,
@@ -201,6 +203,7 @@ impl Editor {
             scroll_remainder: Point::default(),
             ime_cursor: None,
             tab_hits: Vec::new(),
+            tab_hover: None,
             message_hits: Vec::new(),
             tabline_height: px(0.),
             timed_messages: Default::default(),
@@ -443,17 +446,20 @@ impl Editor {
             }
             return;
         }
-        if let Some(&(_, tab)) = self
-            .tab_hits
-            .iter()
-            .find(|(bounds, _)| bounds.contains(&event.position))
-        {
-            if event.button == MouseButton::Left {
-                self.send(|nvim| nvim.send_input(&format!("<Cmd>tabnext {tab}<CR>")));
-            }
-            return;
-        }
         if event.position.y < self.tabline_height {
+            let hit = self.tab_hit(event.position);
+            let command = match (event.button, hit) {
+                (MouseButton::Left, Some(TabHit::Select(n))) => format!("tabnext {n}"),
+                (MouseButton::Left, Some(TabHit::Close(n)))
+                | (MouseButton::Middle, Some(TabHit::Select(n) | TabHit::Close(n))) => {
+                    format!("{n}tabclose")
+                }
+                (MouseButton::Left, Some(TabHit::New)) => "tabnew".into(),
+                // A double click on the empty part of the bar.
+                (MouseButton::Left, None) if event.click_count == 2 => "tabnew".into(),
+                _ => return,
+            };
+            self.send(|nvim| nvim.send_input(&format!("<Cmd>{command}<CR>")));
             return;
         }
         let button = match event.button {
@@ -480,6 +486,11 @@ impl Editor {
 
     fn mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
         let Some(drag) = self.drag else {
+            let hover = self.tab_hit(event.position);
+            if hover != self.tab_hover {
+                self.tab_hover = hover;
+                cx.notify();
+            }
             let pointer = self.pointer_at(event.position);
             if pointer != self.pointer {
                 log::trace!("pointer: {pointer:?}");
@@ -502,6 +513,13 @@ impl Editor {
             last_cell: (r, c),
             ..drag
         });
+    }
+
+    fn tab_hit(&self, position: Point<Pixels>) -> Option<TabHit> {
+        self.tab_hits
+            .iter()
+            .find(|(bounds, _)| bounds.contains(&position))
+            .map(|(_, hit)| *hit)
     }
 
     /// With 'mousemoveevent' set, tell Neovim when the pointer enters a new
@@ -935,6 +953,7 @@ impl Render for Editor {
             area,
             focused: self.focused,
             cursor_on,
+            mouse: Some(window.mouse_position()),
             scrollbars,
         };
         let mut frame = build_frame(

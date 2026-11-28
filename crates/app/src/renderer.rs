@@ -343,6 +343,14 @@ impl Metrics {
     }
 }
 
+/// What a click in the tabline does. Tabs are numbered from 1.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum TabHit {
+    Select(usize),
+    Close(usize),
+    New,
+}
+
 /// Everything to paint for one frame, relative to the editor's origin.
 ///
 /// Items paint in order, so a float's background covers the text of the window
@@ -351,8 +359,8 @@ pub struct Frame {
     pub background: Hsla,
     items: Vec<Item>,
     line_height: Pixels,
-    /// Clickable tabs in the tabline: bounds and tab number (from 1).
-    pub tab_hits: Vec<(Bounds<Pixels>, usize)>,
+    /// Clickable parts of the tabline, first match wins.
+    pub tab_hits: Vec<(Bounds<Pixels>, TabHit)>,
     /// Message panels, for clicking them away: bounds and message serial
     /// (`None` for the hit-enter hint on its own).
     pub message_hits: Vec<(Bounds<Pixels>, Option<u64>)>,
@@ -461,6 +469,8 @@ pub struct Layout {
     pub status_height: Pixels,
     /// Size of the grid area in pixels.
     pub area: gpui::Size<Pixels>,
+    /// Where the mouse is, for hover effects.
+    pub mouse: Option<Point<Pixels>>,
     /// Whether the window has keyboard focus; the cursor is hollow without.
     pub focused: bool,
     /// False during the off phase of a blinking cursor.
@@ -499,7 +509,7 @@ pub fn build_frame(
         full_width: layout.area.width,
     };
     if layout.tabline_height > px(0.) {
-        b.tabline(layout.tabline_height);
+        b.tabline(layout.tabline_height, layout.mouse);
     }
     for (grid_id, (row, col)) in ui.draw_order() {
         let grid = &ui.grids[&grid_id];
