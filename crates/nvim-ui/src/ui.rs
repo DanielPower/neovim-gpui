@@ -8,7 +8,10 @@ use std::collections::HashMap;
 
 use rmpv::Value;
 
-use crate::redraw::{CursorShape, GridId, Handle, HlAttrs, HlId, ModeInfo, RedrawEvent};
+use crate::redraw::{
+    BufferInfo, CursorShape, GridId, Handle, HlAttrs, HlId, ModeInfo, PopupmenuItem, RedrawEvent,
+    StyledText, TabInfo,
+};
 
 /// The global grid. With `ext_multigrid` it holds what isn't part of a window:
 /// statuslines, window separators, and the tabline when Neovim draws it.
@@ -218,6 +221,84 @@ pub struct CursorBlink {
     pub off_ms: u64,
 }
 
+/// One level of the external command line (`ext_cmdline`).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Cmdline {
+    pub content: StyledText,
+    /// Cursor position, a byte offset into the content.
+    pub pos: usize,
+    /// `:`, `/`, `?`, ... for built-in command lines.
+    pub firstc: String,
+    /// An `input()` prompt.
+    pub prompt: String,
+    pub indent: usize,
+    /// Pending special character (after `<C-v>` and the like), and whether it
+    /// shifts the text after the cursor instead of covering it.
+    pub special: Option<(String, bool)>,
+}
+
+/// Where the completion menu is anchored.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PopupmenuAnchor {
+    /// A cell of a grid: the menu goes below (or above) it.
+    Grid { grid: GridId, row: u64, col: u64 },
+    /// The external command line, at this byte offset.
+    Cmdline { col: u64 },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Popupmenu {
+    pub items: Vec<PopupmenuItem>,
+    pub selected: Option<usize>,
+    pub anchor: PopupmenuAnchor,
+}
+
+/// A message shown with `ext_messages`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Message {
+    pub kind: String,
+    pub content: StyledText,
+    pub id: Option<Value>,
+    /// Increases with every message, so a frontend can tell new ones apart
+    /// (e.g. to time them out).
+    pub serial: u64,
+}
+
+impl Message {
+    pub fn is_error(&self) -> bool {
+        matches!(
+            self.kind.as_str(),
+            "emsg" | "echoerr" | "lua_error" | "rpc_error" | "shell_err"
+        )
+    }
+
+    pub fn is_warning(&self) -> bool {
+        self.kind == "wmsg"
+    }
+
+    /// The question of a `confirm()` or `:s///c` prompt, answered on the
+    /// command line.
+    pub fn is_confirm(&self) -> bool {
+        matches!(self.kind.as_str(), "confirm" | "confirm_sub")
+    }
+
+    /// Prompts wait for an answer, so they must stay up until Neovim clears them.
+    pub fn is_prompt(&self) -> bool {
+        matches!(
+            self.kind.as_str(),
+            "confirm" | "confirm_sub" | "return_prompt"
+        )
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Tabline {
+    pub current_tab: Handle,
+    pub tabs: Vec<TabInfo>,
+    pub current_buffer: Option<Handle>,
+    pub buffers: Vec<BufferInfo>,
+}
+
 #[derive(Debug, Default)]
 pub struct UiState {
     pub grids: HashMap<GridId, Grid>,
@@ -234,6 +315,23 @@ pub struct UiState {
     pub mouse_enabled: bool,
     pub title: Option<String>,
     pub options: HashMap<String, Value>,
+    /// Highlight ids for Neovim's built-in UI groups (`Pmenu`, `TabLineSel`, ...).
+    pub hl_groups: HashMap<String, HlId>,
+
+    /// Active command lines by nesting level; the highest level is on top.
+    pub cmdlines: std::collections::BTreeMap<u64, Cmdline>,
+    /// Lines shown above the command line, e.g. while typing a `:function`.
+    pub cmdline_block: Vec<StyledText>,
+    pub popupmenu: Option<Popupmenu>,
+    /// Visible messages, oldest first.
+    pub messages: Vec<Message>,
+    message_serial: u64,
+    pub showmode: StyledText,
+    pub showcmd: StyledText,
+    pub ruler: StyledText,
+    /// `:messages` output, while shown.
+    pub message_history: Option<Vec<(String, StyledText)>>,
+    pub tabline: Option<Tabline>,
 }
 
 impl UiState {
@@ -376,12 +474,194 @@ impl UiState {
             E::BusyStop => self.busy = false,
             E::SetTitle { title } => self.title = Some(title),
             E::OptionSet { name, value } => {
+                if value.as_bool() == Some(false) {
+                    self.extension_disabled(&name);
+                }
                 self.options.insert(name, value);
             }
             E::Flush => return true,
+
+            E::HlGroupSet { name, id } => {
+                self.hl_groups.insert(name, id);
+            }
+
+            E::CmdlineShow {
+                content,
+                pos,
+                firstc,
+                prompt,
+                indent,
+                level,
+            } => {
+                self.cmdlines.insert(
+                    level,
+                    Cmdline {
+                        content,
+                        pos: pos as usize,
+                        firstc,
+                        prompt,
+                        indent: indent as usize,
+                        special: None,
+                    },
+                );
+            }
+            E::CmdlinePos { pos, level } => {
+                if let Some(c) = self.cmdlines.get_mut(&level) {
+                    c.pos = pos as usize;
+                }
+            }
+            E::CmdlineSpecialChar { c, shift, level } => {
+                if let Some(cmdline) = self.cmdlines.get_mut(&level) {
+                    cmdline.special = Some((c, shift));
+                }
+            }
+            E::CmdlineHide { level, .. } => {
+                self.cmdlines.remove(&level);
+                // Neovim doesn't clear a confirm question once it's answered.
+                self.messages.retain(|m| !m.is_confirm());
+            }
+            E::CmdlineBlockShow { lines } => self.cmdline_block = lines,
+            E::CmdlineBlockAppend { line } => self.cmdline_block.push(line),
+            E::CmdlineBlockHide => self.cmdline_block.clear(),
+
+            E::PopupmenuShow {
+                items,
+                selected,
+                row,
+                col,
+                grid,
+            } => {
+                let anchor = if grid < 0 {
+                    PopupmenuAnchor::Cmdline { col }
+                } else {
+                    PopupmenuAnchor::Grid {
+                        grid: grid as GridId,
+                        row,
+                        col,
+                    }
+                };
+                self.popupmenu = Some(Popupmenu {
+                    items,
+                    selected: usize::try_from(selected).ok(),
+                    anchor,
+                });
+            }
+            E::PopupmenuSelect { selected } => {
+                if let Some(p) = &mut self.popupmenu {
+                    p.selected = usize::try_from(selected).ok();
+                }
+            }
+            E::PopupmenuHide => self.popupmenu = None,
+
+            E::MsgShow {
+                kind,
+                content,
+                replace_last,
+                append,
+                id,
+                ..
+            } => {
+                self.show_message(kind, content, replace_last, append, id);
+            }
+            E::MsgClear => self.messages.retain(|_| false),
+            E::MsgShowmode { content } => self.showmode = content,
+            E::MsgShowcmd { content } => self.showcmd = content,
+            E::MsgRuler { content } => self.ruler = content,
+            E::MsgHistoryShow { entries, .. } => self.message_history = Some(entries),
+            E::MsgHistoryClear => self.message_history = None,
+
+            E::TablineUpdate {
+                current_tab,
+                tabs,
+                current_buffer,
+                buffers,
+            } => {
+                self.tabline = Some(Tabline {
+                    current_tab,
+                    tabs,
+                    current_buffer,
+                    buffers,
+                });
+            }
             _ => {}
         }
         false
+    }
+
+    fn show_message(
+        &mut self,
+        kind: String,
+        content: StyledText,
+        replace_last: bool,
+        append: bool,
+        id: Option<Value>,
+    ) {
+        if kind == "empty" {
+            // `:echo ""` clears the message area.
+            self.messages.clear();
+            return;
+        }
+        if append && let Some(last) = self.messages.last_mut() {
+            last.content.extend(content);
+            return;
+        }
+        self.message_serial += 1;
+        let message = Message {
+            kind,
+            content,
+            id,
+            serial: self.message_serial,
+        };
+        let same_id = message
+            .id
+            .as_ref()
+            .and_then(|id| self.messages.iter().position(|m| m.id.as_ref() == Some(id)));
+        match same_id {
+            Some(i) => self.messages[i] = message,
+            None if replace_last && !self.messages.is_empty() => {
+                *self.messages.last_mut().unwrap() = message;
+            }
+            None => self.messages.push(message),
+        }
+    }
+
+    /// Forget what an `ext_*` extension was showing once it's turned off;
+    /// Neovim draws that part in the grid from then on.
+    fn extension_disabled(&mut self, name: &str) {
+        match name {
+            "ext_cmdline" => {
+                self.cmdlines.clear();
+                self.cmdline_block.clear();
+            }
+            "ext_popupmenu" => self.popupmenu = None,
+            "ext_messages" => {
+                self.messages.clear();
+                self.showmode.clear();
+                self.showcmd.clear();
+                self.ruler.clear();
+                self.message_history = None;
+            }
+            "ext_tabline" => self.tabline = None,
+            _ => {}
+        }
+    }
+
+    /// Drop a message, e.g. after a frontend timed it out. Returns whether it
+    /// was still showing.
+    pub fn dismiss_message(&mut self, serial: u64) -> bool {
+        let before = self.messages.len();
+        self.messages.retain(|m| m.serial != serial);
+        self.messages.len() != before
+    }
+
+    /// The command line on top, if any is active.
+    pub fn active_cmdline(&self) -> Option<&Cmdline> {
+        self.cmdlines.values().next_back()
+    }
+
+    /// The highlight id for a built-in UI group, or the default.
+    pub fn group_hl(&self, name: &str) -> HlId {
+        self.hl_groups.get(name).copied().unwrap_or(0)
     }
 
     /// Top-left of a float in global-grid cells, from its anchor (Neovim < 0.11).
@@ -750,6 +1030,100 @@ mod tests {
         // The statusline row belongs to the global grid.
         assert_eq!(ui.grid_at(22.0, 4.0), Some((1, 22, 4)));
         assert_eq!(ui.grid_at(30.0, 4.0), None);
+    }
+
+    #[test]
+    fn messages_replace_append_and_clear() {
+        use crate::redraw::StyledChunk;
+        let text = |t: &str| {
+            vec![StyledChunk {
+                hl: 0,
+                text: t.into(),
+            }]
+        };
+        let show =
+            |kind: &str, t: &str, replace_last, append, id: Option<i64>| RedrawEvent::MsgShow {
+                kind: kind.into(),
+                content: text(t),
+                replace_last,
+                history: true,
+                append,
+                id: id.map(Value::from),
+            };
+        let mut ui = UiState::new();
+        ui.apply(show("echo", "one", false, false, None));
+        ui.apply(show("echo", "two", false, false, Some(7)));
+        ui.apply(show("echo", "!", false, true, None));
+        let plain = |ui: &UiState| -> Vec<String> {
+            ui.messages
+                .iter()
+                .map(|m| crate::redraw::styled_plain(&m.content))
+                .collect()
+        };
+        assert_eq!(plain(&ui), ["one", "two!"]);
+        // Same id replaces in place; replace_last replaces the newest.
+        ui.apply(show("progress", "2/3", false, false, Some(7)));
+        assert_eq!(plain(&ui), ["one", "2/3"]);
+        ui.apply(show("echo", "three", true, false, None));
+        assert_eq!(plain(&ui), ["one", "three"]);
+        ui.apply(RedrawEvent::MsgClear);
+        assert!(ui.messages.is_empty());
+    }
+
+    #[test]
+    fn cmdline_levels_stack() {
+        let mut ui = UiState::new();
+        let show = |level, firstc: &str| RedrawEvent::CmdlineShow {
+            content: vec![],
+            pos: 0,
+            firstc: firstc.into(),
+            prompt: String::new(),
+            indent: 0,
+            level,
+        };
+        ui.apply(show(1, ":"));
+        ui.apply(show(2, "="));
+        assert_eq!(ui.active_cmdline().unwrap().firstc, "=");
+        ui.apply(RedrawEvent::CmdlineHide {
+            level: 2,
+            abort: false,
+        });
+        assert_eq!(ui.active_cmdline().unwrap().firstc, ":");
+        ui.apply(RedrawEvent::CmdlineHide {
+            level: 1,
+            abort: true,
+        });
+        assert!(ui.active_cmdline().is_none());
+    }
+
+    #[test]
+    fn answering_a_confirm_prompt_clears_its_question() {
+        let mut ui = UiState::new();
+        ui.apply(RedrawEvent::MsgShow {
+            kind: "confirm".into(),
+            content: vec![crate::redraw::StyledChunk {
+                hl: 0,
+                text: "Save changes?".into(),
+            }],
+            replace_last: false,
+            history: false,
+            append: false,
+            id: None,
+        });
+        ui.apply(RedrawEvent::CmdlineShow {
+            content: vec![],
+            pos: 0,
+            firstc: String::new(),
+            prompt: "[Y]es, (N)o: ".into(),
+            indent: 0,
+            level: 1,
+        });
+        assert_eq!(ui.messages.len(), 1);
+        ui.apply(RedrawEvent::CmdlineHide {
+            level: 1,
+            abort: false,
+        });
+        assert!(ui.messages.is_empty());
     }
 
     #[test]

@@ -1,0 +1,630 @@
+//! The parts of Neovim's UI that we draw ourselves instead of Neovim drawing
+//! them into a grid: the tabline (`ext_tabline`), command line (`ext_cmdline`),
+//! completion menu (`ext_popupmenu`) and messages (`ext_messages`).
+//!
+//! They're laid out in cells so their text lines up with the editor's, but they
+//! float freely over the grids as rounded panels, and take their colors from
+//! Neovim's own highlight groups (`Pmenu`, `NormalFloat`, `TabLineSel`, ...),
+//! so colorschemes style them.
+
+use gpui::{Bounds, Pixels, Point, point, px, size};
+use nvim_ui::redraw::{HlId, StyledChunk, styled_plain};
+use nvim_ui::ui::{Cell, PopupmenuAnchor, UiState};
+
+use super::{Builder, Item, color, is_wide_char};
+
+/// Space between a panel's border and its text.
+const PAD_X: Pixels = px(8.);
+const PAD_Y: Pixels = px(4.);
+/// Gap between stacked panels and the window edges.
+const MARGIN: Pixels = px(8.);
+
+/// Whether the tabline should show, following 'showtabline'.
+pub fn tabline_visible(ui: &UiState) -> bool {
+    let Some(tabline) = &ui.tabline else {
+        return false;
+    };
+    match ui.option_i64("showtabline").unwrap_or(1) {
+        0 => false,
+        2 => true,
+        _ => tabline.tabs.len() > 1,
+    }
+}
+
+pub fn tabline_height(ui: &UiState, cell_height: Pixels) -> Pixels {
+    if tabline_visible(ui) {
+        cell_height + PAD_Y * 2.
+    } else {
+        px(0.)
+    }
+}
+
+/// Combining marks and joiners attach to the previous cell rather than taking
+/// their own.
+fn is_zero_width(c: char) -> bool {
+    matches!(c as u32, 0x0300..=0x036F | 0x200B..=0x200F | 0xFE00..=0xFE0F | 0x20D0..=0x20FF)
+}
+
+/// Lay out highlighted text as rows of cells, wrapping at `width` (and at
+/// newlines). Highlight 0 ("no highlight") becomes `base`.
+///
+/// If `mark` is a byte offset into the text, returns the cell it lands on, for
+/// placing a cursor.
+fn layout_cells(
+    chunks: &[StyledChunk],
+    base: HlId,
+    width: usize,
+    mark: Option<usize>,
+) -> (Vec<Vec<Cell>>, Option<(usize, usize)>) {
+    let width = width.max(2);
+    let mut rows: Vec<Vec<Cell>> = vec![Vec::new()];
+    let mut byte = 0;
+    let mut marked = None;
+    for chunk in chunks {
+        let hl = if chunk.hl == 0 { base } else { chunk.hl };
+        for c in chunk.text.chars() {
+            if mark == Some(byte) {
+                marked = Some((rows.len() - 1, rows.last().unwrap().len()));
+            }
+            byte += c.len_utf8();
+            let row = rows.last_mut().unwrap();
+            match c {
+                '\n' => rows.push(Vec::new()),
+                '\r' => {}
+                '\t' => {
+                    let to = (row.len() / 8 + 1) * 8;
+                    while row.len() < to.min(width) {
+                        row.push(Cell {
+                            text: " ".into(),
+                            hl,
+                        });
+                    }
+                }
+                c if is_zero_width(c) && !row.is_empty() => {
+                    row.last_mut().unwrap().text.push(c);
+                }
+                c => {
+                    let cells = if is_wide_char(c) { 2 } else { 1 };
+                    if row.len() + cells > width {
+                        rows.push(Vec::new());
+                    }
+                    let row = rows.last_mut().unwrap();
+                    row.push(Cell {
+                        text: c.to_string(),
+                        hl,
+                    });
+                    if cells == 2 {
+                        row.push(Cell {
+                            text: String::new(),
+                            hl,
+                        });
+                    }
+                }
+            }
+            if rows.last().unwrap().len() >= width {
+                rows.push(Vec::new());
+            }
+        }
+    }
+    if mark.is_some_and(|m| m >= byte) && marked.is_none() {
+        let last = rows.len() - 1;
+        marked = Some((last, rows[last].len()));
+    }
+    // Drop a trailing empty row left by wrapping exactly at the edge, unless
+    // the cursor sits on it.
+    if rows.len() > 1
+        && rows.last().unwrap().is_empty()
+        && marked.map(|m| m.0) != Some(rows.len() - 1)
+    {
+        rows.pop();
+    }
+    (rows, marked)
+}
+
+fn row_width(row: &[Cell]) -> usize {
+    row.len()
+}
+
+fn pad_rows(rows: &mut [Vec<Cell>], width: usize, hl: HlId) {
+    for row in rows {
+        while row.len() < width {
+            row.push(Cell {
+                text: " ".into(),
+                hl,
+            });
+        }
+    }
+}
+
+impl Builder<'_> {
+    fn hl(&self, group: &str) -> HlId {
+        self.ui.group_hl(group)
+    }
+
+    /// The first of `groups` Neovim told us about, else the last one's id (0).
+    fn hl_any(&self, groups: &[&str]) -> HlId {
+        groups
+            .iter()
+            .map(|g| self.hl(g))
+            .find(|&id| id != 0)
+            .unwrap_or(0)
+    }
+
+    /// Size of a panel holding `cols` x `rows` cells.
+    fn panel_size(&self, cols: usize, rows: usize) -> gpui::Size<Pixels> {
+        size(
+            self.m.cell_width * cols as f32 + PAD_X * 2.,
+            self.m.cell_height * rows as f32 + PAD_Y * 2.,
+        )
+    }
+
+    /// A rounded panel at `origin` filled with rows of cells. Returns the
+    /// top-left of the text area.
+    fn panel(
+        &mut self,
+        origin: Point<Pixels>,
+        rows: &[Vec<Cell>],
+        cols: usize,
+        base: HlId,
+        border: Option<HlId>,
+    ) -> Point<Pixels> {
+        let bg = color(self.ui.colors(base).bg);
+        let border = match border {
+            Some(hl) => color(self.ui.colors(hl).fg),
+            None => bg,
+        };
+        let bounds = Bounds::new(origin, self.panel_size(cols, rows.len()));
+        self.frame.items.push(Item::Panel {
+            bounds,
+            background: bg,
+            border,
+        });
+        let text_origin = origin + point(PAD_X, PAD_Y);
+        for (r, row) in rows.iter().enumerate() {
+            self.row_backgrounds(
+                row,
+                text_origin + point(px(0.), self.m.cell_height * r as f32),
+            );
+        }
+        for (r, row) in rows.iter().enumerate() {
+            self.row_text(
+                row,
+                text_origin + point(px(0.), self.m.cell_height * r as f32),
+            );
+        }
+        text_origin
+    }
+
+    /// Bottom edge of the grid area.
+    fn area_bottom(&self) -> Pixels {
+        self.offset.y + self.m.cell_height * self.rows as f32
+    }
+
+    fn area_right(&self) -> Pixels {
+        self.m.cell_width * self.cols as f32
+    }
+
+    pub(super) fn tabline(&mut self, height: Pixels) {
+        let Some(tabline) = &self.ui.tabline else {
+            return;
+        };
+        let fill = self.hl("TabLineFill");
+        let normal = self.hl("TabLine");
+        let selected = self.hl("TabLineSel");
+        let bar = Bounds::new(
+            point(px(0.), px(0.)),
+            size(self.area_right().max(px(1.)), height),
+        );
+        self.frame.rect(bar, color(self.ui.colors(fill).bg));
+
+        let mut x = px(0.);
+        for (i, tab) in tabline.tabs.iter().enumerate() {
+            let name = match tab.name.rsplit(['/', '\\']).next() {
+                Some(n) if !n.is_empty() => n,
+                _ => "[No Name]",
+            };
+            let label: String = format!(" {} {} ", i + 1, name).chars().take(32).collect();
+            let hl = if tab.tab == tabline.current_tab {
+                selected
+            } else {
+                normal
+            };
+            let row: Vec<Cell> = label
+                .chars()
+                .map(|c| Cell {
+                    text: c.to_string(),
+                    hl,
+                })
+                .collect();
+            let w = self.m.cell_width * row.len() as f32;
+            let bounds = Bounds::new(point(x, px(0.)), size(w, height));
+            self.frame.rect(bounds, color(self.ui.colors(hl).bg));
+            self.row_text(&row, point(x, PAD_Y));
+            self.frame.tab_hits.push((bounds, i + 1));
+            x += w + px(1.);
+        }
+    }
+
+    /// The command line, as a panel near the top of the window. Returns where
+    /// its text starts and the column its cursor is at, for anchoring the
+    /// completion menu.
+    pub(super) fn cmdline(&mut self) -> Option<(Point<Pixels>, usize)> {
+        let cmdline = self.ui.active_cmdline()?.clone();
+        let base = self.hl_any(&["NormalFloat", "Pmenu"]);
+
+        // firstc/prompt and indent come first; the cursor position is a byte
+        // offset into the content, so shift it past them.
+        let mut chunks: Vec<StyledChunk> = Vec::new();
+        let prefix = format!(
+            "{}{}{}",
+            cmdline.firstc,
+            cmdline.prompt,
+            " ".repeat(cmdline.indent)
+        );
+        chunks.push(StyledChunk {
+            hl: 0,
+            text: prefix.clone(),
+        });
+        let mut content = cmdline.content.clone();
+        if let Some((c, shift)) = &cmdline.special {
+            insert_special(&mut content, cmdline.pos, c, *shift);
+        }
+        chunks.extend(content);
+        let cursor_byte = prefix.len() + cmdline.pos;
+
+        let max_cols = self.cols.saturating_sub(4).max(10);
+        // A confirm question goes with its answer, above the prompt.
+        let confirm = self.ui.messages.iter().filter(|m| m.is_confirm());
+        let block: Vec<Vec<Cell>> = confirm
+            .map(|m| &m.content)
+            .chain(&self.ui.cmdline_block)
+            .flat_map(|line| layout_cells(line, base, max_cols, None).0)
+            .collect();
+        let (lines, cursor) = layout_cells(&chunks, base, max_cols, Some(cursor_byte));
+        let content_cols = block
+            .iter()
+            .chain(&lines)
+            .map(|r| row_width(r))
+            .max()
+            .unwrap_or(0)
+            + 1;
+        let cols = content_cols.max(60.min(max_cols)).min(max_cols);
+        let mut rows: Vec<Vec<Cell>> = block.into_iter().chain(lines).collect();
+        pad_rows(&mut rows, cols, base);
+
+        let size = self.panel_size(cols, rows.len());
+        let x = ((self.area_right() - size.width) / 2.).max(MARGIN);
+        let y = self.offset.y + (self.m.cell_height * (self.rows as f32 * 0.2).floor()).max(MARGIN);
+        let border = self.hl_any(&["FloatBorder", "NormalFloat"]);
+        let text_origin = self.panel(point(x, y), &rows, cols, base, Some(border));
+
+        // A thin bar cursor, like in insert mode.
+        let block_rows = rows.len() - layout_cells(&chunks, base, max_cols, None).0.len();
+        let (cr, cc) = cursor.unwrap_or((0, 0));
+        let cursor_origin = text_origin
+            + point(
+                self.m.cell_width * cc as f32,
+                self.m.cell_height * (block_rows + cr) as f32,
+            );
+        let bar = Bounds::new(cursor_origin, gpui::size(px(2.), self.m.cell_height));
+        self.frame.rect(bar, color(self.ui.colors(base).fg));
+        self.frame.ime_cursor = Some(Bounds::new(
+            cursor_origin,
+            gpui::size(self.m.cell_width, self.m.cell_height),
+        ));
+        Some((
+            text_origin + point(px(0.), self.m.cell_height * rows.len() as f32 + PAD_Y),
+            prefix.chars().count(),
+        ))
+    }
+
+    /// The completion menu, below its anchor (or above, if there's no room).
+    pub(super) fn popupmenu(&mut self, cmdline: Option<(Point<Pixels>, usize)>) {
+        let Some(pum) = &self.ui.popupmenu else {
+            return;
+        };
+        if pum.items.is_empty() {
+            return;
+        }
+        let normal = self.hl("Pmenu");
+        let sel = self.hl_any(&["PmenuSel", "Pmenu"]);
+        let kind_n = self.hl_any(&["PmenuKind", "Pmenu"]);
+        let kind_s = self.hl_any(&["PmenuKindSel", "PmenuSel", "Pmenu"]);
+        let extra_n = self.hl_any(&["PmenuExtra", "Pmenu"]);
+        let extra_s = self.hl_any(&["PmenuExtraSel", "PmenuSel", "Pmenu"]);
+        let sbar = self.hl_any(&["PmenuSbar", "Pmenu"]);
+        let thumb = self.hl_any(&["PmenuThumb", "PmenuSel"]);
+
+        let clip = |s: &str, n: usize| -> String { s.chars().take(n).collect() };
+        let w_word = pum
+            .items
+            .iter()
+            .map(|i| i.word.chars().count())
+            .max()
+            .unwrap_or(0)
+            .min(40);
+        let w_kind = pum
+            .items
+            .iter()
+            .map(|i| i.kind.chars().count())
+            .max()
+            .unwrap_or(0)
+            .min(16);
+        let w_menu = pum
+            .items
+            .iter()
+            .map(|i| i.menu.chars().count())
+            .max()
+            .unwrap_or(0)
+            .min(30);
+
+        // Rows available below and above the anchor.
+        let cell_h = self.m.cell_height;
+        let (anchor, anchor_h) = match (pum.anchor, cmdline) {
+            (PopupmenuAnchor::Cmdline { col }, Some((origin, prefix_cols))) => {
+                let x = origin.x + self.m.cell_width * (prefix_cols + col as usize) as f32;
+                (point(x, origin.y - cell_h - PAD_Y), cell_h)
+            }
+            (PopupmenuAnchor::Grid { grid, row, col }, _) => {
+                let Some((r0, c0)) = self.ui.grid_origin(grid) else {
+                    return;
+                };
+                (self.at(r0 + row as f64, c0 + col as f64), cell_h)
+            }
+            _ => return,
+        };
+        let below = ((self.area_bottom() - (anchor.y + anchor_h)) / cell_h).floor() as usize;
+        let above = ((anchor.y - self.offset.y) / cell_h).floor() as usize;
+        let limit = match self.ui.option_i64("pumheight") {
+            Some(h) if h > 0 => h as usize,
+            _ => 15,
+        };
+        let space = below.max(above).saturating_sub(1);
+        let visible = pum.items.len().min(limit).min(space.max(1));
+        let place_below = below.saturating_sub(1) >= visible || below >= above;
+
+        // Scroll so the selection stays in view.
+        let first = match pum.selected {
+            Some(s) if s >= visible => s + 1 - visible,
+            _ => 0,
+        };
+        let scrollbar = pum.items.len() > visible;
+        let mut rows = Vec::with_capacity(visible);
+        for (i, item) in pum.items.iter().enumerate().skip(first).take(visible) {
+            let selected = pum.selected == Some(i);
+            let (h, hk, he) = if selected {
+                (sel, kind_s, extra_s)
+            } else {
+                (normal, kind_n, extra_n)
+            };
+            let mut row: Vec<Cell> = Vec::new();
+            let mut push = |text: String, width: usize, hl: HlId| {
+                let mut n = 0;
+                for c in text.chars() {
+                    row.push(Cell {
+                        text: c.to_string(),
+                        hl,
+                    });
+                    n += 1;
+                }
+                for _ in n..width {
+                    row.push(Cell {
+                        text: " ".into(),
+                        hl,
+                    });
+                }
+            };
+            push(clip(&item.word, w_word), w_word, h);
+            if w_kind > 0 {
+                push(format!(" {}", clip(&item.kind, w_kind)), w_kind + 1, hk);
+            }
+            if w_menu > 0 {
+                push(format!(" {}", clip(&item.menu, w_menu)), w_menu + 1, he);
+            }
+            push(" ".into(), 1, h);
+            rows.push(row);
+        }
+        if scrollbar {
+            let total = pum.items.len();
+            let thumb_len = (visible * visible).div_ceil(total).max(1);
+            let thumb_start = first * visible / total;
+            for (r, row) in rows.iter_mut().enumerate() {
+                let hl = if (thumb_start..thumb_start + thumb_len).contains(&r) {
+                    thumb
+                } else {
+                    sbar
+                };
+                row.push(Cell {
+                    text: " ".into(),
+                    hl,
+                });
+            }
+        }
+        let cols = rows.first().map_or(0, |r| r.len());
+
+        let size = self.panel_size(cols, rows.len());
+        // Line the item text up with the completed word.
+        let mut x = anchor.x - PAD_X;
+        x = x.min(self.area_right() - size.width - MARGIN).max(px(0.));
+        let y = if place_below {
+            anchor.y + anchor_h
+        } else {
+            anchor.y - size.height
+        };
+        let border = self.hl_any(&["PmenuBorder", "FloatBorder", "Pmenu"]);
+        self.panel(point(x, y), &rows, cols, normal, Some(border));
+    }
+
+    /// Messages, stacked in the bottom-right corner, newest at the bottom.
+    pub(super) fn messages(&mut self) {
+        if self.ui.messages.is_empty() {
+            return;
+        }
+        let base = self.hl_any(&["NormalFloat", "Pmenu"]);
+        let max_cols = (self.cols * 3 / 5)
+            .clamp(20, 100)
+            .min(self.cols.saturating_sub(2).max(2));
+        let mut y = self.area_bottom() - self.m.cell_height - MARGIN;
+        let in_cmdline = self.ui.active_cmdline().is_some();
+        for message in self.ui.messages.iter().rev() {
+            if in_cmdline && message.is_confirm() {
+                continue; // Drawn in the command line panel.
+            }
+            let (mut rows, _) = layout_cells(&message.content, base, max_cols, None);
+            // Keep huge outputs (`:ls`, `:set all`) to their last lines.
+            let max_rows = (self.rows / 2).max(3);
+            if rows.len() > max_rows {
+                rows.drain(..rows.len() - max_rows);
+            }
+            let cols = rows.iter().map(|r| row_width(r)).max().unwrap_or(1).max(1);
+            pad_rows(&mut rows, cols, base);
+            let size = self.panel_size(cols, rows.len());
+            if y - size.height < self.offset.y {
+                break;
+            }
+            y -= size.height;
+            let x = self.area_right() - size.width - MARGIN;
+            let border = if message.is_error() {
+                self.hl_any(&["ErrorMsg", "FloatBorder"])
+            } else if message.is_warning() {
+                self.hl_any(&["WarningMsg", "FloatBorder"])
+            } else if message.is_prompt() {
+                self.hl_any(&["Question", "MoreMsg", "FloatBorder"])
+            } else {
+                self.hl_any(&["FloatBorder", "NormalFloat"])
+            };
+            self.panel(point(x.max(px(0.)), y), &rows, cols, base, Some(border));
+            y -= MARGIN / 2.;
+        }
+    }
+
+    /// 'showmode' (and "recording @q"), 'showcmd' and the ruler: there's no
+    /// command line row with `ext_messages`, so they float in the bottom-left.
+    pub(super) fn status_area(&mut self) {
+        let ui = self.ui;
+        // Pending keys mean nothing while the command line has the focus.
+        let showcmd: &[StyledChunk] = if ui.active_cmdline().is_some() {
+            &[]
+        } else {
+            &ui.showcmd
+        };
+        let parts: Vec<&[StyledChunk]> = [&ui.showmode[..], showcmd, &ui.ruler[..]]
+            .into_iter()
+            .filter(|c| !styled_plain(c).trim().is_empty())
+            .collect();
+        if parts.is_empty() {
+            return;
+        }
+        let base = self.hl_any(&["NormalFloat", "Pmenu"]);
+        let mut chunks = Vec::new();
+        for (i, part) in parts.iter().enumerate() {
+            if i > 0 {
+                chunks.push(StyledChunk {
+                    hl: 0,
+                    text: "  ".into(),
+                });
+            }
+            chunks.extend(part.iter().cloned());
+        }
+        let (mut rows, _) = layout_cells(&chunks, base, self.cols.max(2), None);
+        rows.truncate(1);
+        let cols = rows[0].len().max(1);
+        pad_rows(&mut rows, cols, base);
+        let size = self.panel_size(cols, 1);
+        let y = self.area_bottom() - self.m.cell_height - MARGIN - size.height;
+        self.panel(point(MARGIN, y), &rows, cols, base, None);
+    }
+
+    /// `:messages` output, in a large panel in the middle of the window.
+    pub(super) fn message_history(&mut self) {
+        let Some(entries) = &self.ui.message_history else {
+            return;
+        };
+        let base = self.hl_any(&["NormalFloat", "Pmenu"]);
+        let cols = self.cols.saturating_sub(8).clamp(10, 120);
+        let mut rows: Vec<Vec<Cell>> = entries
+            .iter()
+            .flat_map(|(_, content)| layout_cells(content, base, cols, None).0)
+            .collect();
+        if rows.is_empty() {
+            rows.push(Vec::new());
+        }
+        let max_rows = (self.rows * 7 / 10).max(3);
+        if rows.len() > max_rows {
+            rows.drain(..rows.len() - max_rows);
+        }
+        pad_rows(&mut rows, cols, base);
+        let size = self.panel_size(cols, rows.len());
+        let x = ((self.area_right() - size.width) / 2.).max(px(0.));
+        let y =
+            self.offset.y + ((self.area_bottom() - self.offset.y - size.height) / 2.).max(px(0.));
+        let border = self.hl_any(&["FloatBorder", "NormalFloat"]);
+        self.panel(point(x, y), &rows, cols, base, Some(border));
+    }
+}
+
+/// Show a pending special character (after `<C-v>` etc.) at byte `pos`.
+fn insert_special(content: &mut Vec<StyledChunk>, pos: usize, c: &str, shift: bool) {
+    let mut text = styled_plain(content);
+    let pos = pos.min(text.len());
+    if !shift && let Some(next) = text[pos..].chars().next() {
+        text.replace_range(pos..pos + next.len_utf8(), "");
+    }
+    text.insert_str(pos, c);
+    *content = vec![StyledChunk { hl: 0, text }];
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn chunk(text: &str) -> StyledChunk {
+        StyledChunk {
+            hl: 0,
+            text: text.into(),
+        }
+    }
+
+    fn text(rows: &[Vec<Cell>]) -> Vec<String> {
+        rows.iter()
+            .map(|r| r.iter().map(|c| c.text.as_str()).collect())
+            .collect()
+    }
+
+    #[test]
+    fn wraps_at_width_and_newlines() {
+        let (rows, _) = layout_cells(&[chunk("abcdef\ngh")], 5, 4, None);
+        assert_eq!(text(&rows), ["abcd", "ef", "gh"]);
+        assert!(rows.iter().flatten().all(|c| c.hl == 5));
+    }
+
+    #[test]
+    fn wide_characters_take_two_cells_and_wrap_whole() {
+        let (rows, _) = layout_cells(&[chunk("ab日本")], 0, 3, None);
+        assert_eq!(text(&rows), ["ab", "日", "本"]);
+        assert_eq!(rows[1].len(), 2);
+    }
+
+    #[test]
+    fn mark_finds_the_cursor_cell() {
+        let chunks = [chunk(":"), chunk("e 日x")];
+        // Byte offsets: ':'=0 'e'=1 ' '=2 '日'=3..6 'x'=6, end=7.
+        assert_eq!(layout_cells(&chunks, 0, 80, Some(6)).1, Some((0, 5)));
+        assert_eq!(layout_cells(&chunks, 0, 80, Some(7)).1, Some((0, 6)));
+        // At the end of a row that wrapped, the cursor goes to the next row.
+        assert_eq!(
+            layout_cells(&[chunk("abcd")], 0, 4, Some(4)).1,
+            Some((1, 0))
+        );
+    }
+
+    #[test]
+    fn special_char_overwrites_or_shifts() {
+        let mut c = vec![chunk("abc")];
+        insert_special(&mut c, 1, "^", false);
+        assert_eq!(styled_plain(&c), "a^c");
+        let mut c = vec![chunk("abc")];
+        insert_special(&mut c, 1, "^", true);
+        assert_eq!(styled_plain(&c), "a^bc");
+    }
+}

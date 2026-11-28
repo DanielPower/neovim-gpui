@@ -196,3 +196,114 @@ fn ui_state_tracks_a_floating_window() {
     let pos = |id| order.iter().position(|g| *g == id).unwrap();
     assert!(pos(grid) > pos(2), "draw order {order:?}");
 }
+
+#[test]
+fn ext_ui_events_arrive_and_fold_into_state() {
+    let Some((nvim, rx)) = spawn() else { return };
+    block_on(nvim.ui_attach(60, 15, &UiOptions::default())).expect("ui_attach");
+    let mut ui = nvim_ui::ui::UiState::new();
+    let mut pump = |done: &dyn Fn(&nvim_ui::ui::UiState) -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
+            match rx.try_recv() {
+                Ok(note) if note.method == "redraw" => {
+                    for e in decode_redraw(&note.params) {
+                        ui.apply(e);
+                    }
+                    if done(&ui) {
+                        return;
+                    }
+                }
+                Ok(_) => {}
+                Err(_) => std::thread::sleep(Duration::from_millis(10)),
+            }
+        }
+        panic!(
+            "timed out; state: cmdlines={:?} messages={:?} pum={:?} tabline={:?}",
+            ui.cmdlines, ui.messages, ui.popupmenu, ui.tabline
+        );
+    };
+    pump(&|ui| !ui.grids.is_empty());
+
+    // Command line.
+    nvim.send_input(":echo 'hi'").unwrap();
+    pump(&|ui| {
+        ui.active_cmdline().is_some_and(|c| {
+            c.firstc == ":" && nvim_ui::redraw::styled_plain(&c.content) == "echo 'hi'"
+        })
+    });
+
+    // Message.
+    nvim.send_input("<CR>").unwrap();
+    pump(&|ui| {
+        ui.active_cmdline().is_none()
+            && ui
+                .messages
+                .iter()
+                .any(|m| nvim_ui::redraw::styled_plain(&m.content) == "hi")
+    });
+
+    // Completion menu.
+    nvim.send_input("ialpha alpine al<C-n>").unwrap();
+    pump(&|ui| ui.popupmenu.as_ref().is_some_and(|p| p.items.len() == 2));
+    nvim.send_input("<Esc>").unwrap();
+    pump(&|ui| ui.popupmenu.is_none());
+
+    // Tabline.
+    nvim.send_input(":tabnew<CR>").unwrap();
+    pump(&|ui| ui.tabline.as_ref().is_some_and(|t| t.tabs.len() == 2));
+}
+
+#[test]
+fn config_hook_reports_disabled_extensions() {
+    // `--cmd` runs before VimEnter, like a user's init.lua would.
+    let config = SpawnConfig {
+        args: [
+            "--clean",
+            "-n",
+            "--cmd",
+            "let g:neovim_gpui = {'ext_messages': v:false, 'ext_tabline': v:false, 'other': 1}",
+        ]
+        .map(Into::into)
+        .to_vec(),
+        ..Default::default()
+    };
+    let Ok((nvim, rx)) = Neovim::spawn(&config) else {
+        eprintln!("skipping: no nvim");
+        return;
+    };
+    let info = block_on(nvim.get_api_info()).expect("api info");
+    block_on(nvim.install_config_hook(info.channel_id)).expect("hook");
+    block_on(nvim.ui_attach(40, 10, &UiOptions::default())).expect("ui_attach");
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let config = loop {
+        assert!(Instant::now() < deadline, "no config notification");
+        match rx.try_recv() {
+            Ok(note) if note.method == nvim_ui::CONFIG_NOTIFICATION => {
+                break note.params[0].clone();
+            }
+            Ok(_) => {}
+            Err(_) => std::thread::sleep(Duration::from_millis(10)),
+        }
+    };
+    let mut disabled = nvim_ui::config_disabled_extensions(&config);
+    disabled.sort();
+    assert_eq!(disabled, ["ext_messages", "ext_tabline"]);
+    assert_eq!(
+        block_on(nvim.exec_lua("return vim.g.neovim_gpui_running", vec![])).unwrap(),
+        rmpv::Value::from(1)
+    );
+
+    // Turning an extension off after attach works, Neovim reports it, and the
+    // command line comes back to the grid.
+    block_on(nvim.set_ui_option("ext_messages", false)).expect("set option");
+    redraw_until(&rx, |evs| {
+        evs.iter().any(|e| {
+            matches!(e, RedrawEvent::OptionSet { name, value }
+                if name == "ext_messages" && value.as_bool() == Some(false))
+        })
+    });
+    let cmdheight = block_on(nvim.exec_lua("return vim.o.cmdheight", vec![])).unwrap();
+    assert_eq!(cmdheight, rmpv::Value::from(1));
+}

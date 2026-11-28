@@ -3,19 +3,23 @@
 
 use std::ops::Range;
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui::{
     AsyncWindowContext, Bounds, Context, ElementInputHandler, EntityInputHandler, FocusHandle,
     KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
     ScrollDelta, ScrollEvent, UTF16Selection, WeakEntity, Window, canvas, div, point, prelude::*,
-    rgb,
+    px, rgb,
 };
 use nvim_ui::redraw::{GridId, RedrawEvent, decode_redraw};
 use nvim_ui::ui::UiState;
-use nvim_ui::{MIN_VERSION, Neovim, Notification, SpawnConfig, UiOptions};
+use nvim_ui::{
+    CONFIG_NOTIFICATION, MIN_VERSION, Neovim, Notification, SpawnConfig, UiOptions,
+    config_disabled_extensions,
+};
 
 use crate::input::{escape_text, keystroke_to_nvim, mouse_modifiers};
-use crate::renderer::{FontSettings, Metrics, build_frame, cursor_bounds};
+use crate::renderer::{FontSettings, Layout, Metrics, build_frame, tabline_height};
 
 /// Whether Alt/Option sends Meta (`<M-x>`) rather than typing a character. On
 /// macOS Option is how people type é, ß and friends, so it types there.
@@ -47,6 +51,13 @@ pub struct Editor {
     drag: Option<MouseDrag>,
     /// Scroll distance not yet sent, in wheel notches.
     scroll_remainder: Point<f32>,
+    /// From the last frame: where the IME popup goes, and clickable tabs.
+    ime_cursor: Option<Bounds<Pixels>>,
+    tab_hits: Vec<(Bounds<Pixels>, usize)>,
+    /// Height of the tabline in the last frame; the grid area starts below it.
+    tabline_height: Pixels,
+    /// Messages that already have a dismiss timer, by serial.
+    timed_messages: std::collections::HashSet<u64>,
     _io_task: Option<gpui::Task<()>>,
     _subscriptions: Vec<gpui::Subscription>,
 }
@@ -57,6 +68,7 @@ impl Editor {
         let default_font = FontSettings::platform_default(&installed_fonts)
             .with_symbol_fallbacks(&installed_fonts);
         let metrics = Metrics::new(default_font.clone(), 0, window);
+        // The tabline only shows once there are tabs, so it takes no room yet.
         let initial_size = metrics.grid_size(window.viewport_size());
 
         let focus_handle = cx.focus_handle();
@@ -100,6 +112,10 @@ impl Editor {
             preedit: None,
             drag: None,
             scroll_remainder: Point::default(),
+            ime_cursor: None,
+            tab_hits: Vec::new(),
+            tabline_height: px(0.),
+            timed_messages: Default::default(),
             _io_task: None,
             _subscriptions: subscriptions,
         };
@@ -179,18 +195,35 @@ impl Editor {
             self.send(|nvim| nvim.send_input(&keys));
             cx.stop_propagation();
         }
+        // `:messages` stays up until the next key, like the hit-enter prompt.
+        if self.ui.message_history.take().is_some() {
+            cx.notify();
+        }
     }
 
     /// The global-grid cell under a window position, fractional.
     fn cell_at(&self, position: Point<Pixels>) -> (f64, f64) {
         (
-            (position.y / self.metrics.cell_height) as f64,
+            ((position.y - self.tabline_height) / self.metrics.cell_height) as f64,
             (position.x / self.metrics.cell_width) as f64,
         )
     }
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.focus_handle.focus(window, cx);
+        if let Some(&(_, tab)) = self
+            .tab_hits
+            .iter()
+            .find(|(bounds, _)| bounds.contains(&event.position))
+        {
+            if event.button == MouseButton::Left {
+                self.send(|nvim| nvim.send_input(&format!("<Cmd>tabnext {tab}<CR>")));
+            }
+            return;
+        }
+        if event.position.y < self.tabline_height {
+            return;
+        }
         let button = match event.button {
             MouseButton::Left => "left",
             MouseButton::Right => "right",
@@ -290,9 +323,39 @@ impl Editor {
         send(if dx > 0 { "left" } else { "right" }, dx);
     }
 
+    /// Start a timer for each new message that should go away on its own.
+    /// Prompts (like "Press ENTER" or `confirm()`) stay until Neovim clears them.
+    fn schedule_message_dismissal(&mut self, cx: &mut Context<Self>) {
+        let live: std::collections::HashSet<u64> =
+            self.ui.messages.iter().map(|m| m.serial).collect();
+        self.timed_messages.retain(|s| live.contains(s));
+        for message in &self.ui.messages {
+            if message.is_prompt() || !self.timed_messages.insert(message.serial) {
+                continue;
+            }
+            let lines = nvim_ui::redraw::styled_plain(&message.content)
+                .lines()
+                .count()
+                .max(1) as u64;
+            let base = if message.is_error() { 8000 } else { 4000 };
+            let delay = Duration::from_millis(base + 500 * (lines - 1).min(10));
+            let serial = message.serial;
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(delay).await;
+                this.update(cx, |editor, cx| {
+                    if editor.ui.dismiss_message(serial) {
+                        cx.notify();
+                    }
+                })
+                .ok();
+            })
+            .detach();
+        }
+    }
+
     /// Ask Neovim to match the window size, if it changed.
-    fn sync_size(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let size = self.metrics.grid_size(window.viewport_size());
+    fn sync_size(&mut self, area: gpui::Size<Pixels>, cx: &mut Context<Self>) {
+        let size = self.metrics.grid_size(area);
         if !self.attached || size == self.requested_size {
             return;
         }
@@ -323,6 +386,10 @@ async fn run(
                 "Neovim {} is too old; {MIN_VERSION} or newer is required",
                 info.version
             );
+        }
+        // Before attaching, so it's in place before the user's config runs.
+        if let Err(err) = nvim.install_config_hook(info.channel_id).await {
+            log::warn!("could not install the config hook: {err}");
         }
         nvim.ui_attach(cols, rows, &UiOptions::default()).await?;
         anyhow::Ok(info)
@@ -364,6 +431,19 @@ async fn run(
                     return; // The view is gone.
                 }
             }
+            CONFIG_NOTIFICATION => {
+                let names = note
+                    .params
+                    .first()
+                    .map(config_disabled_extensions)
+                    .unwrap_or_default();
+                for name in names {
+                    log::info!("g:neovim_gpui turns off {name}");
+                    if let Err(err) = nvim.set_ui_option(&name, false).await {
+                        log::warn!("could not turn off {name}: {err}");
+                    }
+                }
+            }
             other => log::debug!("ignoring notification {other}"),
         }
     }
@@ -386,9 +466,25 @@ impl Render for Editor {
         }
 
         self.update_metrics(window);
-        self.sync_size(window, cx);
+        self.tabline_height = tabline_height(&self.ui, self.metrics.cell_height);
+        let mut area = window.viewport_size();
+        area.height = (area.height - self.tabline_height).max(px(0.));
+        self.sync_size(area, cx);
+        self.schedule_message_dismissal(cx);
 
-        let frame = build_frame(&self.ui, &self.metrics, self.preedit.as_deref(), window);
+        let layout = Layout {
+            tabline_height: self.tabline_height,
+            area,
+        };
+        let mut frame = build_frame(
+            &self.ui,
+            &self.metrics,
+            &layout,
+            self.preedit.as_deref(),
+            window,
+        );
+        self.ime_cursor = frame.ime_cursor;
+        self.tab_hits = std::mem::take(&mut frame.tab_hits);
         let entity = cx.entity();
         let focus_handle = self.focus_handle.clone();
         div()
@@ -502,7 +598,7 @@ impl EntityInputHandler for Editor {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        let mut bounds = cursor_bounds(&self.ui, &self.metrics)?;
+        let mut bounds = self.ime_cursor?;
         bounds.origin += element_bounds.origin;
         bounds.origin.x += self.metrics.cell_width * range_utf16.start as f32;
         Some(bounds)

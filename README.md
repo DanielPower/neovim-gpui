@@ -10,7 +10,9 @@ in GPUI.
 ## Status
 
 Early, but usable as a basic editor. Neovim's windows, floats, highlights and
-cursor are drawn natively in GPUI. Keyboard (including dead keys and IME
+cursor are drawn natively in GPUI, and so are the command line (a centered
+panel), the completion menu, messages (stacked in the bottom right, timing out
+unless they're a prompt), `:messages` history and the tabline. Keyboard (including dead keys and IME
 composition), mouse clicks, drags and scrolling are passed to Neovim, and
 closing the window runs `:confirm qall`, so unsaved changes prompt first.
 
@@ -28,7 +30,23 @@ Roadmap:
 2. Render grids: text, highlights, cursor *(done)*
 3. Input: keyboard, mouse, IME, clipboard *(done)*
 4. Native command line, completion menu, messages and tabline (`ext_cmdline`,
-   `ext_popupmenu`, `ext_messages`, `ext_tabline`)
+   `ext_popupmenu`, `ext_messages`, `ext_tabline`) *(done)*
+
+## Configuring from Neovim
+
+The GUI sets `g:neovim_gpui_running` before your config runs, so you can check
+for it. After startup it reads `g:neovim_gpui`, which can turn off native UI
+pieces when a plugin already handles them:
+
+```lua
+vim.g.neovim_gpui = {
+  ext_messages = false, -- e.g. noice.nvim draws messages itself
+  ext_tabline = false,  -- e.g. bufferline.nvim or a custom 'tabline'
+}
+```
+
+`ext_cmdline` and `ext_popupmenu` can be turned off the same way. Turning off
+`ext_messages` brings back Neovim's own message line (`cmdheight` 1).
 
 ## Building
 
@@ -74,7 +92,9 @@ Set `RUST_LOG=debug` to see RPC traffic, and `RUST_LOG=trace` for unhandled UI e
 
 - `crates/nvim-ui`: runtime-agnostic msgpack-RPC client, process spawning, typed
   decoding of `redraw` events, and `UiState`, which folds those events into grids,
-  highlights, window placements and cursor state. No GPUI dependency, so it's
+  highlights, window placements, cursor state and the command line, menu,
+  messages and tabline. No GPUI dependency, so it's
   testable on its own.
 - `crates/app`: the GPUI application. `renderer.rs` turns `UiState` into painted
-  backgrounds and shaped text; `editor.rs` owns Neovim and the view.
+  backgrounds and shaped text, with `renderer/chrome.rs` drawing the command
+  line, menu, messages and tabline; `editor.rs` owns Neovim and the view.

@@ -10,12 +10,15 @@
 //! its own, two cells wide.
 
 use gpui::{
-    App, Bounds, Font, FontFallbacks, FontStyle, FontWeight, Hsla, Pixels, Point, ShapedLine,
-    SharedString, StrikethroughStyle, TextAlign, TextRun, UnderlineStyle, Window, fill, font,
-    point, px, rgb, size,
+    App, BorderStyle, Bounds, Corners, Edges, Font, FontFallbacks, FontStyle, FontWeight, Hsla,
+    Pixels, Point, ShapedLine, SharedString, StrikethroughStyle, TextAlign, TextRun,
+    UnderlineStyle, Window, fill, font, point, px, quad, rgb, size,
 };
 use nvim_ui::redraw::{CursorShape, HlId};
 use nvim_ui::ui::{Cell, GLOBAL_GRID, Grid, UiState};
+
+mod chrome;
+pub use chrome::tabline_height;
 
 /// Font family and size, from Neovim's `guifont` option or our defaults.
 #[derive(Debug, Clone, PartialEq)]
@@ -316,10 +319,21 @@ pub struct Frame {
     pub background: Hsla,
     items: Vec<Item>,
     line_height: Pixels,
+    /// Clickable tabs in the tabline: bounds and tab number (from 1).
+    pub tab_hits: Vec<(Bounds<Pixels>, usize)>,
+    /// Where text input is going: the grid cursor or the command line cursor.
+    /// The IME candidate window is placed here.
+    pub ime_cursor: Option<Bounds<Pixels>>,
 }
 
 enum Item {
     Rect(Bounds<Pixels>, Hsla),
+    /// A rounded, bordered panel.
+    Panel {
+        bounds: Bounds<Pixels>,
+        background: Hsla,
+        border: Hsla,
+    },
     Text(Point<Pixels>, Box<ShapedLine>),
 }
 
@@ -328,6 +342,18 @@ impl Frame {
         for item in self.items {
             match item {
                 Item::Rect(bounds, color) => window.paint_quad(fill(bounds + origin, color)),
+                Item::Panel {
+                    bounds,
+                    background,
+                    border,
+                } => window.paint_quad(quad(
+                    bounds + origin,
+                    Corners::all(PANEL_RADIUS),
+                    background,
+                    Edges::all(px(1.)),
+                    border,
+                    BorderStyle::Solid,
+                )),
                 Item::Text(pos, line) => {
                     if let Err(err) = line.paint(
                         origin + pos,
@@ -353,11 +379,26 @@ fn color(c: u32) -> Hsla {
     rgb(c).into()
 }
 
+const PANEL_RADIUS: Pixels = px(6.);
+
 struct Builder<'a> {
     ui: &'a UiState,
     m: &'a Metrics,
     window: &'a Window,
     frame: Frame,
+    /// Top-left of the grid area (below the tabline).
+    offset: Point<Pixels>,
+    /// Size of the grid area, in cells.
+    cols: usize,
+    rows: usize,
+}
+
+/// How the editor is laid out this frame.
+pub struct Layout {
+    /// Height of the tabline, or zero when it's hidden.
+    pub tabline_height: Pixels,
+    /// Size of the grid area in pixels.
+    pub area: gpui::Size<Pixels>,
 }
 
 /// Build the frame for the current UI state.
@@ -367,9 +408,11 @@ struct Builder<'a> {
 pub fn build_frame(
     ui: &UiState,
     metrics: &Metrics,
+    layout: &Layout,
     preedit: Option<&str>,
     window: &Window,
 ) -> Frame {
+    let (cols, rows) = metrics.grid_size(layout.area);
     let mut b = Builder {
         ui,
         m: metrics,
@@ -378,31 +421,49 @@ pub fn build_frame(
             background: color(ui.default_colors.bg),
             items: Vec::new(),
             line_height: metrics.cell_height,
+            tab_hits: Vec::new(),
+            ime_cursor: None,
         },
+        offset: point(px(0.), layout.tabline_height),
+        cols: cols as usize,
+        rows: rows as usize,
     };
+    if layout.tabline_height > px(0.) {
+        b.tabline(layout.tabline_height);
+    }
     for (grid_id, (row, col)) in ui.draw_order() {
         let grid = &ui.grids[&grid_id];
-        b.grid(grid, metrics.cell_origin(row, col), grid_id == GLOBAL_GRID);
+        let origin = b.at(row, col);
+        b.grid(grid, origin, grid_id == GLOBAL_GRID);
+    }
+    b.status_area();
+    b.messages();
+    let cmdline_anchor = b.cmdline();
+    b.popupmenu(cmdline_anchor);
+    b.message_history();
+
+    if cmdline_anchor.is_none() {
+        b.frame.ime_cursor = ui.cursor_screen_pos().map(|(row, col)| {
+            Bounds::new(
+                b.at(row, col),
+                size(metrics.cell_width, metrics.cell_height),
+            )
+        });
     }
     match preedit {
         Some(text) if !text.is_empty() => b.preedit(text),
-        _ if !ui.busy => b.cursor(),
+        _ if !ui.busy && cmdline_anchor.is_none() => b.cursor(),
         _ => {}
     }
     b.frame
 }
 
-/// The cursor cell's bounds relative to the editor origin, for placing the IME
-/// candidate window.
-pub fn cursor_bounds(ui: &UiState, m: &Metrics) -> Option<Bounds<Pixels>> {
-    let (row, col) = ui.cursor_screen_pos()?;
-    Some(Bounds::new(
-        m.cell_origin(row, col),
-        size(m.cell_width, m.cell_height),
-    ))
-}
-
 impl Builder<'_> {
+    /// Pixel position of a global-grid cell.
+    fn at(&self, row: f64, col: f64) -> Point<Pixels> {
+        self.offset + self.m.cell_origin(row, col)
+    }
+
     fn grid(&mut self, grid: &Grid, origin: Point<Pixels>, is_global: bool) {
         let m = self.m;
         // Windows and floats are opaque: cover whatever is beneath them.
@@ -559,11 +620,11 @@ impl Builder<'_> {
     /// IME composition text at the cursor: underlined, on an opaque background,
     /// one cell per character (two for wide ones).
     fn preedit(&mut self, text: &str) {
-        let Some((row, col)) = self.ui.cursor_screen_pos() else {
+        let Some(cursor) = self.frame.ime_cursor else {
             return;
         };
         let m = self.m;
-        let mut x = m.cell_origin(row, col);
+        let mut x = cursor.origin;
         let colors = self.ui.colors(0);
         for ch in text.chars() {
             let cells = if is_wide_char(ch) { 2 } else { 1 };
@@ -620,7 +681,7 @@ impl Builder<'_> {
         };
 
         let m = self.m;
-        let origin = m.cell_origin(row, col);
+        let origin = self.at(row, col);
         let cell_w = m.cell_width * if wide { 2.0 } else { 1.0 };
         let bounds = match style.shape {
             CursorShape::Block => Bounds::new(origin, size(cell_w, m.cell_height)),

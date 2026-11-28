@@ -60,13 +60,51 @@ impl Default for SpawnConfig {
     }
 }
 
+/// Notification carrying the user's `g:neovim_gpui` settings once startup is done.
+pub const CONFIG_NOTIFICATION: &str = "neovim_gpui.config";
+
+const CONFIG_HOOK_LUA: &str = r#"
+local chan, method = ...
+vim.g.neovim_gpui_running = 1
+vim.api.nvim_create_autocmd("VimEnter", {
+  once = true,
+  callback = function()
+    local config = vim.g.neovim_gpui
+    if type(config) ~= "table" then config = {} end
+    vim.rpcnotify(chan, method, vim.tbl_isempty(config) and vim.empty_dict() or config)
+  end,
+})
+"#;
+
+/// The `ext_*` options a `g:neovim_gpui` table turns off, e.g.
+/// `{ ext_messages = false }` for noice.nvim users. Options can only be turned
+/// off: everything this frontend supports is on by default.
+pub fn config_disabled_extensions(config: &Value) -> Vec<String> {
+    let Value::Map(entries) = config else {
+        return Vec::new();
+    };
+    const KNOWN: &[&str] = &[
+        "ext_cmdline",
+        "ext_popupmenu",
+        "ext_messages",
+        "ext_tabline",
+    ];
+    entries
+        .iter()
+        .filter_map(|(k, v)| {
+            let name = k.as_str()?;
+            (KNOWN.contains(&name) && v.as_bool() == Some(false)).then(|| name.to_string())
+        })
+        .collect()
+}
+
 /// UI extensions to request in `nvim_ui_attach`. See `:help ui-option`.
 ///
-/// The defaults are what a native GUI wants for now: per-window grids
-/// (`ext_multigrid`, which implies `ext_linegrid`), semantic highlight info
-/// (`ext_hlstate`) and 24-bit color. The other `ext_*` options hand a piece of UI
-/// (command line, completion menu, messages, tabline) to us instead of having
-/// Neovim draw it into a grid; they're off until we render those natively.
+/// The defaults are what a native GUI wants: per-window grids (`ext_multigrid`,
+/// which implies `ext_linegrid`), semantic highlight info (`ext_hlstate`),
+/// 24-bit color, and the command line, completion menu, messages and tabline
+/// handed to us to draw natively instead of being drawn into a grid. The `ext_*`
+/// options can be switched later with [`Neovim::set_ui_option`].
 #[derive(Debug, Clone)]
 pub struct UiOptions {
     pub rgb: bool,
@@ -86,10 +124,10 @@ impl Default for UiOptions {
             ext_linegrid: true,
             ext_multigrid: true,
             ext_hlstate: true,
-            ext_cmdline: false,
-            ext_popupmenu: false,
-            ext_messages: false,
-            ext_tabline: false,
+            ext_cmdline: true,
+            ext_popupmenu: true,
+            ext_messages: true,
+            ext_tabline: true,
         }
     }
 }
@@ -190,6 +228,21 @@ impl Neovim {
             .map(drop)
     }
 
+    /// Let the user's config talk to us. Call before `ui_attach`: with
+    /// `--embed`, Neovim sources init.lua only once a UI attaches, so this runs
+    /// first. It sets `g:neovim_gpui_running`, and on `VimEnter` (after the
+    /// config and plugins have loaded) sends [`CONFIG_NOTIFICATION`] with the
+    /// contents of `g:neovim_gpui`.
+    /// `channel` is ours, from [`Neovim::get_api_info`].
+    pub async fn install_config_hook(&self, channel: u64) -> Result<(), RpcError> {
+        self.exec_lua(
+            CONFIG_HOOK_LUA,
+            vec![channel.into(), CONFIG_NOTIFICATION.into()],
+        )
+        .await
+        .map(drop)
+    }
+
     /// Resize the global grid (and with it Neovim's notion of the screen).
     pub async fn ui_try_resize(&self, width: u64, height: u64) -> Result<(), RpcError> {
         self.client
@@ -239,6 +292,21 @@ impl Neovim {
     /// Tell Neovim whether the GUI has focus, for `FocusGained`/`FocusLost`.
     pub fn send_focus(&self, gained: bool) -> Result<(), RpcError> {
         self.client.notify("nvim_ui_set_focus", vec![gained.into()])
+    }
+
+    /// Change a UI option after attaching, e.g. turn `ext_messages` off.
+    pub async fn set_ui_option(&self, name: &str, value: bool) -> Result<(), RpcError> {
+        self.client
+            .request("nvim_ui_set_option", vec![name.into(), value.into()])
+            .await
+            .map(drop)
+    }
+
+    /// Run Lua in Neovim and return its result.
+    pub async fn exec_lua(&self, code: &str, args: Vec<Value>) -> Result<Value, RpcError> {
+        self.client
+            .request("nvim_exec_lua", vec![code.into(), Value::Array(args)])
+            .await
     }
 
     pub async fn command(&self, command: &str) -> Result<(), RpcError> {

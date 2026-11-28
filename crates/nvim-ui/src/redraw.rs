@@ -69,6 +69,43 @@ pub struct ModeInfo {
     pub attr_id_lm: Option<HlId>,
 }
 
+/// A run of text in one highlight, as used by the cmdline and message events.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StyledChunk {
+    /// Highlight attribute id (as from `hl_attr_define`).
+    pub hl: HlId,
+    pub text: String,
+}
+
+/// One line of highlighted chunks.
+pub type StyledText = Vec<StyledChunk>;
+
+/// Plain text of styled chunks.
+pub fn styled_plain(text: &[StyledChunk]) -> String {
+    text.iter().map(|c| c.text.as_str()).collect()
+}
+
+/// One `popupmenu_show` item.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct PopupmenuItem {
+    pub word: String,
+    pub kind: String,
+    pub menu: String,
+    pub info: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TabInfo {
+    pub tab: Handle,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct BufferInfo {
+    pub buffer: Handle,
+    pub name: String,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum RedrawEvent {
     // Global events.
@@ -216,6 +253,84 @@ pub enum RedrawEvent {
         mark_id: i64,
         row: u64,
         col: u64,
+    },
+
+    // Command line (ext_cmdline).
+    CmdlineShow {
+        content: StyledText,
+        pos: u64,
+        firstc: String,
+        prompt: String,
+        indent: u64,
+        level: u64,
+    },
+    CmdlinePos {
+        pos: u64,
+        level: u64,
+    },
+    CmdlineSpecialChar {
+        c: String,
+        shift: bool,
+        level: u64,
+    },
+    CmdlineHide {
+        level: u64,
+        abort: bool,
+    },
+    CmdlineBlockShow {
+        lines: Vec<StyledText>,
+    },
+    CmdlineBlockAppend {
+        line: StyledText,
+    },
+    CmdlineBlockHide,
+
+    // Completion menu (ext_popupmenu).
+    PopupmenuShow {
+        items: Vec<PopupmenuItem>,
+        /// -1 when nothing is selected.
+        selected: i64,
+        row: u64,
+        col: u64,
+        /// -1 when anchored to the external cmdline; `col` is then a byte offset.
+        grid: i64,
+    },
+    PopupmenuSelect {
+        selected: i64,
+    },
+    PopupmenuHide,
+
+    // Messages (ext_messages).
+    MsgShow {
+        kind: String,
+        content: StyledText,
+        replace_last: bool,
+        history: bool,
+        append: bool,
+        id: Option<Value>,
+    },
+    MsgClear,
+    MsgShowmode {
+        content: StyledText,
+    },
+    MsgShowcmd {
+        content: StyledText,
+    },
+    MsgRuler {
+        content: StyledText,
+    },
+    MsgHistoryShow {
+        entries: Vec<(String, StyledText)>,
+        prev_cmd: bool,
+    },
+    MsgHistoryClear,
+
+    // Tabline (ext_tabline).
+    TablineUpdate {
+        current_tab: Handle,
+        tabs: Vec<TabInfo>,
+        current_buffer: Option<Handle>,
+        buffers: Vec<BufferInfo>,
     },
 
     /// An event we don't decode yet. `args` holds each invocation's argument list.
@@ -411,6 +526,165 @@ fn decode_event(name: &str, args: &[Value]) -> Result<RedrawEvent, DecodeError> 
             col: a.u64()?,
         },
 
+        "cmdline_show" => E::CmdlineShow {
+            content: decode_styled(name, a.clone_value()?)?,
+            pos: a.u64()?,
+            firstc: a.string()?,
+            prompt: a.string()?,
+            indent: a.u64()?,
+            level: a.u64()?,
+        },
+        "cmdline_pos" => E::CmdlinePos {
+            pos: a.u64()?,
+            level: a.u64()?,
+        },
+        "cmdline_special_char" => E::CmdlineSpecialChar {
+            c: a.string()?,
+            shift: a.bool()?,
+            level: a.u64()?,
+        },
+        "cmdline_hide" => E::CmdlineHide {
+            level: a.u64()?,
+            abort: a.opt_value().and_then(Value::as_bool).unwrap_or(false),
+        },
+        "cmdline_block_show" => {
+            let raw = a.array()?;
+            let lines = raw
+                .iter()
+                .map(|l| decode_styled(name, l))
+                .collect::<Result<_, _>>()?;
+            E::CmdlineBlockShow { lines }
+        }
+        "cmdline_block_append" => E::CmdlineBlockAppend {
+            line: decode_styled(name, a.clone_value()?)?,
+        },
+        "cmdline_block_hide" => E::CmdlineBlockHide,
+
+        "popupmenu_show" => {
+            let raw = a.array()?;
+            let items = raw
+                .iter()
+                .map(|item| {
+                    let parts = item.as_array().map(Vec::as_slice).unwrap_or(&[]);
+                    let field = |i: usize| {
+                        parts
+                            .get(i)
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_owned()
+                    };
+                    PopupmenuItem {
+                        word: field(0),
+                        kind: field(1),
+                        menu: field(2),
+                        info: field(3),
+                    }
+                })
+                .collect();
+            E::PopupmenuShow {
+                items,
+                selected: a.i64()?,
+                row: a.u64()?,
+                col: a.u64()?,
+                grid: a.i64()?,
+            }
+        }
+        "popupmenu_select" => E::PopupmenuSelect { selected: a.i64()? },
+        "popupmenu_hide" => E::PopupmenuHide,
+
+        "msg_show" => E::MsgShow {
+            kind: a.string()?,
+            content: decode_styled(name, a.clone_value()?)?,
+            replace_last: a.bool()?,
+            history: a.opt_value().and_then(Value::as_bool).unwrap_or(false),
+            append: a.opt_value().and_then(Value::as_bool).unwrap_or(false),
+            id: a.opt_value().filter(|v| !v.is_nil()).cloned(),
+        },
+        "msg_clear" => E::MsgClear,
+        "msg_showmode" => E::MsgShowmode {
+            content: decode_styled(name, a.clone_value()?)?,
+        },
+        "msg_showcmd" => E::MsgShowcmd {
+            content: decode_styled(name, a.clone_value()?)?,
+        },
+        "msg_ruler" => E::MsgRuler {
+            content: decode_styled(name, a.clone_value()?)?,
+        },
+        "msg_history_show" => {
+            let raw = a.array()?;
+            let entries = raw
+                .iter()
+                .map(|entry| {
+                    let parts = entry.as_array().map(Vec::as_slice).unwrap_or(&[]);
+                    let kind = parts
+                        .first()
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned();
+                    let content = match parts.get(1) {
+                        Some(c) => decode_styled(name, c)?,
+                        None => Vec::new(),
+                    };
+                    Ok((kind, content))
+                })
+                .collect::<Result<_, DecodeError>>()?;
+            E::MsgHistoryShow {
+                entries,
+                prev_cmd: a.opt_value().and_then(Value::as_bool).unwrap_or(false),
+            }
+        }
+        "msg_history_clear" => E::MsgHistoryClear,
+
+        "tabline_update" => {
+            let current_tab = a.handle()?;
+            let tabs = a
+                .array()?
+                .iter()
+                .filter_map(|t| {
+                    let mut tab = None;
+                    let mut name = String::new();
+                    for (k, v) in map_entries(t) {
+                        match k {
+                            "tab" => tab = decode_handle(v),
+                            "name" => name = v.as_str().unwrap_or_default().to_owned(),
+                            _ => {}
+                        }
+                    }
+                    Some(TabInfo { tab: tab?, name })
+                })
+                .collect();
+            let current_buffer = a.opt_value().and_then(decode_handle);
+            let buffers = a
+                .opt_value()
+                .and_then(Value::as_array)
+                .map(|bufs| {
+                    bufs.iter()
+                        .filter_map(|b| {
+                            let mut buffer = None;
+                            let mut name = String::new();
+                            for (k, v) in map_entries(b) {
+                                match k {
+                                    "buffer" => buffer = decode_handle(v),
+                                    "name" => name = v.as_str().unwrap_or_default().to_owned(),
+                                    _ => {}
+                                }
+                            }
+                            Some(BufferInfo {
+                                buffer: buffer?,
+                                name,
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            E::TablineUpdate {
+                current_tab,
+                tabs,
+                current_buffer,
+                buffers,
+            }
+        }
+
         _ => E::Unknown {
             name: name.to_owned(),
             args: args.to_vec(),
@@ -444,6 +718,35 @@ fn decode_cells(a: &Args, raw: &[Value]) -> Result<Vec<GridLineCell>, DecodeErro
         });
     }
     Ok(cells)
+}
+
+/// Decode `[[attr, text, hl_id], ...]` chunks. `attr` is an attribute id with
+/// `ext_linegrid`; older-style attribute dicts are treated as the default.
+fn decode_styled(event: &str, value: &Value) -> Result<StyledText, DecodeError> {
+    let err = |reason: &str| DecodeError {
+        event: event.to_owned(),
+        reason: reason.to_owned(),
+    };
+    let chunks = value
+        .as_array()
+        .ok_or_else(|| err("styled text is not an array"))?;
+    chunks
+        .iter()
+        .map(|chunk| {
+            let parts = chunk
+                .as_array()
+                .ok_or_else(|| err("chunk is not an array"))?;
+            let hl = parts.first().and_then(Value::as_u64).unwrap_or(0);
+            let text = match parts.get(1) {
+                Some(Value::String(s)) => match s.as_str() {
+                    Some(s) => s.to_owned(),
+                    None => String::from_utf8_lossy(s.as_bytes()).into_owned(),
+                },
+                _ => return Err(err("chunk has no text")),
+            };
+            Ok(StyledChunk { hl, text })
+        })
+        .collect()
 }
 
 fn map_entries(value: &Value) -> impl Iterator<Item = (&str, &Value)> {
@@ -519,6 +822,11 @@ impl<'a> Args<'a> {
             event: self.event.to_owned(),
             reason: reason.into(),
         }
+    }
+
+    /// The next argument, without tying it to a mutable borrow of `self`.
+    fn clone_value(&mut self) -> Result<&'a Value, DecodeError> {
+        self.value()
     }
 
     fn value(&mut self) -> Result<&'a Value, DecodeError> {
