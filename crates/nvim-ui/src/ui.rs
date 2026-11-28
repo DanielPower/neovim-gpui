@@ -386,6 +386,9 @@ pub struct UiState {
     pub ext_messages_disabled: bool,
     /// Viewport and smooth-scroll state for each window grid.
     pub scroll: HashMap<GridId, WindowScroll>,
+    /// Each window's `leftcol` and its limit, as Neovim last reported them
+    /// (see [`crate::VIEW_NOTIFICATION`]).
+    views: HashMap<Handle, (i64, Option<i64>)>,
 }
 
 impl UiState {
@@ -562,10 +565,13 @@ impl UiState {
                     botline,
                     line_count,
                 };
-                self.scroll
-                    .entry(grid)
-                    .or_default()
-                    .set_viewport(win, viewport, scroll_delta);
+                let scroll = self.scroll.entry(grid).or_default();
+                scroll.set_viewport(win, viewport, scroll_delta);
+                if !scroll.h.has_view()
+                    && let Some(&(leftcol, max)) = self.views.get(&win)
+                {
+                    scroll.h.set_view(leftcol, max);
+                }
             }
             E::WinViewportMargins {
                 grid, top, bottom, ..
@@ -579,7 +585,8 @@ impl UiState {
                 self.serial_at_flush = self.message_serial;
                 for (grid, scroll) in &mut self.scroll {
                     if let Some(g) = self.grids.get(grid) {
-                        scroll.flush(g.height);
+                        scroll.flush(g);
+                        scroll.h.flush(g);
                     }
                 }
                 return true;
@@ -783,6 +790,45 @@ impl UiState {
         }
     }
 
+    /// Neovim scrolled a window for us (see [`crate::SCROLLED_NOTIFICATION`]);
+    /// the redraw showing it comes next.
+    pub fn scrolled(&mut self, sc: crate::Scrolled) {
+        if sc.sideways {
+            self.views.insert(sc.win, (sc.leftcol, sc.max_leftcol));
+        }
+        let Some((grid, scroll)) = self.scroll.iter_mut().find(|(_, s)| s.win == Some(sc.win))
+        else {
+            return;
+        };
+        if !sc.sideways {
+            scroll.request_done(sc.requested, sc.done);
+        } else if sc.jump {
+            if let Some(g) = self.grids.get(grid) {
+                scroll
+                    .h
+                    .jumped(sc.done, sc.textoff, sc.leftcol, sc.max_leftcol, g);
+            }
+        } else {
+            scroll.h.request_done(sc.requested, sc.done, sc.textoff);
+            if sc.done != 0
+                && let Some(g) = self.grids.get(grid)
+            {
+                scroll
+                    .h
+                    .expect(sc.done, sc.textoff, sc.leftcol, sc.max_leftcol, g);
+            }
+        }
+    }
+
+    /// Where window `win` is scrolled sideways and how far it could go (see
+    /// [`crate::VIEW_NOTIFICATION`]), so scrolling stops at the edges.
+    pub fn window_view(&mut self, win: Handle, leftcol: i64, max_leftcol: Option<i64>) {
+        self.views.insert(win, (leftcol, max_leftcol));
+        if let Some(scroll) = self.scroll.values_mut().find(|s| s.win == Some(win)) {
+            scroll.h.set_view(leftcol, max_leftcol);
+        }
+    }
+
     /// Whether any window is mid-scroll and needs another frame.
     pub fn is_scrolling(&self) -> bool {
         self.scroll.values().any(WindowScroll::is_animating)
@@ -792,6 +838,20 @@ impl UiState {
     pub fn advance_scroll(&mut self, dt: f32) {
         for s in self.scroll.values_mut() {
             s.advance(dt);
+        }
+    }
+
+    /// Where a grid column is drawn right now, accounting for sideways scrolling.
+    pub fn visual_col(&self, grid: GridId, row: usize, col: usize) -> f32 {
+        match self.scroll.get(&grid) {
+            Some(s)
+                if s.h.is_shifted()
+                    && col >= s.h.textoff
+                    && (s.region().0..s.region().1).contains(&row) =>
+            {
+                col as f32 + s.h.offset
+            }
+            _ => col as f32,
         }
     }
 
@@ -980,7 +1040,8 @@ impl UiState {
         };
         // The cursor rides along with a smooth scroll.
         let visual_row = self.visual_row(cursor.grid, cursor.row as usize) as f64;
-        Some((row + visual_row, col + cursor.col as f64))
+        let visual_col = self.visual_col(cursor.grid, cursor.row as usize, cursor.col as usize);
+        Some((row + visual_row, col + visual_col as f64))
     }
 
     pub fn option_str(&self, name: &str) -> Option<&str> {

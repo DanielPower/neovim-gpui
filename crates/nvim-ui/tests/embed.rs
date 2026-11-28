@@ -50,6 +50,43 @@ fn redraw_until(
     panic!("timed out waiting for redraw; got {events:#?}");
 }
 
+/// Feed `ui` what Neovim sends for `ms` milliseconds, as the app does: a
+/// redraw split over several notifications is applied only once its `flush`
+/// arrives (so no check sees it half done), and sideways scrolls Neovim
+/// reports are passed on in order.
+fn drain(
+    rx: &async_channel::Receiver<Notification>,
+    ui: &mut nvim_ui::ui::UiState,
+    pending: &mut Vec<RedrawEvent>,
+    ms: u64,
+) {
+    let deadline = Instant::now() + Duration::from_millis(ms);
+    while Instant::now() < deadline {
+        match rx.try_recv() {
+            Ok(n) if n.method == "redraw" => {
+                pending.extend(decode_redraw(&n.params));
+                if let Some(end) = pending.iter().rposition(|e| *e == RedrawEvent::Flush) {
+                    let rest = pending.split_off(end + 1);
+                    for e in std::mem::replace(pending, rest) {
+                        ui.apply(e);
+                    }
+                }
+            }
+            Ok(n) if n.method == nvim_ui::SCROLLED_NOTIFICATION => {
+                let sc = nvim_ui::decode_scrolled(&n.params).expect("scrolled params");
+                assert!(pending.is_empty(), "reported mid-redraw");
+                ui.scrolled(sc);
+            }
+            Ok(n) if n.method == nvim_ui::VIEW_NOTIFICATION => {
+                let (win, leftcol, max) = nvim_ui::decode_view(&n.params).expect("view params");
+                ui.window_view(win, leftcol, max);
+            }
+            Ok(_) => {}
+            Err(_) => std::thread::sleep(Duration::from_millis(2)),
+        }
+    }
+}
+
 #[test]
 fn attaches_with_multigrid_and_draws_a_window() {
     let Some((nvim, rx)) = spawn() else { return };
@@ -351,10 +388,10 @@ fn scrolling_a_window_starts_a_smooth_scroll() {
     let scroll = &ui.scroll[&grid];
     assert_eq!(scroll.offset, 3.0);
     assert!(scroll.viewport.unwrap().is_scrollable());
-    let rows = scroll.rows(&ui.grids[&grid]);
+    let d = scroll.draw(&ui.grids[&grid]);
     // Before it moves, the top row drawn is the old top line ("2", after `dd`).
-    let (y, cells) = rows.moving[0];
-    assert_eq!((y, cells[0].text.as_str()), (0.0, "2"));
+    let row = &d.moving[0];
+    assert_eq!((row.y, row.text[0].text.as_str()), (0.0, "2"));
 }
 
 #[test]
@@ -440,4 +477,78 @@ fn default_mappings_fill_unmapped_keys_only() {
 
     let nvim = spawn_with_hook("let g:neovim_gpui = {'default_mappings': v:false}").unwrap();
     assert_eq!(mapping_desc(&nvim, paste, "n"), "");
+}
+
+#[test]
+fn sideways_scroll_is_reported_before_its_redraw() {
+    let Some((nvim, rx)) = spawn() else { return };
+    block_on(nvim.ui_attach(40, 10, &UiOptions::default())).expect("ui_attach");
+    let mut ui = nvim_ui::ui::UiState::new();
+    let mut pending = Vec::new();
+    block_on(nvim.command(
+        "set nowrap number | call setline(1, map(range(1, 20), 'repeat(v:val . \"-abcdefgh \", 12)'))",
+    ))
+    .unwrap();
+    drain(&rx, &mut ui, &mut pending, 300);
+    let (&grid, win) = ui
+        .scroll
+        .iter()
+        .find_map(|(g, s)| s.win.map(|w| (g, w)))
+        .expect("window");
+
+    let width = ui.grids[&grid].width;
+    let request = ui
+        .scroll
+        .get_mut(&grid)
+        .unwrap()
+        .nudge_sideways(0.5, true, width);
+    assert!(request > 0);
+    let (done, textoff) = block_on(nvim.scroll_window_sideways(win, request)).unwrap();
+    assert_eq!(done, request);
+    assert_eq!(textoff, 4, "number column");
+    drain(&rx, &mut ui, &mut pending, 300);
+    ui.advance_scroll(1.0);
+    let h = &ui.scroll[&grid].h;
+    assert!(
+        (h.offset - (request as f32 - 0.5)).abs() < 1e-5,
+        "offset {}",
+        h.offset
+    );
+    // Nothing waiting: the next nudge asks again only once the lookahead is
+    // used up.
+    assert!(!h.is_animating());
+    assert!(!ui.scroll[&grid].draw(&ui.grids[&grid]).moving.is_empty());
+    // `zl` stops at the end of the cursor line, "1-abcdefgh " twelve times.
+    assert_eq!(h.view(), Some((request, Some(12 * 11 - 1))));
+}
+
+/// The hook keeps the GUI told how far the current window can scroll
+/// sideways, so smooth scrolling stops at the edges.
+#[test]
+fn sideways_limits_follow_the_cursor_line() {
+    let config = SpawnConfig {
+        args: ["--clean", "-n"].map(Into::into).to_vec(),
+        ..Default::default()
+    };
+    let Ok((nvim, rx)) = Neovim::spawn(&config) else {
+        return;
+    };
+    let info = block_on(nvim.get_api_info()).expect("api info");
+    block_on(nvim.install_config_hook(info.channel_id)).expect("hook");
+    block_on(nvim.ui_attach(40, 10, &UiOptions::default())).expect("ui_attach");
+    let mut ui = nvim_ui::ui::UiState::new();
+    let mut pending = Vec::new();
+    block_on(nvim.command("set nowrap | call setline(1, ['short', repeat('x', 80)])")).unwrap();
+    drain(&rx, &mut ui, &mut pending, 300);
+    let grid = *ui
+        .scroll
+        .iter()
+        .find(|(_, s)| s.win.is_some())
+        .expect("window")
+        .0;
+    assert_eq!(ui.scroll[&grid].h.view(), Some((0, Some(4))));
+
+    block_on(nvim.command("normal! 2G")).unwrap();
+    drain(&rx, &mut ui, &mut pending, 300);
+    assert_eq!(ui.scroll[&grid].h.view(), Some((0, Some(79))));
 }

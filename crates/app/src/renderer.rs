@@ -18,7 +18,7 @@ use nvim_ui::redraw::{CursorShape, HlId};
 use std::collections::HashMap;
 
 use nvim_ui::redraw::GridId;
-use nvim_ui::scroll::ScrollRows;
+use nvim_ui::scroll::Drawn;
 use nvim_ui::ui::{Cell, GLOBAL_GRID, Grid, UiState};
 
 mod boxdraw;
@@ -579,35 +579,50 @@ impl Builder<'_> {
             self.frame.rect(bounds, color(self.ui.default_colors.bg));
         }
         let rows = match self.ui.scroll.get(&grid_id) {
-            Some(scroll) => scroll.rows(grid),
-            None => ScrollRows {
+            Some(scroll) => scroll.draw(grid),
+            None => Drawn {
                 fixed: grid.rows().enumerate().collect(),
                 region: (0, 0),
+                textoff: 0,
                 moving: Vec::new(),
             },
         };
         let row_origin = |y: f32| origin + point(px(0.), m.cell_height * y);
 
-        // Mid-scroll rows slide by fractions of a row, clipped to the region
-        // that scrolls so they don't spill over the winbar or statusline.
+        // Mid-scroll rows slide by fractions of a row (clipped to the region
+        // that scrolls, so they don't spill over the winbar or statusline),
+        // and their text by fractions of a column (clipped to the text area,
+        // so the number, sign and fold columns stay put).
         if !rows.moving.is_empty() {
             let (top, bot) = rows.region;
-            let clip = Bounds::new(
+            let height = m.cell_height * (bot - top) as f32;
+            let x0 = m.cell_width * rows.textoff as f32;
+            let region = Bounds::new(
                 row_origin(top as f32),
-                size(
-                    m.cell_width * grid.width as f32,
-                    m.cell_height * (bot - top) as f32,
-                ),
+                size(m.cell_width * grid.width as f32, height),
             );
+            let text_area = Bounds::new(
+                row_origin(top as f32) + point(x0, px(0.)),
+                size(m.cell_width * (grid.width - rows.textoff) as f32, height),
+            );
+            let at = |y: f32, x: f32| row_origin(y) + point(m.cell_width * x, px(0.));
             let outer = std::mem::take(&mut self.frame.items);
-            for &(y, row) in &rows.moving {
-                self.row_backgrounds(row, row_origin(y));
+            for row in &rows.moving {
+                self.row_backgrounds(row.prefix, row_origin(row.y));
             }
-            for &(y, row) in &rows.moving {
-                self.row_text(row, row_origin(y));
+            for row in &rows.moving {
+                self.row_text(row.prefix, row_origin(row.y));
             }
-            let inner = std::mem::replace(&mut self.frame.items, outer);
-            self.frame.items.push(Item::Clip(clip, inner));
+            let prefixes = std::mem::take(&mut self.frame.items);
+            for row in &rows.moving {
+                self.row_backgrounds(&row.text, at(row.y, row.x));
+            }
+            for row in &rows.moving {
+                self.row_text(&row.text, at(row.y, row.x));
+            }
+            let text = std::mem::replace(&mut self.frame.items, outer);
+            self.frame.items.push(Item::Clip(region, prefixes));
+            self.frame.items.push(Item::Clip(text_area, text));
         }
 
         // All backgrounds first, so one row's background can't clip the descenders
