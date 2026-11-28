@@ -183,7 +183,7 @@ impl Builder<'_> {
     }
 
     /// The first of `groups` Neovim told us about, else the last one's id (0).
-    fn hl_any(&self, groups: &[&str]) -> HlId {
+    pub(super) fn hl_any(&self, groups: &[&str]) -> HlId {
         groups
             .iter()
             .map(|g| self.hl(g))
@@ -498,10 +498,10 @@ impl Builder<'_> {
                 (point(x, origin.y - cell_h - PAD_Y), cell_h)
             }
             (PopupmenuAnchor::Grid { grid, row, col }, _) => {
-                let Some((r0, c0)) = self.ui.grid_origin(grid) else {
+                let Some(gb) = self.grid_box(grid) else {
                     return;
                 };
-                (self.at(r0 + row as f64, c0 + col as f64), cell_h)
+                (gb.at(row as f32, col as f32), gb.cell_height)
             }
             _ => return,
         };

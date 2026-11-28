@@ -149,6 +149,11 @@ pub enum Placement {
         row: f64,
         col: f64,
         zindex: u64,
+        /// Which corner Neovim anchored it by: the bottom (`S*`) and/or right
+        /// (`*E`) edge. A float drawn smaller than its cells keeps that edge
+        /// where Neovim put it.
+        anchor_bottom: bool,
+        anchor_right: bool,
     },
     /// The message area (`msg_set_pos`), spanning the full width from `row`.
     Messages { row: u64, zindex: u64 },
@@ -389,6 +394,9 @@ pub struct UiState {
     /// Each window's `leftcol` and its limit, as Neovim last reported them
     /// (see [`crate::VIEW_NOTIFICATION`]).
     views: HashMap<Handle, (i64, Option<i64>)>,
+    /// Floats showing hover docs (see [`crate::HOVER_NOTIFICATION`]), with
+    /// the font scale to draw each at.
+    pub hover_wins: HashMap<Handle, f32>,
 }
 
 impl UiState {
@@ -421,7 +429,9 @@ impl UiState {
             }
             E::GridDestroy { grid } => {
                 self.grids.remove(&grid);
-                self.placements.remove(&grid);
+                if let Some(Placement::Float { win, .. }) = self.placements.remove(&grid) {
+                    self.hover_wins.remove(&win);
+                }
                 self.scroll.remove(&grid);
             }
             E::GridLine {
@@ -511,10 +521,17 @@ impl UiState {
                         row,
                         col,
                         zindex: zindex.unwrap_or(50),
+                        anchor_bottom: anchor.starts_with('S'),
+                        anchor_right: anchor.ends_with('E'),
                     },
                 );
             }
-            E::WinHide { grid } | E::WinClose { grid } | E::WinExternalPos { grid, .. } => {
+            E::WinClose { grid } => {
+                if let Some(Placement::Float { win, .. }) = self.placements.remove(&grid) {
+                    self.hover_wins.remove(&win);
+                }
+            }
+            E::WinHide { grid } | E::WinExternalPos { grid, .. } => {
                 self.placements.remove(&grid);
             }
             E::MsgSetPos { grid, row, .. } => {
@@ -936,6 +953,14 @@ impl UiState {
             col -= w;
         }
         (row.max(0.0), col.max(0.0))
+    }
+
+    /// The font scale to draw `grid` at, if it's a hover float.
+    pub fn hover_scale(&self, grid: GridId) -> Option<f32> {
+        match self.placements.get(&grid)? {
+            Placement::Float { win, .. } => self.hover_wins.get(win).copied(),
+            _ => None,
+        }
     }
 
     /// The topmost grid at a position given in global-grid cells, with the cell

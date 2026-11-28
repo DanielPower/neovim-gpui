@@ -30,6 +30,10 @@ closing the window runs `:confirm qall`, so unsaved changes prompt first.
   they're a prompt. A command's output (`:ls`, `:version`) is one message, a
   repeated message shows a count, and long output says how much is cut off.
   Click a message to dismiss it, or to answer "Press Enter".
+- **Hover docs** (`K`), signature help and diagnostic floats are drawn in a
+  smaller font, in a rounded panel in place of Neovim's border. They're
+  still Neovim windows, so highlighting, `K` again to jump in, scrolling,
+  clicking and `q` all work as usual.
 - **Tabline.** Tabs show their number, file name and a ● when modified. Click to
   switch, × or middle-click to close, + or double-click the empty space for a
   new tab.
@@ -87,6 +91,17 @@ them all off:
 ```lua
 vim.g.neovim_gpui = { default_mappings = false }
 ```
+
+Hover floats (anything opened with `vim.lsp.util.open_floating_preview`) use
+85% of the editor's font size. To change that, or to have Neovim draw them
+as usual:
+
+```lua
+vim.g.neovim_gpui = { hover = { font_scale = 0.75 } }
+vim.g.neovim_gpui = { hover = false }
+```
+
+This setting is read each time a hover opens, so it can change at any time.
 
 Mouse-hover events (`mousemoveevent`) are sent to Neovim when you set that
 option, for plugins that show hovers.

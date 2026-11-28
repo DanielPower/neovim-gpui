@@ -241,9 +241,59 @@ pub const ZOOM_NOTIFICATION: &str = "neovim_gpui.zoom";
 /// changes, for the window title and tabline. See [`BufferState`].
 pub const STATE_NOTIFICATION: &str = "neovim_gpui.state";
 
+/// Notification naming a floating window that shows hover docs (or another
+/// `open_floating_preview` float), with the font scale to draw it at.
+pub const HOVER_NOTIFICATION: &str = "neovim_gpui.hover";
+
 const CONFIG_HOOK_LUA: &str = r#"
-local chan, method, zoom_method, platform, state_method, view_method = ...
+local chan, method, zoom_method, platform, state_method, view_method, hover_method = ...
 vim.g.neovim_gpui_running = 1
+
+-- Hover docs, signature help and diagnostic floats all open through
+-- vim.lsp.util.open_floating_preview. Tell the GUI which windows those are,
+-- so it draws them in a smaller font, in a frame of its own (so Neovim's
+-- border is turned off). `hover = false` in g:neovim_gpui leaves them alone,
+-- and `hover = { font_scale = 0.8 }` sets the size.
+local function hover_scale()
+  local config = vim.g.neovim_gpui
+  local hover = nil
+  if type(config) == "table" then hover = config.hover end
+  if hover == false then return nil end
+  local scale = type(hover) == "table" and tonumber(hover.font_scale) or 0.85
+  return math.min(math.max(scale, 0.5), 1.5)
+end
+local function wrap_util(util)
+  local open = util.open_floating_preview
+  if type(open) ~= "function" then return end
+  util.open_floating_preview = function(contents, syntax, opts, ...)
+    local scale = hover_scale()
+    if not scale then return open(contents, syntax, opts, ...) end
+    opts = vim.tbl_extend("force", opts or {}, { border = "none" })
+    local buf, win = open(contents, syntax, opts, ...)
+    if type(win) == "number" and vim.api.nvim_win_is_valid(win)
+      and vim.api.nvim_win_get_config(win).relative ~= "" then
+      vim.rpcnotify(chan, hover_method, win, scale)
+    end
+    return buf, win
+  end
+end
+-- vim.lsp.util loads on first use; wrap it then rather than load it now.
+if package.loaded["vim.lsp.util"] then
+  wrap_util(package.loaded["vim.lsp.util"])
+else
+  package.preload["vim.lsp.util"] = function(name)
+    package.preload[name] = nil
+    for i = 2, #package.loaders do
+      local loader = package.loaders[i](name)
+      if type(loader) == "function" then
+        local util = loader(name)
+        if type(util) == "table" then wrap_util(util) end
+        return util
+      end
+    end
+    error("module '" .. name .. "' not found")
+  end
+end
 
 -- Tell the GUI how far the current window is scrolled sideways and how far
 -- `zl` could take it (to the end of the cursor line), so smooth scrolling
@@ -445,6 +495,15 @@ pub fn decode_scrolled(params: &[Value]) -> Option<Scrolled> {
 }
 
 /// Decode a [`VIEW_NOTIFICATION`]'s params: window, `leftcol`, its limit.
+/// The window and font scale from a [`HOVER_NOTIFICATION`].
+pub fn decode_hover(params: &[Value]) -> Option<(Handle, f32)> {
+    let win = Handle(int_param(params, 0)?);
+    let scale = params
+        .get(1)
+        .and_then(|v| v.as_f64().or_else(|| v.as_i64().map(|i| i as f64)))? as f32;
+    (scale.is_finite() && scale > 0.0).then_some((win, scale))
+}
+
 pub fn decode_view(params: &[Value]) -> Option<(Handle, i64, Option<i64>)> {
     let int = |i| int_param(params, i);
     Some((Handle(int(0)?), int(1)?, max_leftcol(int(2)?)))
@@ -684,6 +743,7 @@ impl Neovim {
                 std::env::consts::OS.into(),
                 STATE_NOTIFICATION.into(),
                 VIEW_NOTIFICATION.into(),
+                HOVER_NOTIFICATION.into(),
             ],
         )
         .await

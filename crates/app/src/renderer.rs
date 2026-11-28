@@ -10,9 +10,10 @@
 //! its own, two cells wide.
 
 use gpui::{
-    App, BorderStyle, Bounds, ContentMask, Corners, Edges, Font, FontFallbacks, FontStyle,
-    FontWeight, Hsla, PathBuilder, Pixels, Point, ShapedLine, SharedString, StrikethroughStyle,
-    TextAlign, TextRun, UnderlineStyle, Window, fill, font, point, px, quad, rgb, size,
+    App, BorderStyle, Bounds, BoxShadow, ContentMask, Corners, Edges, Font, FontFallbacks,
+    FontStyle, FontWeight, Hsla, PathBuilder, Pixels, Point, ShapedLine, SharedString,
+    StrikethroughStyle, TextAlign, TextRun, UnderlineStyle, Window, fill, font, point, px, quad,
+    rgb, size,
 };
 use nvim_ui::redraw::{CursorShape, HlId};
 use std::collections::HashMap;
@@ -23,7 +24,9 @@ use nvim_ui::ui::{Cell, GLOBAL_GRID, Grid, UiState};
 
 mod boxdraw;
 mod chrome;
+mod hover;
 pub use chrome::{status_row_height, tabline_height};
+pub use hover::{Fonts, GridBox, box_at, grid_boxes, hover_metrics};
 
 /// Font family and size, from Neovim's `guifont` option or our defaults.
 #[derive(Debug, Clone, PartialEq)]
@@ -339,7 +342,7 @@ impl Metrics {
         (cols, rows)
     }
 
-    fn cell_origin(&self, row: f64, col: f64) -> Point<Pixels> {
+    pub(crate) fn cell_origin(&self, row: f64, col: f64) -> Point<Pixels> {
         point(self.cell_width * col as f32, self.cell_height * row as f32)
     }
 }
@@ -359,7 +362,6 @@ pub enum TabHit {
 pub struct Frame {
     pub background: Hsla,
     items: Vec<Item>,
-    line_height: Pixels,
     /// Clickable parts of the tabline, first match wins.
     pub tab_hits: Vec<(Bounds<Pixels>, TabHit)>,
     /// Message panels, for clicking them away: bounds and message serial
@@ -368,6 +370,8 @@ pub struct Frame {
     /// Where text input is going: the grid cursor or the command line cursor.
     /// The IME candidate window is placed here.
     pub ime_cursor: Option<Bounds<Pixels>>,
+    /// Where each grid was drawn, bottom to top, for mouse hits.
+    pub grid_boxes: Vec<GridBox>,
 }
 
 enum Item {
@@ -378,18 +382,21 @@ enum Item {
         background: Hsla,
         border: Hsla,
     },
-    Text(Point<Pixels>, Box<ShapedLine>),
+    /// Shaped text and its line height.
+    Text(Point<Pixels>, Box<ShapedLine>, Pixels),
     /// A filled shape with fully rounded ends.
     Pill(Bounds<Pixels>, Hsla),
     /// Items painted only inside `bounds`.
     Clip(Bounds<Pixels>, Vec<Item>),
+    /// A soft drop shadow under a panel of these bounds.
+    Shadow(Bounds<Pixels>),
     /// A shape, in frame coordinates (see [`boxdraw`]).
     Path(PathBuilder, Hsla),
 }
 
 impl Frame {
     pub fn paint(self, origin: Point<Pixels>, window: &mut Window, cx: &mut App) {
-        paint_items(self.items, origin, self.line_height, window, cx);
+        paint_items(self.items, origin, window, cx);
     }
 
     fn rect(&mut self, bounds: Bounds<Pixels>, color: Hsla) {
@@ -397,13 +404,7 @@ impl Frame {
     }
 }
 
-fn paint_items(
-    items: Vec<Item>,
-    origin: Point<Pixels>,
-    line_height: Pixels,
-    window: &mut Window,
-    cx: &mut App,
-) {
+fn paint_items(items: Vec<Item>, origin: Point<Pixels>, window: &mut Window, cx: &mut App) {
     {
         for item in items {
             match item {
@@ -420,6 +421,17 @@ fn paint_items(
                     border,
                     BorderStyle::Solid,
                 )),
+                Item::Shadow(bounds) => window.paint_drop_shadows(
+                    bounds + origin,
+                    Corners::all(PANEL_RADIUS),
+                    &[BoxShadow {
+                        color: gpui::hsla(0., 0., 0., 0.28),
+                        offset: point(px(0.), px(3.)),
+                        blur_radius: px(10.),
+                        spread_radius: px(0.),
+                        inset: false,
+                    }],
+                ),
                 Item::Pill(bounds, color) => {
                     let radius = bounds.size.width.min(bounds.size.height) / 2.;
                     window.paint_quad(fill(bounds + origin, color).corner_radii(radius))
@@ -429,7 +441,7 @@ fn paint_items(
                         bounds: bounds + origin,
                     };
                     window.with_content_mask(Some(mask), |window| {
-                        paint_items(items, origin, line_height, window, cx)
+                        paint_items(items, origin, window, cx)
                     });
                 }
                 Item::Path(mut path, color) => {
@@ -439,7 +451,7 @@ fn paint_items(
                         Err(err) => log::warn!("failed to build a path: {err}"),
                     }
                 }
-                Item::Text(pos, line) => {
+                Item::Text(pos, line, line_height) => {
                     if let Err(err) =
                         line.paint(origin + pos, line_height, TextAlign::Left, None, window, cx)
                     {
@@ -465,7 +477,13 @@ const PANEL_RADIUS: Pixels = px(6.);
 
 struct Builder<'a> {
     ui: &'a UiState,
+    /// The font metrics of what's being drawn: the editor's, or a hover
+    /// float's while drawing one.
     m: &'a Metrics,
+    /// The editor's font metrics, and hover floats'.
+    fonts: Fonts<'a>,
+    /// Where each grid is, bottom to top.
+    boxes: Vec<GridBox>,
     window: &'a Window,
     frame: Frame,
     /// Top-left of the grid area (below the tabline).
@@ -501,25 +519,29 @@ pub struct Layout {
 /// method commits it.
 pub fn build_frame(
     ui: &UiState,
-    metrics: &Metrics,
+    fonts: &Fonts,
     layout: &Layout,
     preedit: Option<&str>,
     window: &Window,
 ) -> Frame {
+    let metrics = fonts.main;
     let (cols, rows) = metrics.grid_size(layout.area);
+    let offset = point(px(0.), layout.tabline_height);
     let mut b = Builder {
         ui,
         m: metrics,
+        fonts: *fonts,
+        boxes: grid_boxes(ui, fonts, offset, layout.area),
         window,
         frame: Frame {
             background: color(ui.default_colors.bg),
             items: Vec::new(),
-            line_height: metrics.cell_height,
             tab_hits: Vec::new(),
             message_hits: Vec::new(),
             ime_cursor: None,
+            grid_boxes: Vec::new(),
         },
-        offset: point(px(0.), layout.tabline_height),
+        offset,
         cols: cols as usize,
         rows: rows as usize,
         full_width: layout.area.width,
@@ -527,13 +549,17 @@ pub fn build_frame(
     if layout.tabline_height > px(0.) {
         b.tabline(layout.tabline_height, layout.mouse);
     }
-    for (grid_id, (row, col)) in ui.draw_order() {
-        let grid = &ui.grids[&grid_id];
-        let origin = b.at(row, col);
-        b.grid(grid_id, grid, origin);
-        if let Some(&alpha) = layout.scrollbars.get(&grid_id) {
-            b.scrollbar(grid_id, grid, origin, alpha);
+    for gb in b.boxes.clone() {
+        let grid = &ui.grids[&gb.grid];
+        b.m = fonts.for_scale(gb.scale);
+        if let Some(panel) = gb.panel {
+            b.hover_panel(panel);
         }
+        b.grid(gb.grid, grid, gb.origin);
+        if let Some(&alpha) = layout.scrollbars.get(&gb.grid) {
+            b.scrollbar(gb.grid, grid, gb.origin, alpha);
+        }
+        b.m = metrics;
     }
     b.status_row(layout.status_height);
     b.messages();
@@ -542,12 +568,9 @@ pub fn build_frame(
     b.message_history();
 
     if cmdline_anchor.is_none() {
-        b.frame.ime_cursor = ui.cursor_screen_pos().map(|(row, col)| {
-            Bounds::new(
-                b.at(row, col),
-                size(metrics.cell_width, metrics.cell_height),
-            )
-        });
+        b.frame.ime_cursor = b
+            .cursor_box()
+            .map(|(gb, origin)| Bounds::new(origin, size(gb.cell_width, gb.cell_height)));
     }
     match preedit {
         Some(text) if !text.is_empty() => b.preedit(text),
@@ -556,13 +579,37 @@ pub fn build_frame(
         }
         _ => {}
     }
+    b.frame.grid_boxes = std::mem::take(&mut b.boxes);
     b.frame
 }
 
 impl Builder<'_> {
-    /// Pixel position of a global-grid cell.
-    fn at(&self, row: f64, col: f64) -> Point<Pixels> {
-        self.offset + self.m.cell_origin(row, col)
+    fn grid_box(&self, grid: GridId) -> Option<&GridBox> {
+        self.boxes.iter().find(|b| b.grid == grid)
+    }
+
+    /// The cursor's grid, and where its cell is drawn (riding along with a
+    /// smooth scroll).
+    fn cursor_box(&self) -> Option<(GridBox, Point<Pixels>)> {
+        let cursor = self.ui.cursor?;
+        let gb = *self.grid_box(cursor.grid)?;
+        let row = self.ui.visual_row(cursor.grid, cursor.row as usize);
+        let col = self
+            .ui
+            .visual_col(cursor.grid, cursor.row as usize, cursor.col as usize);
+        Some((gb, gb.at(row, col)))
+    }
+
+    /// The native frame of a hover float, in place of Neovim's border.
+    fn hover_panel(&mut self, bounds: Bounds<Pixels>) {
+        let normal = self.ui.colors(self.ui.group_hl("NormalFloat"));
+        let border = self.hl_any(&["FloatBorder", "NormalFloat"]);
+        self.frame.items.push(Item::Shadow(bounds));
+        self.frame.items.push(Item::Panel {
+            bounds,
+            background: color(normal.bg),
+            border: color(self.ui.colors(border).fg),
+        });
     }
 
     fn grid(&mut self, grid_id: GridId, grid: &Grid, origin: Point<Pixels>) {
@@ -807,7 +854,9 @@ impl Builder<'_> {
         if icon {
             log_icon_font(&line.text, &line, self.window);
         }
-        self.frame.items.push(Item::Text(pos, Box::new(line)));
+        self.frame
+            .items
+            .push(Item::Text(pos, Box::new(line), self.m.cell_height));
     }
 
     /// IME composition text at the cursor: underlined, on an opaque background,
@@ -841,7 +890,9 @@ impl Builder<'_> {
                 &[run],
                 Some(m.cell_width * cells as f32),
             );
-            self.frame.items.push(Item::Text(x, Box::new(line)));
+            self.frame
+                .items
+                .push(Item::Text(x, Box::new(line), m.cell_height));
             x.x += m.cell_width * cells as f32;
         }
     }
@@ -849,7 +900,7 @@ impl Builder<'_> {
     fn cursor(&mut self, focused: bool) {
         let ui = self.ui;
         let Some(cursor) = ui.cursor else { return };
-        let Some((row, col)) = ui.cursor_screen_pos() else {
+        let Some((gb, origin)) = self.cursor_box() else {
             return;
         };
         let Some(grid) = ui.grids.get(&cursor.grid) else {
@@ -873,8 +924,8 @@ impl Builder<'_> {
             _ => (cell_colors.fg, cell_colors.bg),
         };
 
-        let m = self.m;
-        let origin = self.at(row, col);
+        // In the grid's own font (smaller in a hover float).
+        let m = self.fonts.for_scale(gb.scale);
         let cell_w = m.cell_width * if wide { 2.0 } else { 1.0 };
         if !focused {
             // A hollow block, as GUIs draw a cursor that isn't taking keys.
@@ -904,6 +955,7 @@ impl Builder<'_> {
 
         // Redraw the character on top of a block cursor in the contrasting color.
         if style.shape == CursorShape::Block {
+            let main = std::mem::replace(&mut self.m, m);
             self.push_text(
                 cell.text.clone(),
                 cell.hl,
@@ -911,6 +963,7 @@ impl Builder<'_> {
                 if wide { 2 } else { 1 },
                 Some(cursor_fg),
             );
+            self.m = main;
         }
     }
 }

@@ -16,15 +16,16 @@ use nvim_ui::gesture::{Axis, Phase, ScrollRequest, Scroller};
 use nvim_ui::redraw::{GridId, Handle, RedrawEvent, decode_redraw};
 use nvim_ui::ui::{GLOBAL_GRID, UiState};
 use nvim_ui::{
-    BufferState, CONFIG_NOTIFICATION, MIN_VERSION, Neovim, Notification, SCROLLED_NOTIFICATION,
-    STATE_NOTIFICATION, SpawnConfig, UiOptions, VIEW_NOTIFICATION, ZOOM_NOTIFICATION,
-    config_disabled_extensions, decode_scrolled, decode_view,
+    BufferState, CONFIG_NOTIFICATION, HOVER_NOTIFICATION, MIN_VERSION, Neovim, Notification,
+    SCROLLED_NOTIFICATION, STATE_NOTIFICATION, SpawnConfig, UiOptions, VIEW_NOTIFICATION,
+    ZOOM_NOTIFICATION, config_disabled_extensions, decode_hover, decode_scrolled, decode_view,
 };
 
 use crate::input::{escape_text, keystroke_to_nvim, mouse_modifiers};
 use crate::menu;
 use crate::renderer::{
-    FontSettings, Layout, Metrics, TabHit, build_frame, status_row_height, tabline_height,
+    FontSettings, Fonts, GridBox, Layout, Metrics, TabHit, box_at, build_frame, hover_metrics,
+    status_row_height, tabline_height,
 };
 
 /// Whether Alt/Option sends Meta (`<M-x>`) rather than typing a character. On
@@ -90,6 +91,10 @@ pub struct Editor {
     default_font: FontSettings,
     installed_fonts: Vec<String>,
     metrics: Metrics,
+    /// Metrics for hover floats, by font scale.
+    hover_metrics: Vec<(f32, Metrics)>,
+    /// Where each grid was drawn in the last frame, bottom to top.
+    grid_boxes: Vec<GridBox>,
     /// The grid size we last asked Neovim for, so we only send changes.
     requested_size: (u64, u64),
     focus_handle: FocusHandle,
@@ -194,6 +199,8 @@ impl Editor {
             default_font,
             installed_fonts,
             metrics,
+            hover_metrics: Vec::new(),
+            grid_boxes: Vec::new(),
             requested_size: initial_size,
             focus_handle,
             preedit: None,
@@ -418,12 +425,11 @@ impl Editor {
         }
     }
 
-    /// The global-grid cell under a window position, fractional.
-    fn cell_at(&self, position: Point<Pixels>) -> (f64, f64) {
-        (
-            ((position.y - self.tabline_height) / self.metrics.cell_height) as f64,
-            (position.x / self.metrics.cell_width) as f64,
-        )
+    /// The topmost grid under a window position, and the cell in it.
+    fn grid_at(&self, position: Point<Pixels>) -> Option<(GridId, u64, u64)> {
+        let gb = box_at(&self.grid_boxes, position)?;
+        let (r, c) = gb.clamped_cell_at(position);
+        Some((gb.grid, r, c))
     }
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -473,8 +479,7 @@ impl Editor {
         if !self.ui.mouse_enabled {
             return;
         }
-        let (row, col) = self.cell_at(event.position);
-        let Some((grid, r, c)) = self.ui.grid_at(row, col) else {
+        let Some((grid, r, c)) = self.grid_at(event.position) else {
             return;
         };
         let mods = mouse_modifiers(&event.modifiers);
@@ -530,8 +535,7 @@ impl Editor {
         if !self.ui.mouse_enabled || self.ui.option_bool("mousemoveevent") != Some(true) {
             return;
         }
-        let (row, col) = self.cell_at(event.position);
-        let Some(cell) = self.ui.grid_at(row, col) else {
+        let Some(cell) = self.grid_at(event.position) else {
             return;
         };
         if self.last_move_cell == Some(cell) {
@@ -550,8 +554,7 @@ impl Editor {
         if !self.attached || !self.ui.mouse_enabled || position.y < self.tabline_height {
             return CursorStyle::Arrow;
         }
-        let (row, col) = self.cell_at(position);
-        let Some((grid, r, c)) = self.ui.grid_at(row, col) else {
+        let Some((grid, r, c)) = self.grid_at(position) else {
             return CursorStyle::Arrow;
         };
         if grid != GLOBAL_GRID {
@@ -591,9 +594,8 @@ impl Editor {
 
     /// A window position as a cell of `grid`, which may lie outside it.
     fn cell_in_grid(&self, grid: GridId, position: Point<Pixels>) -> Option<(i64, i64)> {
-        let (r0, c0) = self.ui.grid_origin(grid)?;
-        let (row, col) = self.cell_at(position);
-        Some(((row - r0).floor() as i64, (col - c0).floor() as i64))
+        let gb = self.grid_boxes.iter().find(|b| b.grid == grid)?;
+        Some(gb.cell_at(position))
     }
 
     fn scroll(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -606,16 +608,20 @@ impl Editor {
         const LINES_PER_NOTCH: f32 = if cfg!(target_os = "macos") { 1.0 } else { 3.0 };
         const ROWS_PER_NOTCH: f32 = 3.0;
         const COLS_PER_NOTCH: f32 = 6.0;
-        let (row, col) = self.cell_at(event.position);
-        let Some((grid, r, c)) = self.ui.grid_at(row, col) else {
+        let Some((grid, r, c)) = self.grid_at(event.position) else {
             return;
         };
+        // Trackpads move the text with the fingers, so in a hover float's
+        // smaller cells the same swipe is more rows.
+        let (cell_w, cell_h) = self
+            .grid_boxes
+            .iter()
+            .find(|b| b.grid == grid)
+            .map_or((self.metrics.cell_width, self.metrics.cell_height), |b| {
+                (b.cell_width, b.cell_height)
+            });
         let (down, right, precise) = match event.delta {
-            ScrollDelta::Pixels(p) => (
-                -p.y / self.metrics.cell_height,
-                -p.x / self.metrics.cell_width,
-                true,
-            ),
+            ScrollDelta::Pixels(p) => (-p.y / cell_h, -p.x / cell_w, true),
             ScrollDelta::Lines(l) => (
                 -l.y / LINES_PER_NOTCH * ROWS_PER_NOTCH,
                 -l.x / LINES_PER_NOTCH * COLS_PER_NOTCH,
@@ -955,6 +961,18 @@ async fn run(
                     return;
                 }
             }
+            HOVER_NOTIFICATION => {
+                let Some((win, scale)) = decode_hover(&note.params) else {
+                    continue;
+                };
+                let alive = this.update(cx, |editor, cx| {
+                    editor.ui.hover_wins.insert(win, scale);
+                    cx.notify();
+                });
+                if alive.is_err() {
+                    return;
+                }
+            }
             VIEW_NOTIFICATION => {
                 let Some((win, leftcol, max)) = decode_view(&note.params) else {
                     continue;
@@ -1014,16 +1032,16 @@ impl Render for Editor {
             mouse: Some(window.mouse_position()),
             scrollbars,
         };
-        let mut frame = build_frame(
-            &self.ui,
-            &self.metrics,
-            &layout,
-            self.preedit.as_deref(),
-            window,
-        );
+        hover_metrics(&self.ui, &self.metrics, &mut self.hover_metrics, window);
+        let fonts = Fonts {
+            main: &self.metrics,
+            hover: &self.hover_metrics,
+        };
+        let mut frame = build_frame(&self.ui, &fonts, &layout, self.preedit.as_deref(), window);
         self.ime_cursor = frame.ime_cursor;
         self.tab_hits = std::mem::take(&mut frame.tab_hits);
         self.message_hits = std::mem::take(&mut frame.message_hits);
+        self.grid_boxes = std::mem::take(&mut frame.grid_boxes);
         let entity = cx.entity();
         let focus_handle = self.focus_handle.clone();
         let pointer = self.pointer;
