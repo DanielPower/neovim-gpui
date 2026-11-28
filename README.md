@@ -66,7 +66,7 @@ falling back to the platform's usual monospace font. `linespace` is honoured too
 Nerd Font and Powerline icons work without installing anything: the app bundles
 Nerd Fonts' symbols (`crates/app/assets/fonts`, MIT licensed, built by
 `scripts/build-icon-font.py`). If your `guifont` chain includes a patched Nerd
-Font, its icons are used instead. The log shows which font drew each icon.
+Font, its icons are used instead. With `RUST_LOG=debug`, the log shows which font drew each icon.
 
 Set `RUST_LOG=debug` to see RPC traffic, and `RUST_LOG=trace` for unhandled UI events.
 

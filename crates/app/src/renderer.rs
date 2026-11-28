@@ -243,7 +243,7 @@ fn log_icon_font(text: &str, line: &ShapedLine, window: &Window) {
                 .get_font_for_id(run.font_id)
                 .map(|f| f.family.to_string())
                 .unwrap_or_else(|| "a system fallback font".into());
-            log::info!(
+            log::debug!(
                 "U+{:04X} drawn with {family} (glyph {})",
                 ch as u32,
                 glyph.id.0
