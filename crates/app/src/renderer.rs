@@ -186,16 +186,25 @@ fn is_nerd_family(name: &str) -> bool {
     n.contains("nerdfont") || n.ends_with("nf") || n.ends_with("nfm") || n.contains("powerline")
 }
 
-/// The first Nerd/Powerline family in the font chain that the platform can load
-/// as a primary font (GPUI on Linux refuses fonts without an `m`, which rules out
-/// the symbols-only Nerd Font there).
+/// The icon font that ships with the app: Nerd Fonts' symbols, with an empty
+/// `m` added so GPUI will load it (see `scripts/build-icon-font.py`).
+pub const BUNDLED_ICON_FAMILY: &str = "Neovim GPUI Symbols";
+pub const BUNDLED_ICON_FONT: &[u8] =
+    include_bytes!("../assets/fonts/NeovimGPUISymbols-Regular.ttf");
+
+/// The font to draw icons with: the first Nerd/Powerline family in the font chain
+/// that the platform can load as a primary font, so icons match a Nerd Font the
+/// user chose; otherwise the bundled one. (GPUI refuses fonts without an `m`,
+/// which rules out an installed symbols-only Nerd Font.)
 fn pick_icon_font(settings: &FontSettings, window: &Window) -> Option<Font> {
     let text_system = window.text_system();
     settings
         .families
         .iter()
         .filter(|f| is_nerd_family(f))
-        .map(|f| font(f.clone()))
+        .map(String::as_str)
+        .chain([BUNDLED_ICON_FAMILY])
+        .map(|f| font(f.to_string()))
         .find(|f| {
             let id = text_system.resolve_font(f);
             text_system
@@ -262,7 +271,9 @@ impl Metrics {
         let icon_font = pick_icon_font(&settings, window);
         match &icon_font {
             Some(f) => log::info!("icon font: {}", f.family),
-            None => log::info!("icon font: none installed, icons use the main font's fallbacks"),
+            None => {
+                log::warn!("icon font: none could be loaded, icons use the main font's fallbacks")
+            }
         }
         Metrics {
             settings,

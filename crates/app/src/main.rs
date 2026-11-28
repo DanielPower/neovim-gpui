@@ -17,6 +17,14 @@ fn main() {
     };
 
     gpui_platform::application().run(move |cx: &mut App| {
+        // Nerd Font icons work out of the box, like in Ghostty, without the user
+        // installing a Nerd Font.
+        if let Err(err) = cx.text_system().add_fonts(vec![std::borrow::Cow::Borrowed(
+            renderer::BUNDLED_ICON_FONT,
+        )]) {
+            log::error!("failed to load the bundled icon font: {err:#}");
+        }
+
         cx.on_window_closed(|cx, _window_id| {
             if cx.windows().is_empty() {
                 cx.quit();
