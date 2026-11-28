@@ -20,7 +20,9 @@ use nvim_ui::{
 };
 
 use crate::input::{escape_text, keystroke_to_nvim, mouse_modifiers};
-use crate::renderer::{FontSettings, Layout, Metrics, build_frame, tabline_height};
+use crate::renderer::{
+    FontSettings, Layout, Metrics, build_frame, status_row_height, tabline_height,
+};
 
 /// Whether Alt/Option sends Meta (`<M-x>`) rather than typing a character. On
 /// macOS Option is how people type é, ß and friends, so it types there.
@@ -44,6 +46,8 @@ pub struct Editor {
     nvim: Option<Arc<Neovim>>,
     /// Set once `nvim_ui_attach` has succeeded; resizes before that are moot.
     attached: bool,
+    /// Keys typed before Neovim attached, sent once it has.
+    queued_keys: Vec<String>,
     default_font: FontSettings,
     installed_fonts: Vec<String>,
     metrics: Metrics,
@@ -80,8 +84,11 @@ impl Editor {
         let default_font = FontSettings::platform_default(&installed_fonts)
             .with_symbol_fallbacks(&installed_fonts);
         let metrics = Metrics::new(default_font.clone(), 0, window);
-        // The tabline only shows once there are tabs, so it takes no room yet.
-        let initial_size = metrics.grid_size(window.viewport_size());
+        // The tabline only shows once there are tabs, so it takes no room yet;
+        // the status row does.
+        let mut viewport = window.viewport_size();
+        viewport.height = (viewport.height - metrics.cell_height).max(px(0.));
+        let initial_size = metrics.grid_size(viewport);
 
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
@@ -116,6 +123,7 @@ impl Editor {
             error: None,
             nvim: None,
             attached: false,
+            queued_keys: Vec::new(),
             default_font,
             installed_fonts,
             metrics,
@@ -197,6 +205,25 @@ impl Editor {
         }
     }
 
+    /// Send typed keys, holding on to them until Neovim has attached so that
+    /// typing right after launch isn't lost.
+    fn send_keys(&mut self, keys: String) {
+        if self.nvim.is_some() && !self.attached {
+            self.queued_keys.push(keys);
+            return;
+        }
+        self.send(|nvim| nvim.send_input(&keys));
+    }
+
+    /// Mark Neovim as attached and send anything typed while it started.
+    fn attached(&mut self) {
+        self.attached = true;
+        log::debug!("sending {} keys typed during startup", self.queued_keys.len());
+        for keys in std::mem::take(&mut self.queued_keys) {
+            self.send(|nvim| nvim.send_input(&keys));
+        }
+    }
+
     fn key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
         // While an IME is composing, keys like Enter and Escape belong to it.
         if self.preedit.is_some() {
@@ -207,7 +234,7 @@ impl Editor {
             return;
         }
         if let Some(keys) = keystroke_to_nvim(k, ALT_IS_META) {
-            self.send(|nvim| nvim.send_input(&keys));
+            self.send_keys(keys);
             cx.stop_propagation();
         }
         // `:messages` stays up until the next key, like the hit-enter prompt.
@@ -551,7 +578,7 @@ async fn run(
                         info.version,
                         info.channel_id
                     );
-                    editor.attached = true;
+                    editor.attached();
                 }
                 Err(err) => {
                     log::error!("failed to attach to Neovim: {err:#}");
@@ -614,8 +641,9 @@ impl Render for Editor {
 
         self.update_metrics(window);
         self.tabline_height = tabline_height(&self.ui, self.metrics.cell_height);
+        let status_height = status_row_height(&self.ui, self.metrics.cell_height);
         let mut area = window.viewport_size();
-        area.height = (area.height - self.tabline_height).max(px(0.));
+        area.height = (area.height - self.tabline_height - status_height).max(px(0.));
         self.sync_size(area, cx);
         self.schedule_message_dismissal(cx);
 
@@ -627,6 +655,7 @@ impl Render for Editor {
 
         let layout = Layout {
             tabline_height: self.tabline_height,
+            status_height,
             area,
             scrollbars,
         };
@@ -728,8 +757,7 @@ impl EntityInputHandler for Editor {
             cx.notify();
         }
         if !text.is_empty() {
-            let keys = escape_text(text);
-            self.send(|nvim| nvim.send_input(&keys));
+            self.send_keys(escape_text(text));
         }
     }
 

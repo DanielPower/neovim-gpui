@@ -22,7 +22,7 @@ use nvim_ui::scroll::ScrollRows;
 use nvim_ui::ui::{Cell, GLOBAL_GRID, Grid, UiState};
 
 mod chrome;
-pub use chrome::tabline_height;
+pub use chrome::{status_row_height, tabline_height};
 
 /// Font family and size, from Neovim's `guifont` option or our defaults.
 #[derive(Debug, Clone, PartialEq)]
@@ -418,12 +418,16 @@ struct Builder<'a> {
     /// Size of the grid area, in cells.
     cols: usize,
     rows: usize,
+    /// Width of the whole window, for bars that span it.
+    full_width: Pixels,
 }
 
 /// How the editor is laid out this frame.
 pub struct Layout {
     /// Height of the tabline, or zero when it's hidden.
     pub tabline_height: Pixels,
+    /// Height of the status row under the grids, or zero without one.
+    pub status_height: Pixels,
     /// Size of the grid area in pixels.
     pub area: gpui::Size<Pixels>,
     /// Opacity of each window's scrollbar; windows not listed have none showing.
@@ -456,6 +460,7 @@ pub fn build_frame(
         offset: point(px(0.), layout.tabline_height),
         cols: cols as usize,
         rows: rows as usize,
+        full_width: layout.area.width,
     };
     if layout.tabline_height > px(0.) {
         b.tabline(layout.tabline_height);
@@ -468,7 +473,7 @@ pub fn build_frame(
             b.scrollbar(grid_id, grid, origin, alpha);
         }
     }
-    b.status_area();
+    b.status_row(layout.status_height);
     b.messages();
     let cmdline_anchor = b.cmdline();
     b.popupmenu(cmdline_anchor);

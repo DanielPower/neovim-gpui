@@ -283,6 +283,10 @@ impl Message {
         matches!(self.kind.as_str(), "confirm" | "confirm_sub")
     }
 
+    pub fn is_search_count(&self) -> bool {
+        self.kind == "search_count"
+    }
+
     /// Prompts wait for an answer, so they must stay up until Neovim clears them.
     pub fn is_prompt(&self) -> bool {
         matches!(
@@ -290,6 +294,14 @@ impl Message {
             "confirm" | "confirm_sub" | "return_prompt"
         )
     }
+}
+
+/// Whether a showmode message contradicts normal mode: anything like
+/// `-- INSERT --` or `-- VISUAL --`, but not `-- (insert) --` or `recording @q`.
+fn is_stale_in_normal_mode(showmode: &StyledText) -> bool {
+    let text = crate::redraw::styled_plain(showmode);
+    let text = text.trim_start();
+    text.starts_with("-- ") && !text.starts_with("-- (")
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -333,6 +345,9 @@ pub struct UiState {
     /// `:messages` output, while shown.
     pub message_history: Option<Vec<(String, StyledText)>>,
     pub tabline: Option<Tabline>,
+    /// Set once the user turns `ext_messages` off; Neovim then draws the
+    /// mode, showcmd and messages in its own command line row.
+    pub ext_messages_disabled: bool,
     /// Viewport and smooth-scroll state for each window grid.
     pub scroll: HashMap<GridId, WindowScroll>,
 }
@@ -476,6 +491,13 @@ impl UiState {
                 self.modes = modes;
             }
             E::ModeChange { mode, mode_idx } => {
+                // Leaving insert mode from a completion, Neovim (0.11) sends
+                // `-- INSERT --` again right before switching to normal mode
+                // and never clears it. In normal mode only `recording @q` and
+                // `-- (insert) --` (after <C-o>) belong there.
+                if mode == "normal" && is_stale_in_normal_mode(&self.showmode) {
+                    self.showmode.clear();
+                }
                 self.mode = mode;
                 self.mode_idx = mode_idx as usize;
             }
@@ -705,6 +727,7 @@ impl UiState {
             }
             "ext_popupmenu" => self.popupmenu = None,
             "ext_messages" => {
+                self.ext_messages_disabled = true;
                 self.messages.clear();
                 self.showmode.clear();
                 self.showcmd.clear();
@@ -722,6 +745,12 @@ impl UiState {
         let before = self.messages.len();
         self.messages.retain(|m| m.serial != serial);
         self.messages.len() != before
+    }
+
+    /// The latest search count (`[3/12]`), which goes in the status row
+    /// instead of a message panel.
+    pub fn search_count(&self) -> Option<&Message> {
+        self.messages.iter().rev().find(|m| m.is_search_count())
     }
 
     /// The command line on top, if any is active.
@@ -898,6 +927,52 @@ mod tests {
                 .collect(),
             wrap: false,
         }
+    }
+
+    fn showmode(text: &str) -> RedrawEvent {
+        RedrawEvent::MsgShowmode {
+            content: if text.is_empty() {
+                Vec::new()
+            } else {
+                vec![crate::redraw::StyledChunk {
+                    hl: 0,
+                    text: text.into(),
+                }]
+            },
+        }
+    }
+
+    fn mode(name: &str) -> RedrawEvent {
+        RedrawEvent::ModeChange {
+            mode: name.into(),
+            mode_idx: 0,
+        }
+    }
+
+    #[test]
+    fn stale_insert_mode_is_cleared_in_normal_mode() {
+        let mut ui = UiState::new();
+        // What Neovim 0.11.5 sends for `<C-n>` then `<Esc>` in insert mode.
+        for e in [
+            showmode("-- INSERT --"),
+            mode("insert"),
+            showmode("-- Keyword completion (^N^P) Pattern not found"),
+            showmode(""),
+            showmode("-- Keyword completion (^N^P) Pattern not found"),
+            showmode("-- INSERT --"),
+            mode("normal"),
+        ] {
+            ui.apply(e);
+        }
+        assert!(ui.showmode.is_empty());
+
+        // `<C-o>` from insert mode, and recording, keep their text.
+        ui.apply(showmode("-- (insert) --"));
+        ui.apply(mode("normal"));
+        assert!(!ui.showmode.is_empty());
+        ui.apply(showmode("recording @q"));
+        ui.apply(mode("normal"));
+        assert!(!ui.showmode.is_empty());
     }
 
     fn state_with_grid(width: u64, height: u64) -> UiState {
