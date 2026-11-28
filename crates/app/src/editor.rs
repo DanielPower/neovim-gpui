@@ -102,6 +102,7 @@ pub struct Editor {
     /// From the last frame: where the IME popup goes, and clickable tabs.
     ime_cursor: Option<Bounds<Pixels>>,
     tab_hits: Vec<(Bounds<Pixels>, usize)>,
+    message_hits: Vec<(Bounds<Pixels>, Option<u64>)>,
     /// Height of the tabline in the last frame; the grid area starts below it.
     tabline_height: Pixels,
     /// Messages that already have a dismiss timer, by serial.
@@ -200,6 +201,7 @@ impl Editor {
             scroll_remainder: Point::default(),
             ime_cursor: None,
             tab_hits: Vec::new(),
+            message_hits: Vec::new(),
             tabline_height: px(0.),
             timed_messages: Default::default(),
             last_scroll_frame: None,
@@ -425,6 +427,22 @@ impl Editor {
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.focus_handle.focus(window, cx);
+        // Clicking a message answers a hit-enter prompt, or dismisses it.
+        if let Some(&(_, serial)) = self
+            .message_hits
+            .iter()
+            .find(|(bounds, _)| bounds.contains(&event.position))
+        {
+            if self.ui.return_prompt {
+                self.send(|nvim| nvim.send_input("<CR>"));
+            } else if let Some(serial) = serial
+                && self.ui.messages.iter().any(|m| m.serial == serial && !m.is_prompt())
+                && self.ui.dismiss_message(serial)
+            {
+                cx.notify();
+            }
+            return;
+        }
         if let Some(&(_, tab)) = self
             .tab_hits
             .iter()
@@ -753,7 +771,11 @@ impl Editor {
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(delay).await;
                 this.update(cx, |editor, cx| {
-                    if editor.ui.dismiss_message(serial) {
+                    if editor.ui.return_prompt {
+                        // Keep output up while Neovim waits for Enter; time
+                        // it again once the prompt is answered.
+                        editor.timed_messages.remove(&serial);
+                    } else if editor.ui.dismiss_message(serial) {
                         cx.notify();
                     }
                 })
@@ -924,6 +946,7 @@ impl Render for Editor {
         );
         self.ime_cursor = frame.ime_cursor;
         self.tab_hits = std::mem::take(&mut frame.tab_hits);
+        self.message_hits = std::mem::take(&mut frame.message_hits);
         let entity = cx.entity();
         let focus_handle = self.focus_handle.clone();
         let pointer = self.pointer;

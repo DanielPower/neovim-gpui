@@ -281,8 +281,10 @@ pub struct Message {
     pub content: StyledText,
     pub id: Option<Value>,
     /// Increases with every message, so a frontend can tell new ones apart
-    /// (e.g. to time them out).
+    /// (e.g. to time them out). A repeat of the last message gets a new one.
     pub serial: u64,
+    /// How many times in a row this message was shown.
+    pub count: u32,
 }
 
 impl Message {
@@ -314,6 +316,11 @@ impl Message {
             "confirm" | "confirm_sub" | "return_prompt"
         )
     }
+}
+
+/// Message kinds that are a command's output, sent a line at a time.
+fn is_output(kind: &str) -> bool {
+    matches!(kind, "" | "list_cmd" | "lua_print" | "echomsg")
 }
 
 /// Whether a showmode message contradicts normal mode: anything like
@@ -359,6 +366,12 @@ pub struct UiState {
     /// Visible messages, oldest first.
     pub messages: Vec<Message>,
     message_serial: u64,
+    /// `message_serial` at the last `flush`: messages after it arrived in the
+    /// batch being received.
+    serial_at_flush: u64,
+    /// Neovim is waiting at a "Press ENTER" prompt. It's shown as a hint
+    /// with the messages rather than as a message of its own.
+    pub return_prompt: bool,
     pub showmode: StyledText,
     pub showcmd: StyledText,
     pub ruler: StyledText,
@@ -563,6 +576,7 @@ impl UiState {
                     .set_margins(top, bottom);
             }
             E::Flush => {
+                self.serial_at_flush = self.message_serial;
                 for (grid, scroll) in &mut self.scroll {
                     if let Some(g) = self.grids.get(grid) {
                         scroll.flush(g.height);
@@ -607,6 +621,11 @@ impl UiState {
             }
             E::CmdlineHide { level, .. } => {
                 self.cmdlines.remove(&level);
+                // The `:` that opened it can linger in showcmd after a
+                // hit-enter prompt; no keys are pending once it closes.
+                if self.cmdlines.is_empty() {
+                    self.showcmd.clear();
+                }
                 // Neovim doesn't clear a confirm question once it's answered.
                 self.messages.retain(|m| !m.is_confirm());
             }
@@ -653,7 +672,10 @@ impl UiState {
             } => {
                 self.show_message(kind, content, replace_last, append, id);
             }
-            E::MsgClear => self.messages.retain(|_| false),
+            E::MsgClear => {
+                self.messages.clear();
+                self.return_prompt = false;
+            }
             E::MsgShowmode { content } => self.showmode = content,
             E::MsgShowcmd { content } => self.showcmd = content,
             E::MsgRuler { content } => self.ruler = content,
@@ -686,14 +708,53 @@ impl UiState {
         append: bool,
         id: Option<Value>,
     ) {
-        if kind == "empty" {
+        match kind.as_str() {
             // `:echo ""` clears the message area.
-            self.messages.clear();
-            return;
+            "empty" => {
+                self.messages.clear();
+                return;
+            }
+            "return_prompt" => {
+                self.return_prompt = true;
+                return;
+            }
+            // The search the user just typed, echoed back: the command line
+            // panel already showed it.
+            "search_cmd" => return,
+            _ => {}
         }
         if append && let Some(last) = self.messages.last_mut() {
             last.content.extend(content);
             return;
+        }
+        let plain = crate::redraw::styled_plain(&content);
+        if plain.trim().is_empty() && id.is_none() {
+            return; // Blank lines Neovim puts before command output.
+        }
+        let fresh = self.message_serial > self.serial_at_flush;
+        if !replace_last
+            && id.is_none()
+            && let Some(last) = self.messages.last_mut()
+            && last.kind == kind
+        {
+            // Lines of one command's output arrive as separate messages in
+            // the same batch: show them together.
+            if fresh && is_output(&kind) {
+                last.content.push(crate::redraw::StyledChunk {
+                    hl: 0,
+                    text: "\n".into(),
+                });
+                last.content.extend(content);
+                return;
+            }
+            // The same message again (an error repeated by `n`, say): count
+            // it, and give it a new serial so it stays up longer.
+            if !fresh && crate::redraw::styled_plain(&last.content) == plain {
+                self.message_serial += 1;
+                last.serial = self.message_serial;
+                last.count += 1;
+                return;
+            }
         }
         self.message_serial += 1;
         let message = Message {
@@ -701,6 +762,7 @@ impl UiState {
             content,
             id,
             serial: self.message_serial,
+            count: 1,
         };
         let same_id = message
             .id
@@ -1257,6 +1319,51 @@ mod tests {
         assert_eq!(plain(&ui), ["one", "three"]);
         ui.apply(RedrawEvent::MsgClear);
         assert!(ui.messages.is_empty());
+    }
+
+    #[test]
+    fn command_output_groups_repeats_count_and_prompts_hint() {
+        use crate::redraw::StyledChunk;
+        let show = |kind: &str, t: &str| RedrawEvent::MsgShow {
+            kind: kind.into(),
+            content: vec![StyledChunk {
+                hl: 0,
+                text: t.into(),
+            }],
+            replace_last: false,
+            history: true,
+            append: false,
+            id: None,
+        };
+        let mut ui = UiState::new();
+        // What `:version` sends: a blank line, then a message per line.
+        for e in [
+            show("", "\n"),
+            show("", "NVIM v0.11.5"),
+            show("", "Build type: Release"),
+            show("return_prompt", "Press ENTER or type command to continue"),
+            RedrawEvent::Flush,
+        ] {
+            ui.apply(e);
+        }
+        assert_eq!(ui.messages.len(), 1);
+        assert_eq!(
+            crate::redraw::styled_plain(&ui.messages[0].content),
+            "NVIM v0.11.5\nBuild type: Release"
+        );
+        assert!(ui.return_prompt);
+        ui.apply(RedrawEvent::MsgClear);
+        assert!(!ui.return_prompt && ui.messages.is_empty());
+
+        // The same error in two batches is one message, counted twice.
+        ui.apply(show("emsg", "E35: No previous regular expression"));
+        ui.apply(RedrawEvent::Flush);
+        let first = ui.messages[0].serial;
+        ui.apply(show("emsg", "E35: No previous regular expression"));
+        ui.apply(RedrawEvent::Flush);
+        assert_eq!(ui.messages.len(), 1);
+        assert_eq!(ui.messages[0].count, 2);
+        assert!(ui.messages[0].serial > first);
     }
 
     #[test]

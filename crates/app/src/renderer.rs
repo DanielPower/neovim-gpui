@@ -353,6 +353,9 @@ pub struct Frame {
     line_height: Pixels,
     /// Clickable tabs in the tabline: bounds and tab number (from 1).
     pub tab_hits: Vec<(Bounds<Pixels>, usize)>,
+    /// Message panels, for clicking them away: bounds and message serial
+    /// (`None` for the hit-enter hint on its own).
+    pub message_hits: Vec<(Bounds<Pixels>, Option<u64>)>,
     /// Where text input is going: the grid cursor or the command line cursor.
     /// The IME candidate window is placed here.
     pub ime_cursor: Option<Bounds<Pixels>>,
@@ -487,6 +490,7 @@ pub fn build_frame(
             items: Vec::new(),
             line_height: metrics.cell_height,
             tab_hits: Vec::new(),
+            message_hits: Vec::new(),
             ime_cursor: None,
         },
         offset: point(px(0.), layout.tabline_height),

@@ -468,27 +468,70 @@ impl Builder<'_> {
 
     /// Messages, stacked in the bottom-right corner, newest at the bottom.
     pub(super) fn messages(&mut self) {
-        if self.ui.messages.is_empty() {
+        let ui = self.ui;
+        let prompt = ui.return_prompt;
+        if ui.messages.is_empty() && !prompt {
             return;
         }
         let base = self.hl_any(&["NormalFloat", "Pmenu"]);
+        let muted = self.hl_any(&["NonText", "Comment"]);
+        let hint_hl = self.hl_any(&["MoreMsg", "Question"]);
         let max_cols = (self.cols * 3 / 5)
             .clamp(20, 100)
             .min(self.cols.saturating_sub(2).max(2));
         let mut y = self.area_bottom() - self.m.cell_height - MARGIN;
-        let in_cmdline = self.ui.active_cmdline().is_some();
-        for message in self.ui.messages.iter().rev() {
-            if in_cmdline && message.is_confirm() {
-                continue; // Drawn in the command line panel.
+        let in_cmdline = ui.active_cmdline().is_some();
+        let hint = || StyledChunk {
+            hl: hint_hl,
+            text: "Press Enter to continue".into(),
+        };
+
+        let shown: Vec<_> = ui
+            .messages
+            .iter()
+            .rev()
+            // A confirm question is drawn in the command line panel, and the
+            // search count in the status row.
+            .filter(|m| !(in_cmdline && m.is_confirm()) && !m.is_search_count())
+            .collect();
+        if shown.is_empty() {
+            // Only the prompt: a small panel of its own.
+            let (rows, _) = layout_cells(&[hint()], base, max_cols, None);
+            let cols = rows[0].len();
+            let size = self.panel_size(cols, 1);
+            let x = self.area_right() - size.width - MARGIN;
+            let origin = point(x.max(px(0.)), y - size.height);
+            let border = self.hl_any(&["Question", "MoreMsg", "FloatBorder"]);
+            self.panel(origin, &rows, cols, base, Some(border));
+            self.frame
+                .message_hits
+                .push((Bounds::new(origin, size), None));
+            return;
+        }
+        for (i, message) in shown.into_iter().enumerate() {
+            let mut content = message.content.clone();
+            if message.count > 1 {
+                content.push(StyledChunk {
+                    hl: muted,
+                    text: format!(" (\u{00d7}{})", message.count),
+                });
             }
-            if message.is_search_count() {
-                continue; // Drawn in the status row.
-            }
-            let (mut rows, _) = layout_cells(&message.content, base, max_cols, None);
-            // Keep huge outputs (`:ls`, `:set all`) to their last lines.
+            let (mut rows, _) = layout_cells(&content, base, max_cols, None);
+            // Keep huge outputs (`:ls`, `:set all`) to their last lines, and
+            // say how much was left out.
             let max_rows = (self.rows / 2).max(3);
             if rows.len() > max_rows {
-                rows.drain(..rows.len() - max_rows);
+                let hidden = rows.len() - max_rows + 1;
+                rows.drain(..hidden);
+                let note = StyledChunk {
+                    hl: muted,
+                    text: format!("\u{2026} {hidden} more lines, see :messages"),
+                };
+                rows.insert(0, layout_cells(&[note], base, max_cols, None).0.remove(0));
+            }
+            // The newest message carries the hit-enter prompt as a hint.
+            if i == 0 && prompt {
+                rows.extend(layout_cells(&[hint()], base, max_cols, None).0);
             }
             let cols = rows.iter().map(|r| row_width(r)).max().unwrap_or(1).max(1);
             pad_rows(&mut rows, cols, base);
@@ -502,12 +545,16 @@ impl Builder<'_> {
                 self.hl_any(&["ErrorMsg", "FloatBorder"])
             } else if message.is_warning() {
                 self.hl_any(&["WarningMsg", "FloatBorder"])
-            } else if message.is_prompt() {
+            } else if message.is_prompt() || (i == 0 && prompt) {
                 self.hl_any(&["Question", "MoreMsg", "FloatBorder"])
             } else {
                 self.hl_any(&["FloatBorder", "NormalFloat"])
             };
-            self.panel(point(x.max(px(0.)), y), &rows, cols, base, Some(border));
+            let origin = point(x.max(px(0.)), y);
+            self.panel(origin, &rows, cols, base, Some(border));
+            self.frame
+                .message_hits
+                .push((Bounds::new(origin, size), Some(message.serial)));
             y -= MARGIN / 2.;
         }
     }
