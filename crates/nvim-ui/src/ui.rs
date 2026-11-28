@@ -429,9 +429,6 @@ impl UiState {
                 ..
             } => {
                 if let Some(g) = self.grids.get_mut(&grid) {
-                    if let Some(scroll) = self.scroll.get_mut(&grid) {
-                        scroll.h.before_line(g);
-                    }
                     g.put_line(row as usize, col_start as usize, &cells);
                 }
             }
@@ -583,8 +580,7 @@ impl UiState {
                 for (grid, scroll) in &mut self.scroll {
                     if let Some(g) = self.grids.get(grid) {
                         scroll.flush(g.height);
-                        let region = scroll.region();
-                        scroll.h.flush(g, region);
+                        scroll.h.flush(g);
                     }
                 }
                 return true;
@@ -785,6 +781,17 @@ impl UiState {
     fn stop_scroll(&mut self, grid: GridId) {
         if let Some(s) = self.scroll.get_mut(&grid) {
             s.stop();
+        }
+    }
+
+    /// Neovim scrolled window `win` sideways by `shift` columns for us and is
+    /// about to redraw it (see [`crate::SIDEWAYS_NOTIFICATION`]).
+    pub fn sideways_scrolled(&mut self, win: Handle, shift: i64, textoff: usize) {
+        let Some((grid, scroll)) = self.scroll.iter_mut().find(|(_, s)| s.win == Some(win)) else {
+            return;
+        };
+        if let Some(g) = self.grids.get(grid) {
+            scroll.h.expect(shift, textoff, g);
         }
     }
 

@@ -50,6 +50,40 @@ fn redraw_until(
     panic!("timed out waiting for redraw; got {events:#?}");
 }
 
+/// Feed `ui` what Neovim sends for `ms` milliseconds, as the app does: a
+/// redraw split over several notifications is applied only once its `flush`
+/// arrives (so no check sees it half done), and sideways scrolls Neovim
+/// reports are passed on in order.
+fn drain(
+    rx: &async_channel::Receiver<Notification>,
+    ui: &mut nvim_ui::ui::UiState,
+    pending: &mut Vec<RedrawEvent>,
+    ms: u64,
+) {
+    let deadline = Instant::now() + Duration::from_millis(ms);
+    while Instant::now() < deadline {
+        match rx.try_recv() {
+            Ok(n) if n.method == "redraw" => {
+                pending.extend(decode_redraw(&n.params));
+                if let Some(end) = pending.iter().rposition(|e| *e == RedrawEvent::Flush) {
+                    let rest = pending.split_off(end + 1);
+                    for e in std::mem::replace(pending, rest) {
+                        ui.apply(e);
+                    }
+                }
+            }
+            Ok(n) if n.method == nvim_ui::SIDEWAYS_NOTIFICATION => {
+                let (win, shift, textoff) =
+                    nvim_ui::decode_sideways(&n.params).expect("sideways params");
+                assert!(pending.is_empty(), "reported mid-redraw");
+                ui.sideways_scrolled(win, shift, textoff);
+            }
+            Ok(_) => {}
+            Err(_) => std::thread::sleep(Duration::from_millis(2)),
+        }
+    }
+}
+
 #[test]
 fn attaches_with_multigrid_and_draws_a_window() {
     let Some((nvim, rx)) = spawn() else { return };
@@ -443,23 +477,16 @@ fn default_mappings_fill_unmapped_keys_only() {
 }
 
 #[test]
-fn sideways_scroll_is_detected_from_real_redraws() {
+fn sideways_scroll_is_reported_before_its_redraw() {
     let Some((nvim, rx)) = spawn() else { return };
     block_on(nvim.ui_attach(40, 10, &UiOptions::default())).expect("ui_attach");
     let mut ui = nvim_ui::ui::UiState::new();
-    let pump = |ui: &mut nvim_ui::ui::UiState| {
-        for e in redraw_until(&rx, |evs| {
-            evs.iter().any(|e| matches!(e, RedrawEvent::Flush))
-        }) {
-            ui.apply(e);
-        }
-    };
-    pump(&mut ui);
+    let mut pending = Vec::new();
     block_on(nvim.command(
         "set nowrap number | call setline(1, map(range(1, 20), 'repeat(v:val . \"-abcdefgh \", 12)'))",
     ))
     .unwrap();
-    pump(&mut ui);
+    drain(&rx, &mut ui, &mut pending, 300);
     let (&grid, win) = ui
         .scroll
         .iter()
@@ -477,16 +504,17 @@ fn sideways_scroll_is_detected_from_real_redraws() {
         .unwrap()
         .h
         .request_done(request, done, textoff as usize);
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while ui.scroll[&grid].h.offset < 1.0 {
-        assert!(Instant::now() < deadline, "shift never detected");
-        pump(&mut ui);
-    }
+    drain(&rx, &mut ui, &mut pending, 300);
     let h = &ui.scroll[&grid].h;
-    assert!((h.offset - (request as f32 - 0.5)).abs() < 1e-5);
+    assert!(
+        (h.offset - (request as f32 - 0.5)).abs() < 1e-5,
+        "offset {}",
+        h.offset
+    );
     // Nothing waiting: the next nudge asks again only once the lookahead is
     // used up.
     assert!(!h.is_animating());
+    assert!(ui.scroll[&grid].h.rows(&ui.grids[&grid], (0, 10)).is_some());
 }
 
 /// A vertical swipe and then a sideways one, as the app drives them: at every
@@ -496,27 +524,8 @@ fn swiping_down_then_sideways_draws_the_right_text() {
     let Some((nvim, rx)) = spawn() else { return };
     block_on(nvim.ui_attach(120, 30, &UiOptions::default())).expect("ui_attach");
     let mut ui = nvim_ui::ui::UiState::new();
-    // Like the app: a redraw split over several notifications is applied
-    // only once its `flush` arrives, so no check sees it half done.
     let mut pending = Vec::new();
-    let mut drain = |ui: &mut nvim_ui::ui::UiState, ms: u64| {
-        let deadline = Instant::now() + Duration::from_millis(ms);
-        while Instant::now() < deadline {
-            match rx.try_recv() {
-                Ok(n) if n.method == "redraw" => {
-                    pending.extend(decode_redraw(&n.params));
-                    if let Some(end) = pending.iter().rposition(|e| *e == RedrawEvent::Flush) {
-                        let rest = pending.split_off(end + 1);
-                        for e in std::mem::replace(&mut pending, rest) {
-                            ui.apply(e);
-                        }
-                    }
-                }
-                Ok(_) => {}
-                Err(_) => std::thread::sleep(Duration::from_millis(2)),
-            }
-        }
-    };
+    let mut drain = |ui: &mut nvim_ui::ui::UiState, ms: u64| drain(&rx, ui, &mut pending, ms);
     let line = |i: u64| format!("{i:03}:") + &"abcdefghijklmnopqrstuvwxyz0123456789".repeat(8);
     block_on(nvim.command("set nowrap number")).unwrap();
     let lines: Vec<rmpv::Value> = (1..=100).map(|i| line(i).into()).collect();

@@ -15,8 +15,9 @@ use gpui::{
 use nvim_ui::redraw::{GridId, Handle, RedrawEvent, decode_redraw};
 use nvim_ui::ui::{GLOBAL_GRID, UiState};
 use nvim_ui::{
-    BufferState, CONFIG_NOTIFICATION, MIN_VERSION, Neovim, Notification, STATE_NOTIFICATION,
-    SpawnConfig, UiOptions, ZOOM_NOTIFICATION, config_disabled_extensions,
+    BufferState, CONFIG_NOTIFICATION, MIN_VERSION, Neovim, Notification, SIDEWAYS_NOTIFICATION,
+    STATE_NOTIFICATION, SpawnConfig, UiOptions, ZOOM_NOTIFICATION, config_disabled_extensions,
+    decode_sideways,
 };
 
 use crate::input::{escape_text, keystroke_to_nvim, mouse_modifiers};
@@ -36,6 +37,7 @@ struct DeferredScroll {
     axis: Axis,
     amount: f32,
     precise: bool,
+    since: Instant,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -55,6 +57,10 @@ impl Axis {
 
 /// How long after the last scroll event a scroll lines up with a row.
 const SETTLE_AFTER: Duration = Duration::from_millis(150);
+
+/// The longest a scroll along one axis waits for the other to finish; after
+/// that the other is cut short.
+const DEFER_LIMIT: Duration = Duration::from_millis(300);
 
 /// The smallest font zooming out goes to, in points.
 const MIN_FONT_SIZE: f32 = 6.0;
@@ -751,7 +757,15 @@ impl Editor {
                         axis,
                         amount,
                         precise,
+                        since: Instant::now(),
+                    });
+                    // In case the other axis never gets there.
+                    cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(DEFER_LIMIT).await;
+                        this.update(cx, |editor, cx| editor.resume_deferred_scroll(cx))
+                            .ok();
                     })
+                    .detach();
                 }
             }
             cx.notify();
@@ -832,14 +846,27 @@ impl Editor {
         let Some(d) = self.deferred_scroll else {
             return;
         };
-        let Some(scroll) = self.ui.scroll.get(&d.grid) else {
+        let Some(scroll) = self.ui.scroll.get_mut(&d.grid) else {
             self.deferred_scroll = None;
             return;
         };
-        let ready = match d.axis {
+        let mut ready = match d.axis {
             Axis::Vertical => scroll.h.is_idle(),
             Axis::Horizontal => scroll.vertical_idle(),
         };
+        if !ready && d.since.elapsed() >= DEFER_LIMIT {
+            // Still not there (an answer from Neovim that never came, say):
+            // jump the other axis to where it is and go on.
+            log::debug!(
+                "{:?} scroll waited too long; stopping the other axis",
+                d.axis
+            );
+            match d.axis {
+                Axis::Vertical => scroll.h.stop(),
+                Axis::Horizontal => scroll.stop(),
+            }
+            ready = true;
+        }
         if ready {
             self.deferred_scroll = None;
             self.smooth_scroll(d.grid, d.win, d.axis, d.amount, d.precise, cx);
@@ -1046,6 +1073,22 @@ async fn run(
                     editor.ui.modified_tabs = state.modified_tabs.clone();
                     editor.buffer_state = state;
                     cx.notify();
+                });
+                if alive.is_err() {
+                    return;
+                }
+            }
+            SIDEWAYS_NOTIFICATION => {
+                let Some((win, shift, textoff)) = decode_sideways(&note.params) else {
+                    continue;
+                };
+                if !pending.is_empty() {
+                    // Neovim finishes a redraw before running our request, so
+                    // this shouldn't happen.
+                    log::debug!("sideways scroll reported mid-redraw");
+                }
+                let alive = this.update(cx, |editor, _| {
+                    editor.ui.sideways_scrolled(win, shift, textoff);
                 });
                 if alive.is_err() {
                     return;

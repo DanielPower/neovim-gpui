@@ -14,6 +14,7 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use rmpv::Value;
 
@@ -120,7 +121,7 @@ return n > 0 and done or -done
 "#;
 
 const SCROLL_SIDEWAYS_LUA: &str = r#"
-local win, n = ...
+local win, n, chan, method = ...
 if not vim.api.nvim_win_is_valid(win) then return { 0, 0 } end
 local done = 0
 vim.api.nvim_win_call(win, function()
@@ -130,8 +131,20 @@ vim.api.nvim_win_call(win, function()
     done = vim.fn.winsaveview().leftcol - before
   end
 end)
-return { done, vim.fn.getwininfo(win)[1].textoff }
+local textoff = vim.fn.getwininfo(win)[1].textoff
+if done ~= 0 then
+  -- Say exactly how far it moved, then redraw it right away, so the GUI
+  -- knows which redraw is the scroll (and the grid as it was before).
+  vim.rpcnotify(chan, method, win, done, textoff)
+  vim.cmd("redraw")
+end
+return { done, textoff }
 "#;
+
+/// Notification sent by [`Neovim::scroll_window_sideways`] when the window
+/// did scroll: the window, the columns it moved (positive: right) and its
+/// text offset. The redraw for that scroll comes next.
+pub const SIDEWAYS_NOTIFICATION: &str = "neovim_gpui.sideways";
 
 /// Notification carrying the user's `g:neovim_gpui` settings once startup is done.
 pub const CONFIG_NOTIFICATION: &str = "neovim_gpui.config";
@@ -263,6 +276,15 @@ pub fn config_disabled_extensions(config: &Value) -> Vec<String> {
             (KNOWN.contains(&name) && v.as_bool() == Some(false)).then(|| name.to_string())
         })
         .collect()
+}
+
+/// Decode a [`SIDEWAYS_NOTIFICATION`]'s params: window, shift, text offset.
+pub fn decode_sideways(params: &[Value]) -> Option<(Handle, i64, usize)> {
+    let int = |i: usize| match params.get(i)? {
+        Value::Ext(_, data) => rmpv::decode::read_value(&mut &data[..]).ok()?.as_i64(),
+        v => v.as_i64(),
+    };
+    Some((Handle(int(0)?), int(1)?, int(2)?.max(0) as usize))
 }
 
 /// What the GUI shows about the current buffer outside the grid: the window
@@ -411,6 +433,8 @@ pub enum SpawnError {
 pub struct Neovim {
     client: Client,
     child: Mutex<Child>,
+    /// Our channel id, once known (0 until then): Lua we run notifies us on it.
+    channel: AtomicU64,
 }
 
 impl Neovim {
@@ -438,6 +462,7 @@ impl Neovim {
             Neovim {
                 client,
                 child: Mutex::new(child),
+                channel: AtomicU64::new(0),
             },
             notifications,
         ))
@@ -449,8 +474,18 @@ impl Neovim {
 
     pub async fn get_api_info(&self) -> Result<ApiInfo, RpcError> {
         let info = self.client.request("nvim_get_api_info", vec![]).await?;
-        parse_api_info(&info)
-            .ok_or_else(|| RpcError::UnexpectedResponse(format!("nvim_get_api_info: {info}")))
+        let info = parse_api_info(&info)
+            .ok_or_else(|| RpcError::UnexpectedResponse(format!("nvim_get_api_info: {info}")))?;
+        self.channel.store(info.channel_id, Ordering::Relaxed);
+        Ok(info)
+    }
+
+    /// Our channel id, asking Neovim the first time.
+    async fn channel_id(&self) -> Result<u64, RpcError> {
+        match self.channel.load(Ordering::Relaxed) {
+            0 => Ok(self.get_api_info().await?.channel_id),
+            id => Ok(id),
+        }
     }
 
     pub async fn ui_attach(
@@ -505,14 +540,23 @@ impl Neovim {
     /// Scroll window `win` sideways by `cols` columns (positive is right),
     /// like `zl`/`zh`. Returns how far it actually scrolled (nothing with
     /// 'wrap' set) and the window's text offset: the width of the number,
-    /// sign and fold columns, which don't scroll.
+    /// sign and fold columns, which don't scroll. If it scrolled, a
+    /// [`SIDEWAYS_NOTIFICATION`] says so first, just before the redraw.
     pub async fn scroll_window_sideways(
         &self,
         win: Handle,
         cols: i64,
     ) -> Result<(i64, u64), RpcError> {
         let result = self
-            .exec_lua(SCROLL_SIDEWAYS_LUA, vec![win.0.into(), cols.into()])
+            .exec_lua(
+                SCROLL_SIDEWAYS_LUA,
+                vec![
+                    win.0.into(),
+                    cols.into(),
+                    self.channel_id().await?.into(),
+                    SIDEWAYS_NOTIFICATION.into(),
+                ],
+            )
             .await?;
         let field = |i: usize| match &result {
             Value::Array(a) => a.get(i).and_then(Value::as_i64).unwrap_or(0),
