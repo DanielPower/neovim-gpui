@@ -496,13 +496,20 @@ fn swiping_down_then_sideways_draws_the_right_text() {
     let Some((nvim, rx)) = spawn() else { return };
     block_on(nvim.ui_attach(120, 30, &UiOptions::default())).expect("ui_attach");
     let mut ui = nvim_ui::ui::UiState::new();
-    let drain = |ui: &mut nvim_ui::ui::UiState, ms: u64| {
+    // Like the app: a redraw split over several notifications is applied
+    // only once its `flush` arrives, so no check sees it half done.
+    let mut pending = Vec::new();
+    let mut drain = |ui: &mut nvim_ui::ui::UiState, ms: u64| {
         let deadline = Instant::now() + Duration::from_millis(ms);
         while Instant::now() < deadline {
             match rx.try_recv() {
                 Ok(n) if n.method == "redraw" => {
-                    for e in decode_redraw(&n.params) {
-                        ui.apply(e);
+                    pending.extend(decode_redraw(&n.params));
+                    if let Some(end) = pending.iter().rposition(|e| *e == RedrawEvent::Flush) {
+                        let rest = pending.split_off(end + 1);
+                        for e in std::mem::replace(&mut pending, rest) {
+                            ui.apply(e);
+                        }
                     }
                 }
                 Ok(_) => {}
