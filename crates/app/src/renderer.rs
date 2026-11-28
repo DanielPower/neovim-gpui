@@ -578,7 +578,8 @@ impl Builder<'_> {
             );
             self.frame.rect(bounds, color(self.ui.default_colors.bg));
         }
-        let rows = match self.ui.scroll.get(&grid_id) {
+        let scroll = self.ui.scroll.get(&grid_id);
+        let mut rows = match scroll {
             Some(scroll) => scroll.rows(grid),
             None => ScrollRows {
                 fixed: grid.rows().enumerate().collect(),
@@ -608,6 +609,38 @@ impl Builder<'_> {
             }
             let inner = std::mem::replace(&mut self.frame.items, outer);
             self.frame.items.push(Item::Clip(clip, inner));
+        }
+
+        // Mid sideways scroll, the text of each line slides, clipped to the
+        // text area; the number, sign and fold columns stay put.
+        let shifted = scroll
+            .filter(|_| rows.moving.is_empty())
+            .and_then(|s| s.h.rows(grid, s.region()));
+        if let Some(shifted) = &shifted {
+            let (top, bot) = shifted.region;
+            let x0 = m.cell_width * shifted.textoff as f32;
+            let clip = Bounds::new(
+                row_origin(top as f32) + point(x0, px(0.)),
+                size(
+                    m.cell_width * (grid.width - shifted.textoff) as f32,
+                    m.cell_height * (bot - top) as f32,
+                ),
+            );
+            let outer = std::mem::take(&mut self.frame.items);
+            let at = |r: usize, x: f32| row_origin(r as f32) + point(m.cell_width * x, px(0.));
+            for (r, cells, x) in &shifted.rows {
+                self.row_backgrounds(cells, at(*r, *x));
+            }
+            for (r, cells, x) in &shifted.rows {
+                self.row_text(cells, at(*r, *x));
+            }
+            let inner = std::mem::replace(&mut self.frame.items, outer);
+            self.frame.items.push(Item::Clip(clip, inner));
+            for (r, row) in &mut rows.fixed {
+                if (top..bot).contains(r) {
+                    *row = &row[..shifted.textoff];
+                }
+            }
         }
 
         // All backgrounds first, so one row's background can't clip the descenders

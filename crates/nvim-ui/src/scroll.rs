@@ -102,6 +102,272 @@ pub struct WindowScroll {
     above: Vec<Vec<Cell>>,
     /// Lines just below the region's bottom row, top to bottom.
     below: Vec<Vec<Cell>>,
+    /// Sideways scrolling, for windows with 'nowrap'.
+    pub h: HorizontalScroll,
+}
+
+/// Columns of lookahead for sideways scrolling, like [`LOOKAHEAD_ROWS`].
+pub const LOOKAHEAD_COLS: usize = 8;
+
+/// Smooth sideways scrolling.
+///
+/// Neovim has no `grid_scroll` for columns: a sideways scroll redraws every
+/// line. So the grid as it was before a batch is kept while a scroll we asked
+/// for is outstanding, and at the end of the batch the shift is found by
+/// comparing the two. The columns that scrolled out are kept per row, like
+/// [`WindowScroll`]'s rows, to fill the gap while the content slides.
+#[derive(Debug, Clone, Default)]
+pub struct HorizontalScroll {
+    /// How far right of its grid position the text is drawn, in columns.
+    pub offset: f32,
+    target: f32,
+    /// Columns asked of Neovim not yet seen in the grid (positive scrolls
+    /// right, toward the ends of lines).
+    requested: i64,
+    heading_right: bool,
+    /// Where the text starts, after the number, sign and fold columns,
+    /// which don't scroll sideways.
+    pub textoff: usize,
+    /// The grid before this batch changed it, while a request is outstanding.
+    before: Option<Vec<Vec<Cell>>>,
+    /// Per row: columns just left of the text area, left to right.
+    left: Vec<Vec<Cell>>,
+    /// Per row: columns just right of the grid, left to right.
+    right: Vec<Vec<Cell>>,
+}
+
+/// What to draw for a window that's mid sideways scroll.
+pub struct ShiftedRows {
+    /// The rows that scroll; others are drawn as they are.
+    pub region: (usize, usize),
+    pub textoff: usize,
+    /// Per row of the region: the text, and the column (fractional, possibly
+    /// left of `textoff`) its first cell is drawn at. Clip it to the text area.
+    pub rows: Vec<(usize, Vec<Cell>, f32)>,
+}
+
+impl HorizontalScroll {
+    pub fn is_animating(&self) -> bool {
+        self.offset != self.target
+    }
+
+    pub fn is_shifted(&self) -> bool {
+        self.offset != 0.0
+    }
+
+    fn is_idle(&self) -> bool {
+        !self.is_shifted() && !self.is_animating() && self.requested == 0
+    }
+
+    fn advance(&mut self, dt: f32) {
+        if !self.is_animating() {
+            return;
+        }
+        let gap = self.offset - self.target;
+        self.offset = self.target + gap * (-dt / TIME_CONSTANT).exp();
+        if (self.offset - self.target).abs() < 0.01 {
+            self.offset = self.target;
+        }
+        self.trim();
+    }
+
+    pub fn stop(&mut self) {
+        *self = HorizontalScroll {
+            textoff: self.textoff,
+            ..Default::default()
+        };
+    }
+
+    /// The user scrolled `cols` columns right (negative: left). Like
+    /// [`WindowScroll::nudge`]; `width` is the window's.
+    pub fn nudge(&mut self, cols: f32, immediate: bool, width: usize) -> i64 {
+        if cols == 0.0 {
+            return 0;
+        }
+        self.target -= cols;
+        if immediate {
+            self.offset -= cols;
+        }
+        self.heading_right = cols > 0.0;
+        let ahead = self.target + self.requested as f32;
+        let look = LOOKAHEAD_COLS.min(width.saturating_sub(self.textoff) / 2) as f32;
+        let request = if self.heading_right {
+            (look - ahead).ceil().max(0.0) as i64
+        } else {
+            (-look - ahead).floor().min(0.0) as i64
+        };
+        self.requested += request;
+        self.trim();
+        request
+    }
+
+    /// Like [`WindowScroll::request_done`]. Also takes the window's text
+    /// offset, which Neovim reports along with the scroll.
+    pub fn request_done(&mut self, requested: i64, done: i64, textoff: usize) {
+        if textoff != self.textoff {
+            // First word of it, or the number column changed width: columns
+            // kept so far were cut at the wrong place.
+            self.textoff = textoff;
+            self.left.clear();
+            self.right.clear();
+        }
+        let missing = requested - done;
+        if missing == 0 {
+            return;
+        }
+        self.requested -= missing;
+        if self.requested.signum() == requested.signum().saturating_neg() {
+            self.requested = 0;
+        }
+        let limit = -(self.requested as f32);
+        self.target = if missing > 0 {
+            self.target.max(limit)
+        } else {
+            self.target.min(limit)
+        };
+        if self.requested == 0 {
+            self.before = None;
+        }
+    }
+
+    /// Like [`WindowScroll::settle`].
+    pub fn settle(&mut self) -> i64 {
+        let ahead = self.target + self.requested as f32;
+        let request = -ahead.round() as i64;
+        self.requested += request;
+        self.target = -(self.requested as f32);
+        request
+    }
+
+    /// A `grid_line` is about to change `grid`.
+    pub(crate) fn before_line(&mut self, grid: &Grid) {
+        if self.requested != 0 && self.before.is_none() {
+            self.before = Some(grid.rows().map(<[Cell]>::to_vec).collect());
+        }
+    }
+
+    /// End of a batch: if it scrolled sideways, find by how much.
+    pub(crate) fn flush(&mut self, grid: &Grid, region: (usize, usize)) {
+        let Some(before) = self.before.take() else {
+            return;
+        };
+        let Some(shift) = self.detect_shift(&before, grid, region) else {
+            // Something else redrew the window; the next batch that changes it
+            // is compared afresh.
+            return;
+        };
+        let n = shift.unsigned_abs() as usize;
+        self.offset += shift as f32;
+        self.target += shift as f32;
+        self.requested -= shift;
+        let (textoff, width) = (self.textoff, grid.width);
+        let rows = before.len();
+        self.left.resize(rows, Vec::new());
+        self.right.resize(rows, Vec::new());
+        for (r, row) in before.iter().enumerate() {
+            if shift > 0 {
+                self.left[r].extend_from_slice(&row[textoff..textoff + n]);
+                let drop = n.min(self.right[r].len());
+                self.right[r].drain(..drop);
+            } else {
+                let mut lost = row[width - n..].to_vec();
+                lost.append(&mut self.right[r]);
+                self.right[r] = lost;
+                let keep = self.left[r].len().saturating_sub(n);
+                self.left[r].truncate(keep);
+            }
+        }
+        if self.requested != 0 {
+            self.before = Some(grid.rows().map(<[Cell]>::to_vec).collect());
+        }
+        self.trim();
+    }
+
+    /// The sideways shift (positive: scrolled right) that turns `before`
+    /// into `grid` for most rows with text, among the shifts asked for.
+    fn detect_shift(
+        &self,
+        before: &[Vec<Cell>],
+        grid: &Grid,
+        region: (usize, usize),
+    ) -> Option<i64> {
+        let (textoff, width) = (self.textoff, grid.width);
+        if before.len() != grid.height || textoff >= width {
+            return None;
+        }
+        let text_rows: Vec<usize> = (region.0..region.1.min(grid.height))
+            .filter(|&r| {
+                let row = &before[r][textoff..];
+                row.iter().any(|c| *c != row[0])
+            })
+            .collect();
+        if text_rows.is_empty() {
+            return None;
+        }
+        let max = self.requested.unsigned_abs() as usize;
+        let sign = self.requested.signum();
+        (1..=max.min(width - textoff - 1))
+            .map(|n| {
+                let matches = text_rows
+                    .iter()
+                    .filter(|&&r| {
+                        let (old, new) = (&before[r], grid.row(r));
+                        if sign > 0 {
+                            new[textoff..width - n] == old[textoff + n..width]
+                        } else {
+                            new[textoff + n..width] == old[textoff..width - n]
+                        }
+                    })
+                    .count();
+                (n, matches)
+            })
+            .filter(|&(_, m)| m * 2 > text_rows.len())
+            .max_by_key(|&(_, m)| m)
+            .map(|(n, _)| n as i64 * sign)
+    }
+
+    fn trim(&mut self) {
+        let reach = |o: f32| o.max(0.0).ceil() as usize + SPARE_ROWS;
+        let keep_left = reach(self.offset.max(self.target));
+        for cols in &mut self.left {
+            if cols.len() > keep_left {
+                cols.drain(..cols.len() - keep_left);
+            }
+        }
+        let keep_right = reach(-self.offset.min(self.target));
+        for cols in &mut self.right {
+            cols.truncate(keep_right);
+        }
+        if self.is_idle() {
+            self.left.clear();
+            self.right.clear();
+            self.before = None;
+        }
+    }
+
+    /// The rows to draw while shifted.
+    pub fn rows(&self, grid: &Grid, region: (usize, usize)) -> Option<ShiftedRows> {
+        if !self.is_shifted() || self.textoff >= grid.width {
+            return None;
+        }
+        let empty = Vec::new();
+        let rows = (region.0..region.1.min(grid.height))
+            .map(|r| {
+                let left = self.left.get(r).unwrap_or(&empty);
+                let right = self.right.get(r).unwrap_or(&empty);
+                let mut cells = left.clone();
+                cells.extend_from_slice(&grid.row(r)[self.textoff..]);
+                cells.extend_from_slice(right);
+                let start = self.textoff as f32 - left.len() as f32 + self.offset;
+                (r, cells, start)
+            })
+            .collect();
+        Some(ShiftedRows {
+            region,
+            textoff: self.textoff,
+            rows,
+        })
+    }
 }
 
 /// What to draw for a window that may be mid-scroll.
@@ -117,7 +383,12 @@ pub struct ScrollRows<'a> {
 impl WindowScroll {
     /// Whether the offset is still moving and needs frames.
     pub fn is_animating(&self) -> bool {
-        self.offset != self.target
+        self.offset != self.target || self.h.is_animating()
+    }
+
+    /// The rows that scroll, `[top, bot)`.
+    pub fn region(&self) -> (usize, usize) {
+        self.region
     }
 
     /// Whether the content is drawn away from its grid position.
@@ -127,7 +398,8 @@ impl WindowScroll {
 
     /// Step the animation by `dt` seconds.
     pub fn advance(&mut self, dt: f32) {
-        if !self.is_animating() {
+        self.h.advance(dt);
+        if self.offset == self.target {
             return;
         }
         let gap = self.offset - self.target;
@@ -140,6 +412,7 @@ impl WindowScroll {
 
     /// Jump to the end of any animation.
     pub fn stop(&mut self) {
+        self.h.stop();
         self.offset = 0.0;
         self.target = 0.0;
         self.requested = 0;
@@ -271,6 +544,10 @@ impl WindowScroll {
         }
         let pending = std::mem::take(&mut self.pending);
         let delta = std::mem::take(&mut self.pending_delta);
+        if delta != 0 {
+            // Columns kept from before a vertical scroll belong to other lines.
+            self.h.stop();
+        }
         if delta == 0 {
             // Lines inserted or deleted (`dd`, `o`): Neovim moves rows but the
             // view didn't scroll.
@@ -653,5 +930,122 @@ mod tests {
         let s = &ui.scroll[&GRID];
         assert!(s.is_animating());
         assert!((s.offset - (request as f32 + 1.5)).abs() < 1e-5);
+    }
+
+    /// A 12x3 window with a 2-column number column and long lines, scrolled
+    /// `leftcol` columns right.
+    fn wide_lines(ui: &mut UiState, leftcol: usize) {
+        let text = [
+            "abcdefghijklmnopqrstuvwxyz",
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+            "0123456789!@#$%^&*()_+-=[]",
+        ];
+        for (r, t) in text.iter().enumerate() {
+            let mut cells = vec![
+                GridLineCell {
+                    text: format!("{}", r + 1),
+                    hl_id: 1,
+                    repeat: 1,
+                },
+                GridLineCell {
+                    text: " ".into(),
+                    hl_id: 1,
+                    repeat: 1,
+                },
+            ];
+            cells.extend(t.chars().skip(leftcol).take(10).map(|c| GridLineCell {
+                text: c.to_string(),
+                hl_id: 0,
+                repeat: 1,
+            }));
+            ui.apply(RedrawEvent::GridLine {
+                grid: GRID,
+                row: r as u64,
+                col_start: 0,
+                cells,
+                wrap: false,
+            });
+        }
+        ui.apply(RedrawEvent::Flush);
+    }
+
+    fn setup_wide() -> UiState {
+        let mut ui = UiState::new();
+        ui.apply(RedrawEvent::GridResize {
+            grid: GRID,
+            width: 12,
+            height: 3,
+        });
+        ui.apply(viewport(0, 0));
+        wide_lines(&mut ui, 0);
+        ui.scroll.get_mut(&GRID).unwrap().h.textoff = 2;
+        ui
+    }
+
+    fn shifted_text(ui: &UiState, row: usize) -> (String, f32) {
+        let s = &ui.scroll[&GRID];
+        let rows = s.h.rows(&ui.grids[&GRID], s.region()).expect("shifted");
+        let (_, cells, x) = &rows.rows[row];
+        (cells.iter().map(|c| c.text.as_str()).collect(), *x)
+    }
+
+    #[test]
+    fn sideways_scroll_is_found_and_slides_with_the_fingers() {
+        let mut ui = setup_wide();
+        let s = &mut ui.scroll.get_mut(&GRID).unwrap().h;
+        // Half a column right: shown at once; Neovim asked for five columns
+        // ahead (half the 10-column text area).
+        assert_eq!(s.nudge(0.5, true, 12), 6);
+        assert_eq!(shifted_text(&ui, 0), ("abcdefghij".into(), 1.5));
+
+        // Neovim redraws every line, six columns on.
+        wide_lines(&mut ui, 6);
+        let h = &ui.scroll[&GRID].h;
+        assert!((h.offset - 5.5).abs() < 1e-6, "offset {}", h.offset);
+        assert!(!h.is_animating());
+        // Same text in the same place: the columns that scrolled out fill in
+        // on the left, drawn from column 2 - 6 + 5.5.
+        assert_eq!(shifted_text(&ui, 0), ("abcdefghijklmnop".into(), 1.5));
+        assert_eq!(shifted_text(&ui, 1).0, "ABCDEFGHIJKLMNOP");
+        // The cursor in the text moves with it; in the number column it doesn't.
+        assert_eq!(ui.visual_col(GRID, 0, 4), 9.5);
+        assert_eq!(ui.visual_col(GRID, 0, 1), 1.0);
+
+        // Settling brings Neovim back to the nearest column and lines up.
+        let s = &mut ui.scroll.get_mut(&GRID).unwrap().h;
+        assert_eq!(s.settle(), -6);
+        wide_lines(&mut ui, 0);
+        ui.advance_scroll(1.0);
+        assert!(!ui.scroll[&GRID].h.is_shifted());
+    }
+
+    #[test]
+    fn unrelated_redraws_are_not_mistaken_for_a_sideways_scroll() {
+        let mut ui = setup_wide();
+        ui.scroll.get_mut(&GRID).unwrap().h.nudge(0.5, true, 12);
+        // Only one line changes (say, typed text): not a shift.
+        ui.apply(RedrawEvent::GridLine {
+            grid: GRID,
+            row: 0,
+            col_start: 2,
+            cells: vec![GridLineCell {
+                text: "X".into(),
+                hl_id: 0,
+                repeat: 1,
+            }],
+            wrap: false,
+        });
+        ui.apply(RedrawEvent::Flush);
+        assert!((ui.scroll[&GRID].h.offset + 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn nowhere_to_scroll_sideways_springs_back() {
+        let mut ui = setup_wide();
+        let s = &mut ui.scroll.get_mut(&GRID).unwrap().h;
+        assert_eq!(s.nudge(-0.5, true, 12), -6);
+        s.request_done(-6, 0, 2);
+        ui.advance_scroll(1.0);
+        assert!(!ui.scroll[&GRID].h.is_shifted());
     }
 }

@@ -441,3 +441,50 @@ fn default_mappings_fill_unmapped_keys_only() {
     let nvim = spawn_with_hook("let g:neovim_gpui = {'default_mappings': v:false}").unwrap();
     assert_eq!(mapping_desc(&nvim, paste, "n"), "");
 }
+
+#[test]
+fn sideways_scroll_is_detected_from_real_redraws() {
+    let Some((nvim, rx)) = spawn() else { return };
+    block_on(nvim.ui_attach(40, 10, &UiOptions::default())).expect("ui_attach");
+    let mut ui = nvim_ui::ui::UiState::new();
+    let mut pump = |ui: &mut nvim_ui::ui::UiState| {
+        for e in redraw_until(&rx, |evs| {
+            evs.iter().any(|e| matches!(e, RedrawEvent::Flush))
+        }) {
+            ui.apply(e);
+        }
+    };
+    pump(&mut ui);
+    block_on(nvim.command(
+        "set nowrap number | call setline(1, map(range(1, 20), 'repeat(v:val . \"-abcdefgh \", 12)'))",
+    ))
+    .unwrap();
+    pump(&mut ui);
+    let (&grid, win) = ui
+        .scroll
+        .iter()
+        .find_map(|(g, s)| s.win.map(|w| (g, w)))
+        .expect("window");
+
+    let width = ui.grids[&grid].width;
+    let request = ui.scroll.get_mut(&grid).unwrap().h.nudge(0.5, true, width);
+    assert!(request > 0);
+    let (done, textoff) = block_on(nvim.scroll_window_sideways(win, request)).unwrap();
+    assert_eq!(done, request);
+    assert_eq!(textoff, 4, "number column");
+    ui.scroll
+        .get_mut(&grid)
+        .unwrap()
+        .h
+        .request_done(request, done, textoff as usize);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while ui.scroll[&grid].h.offset < 1.0 {
+        assert!(Instant::now() < deadline, "shift never detected");
+        pump(&mut ui);
+    }
+    let h = &ui.scroll[&grid].h;
+    assert!((h.offset - (request as f32 - 0.5)).abs() < 1e-5);
+    // Nothing waiting: the next nudge asks again only once the lookahead is
+    // used up.
+    assert!(!h.is_animating());
+}

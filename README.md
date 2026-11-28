@@ -17,7 +17,9 @@ and statuslines join up even with `linespace`. Windows
 scroll smoothly: Neovim still decides what's in view, and the GUI moves the
 content by pixels. Trackpads and precise wheels move it with your fingers (it
 lines up with a row when the gesture ends); wheel notches and keys like
-`<C-d>` slide. An overlay scrollbar shows while scrolling. Keyboard (including dead keys and IME
+`<C-d>` slide. With 'nowrap', sideways scrolling is smooth too, with the
+number and sign columns staying put. Each trackpad gesture sticks to the axis
+it starts on. An overlay scrollbar shows while scrolling. Keyboard (including dead keys and IME
 composition), mouse clicks, drags and scrolling are passed to Neovim, and
 closing the window runs `:confirm qall`, so unsaved changes prompt first.
 

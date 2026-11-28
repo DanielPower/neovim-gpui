@@ -429,6 +429,9 @@ impl UiState {
                 ..
             } => {
                 if let Some(g) = self.grids.get_mut(&grid) {
+                    if let Some(scroll) = self.scroll.get_mut(&grid) {
+                        scroll.h.before_line(g);
+                    }
                     g.put_line(row as usize, col_start as usize, &cells);
                 }
             }
@@ -580,6 +583,8 @@ impl UiState {
                 for (grid, scroll) in &mut self.scroll {
                     if let Some(g) = self.grids.get(grid) {
                         scroll.flush(g.height);
+                        let region = scroll.region();
+                        scroll.h.flush(g, region);
                     }
                 }
                 return true;
@@ -795,6 +800,20 @@ impl UiState {
         }
     }
 
+    /// Where a grid column is drawn right now, accounting for sideways scrolling.
+    pub fn visual_col(&self, grid: GridId, row: usize, col: usize) -> f32 {
+        match self.scroll.get(&grid) {
+            Some(s)
+                if s.h.is_shifted()
+                    && col >= s.h.textoff
+                    && (s.region().0..s.region().1).contains(&row) =>
+            {
+                col as f32 + s.h.offset
+            }
+            _ => col as f32,
+        }
+    }
+
     /// Where a grid row is drawn right now, accounting for smooth scrolling.
     pub fn visual_row(&self, grid: GridId, row: usize) -> f32 {
         self.scroll
@@ -980,7 +999,8 @@ impl UiState {
         };
         // The cursor rides along with a smooth scroll.
         let visual_row = self.visual_row(cursor.grid, cursor.row as usize) as f64;
-        Some((row + visual_row, col + cursor.col as f64))
+        let visual_col = self.visual_col(cursor.grid, cursor.row as usize, cursor.col as usize);
+        Some((row + visual_row, col + visual_col as f64))
     }
 
     pub fn option_str(&self, name: &str) -> Option<&str> {

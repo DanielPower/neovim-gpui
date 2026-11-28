@@ -119,6 +119,20 @@ end)
 return n > 0 and done or -done
 "#;
 
+const SCROLL_SIDEWAYS_LUA: &str = r#"
+local win, n = ...
+if not vim.api.nvim_win_is_valid(win) then return { 0, 0 } end
+local done = 0
+vim.api.nvim_win_call(win, function()
+  if not vim.wo.wrap and n ~= 0 then
+    local before = vim.fn.winsaveview().leftcol
+    vim.cmd("normal! " .. math.abs(n) .. (n > 0 and "zl" or "zh"))
+    done = vim.fn.winsaveview().leftcol - before
+  end
+end)
+return { done, vim.fn.getwininfo(win)[1].textoff }
+"#;
+
 /// Notification carrying the user's `g:neovim_gpui` settings once startup is done.
 pub const CONFIG_NOTIFICATION: &str = "neovim_gpui.config";
 
@@ -486,6 +500,25 @@ impl Neovim {
             .exec_lua(SCROLL_WINDOW_LUA, vec![win.0.into(), rows.into()])
             .await?;
         Ok(done.as_i64().unwrap_or(0))
+    }
+
+    /// Scroll window `win` sideways by `cols` columns (positive is right),
+    /// like `zl`/`zh`. Returns how far it actually scrolled (nothing with
+    /// 'wrap' set) and the window's text offset: the width of the number,
+    /// sign and fold columns, which don't scroll.
+    pub async fn scroll_window_sideways(
+        &self,
+        win: Handle,
+        cols: i64,
+    ) -> Result<(i64, u64), RpcError> {
+        let result = self
+            .exec_lua(SCROLL_SIDEWAYS_LUA, vec![win.0.into(), cols.into()])
+            .await?;
+        let field = |i: usize| match &result {
+            Value::Array(a) => a.get(i).and_then(Value::as_i64).unwrap_or(0),
+            _ => 0,
+        };
+        Ok((field(0), field(1).max(0) as u64))
     }
 
     /// Resize the global grid (and with it Neovim's notion of the screen).
