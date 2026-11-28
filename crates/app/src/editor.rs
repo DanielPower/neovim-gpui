@@ -439,7 +439,11 @@ impl Editor {
             if self.ui.return_prompt {
                 self.send(|nvim| nvim.send_input("<CR>"));
             } else if let Some(serial) = serial
-                && self.ui.messages.iter().any(|m| m.serial == serial && !m.is_prompt())
+                && self
+                    .ui
+                    .messages
+                    .iter()
+                    .any(|m| m.serial == serial && !m.is_prompt())
                 && self.ui.dismiss_message(serial)
             {
                 cx.notify();

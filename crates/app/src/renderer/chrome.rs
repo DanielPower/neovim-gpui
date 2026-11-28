@@ -73,7 +73,8 @@ fn tab_names<'a>(paths: impl Iterator<Item = &'a str>) -> Vec<String> {
         .zip(&bases)
         .map(|(p, b)| {
             let clash = bases.iter().filter(|o| *o == b).count() > 1
-                && paths.iter().filter(|o| *o == p).count() < bases.iter().filter(|o| *o == b).count();
+                && paths.iter().filter(|o| *o == p).count()
+                    < bases.iter().filter(|o| *o == b).count();
             if clash { with_parent(p) } else { b.clone() }
         })
         .collect()
@@ -335,7 +336,10 @@ impl Builder<'_> {
                 let visible = |b: Bounds<Pixels>| {
                     let right = (b.origin.x + b.size.width).min(room);
                     let left = b.origin.x.max(px(0.));
-                    Bounds::new(point(left, px(0.)), size((right - left).max(px(0.)), height))
+                    Bounds::new(
+                        point(left, px(0.)),
+                        size((right - left).max(px(0.)), height),
+                    )
                 };
                 // The close button first, so it wins over the tab under it.
                 // It's live even before the hover redraw shows it.
@@ -805,11 +809,24 @@ mod tests {
     #[test]
     fn tab_names_add_a_folder_only_to_tell_files_apart() {
         let names = tab_names(
-            ["/a/src/lib.rs", "/a/tests/lib.rs", "/a/README.md", "", "/a/README.md"].into_iter(),
+            [
+                "/a/src/lib.rs",
+                "/a/tests/lib.rs",
+                "/a/README.md",
+                "",
+                "/a/README.md",
+            ]
+            .into_iter(),
         );
         assert_eq!(
             names,
-            ["src/lib.rs", "tests/lib.rs", "README.md", "[No Name]", "README.md"]
+            [
+                "src/lib.rs",
+                "tests/lib.rs",
+                "README.md",
+                "[No Name]",
+                "README.md"
+            ]
         );
     }
 

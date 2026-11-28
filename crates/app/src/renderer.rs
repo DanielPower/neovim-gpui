@@ -11,8 +11,8 @@
 
 use gpui::{
     App, BorderStyle, Bounds, ContentMask, Corners, Edges, Font, FontFallbacks, FontStyle,
-    FontWeight, Hsla, Pixels, Point, ShapedLine, SharedString, StrikethroughStyle, TextAlign,
-    TextRun, UnderlineStyle, Window, fill, font, point, px, quad, rgb, size,
+    FontWeight, Hsla, PathBuilder, Pixels, Point, ShapedLine, SharedString, StrikethroughStyle,
+    TextAlign, TextRun, UnderlineStyle, Window, fill, font, point, px, quad, rgb, size,
 };
 use nvim_ui::redraw::{CursorShape, HlId};
 use std::collections::HashMap;
@@ -21,6 +21,7 @@ use nvim_ui::redraw::GridId;
 use nvim_ui::scroll::ScrollRows;
 use nvim_ui::ui::{Cell, GLOBAL_GRID, Grid, UiState};
 
+mod boxdraw;
 mod chrome;
 pub use chrome::{status_row_height, tabline_height};
 
@@ -382,6 +383,8 @@ enum Item {
     Pill(Bounds<Pixels>, Hsla),
     /// Items painted only inside `bounds`.
     Clip(Bounds<Pixels>, Vec<Item>),
+    /// A shape, in frame coordinates (see [`boxdraw`]).
+    Path(PathBuilder, Hsla),
 }
 
 impl Frame {
@@ -429,6 +432,13 @@ fn paint_items(
                         paint_items(items, origin, line_height, window, cx)
                     });
                 }
+                Item::Path(mut path, color) => {
+                    path.translate(origin);
+                    match path.build() {
+                        Ok(path) => window.paint_path(path, color),
+                        Err(err) => log::warn!("failed to build a path: {err}"),
+                    }
+                }
                 Item::Text(pos, line) => {
                     if let Err(err) =
                         line.paint(origin + pos, line_height, TextAlign::Left, None, window, cx)
@@ -439,6 +449,12 @@ fn paint_items(
             }
         }
     }
+}
+
+/// A cell holding one character that [`boxdraw`] draws.
+fn is_box_cell(cell: &Cell) -> bool {
+    let mut chars = cell.text.chars();
+    chars.next().is_some_and(boxdraw::is_drawn) && chars.next().is_none()
 }
 
 fn color(c: u32) -> Hsla {
@@ -659,6 +675,10 @@ impl Builder<'_> {
                 continue;
             }
             let wide = row.get(col + 1).is_some_and(Cell::is_continuation);
+            if !wide && self.draw_box(cell, origin, col) {
+                col += 1;
+                continue;
+            }
             let icon = self.is_icon_cell(cell);
             let start = col;
             let mut text = String::new();
@@ -673,6 +693,7 @@ impl Builder<'_> {
                     && !row[col].is_continuation()
                     && !row.get(col + 1).is_some_and(Cell::is_continuation)
                     && self.is_icon_cell(&row[col]) == icon
+                    && !is_box_cell(&row[col])
                 {
                     text.push_str(&row[col].text);
                     col += 1;
@@ -682,6 +703,21 @@ impl Builder<'_> {
             let pos = origin + point(self.m.cell_width * start as f32, px(0.));
             self.push_text(text, cell.hl, pos, width_cells, None);
         }
+    }
+
+    /// Draw a box-drawing, block or Powerline cell as shapes. False if the
+    /// cell isn't one.
+    fn draw_box(&mut self, cell: &Cell, origin: Point<Pixels>, col: usize) -> bool {
+        if !is_box_cell(cell) {
+            return false;
+        }
+        let c = cell.text.chars().next().unwrap_or(' ');
+        let bounds = Bounds::new(
+            origin + point(self.m.cell_width * col as f32, px(0.)),
+            size(self.m.cell_width, self.m.cell_height),
+        );
+        let fg = color(self.ui.colors(cell.hl).fg);
+        boxdraw::draw(c, bounds, fg, &mut self.frame.items)
     }
 
     fn is_icon_cell(&self, cell: &Cell) -> bool {
