@@ -7,13 +7,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AsyncWindowContext, Bounds, Context, ElementInputHandler, EntityInputHandler, FocusHandle,
+    AsyncWindowContext, Bounds, Context, CursorStyle, ElementInputHandler, EntityInputHandler, FocusHandle,
     KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
     ScrollDelta, ScrollEvent, UTF16Selection, WeakEntity, Window, canvas, div, point, prelude::*,
     px, rgb,
 };
 use nvim_ui::redraw::{GridId, Handle, RedrawEvent, decode_redraw};
-use nvim_ui::ui::UiState;
+use nvim_ui::ui::{GLOBAL_GRID, UiState};
 use nvim_ui::{
     CONFIG_NOTIFICATION, MIN_VERSION, Neovim, Notification, SpawnConfig, UiOptions,
     ZOOM_NOTIFICATION, config_disabled_extensions,
@@ -75,6 +75,10 @@ pub struct Editor {
     focused: bool,
     /// Last time the cursor moved or a key was pressed; blinking restarts.
     cursor_activity: Instant,
+    /// The mouse pointer for where it is now.
+    pointer: CursorStyle,
+    /// Last cell a plain mouse move was reported in, for 'mousemoveevent'.
+    last_move_cell: Option<(GridId, u64, u64)>,
     /// Wakes the view for the next blink.
     _blink_task: Option<gpui::Task<()>>,
     default_font: FontSettings,
@@ -174,6 +178,8 @@ impl Editor {
             focused: true,
             cursor_activity: Instant::now(),
             _blink_task: None,
+            pointer: CursorStyle::Arrow,
+            last_move_cell: None,
             default_font,
             installed_fonts,
             metrics,
@@ -411,8 +417,17 @@ impl Editor {
         });
     }
 
-    fn mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, _: &mut Context<Self>) {
-        let Some(drag) = self.drag else { return };
+    fn mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(drag) = self.drag else {
+            let pointer = self.pointer_at(event.position);
+            if pointer != self.pointer {
+                log::trace!("pointer: {pointer:?}");
+                self.pointer = pointer;
+                cx.notify();
+            }
+            self.report_mouse_move(event);
+            return;
+        };
         let Some((r, c)) = self.cell_in_grid(drag.grid, event.position) else {
             return;
         };
@@ -426,6 +441,57 @@ impl Editor {
             last_cell: (r, c),
             ..drag
         });
+    }
+
+    /// With 'mousemoveevent' set, tell Neovim when the pointer enters a new
+    /// cell, for hover features.
+    fn report_mouse_move(&mut self, event: &MouseMoveEvent) {
+        if !self.ui.mouse_enabled || self.ui.option_bool("mousemoveevent") != Some(true) {
+            return;
+        }
+        let (row, col) = self.cell_at(event.position);
+        let Some(cell) = self.ui.grid_at(row, col) else {
+            return;
+        };
+        if self.last_move_cell == Some(cell) {
+            return;
+        }
+        self.last_move_cell = Some(cell);
+        let (grid, r, c) = cell;
+        let mods = mouse_modifiers(&event.modifiers);
+        self.send(|nvim| nvim.send_mouse("move", "", &mods, grid, r, c));
+    }
+
+    /// The pointer for a window position: a text cursor over text, resize
+    /// arrows over window separators and statuslines (dragging them resizes
+    /// windows), and an arrow elsewhere.
+    fn pointer_at(&self, position: Point<Pixels>) -> CursorStyle {
+        if !self.attached || !self.ui.mouse_enabled || position.y < self.tabline_height {
+            return CursorStyle::Arrow;
+        }
+        let (row, col) = self.cell_at(position);
+        let Some((grid, r, c)) = self.ui.grid_at(row, col) else {
+            return CursorStyle::Arrow;
+        };
+        if grid != GLOBAL_GRID {
+            return CursorStyle::IBeam;
+        }
+        let Some(cell) = self.ui.grids.get(&grid).and_then(|g| g.cell(r as usize, c as usize))
+        else {
+            return CursorStyle::Arrow;
+        };
+        let is = |groups: &[&str]| {
+            groups
+                .iter()
+                .any(|g| self.ui.hl_groups.get(*g) == Some(&cell.hl))
+        };
+        if is(&["WinSeparator", "VertSplit"]) {
+            CursorStyle::ResizeLeftRight
+        } else if is(&["StatusLine", "StatusLineNC"]) {
+            CursorStyle::ResizeUpDown
+        } else {
+            CursorStyle::Arrow
+        }
     }
 
     fn mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
@@ -797,6 +863,7 @@ impl Render for Editor {
         self.tab_hits = std::mem::take(&mut frame.tab_hits);
         let entity = cx.entity();
         let focus_handle = self.focus_handle.clone();
+        let pointer = self.pointer;
         div()
             .size_full()
             .bg(frame.background)
@@ -856,6 +923,7 @@ impl Render for Editor {
                             ElementInputHandler::new(bounds, entity),
                             cx,
                         );
+                        window.set_window_cursor_style(pointer);
                         frame.paint(bounds.origin, window, cx)
                     },
                 )

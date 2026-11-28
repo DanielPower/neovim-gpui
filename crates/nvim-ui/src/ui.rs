@@ -922,6 +922,10 @@ impl UiState {
         self.options.get(name).and_then(Value::as_str)
     }
 
+    pub fn option_bool(&self, name: &str) -> Option<bool> {
+        self.options.get(name).and_then(Value::as_bool)
+    }
+
     pub fn option_i64(&self, name: &str) -> Option<i64> {
         self.options.get(name).and_then(Value::as_i64)
     }
