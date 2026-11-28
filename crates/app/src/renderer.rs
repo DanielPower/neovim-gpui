@@ -430,6 +430,10 @@ pub struct Layout {
     pub status_height: Pixels,
     /// Size of the grid area in pixels.
     pub area: gpui::Size<Pixels>,
+    /// Whether the window has keyboard focus; the cursor is hollow without.
+    pub focused: bool,
+    /// False during the off phase of a blinking cursor.
+    pub cursor_on: bool,
     /// Opacity of each window's scrollbar; windows not listed have none showing.
     pub scrollbars: HashMap<GridId, f32>,
 }
@@ -489,7 +493,9 @@ pub fn build_frame(
     }
     match preedit {
         Some(text) if !text.is_empty() => b.preedit(text),
-        _ if !ui.busy && cmdline_anchor.is_none() => b.cursor(),
+        _ if !ui.busy && cmdline_anchor.is_none() && (layout.cursor_on || !layout.focused) => {
+            b.cursor(layout.focused)
+        }
         _ => {}
     }
     b.frame
@@ -747,7 +753,7 @@ impl Builder<'_> {
         }
     }
 
-    fn cursor(&mut self) {
+    fn cursor(&mut self, focused: bool) {
         let ui = self.ui;
         let Some(cursor) = ui.cursor else { return };
         let Some((row, col)) = ui.cursor_screen_pos() else {
@@ -777,6 +783,19 @@ impl Builder<'_> {
         let m = self.m;
         let origin = self.at(row, col);
         let cell_w = m.cell_width * if wide { 2.0 } else { 1.0 };
+        if !focused {
+            // A hollow block, as GUIs draw a cursor that isn't taking keys.
+            let t = px(1.);
+            let (w, h) = (cell_w, m.cell_height);
+            let c = color(cursor_bg);
+            self.frame.rect(Bounds::new(origin, size(w, t)), c);
+            self.frame
+                .rect(Bounds::new(origin + point(px(0.), h - t), size(w, t)), c);
+            self.frame.rect(Bounds::new(origin, size(t, h)), c);
+            self.frame
+                .rect(Bounds::new(origin + point(w - t, px(0.)), size(t, h)), c);
+            return;
+        }
         let bounds = match style.shape {
             CursorShape::Block => Bounds::new(origin, size(cell_w, m.cell_height)),
             CursorShape::Vertical => Bounds::new(

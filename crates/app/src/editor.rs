@@ -71,6 +71,12 @@ pub struct Editor {
     queued_keys: Vec<String>,
     /// Font size change from zooming, in points.
     zoom: i32,
+    /// Whether the window has keyboard focus.
+    focused: bool,
+    /// Last time the cursor moved or a key was pressed; blinking restarts.
+    cursor_activity: Instant,
+    /// Wakes the view for the next blink.
+    _blink_task: Option<gpui::Task<()>>,
     default_font: FontSettings,
     installed_fonts: Vec<String>,
     metrics: Metrics,
@@ -116,11 +122,27 @@ impl Editor {
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
         let subscriptions = vec![
-            cx.on_focus_in(&focus_handle, window, |editor: &mut Self, _, _| {
-                editor.send(|nvim| nvim.send_focus(true))
+            cx.on_focus_in(&focus_handle, window, |editor: &mut Self, _, cx| {
+                editor.focused = true;
+                editor.cursor_activity = Instant::now();
+                editor.send(|nvim| nvim.send_focus(true));
+                cx.notify();
             }),
-            cx.on_blur(&focus_handle, window, |editor: &mut Self, _, _| {
-                editor.send(|nvim| nvim.send_focus(false))
+            cx.on_blur(&focus_handle, window, |editor: &mut Self, _, cx| {
+                editor.focused = false;
+                editor.send(|nvim| nvim.send_focus(false));
+                cx.notify();
+            }),
+            // Switching apps doesn't move GPUI focus, but the window stops
+            // taking keys all the same.
+            cx.observe_window_activation(window, |editor: &mut Self, window, cx| {
+                let active = window.is_window_active();
+                if active != editor.focused {
+                    editor.focused = active;
+                    editor.cursor_activity = Instant::now();
+                    editor.send(|nvim| nvim.send_focus(active));
+                    cx.notify();
+                }
             }),
         ];
 
@@ -149,6 +171,9 @@ impl Editor {
             attached: false,
             queued_keys: Vec::new(),
             zoom: 0,
+            focused: true,
+            cursor_activity: Instant::now(),
+            _blink_task: None,
             default_font,
             installed_fonts,
             metrics,
@@ -264,6 +289,22 @@ impl Editor {
         }
     }
 
+    /// Whether a blinking cursor is in its on phase, scheduling a redraw for
+    /// the next change. Always on when the cursor doesn't blink.
+    fn blink_phase(&mut self, cx: &mut Context<Self>) -> bool {
+        let blink = self.ui.cursor_style().blink.filter(|_| self.focused);
+        let Some(blink) = blink else {
+            self._blink_task = None;
+            return true;
+        };
+        let (on, wait) = blink.phase(self.cursor_activity.elapsed());
+        self._blink_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            this.update(cx, |_, cx| cx.notify()).ok();
+        }));
+        on
+    }
+
     /// Change the font size by `step` points, or back to normal for 0.
     fn zoom(&mut self, step: i64, cx: &mut Context<Self>) {
         self.zoom = if step == 0 {
@@ -310,6 +351,7 @@ impl Editor {
         if self.preedit.is_some() {
             return;
         }
+        self.cursor_activity = Instant::now();
         let k = &event.keystroke;
         if event.prefer_character_input && k.key_char.is_some() {
             return;
@@ -679,6 +721,7 @@ async fn run(
                 let events = decode_redraw(&note.params);
                 let applied = this.update_in(cx, |editor, window, cx| {
                     if editor.apply(events, window) {
+                        editor.cursor_activity = Instant::now();
                         cx.notify();
                     }
                 });
@@ -734,10 +777,13 @@ impl Render for Editor {
             window.request_animation_frame();
         }
 
+        let cursor_on = self.blink_phase(cx);
         let layout = Layout {
             tabline_height: self.tabline_height,
             status_height,
             area,
+            focused: self.focused,
+            cursor_on,
             scrollbars,
         };
         let mut frame = build_frame(

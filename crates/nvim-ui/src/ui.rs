@@ -222,6 +222,26 @@ pub struct CursorBlink {
     pub off_ms: u64,
 }
 
+impl CursorBlink {
+    /// Whether the cursor shows `since` the last cursor activity, and how long
+    /// until that changes. Like Vim: on for `blinkwait`, then off for
+    /// `blinkoff` and on for `blinkon`, repeating.
+    pub fn phase(&self, since: std::time::Duration) -> (bool, std::time::Duration) {
+        use std::time::Duration;
+        let t = since.as_millis() as u64;
+        if t < self.wait_ms {
+            return (true, Duration::from_millis(self.wait_ms - t));
+        }
+        let cycle = self.on_ms + self.off_ms;
+        let into = (t - self.wait_ms) % cycle;
+        if into < self.off_ms {
+            (false, Duration::from_millis(self.off_ms - into))
+        } else {
+            (true, Duration::from_millis(cycle - into))
+        }
+    }
+}
+
 /// One level of the external command line (`ext_cmdline`).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Cmdline {
@@ -947,6 +967,21 @@ mod tests {
             mode: name.into(),
             mode_idx: 0,
         }
+    }
+
+    #[test]
+    fn cursor_blinks_after_the_wait() {
+        use std::time::Duration;
+        let blink = CursorBlink {
+            wait_ms: 700,
+            on_ms: 400,
+            off_ms: 250,
+        };
+        let ms = Duration::from_millis;
+        assert_eq!(blink.phase(ms(0)), (true, ms(700)));
+        assert_eq!(blink.phase(ms(700)), (false, ms(250)));
+        assert_eq!(blink.phase(ms(950)), (true, ms(400)));
+        assert_eq!(blink.phase(ms(1350)), (false, ms(250)));
     }
 
     #[test]
