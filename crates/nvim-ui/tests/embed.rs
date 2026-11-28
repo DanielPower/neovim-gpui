@@ -313,7 +313,7 @@ fn scrolling_a_window_starts_a_smooth_scroll() {
     let Some((nvim, rx)) = spawn() else { return };
     block_on(nvim.ui_attach(40, 10, &UiOptions::default())).expect("ui_attach");
     let mut ui = nvim_ui::ui::UiState::new();
-    let mut pump = |ui: &mut nvim_ui::ui::UiState| {
+    let pump = |ui: &mut nvim_ui::ui::UiState| {
         for e in redraw_until(&rx, |evs| {
             evs.iter().any(|e| matches!(e, RedrawEvent::Flush))
         }) {
