@@ -4,6 +4,7 @@
 //! as a UI. Neovim then streams `redraw` notifications, which [`redraw::decode_redraw`]
 //! turns into typed [`redraw::RedrawEvent`]s.
 
+pub mod env;
 pub mod redraw;
 pub mod rpc;
 pub mod scroll;
@@ -49,6 +50,8 @@ pub struct SpawnConfig {
     pub program: PathBuf,
     /// Extra arguments passed after `--embed`, such as files to open.
     pub args: Vec<OsString>,
+    /// Environment variables to set for Neovim, on top of ours.
+    pub env: Vec<(OsString, OsString)>,
 }
 
 impl Default for SpawnConfig {
@@ -59,6 +62,39 @@ impl Default for SpawnConfig {
         SpawnConfig {
             program,
             args: Vec::new(),
+            env: Vec::new(),
+        }
+    }
+}
+
+impl SpawnConfig {
+    /// Get ready to spawn: when we weren't started from a terminal, adopt the
+    /// login shell's environment (see [`env`]), then find `nvim` on its `PATH`
+    /// or in the usual install folders. Blocks for as long as the shell takes,
+    /// up to a few seconds, so call it off the UI thread.
+    pub fn resolve(mut self) -> Result<Self, SpawnError> {
+        if self.env.is_empty()
+            && env::launched_outside_terminal()
+            && let Some(vars) = env::login_shell_env()
+        {
+            log::info!("using the login shell's environment");
+            self.env = vars;
+        }
+        let path = self
+            .env
+            .iter()
+            .find(|(k, _)| k == "PATH")
+            .map(|(_, v)| v.clone())
+            .or_else(|| std::env::var_os("PATH"));
+        match env::find_program(&self.program, path.as_deref()) {
+            Ok(program) => {
+                self.program = program;
+                Ok(self)
+            }
+            Err(searched) => Err(SpawnError::NotFound {
+                program: self.program.display().to_string(),
+                searched,
+            }),
         }
     }
 }
@@ -86,14 +122,108 @@ return n > 0 and done or -done
 /// Notification carrying the user's `g:neovim_gpui` settings once startup is done.
 pub const CONFIG_NOTIFICATION: &str = "neovim_gpui.config";
 
+/// Notification asking the GUI to change the font size: a step of `1`, `-1`,
+/// or `0` to reset. Sent by the default zoom mappings.
+pub const ZOOM_NOTIFICATION: &str = "neovim_gpui.zoom";
+
+/// Notification describing the current buffer and which tabs have unsaved
+/// changes, for the window title and tabline. See [`BufferState`].
+pub const STATE_NOTIFICATION: &str = "neovim_gpui.state";
+
 const CONFIG_HOOK_LUA: &str = r#"
-local chan, method = ...
+local chan, method, zoom_method, platform, state_method = ...
 vim.g.neovim_gpui_running = 1
+
+-- Tell the GUI about the current buffer and modified tabs whenever they may
+-- have changed, at most once per event loop turn.
+local pending = false
+local function send_state()
+  pending = false
+  local modified_tabs = {}
+  for _, tab in ipairs(vim.api.nvim_list_tabpages()) do
+    for _, win in ipairs(vim.api.nvim_tabpage_list_wins(tab)) do
+      if vim.bo[vim.api.nvim_win_get_buf(win)].modified then
+        table.insert(modified_tabs, tab)
+        break
+      end
+    end
+  end
+  local buf = vim.api.nvim_get_current_buf()
+  vim.rpcnotify(chan, state_method, {
+    name = vim.api.nvim_buf_get_name(buf),
+    buftype = vim.bo[buf].buftype,
+    modified = vim.bo[buf].modified,
+    cwd = vim.fn.getcwd(),
+    modified_tabs = modified_tabs,
+  })
+end
+vim.api.nvim_create_autocmd({
+  "VimEnter", "BufEnter", "BufWinEnter", "BufModifiedSet", "BufWritePost", "BufFilePost",
+  "WinEnter", "TabEnter", "TabNew", "TabClosed", "DirChanged",
+}, {
+  callback = function()
+    if not pending then
+      pending = true
+      vim.schedule(send_state)
+    end
+  end,
+})
+
+-- Shortcuts people expect from a GUI app. Each applies only where the user
+-- (or a plugin) hasn't mapped the key, and `default_mappings = false` in
+-- g:neovim_gpui turns them all off.
+local function default_mappings()
+  local function map(modes, lhs, rhs, desc)
+    for _, mode in ipairs(modes) do
+      if vim.fn.maparg(lhs, mode) == "" then
+        vim.keymap.set(mode, lhs, rhs, { desc = "neovim-gpui: " .. desc, silent = true })
+      end
+    end
+  end
+  local function paste()
+    local text = vim.fn.getreg("+")
+    if text ~= "" then
+      vim.api.nvim_paste(text, true, -1)
+    end
+  end
+  local function zoom(step)
+    return function() vim.rpcnotify(chan, zoom_method, step) end
+  end
+  local all = { "n", "v", "i", "c", "t" }
+  if platform == "macos" then
+    map({ "n", "v", "i" }, "<D-s>", "<Cmd>write<CR>", "save")
+    map({ "v" }, "<D-c>", '"+y', "copy")
+    map({ "v" }, "<D-x>", '"+d', "cut")
+    map(all, "<D-v>", paste, "paste")
+    map({ "n" }, "<D-z>", "u", "undo")
+    map({ "i" }, "<D-z>", "<C-o>u", "undo")
+    map({ "n" }, "<D-S-z>", "<C-r>", "redo")
+    map({ "i" }, "<D-S-z>", "<C-o><C-r>", "redo")
+    map({ "n", "v", "i" }, "<D-a>", "<C-\\><C-n>ggVG", "select all")
+    map(all, "<D-w>", "<Cmd>confirm quit<CR>", "close window")
+    map(all, "<D-q>", "<Cmd>confirm qall<CR>", "quit")
+    map(all, "<D-=>", zoom(1), "zoom in")
+    map(all, "<D-+>", zoom(1), "zoom in")
+    map(all, "<D-->", zoom(-1), "zoom out")
+    map(all, "<D-0>", zoom(0), "reset zoom")
+  else
+    map({ "v" }, "<C-S-c>", '"+y', "copy")
+    map(all, "<C-S-v>", paste, "paste")
+    map(all, "<C-=>", zoom(1), "zoom in")
+    map(all, "<C-+>", zoom(1), "zoom in")
+    map(all, "<C-->", zoom(-1), "zoom out")
+    map(all, "<C-0>", zoom(0), "reset zoom")
+  end
+end
+
 vim.api.nvim_create_autocmd("VimEnter", {
   once = true,
   callback = function()
     local config = vim.g.neovim_gpui
     if type(config) ~= "table" then config = {} end
+    if config.default_mappings ~= false then
+      default_mappings()
+    end
     vim.rpcnotify(chan, method, vim.tbl_isempty(config) and vim.empty_dict() or config)
   end,
 })
@@ -119,6 +249,72 @@ pub fn config_disabled_extensions(config: &Value) -> Vec<String> {
             (KNOWN.contains(&name) && v.as_bool() == Some(false)).then(|| name.to_string())
         })
         .collect()
+}
+
+/// What the GUI shows about the current buffer outside the grid: the window
+/// title, the "edited" marker, and modified markers in the tabline.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct BufferState {
+    /// Full path of the current buffer, or empty for an unnamed one.
+    pub name: String,
+    pub buftype: String,
+    pub modified: bool,
+    pub cwd: String,
+    /// Tab handles with a modified buffer in one of their windows.
+    pub modified_tabs: Vec<i64>,
+}
+
+impl BufferState {
+    /// Decode a [`STATE_NOTIFICATION`] payload.
+    pub fn from_value(value: &Value) -> Option<Self> {
+        let map = value.as_map()?;
+        let get = |key: &str| {
+            map.iter()
+                .find(|(k, _)| k.as_str() == Some(key))
+                .map(|(_, v)| v)
+        };
+        let string = |key: &str| get(key).and_then(Value::as_str).unwrap_or("").to_string();
+        let modified_tabs = match get("modified_tabs") {
+            Some(Value::Array(tabs)) => tabs.iter().filter_map(Value::as_i64).collect(),
+            _ => Vec::new(),
+        };
+        Some(BufferState {
+            name: string("name"),
+            buftype: string("buftype"),
+            modified: get("modified").and_then(Value::as_bool).unwrap_or(false),
+            cwd: string("cwd"),
+            modified_tabs,
+        })
+    }
+
+    /// A window title: the file name, then its folder (with `~` for home).
+    pub fn title(&self) -> String {
+        if self.buftype == "terminal" {
+            return "Terminal".into();
+        }
+        if self.name.is_empty() {
+            return "[No Name]".into();
+        }
+        let path = std::path::Path::new(&self.name);
+        let file = path
+            .file_name()
+            .map(|f| f.to_string_lossy().into_owned())
+            .unwrap_or_else(|| self.name.clone());
+        let dir = path
+            .parent()
+            .map(|d| d.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let home = std::env::var("HOME").unwrap_or_default();
+        let dir = match dir.strip_prefix(&home) {
+            Some(rest) if !home.is_empty() => format!("~{rest}"),
+            _ => dir,
+        };
+        if dir.is_empty() {
+            file
+        } else {
+            format!("{file} \u{2014} {dir}")
+        }
+    }
 }
 
 /// UI extensions to request in `nvim_ui_attach`. See `:help ui-option`.
@@ -184,6 +380,12 @@ pub struct ApiInfo {
 
 #[derive(Debug, thiserror::Error)]
 pub enum SpawnError {
+    #[error("could not find {program}")]
+    NotFound {
+        program: String,
+        /// The folders that were searched; empty when `program` was a path.
+        searched: Vec<PathBuf>,
+    },
     #[error("could not start {program}: {source}")]
     Spawn {
         program: String,
@@ -206,6 +408,7 @@ impl Neovim {
         let mut child = Command::new(&config.program)
             .arg("--embed")
             .args(&config.args)
+            .envs(config.env.iter().map(|(k, v)| (k, v)))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -255,12 +458,20 @@ impl Neovim {
     /// `--embed`, Neovim sources init.lua only once a UI attaches, so this runs
     /// first. It sets `g:neovim_gpui_running`, and on `VimEnter` (after the
     /// config and plugins have loaded) sends [`CONFIG_NOTIFICATION`] with the
-    /// contents of `g:neovim_gpui`.
+    /// contents of `g:neovim_gpui`. At that point it also adds the default GUI
+    /// shortcuts (Cmd+S, Cmd+V, zoom, ...) to keys nothing else has mapped,
+    /// unless `g:neovim_gpui.default_mappings` is false.
     /// `channel` is ours, from [`Neovim::get_api_info`].
     pub async fn install_config_hook(&self, channel: u64) -> Result<(), RpcError> {
         self.exec_lua(
             CONFIG_HOOK_LUA,
-            vec![channel.into(), CONFIG_NOTIFICATION.into()],
+            vec![
+                channel.into(),
+                CONFIG_NOTIFICATION.into(),
+                ZOOM_NOTIFICATION.into(),
+                std::env::consts::OS.into(),
+                STATE_NOTIFICATION.into(),
+            ],
         )
         .await
         .map(drop)
@@ -319,6 +530,19 @@ impl Neovim {
                 grid.into(),
                 row.into(),
                 col.into(),
+            ],
+        )
+    }
+
+    /// Show a warning in Neovim's message area (and `:messages`).
+    pub fn echo_warning(&self, message: &str) -> Result<(), RpcError> {
+        let chunk = Value::Array(vec![message.into(), "WarningMsg".into()]);
+        self.client.notify(
+            "nvim_echo",
+            vec![
+                Value::Array(vec![chunk]),
+                true.into(),
+                Value::Map(Vec::new()),
             ],
         )
     }

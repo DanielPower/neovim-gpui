@@ -11,7 +11,7 @@ use gpui::{Bounds, Pixels, Point, point, px, size};
 use nvim_ui::redraw::{HlId, StyledChunk, styled_plain};
 use nvim_ui::ui::{Cell, PopupmenuAnchor, UiState};
 
-use super::{Builder, Item, color, is_wide_char};
+use super::{Builder, Item, TabHit, color, is_wide_char};
 
 /// Space between a panel's border and its text.
 const PAD_X: Pixels = px(8.);
@@ -31,12 +31,53 @@ pub fn tabline_visible(ui: &UiState) -> bool {
     }
 }
 
+/// Height of the status row under the grids, which holds the mode, pending
+/// keys, search count and ruler. Neovim's own command line row does that job
+/// when `ext_messages` is off.
+pub fn status_row_height(ui: &UiState, cell_height: Pixels) -> Pixels {
+    if ui.ext_messages_disabled {
+        px(0.)
+    } else {
+        cell_height
+    }
+}
+
 pub fn tabline_height(ui: &UiState, cell_height: Pixels) -> Pixels {
     if tabline_visible(ui) {
         cell_height + PAD_Y * 2.
     } else {
         px(0.)
     }
+}
+
+/// Names for tabs: the file name, with its parent folder added where two tabs
+/// would otherwise look the same.
+fn tab_names<'a>(paths: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let paths: Vec<&str> = paths.collect();
+    let base = |p: &str| -> String {
+        match p.rsplit(['/', '\\']).next() {
+            Some(n) if !n.is_empty() => n.to_string(),
+            _ => "[No Name]".to_string(),
+        }
+    };
+    let with_parent = |p: &str| -> String {
+        let mut parts = p.rsplit(['/', '\\']).filter(|s| !s.is_empty());
+        match (parts.next(), parts.next()) {
+            (Some(file), Some(dir)) => format!("{dir}/{file}"),
+            _ => base(p),
+        }
+    };
+    let bases: Vec<String> = paths.iter().map(|p| base(p)).collect();
+    paths
+        .iter()
+        .zip(&bases)
+        .map(|(p, b)| {
+            let clash = bases.iter().filter(|o| *o == b).count() > 1
+                && paths.iter().filter(|o| *o == p).count()
+                    < bases.iter().filter(|o| *o == b).count();
+            if clash { with_parent(p) } else { b.clone() }
+        })
+        .collect()
 }
 
 /// Combining marks and joiners attach to the previous cell rather than taking
@@ -204,45 +245,136 @@ impl Builder<'_> {
         self.m.cell_width * self.cols as f32
     }
 
-    pub(super) fn tabline(&mut self, height: Pixels) {
+    /// The tabline: a tab per tabpage with its number and file name, a dot
+    /// for unsaved changes that turns into a close button on hover (the
+    /// current tab always shows it), and a button for a new tab. When the
+    /// tabs don't fit, the strip slides to keep the current tab in view.
+    pub(super) fn tabline(&mut self, height: Pixels, hover: Option<Point<Pixels>>) {
         let Some(tabline) = &self.ui.tabline else {
             return;
         };
         let fill = self.hl("TabLineFill");
         let normal = self.hl("TabLine");
         let selected = self.hl("TabLineSel");
-        let bar = Bounds::new(
-            point(px(0.), px(0.)),
-            size(self.area_right().max(px(1.)), height),
-        );
+        let width = self.area_right().max(self.full_width).max(px(1.));
+        let bar = Bounds::new(point(px(0.), px(0.)), size(width, height));
         self.frame.rect(bar, color(self.ui.colors(fill).bg));
 
-        let mut x = px(0.);
+        let names = tab_names(tabline.tabs.iter().map(|t| t.name.as_str()));
+        let cw = self.m.cell_width;
+        // Each tab: " 1 name", then a slot for the dot or close button.
+        let labels: Vec<String> = names
+            .iter()
+            .enumerate()
+            .map(|(i, name)| {
+                let label = format!(" {} {name}", i + 1);
+                label.chars().take(30).collect()
+            })
+            .collect();
+        let widths: Vec<Pixels> = labels
+            .iter()
+            .map(|l| cw * (l.chars().count() + 4) as f32)
+            .collect();
+        let new_w = cw * 3.;
+        let total: Pixels = widths.iter().fold(px(0.), |a, w| a + *w + px(1.));
+        let room = (width - new_w).max(px(0.));
+        let current = tabline
+            .tabs
+            .iter()
+            .position(|t| t.tab == tabline.current_tab)
+            .unwrap_or(0);
+        let current_end = widths[..=current.min(widths.len().saturating_sub(1))]
+            .iter()
+            .fold(px(0.), |a, w| a + *w + px(1.));
+        let shift = if total > room {
+            (current_end - room).max(px(0.))
+        } else {
+            px(0.)
+        };
+
+        let outer = std::mem::take(&mut self.frame.items);
+        let mut x = -shift;
         for (i, tab) in tabline.tabs.iter().enumerate() {
-            let name = match tab.name.rsplit(['/', '\\']).next() {
-                Some(n) if !n.is_empty() => n,
-                _ => "[No Name]",
-            };
-            let label: String = format!(" {} {} ", i + 1, name).chars().take(32).collect();
-            let hl = if tab.tab == tabline.current_tab {
-                selected
+            let is_current = tab.tab == tabline.current_tab;
+            let hl = if is_current { selected } else { normal };
+            let bounds = Bounds::new(point(x, px(0.)), size(widths[i], height));
+            let hovered = hover.is_some_and(|p| bounds.contains(&p) && p.x < room);
+            let modified = self.ui.modified_tabs.contains(&tab.tab.0);
+            let close = point(x + widths[i] - cw * 3.5, px(0.));
+            let close_bounds = Bounds::new(close, size(cw * 2., height));
+            let slot = if hovered || (is_current && !modified) {
+                "\u{00d7}"
+            } else if modified {
+                "\u{25cf}"
             } else {
-                normal
+                " "
             };
-            let row: Vec<Cell> = label
+            let row: Vec<Cell> = labels[i]
                 .chars()
+                .chain([' '])
+                .chain(slot.chars())
+                .chain([' ', ' '])
                 .map(|c| Cell {
                     text: c.to_string(),
                     hl,
                 })
                 .collect();
-            let w = self.m.cell_width * row.len() as f32;
-            let bounds = Bounds::new(point(x, px(0.)), size(w, height));
             self.frame.rect(bounds, color(self.ui.colors(hl).bg));
             self.row_text(&row, point(x, PAD_Y));
-            self.frame.tab_hits.push((bounds, i + 1));
-            x += w + px(1.);
+            // A faint divider, since many colorschemes give tabs and the bar
+            // the same background.
+            let mut divider = color(self.ui.colors(normal).fg);
+            divider.a *= 0.2;
+            self.frame.rect(
+                Bounds::new(
+                    point(x + widths[i], PAD_Y),
+                    size(px(1.), height - PAD_Y * 2.),
+                ),
+                divider,
+            );
+            if x < room {
+                let visible = |b: Bounds<Pixels>| {
+                    let right = (b.origin.x + b.size.width).min(room);
+                    let left = b.origin.x.max(px(0.));
+                    Bounds::new(
+                        point(left, px(0.)),
+                        size((right - left).max(px(0.)), height),
+                    )
+                };
+                // The close button first, so it wins over the tab under it.
+                // It's live even before the hover redraw shows it.
+                self.frame
+                    .tab_hits
+                    .push((visible(close_bounds), TabHit::Close(i + 1)));
+                self.frame
+                    .tab_hits
+                    .push((visible(bounds), TabHit::Select(i + 1)));
+            }
+            x += widths[i] + px(1.);
         }
+        let tabs = std::mem::replace(&mut self.frame.items, outer);
+        self.frame.items.push(Item::Clip(
+            Bounds::new(point(px(0.), px(0.)), size(room, height)),
+            tabs,
+        ));
+
+        // The new tab button, after the tabs (or at the right edge when they
+        // overflow).
+        let new_x = (total - shift).min(room);
+        let new_bounds = Bounds::new(point(new_x, px(0.)), size(new_w, height));
+        let row: Vec<Cell> = " + "
+            .chars()
+            .map(|c| Cell {
+                text: c.to_string(),
+                hl: normal,
+            })
+            .collect();
+        if hover.is_some_and(|p| new_bounds.contains(&p)) {
+            self.frame
+                .rect(new_bounds, color(self.ui.colors(normal).bg));
+        }
+        self.row_text(&row, point(new_x, PAD_Y));
+        self.frame.tab_hits.push((new_bounds, TabHit::New));
     }
 
     /// The command line, as a panel near the top of the window. Returns where
@@ -457,24 +589,70 @@ impl Builder<'_> {
 
     /// Messages, stacked in the bottom-right corner, newest at the bottom.
     pub(super) fn messages(&mut self) {
-        if self.ui.messages.is_empty() {
+        let ui = self.ui;
+        let prompt = ui.return_prompt;
+        if ui.messages.is_empty() && !prompt {
             return;
         }
         let base = self.hl_any(&["NormalFloat", "Pmenu"]);
+        let muted = self.hl_any(&["NonText", "Comment"]);
+        let hint_hl = self.hl_any(&["MoreMsg", "Question"]);
         let max_cols = (self.cols * 3 / 5)
             .clamp(20, 100)
             .min(self.cols.saturating_sub(2).max(2));
         let mut y = self.area_bottom() - self.m.cell_height - MARGIN;
-        let in_cmdline = self.ui.active_cmdline().is_some();
-        for message in self.ui.messages.iter().rev() {
-            if in_cmdline && message.is_confirm() {
-                continue; // Drawn in the command line panel.
+        let in_cmdline = ui.active_cmdline().is_some();
+        let hint = || StyledChunk {
+            hl: hint_hl,
+            text: "Press Enter to continue".into(),
+        };
+
+        let shown: Vec<_> = ui
+            .messages
+            .iter()
+            .rev()
+            // A confirm question is drawn in the command line panel, and the
+            // search count in the status row.
+            .filter(|m| !(in_cmdline && m.is_confirm()) && !m.is_search_count())
+            .collect();
+        if shown.is_empty() {
+            // Only the prompt: a small panel of its own.
+            let (rows, _) = layout_cells(&[hint()], base, max_cols, None);
+            let cols = rows[0].len();
+            let size = self.panel_size(cols, 1);
+            let x = self.area_right() - size.width - MARGIN;
+            let origin = point(x.max(px(0.)), y - size.height);
+            let border = self.hl_any(&["Question", "MoreMsg", "FloatBorder"]);
+            self.panel(origin, &rows, cols, base, Some(border));
+            self.frame
+                .message_hits
+                .push((Bounds::new(origin, size), None));
+            return;
+        }
+        for (i, message) in shown.into_iter().enumerate() {
+            let mut content = message.content.clone();
+            if message.count > 1 {
+                content.push(StyledChunk {
+                    hl: muted,
+                    text: format!(" (\u{00d7}{})", message.count),
+                });
             }
-            let (mut rows, _) = layout_cells(&message.content, base, max_cols, None);
-            // Keep huge outputs (`:ls`, `:set all`) to their last lines.
+            let (mut rows, _) = layout_cells(&content, base, max_cols, None);
+            // Keep huge outputs (`:ls`, `:set all`) to their last lines, and
+            // say how much was left out.
             let max_rows = (self.rows / 2).max(3);
             if rows.len() > max_rows {
-                rows.drain(..rows.len() - max_rows);
+                let hidden = rows.len() - max_rows + 1;
+                rows.drain(..hidden);
+                let note = StyledChunk {
+                    hl: muted,
+                    text: format!("\u{2026} {hidden} more lines, see :messages"),
+                };
+                rows.insert(0, layout_cells(&[note], base, max_cols, None).0.remove(0));
+            }
+            // The newest message carries the hit-enter prompt as a hint.
+            if i == 0 && prompt {
+                rows.extend(layout_cells(&[hint()], base, max_cols, None).0);
             }
             let cols = rows.iter().map(|r| row_width(r)).max().unwrap_or(1).max(1);
             pad_rows(&mut rows, cols, base);
@@ -488,51 +666,88 @@ impl Builder<'_> {
                 self.hl_any(&["ErrorMsg", "FloatBorder"])
             } else if message.is_warning() {
                 self.hl_any(&["WarningMsg", "FloatBorder"])
-            } else if message.is_prompt() {
+            } else if message.is_prompt() || (i == 0 && prompt) {
                 self.hl_any(&["Question", "MoreMsg", "FloatBorder"])
             } else {
                 self.hl_any(&["FloatBorder", "NormalFloat"])
             };
-            self.panel(point(x.max(px(0.)), y), &rows, cols, base, Some(border));
+            let origin = point(x.max(px(0.)), y);
+            self.panel(origin, &rows, cols, base, Some(border));
+            self.frame
+                .message_hits
+                .push((Bounds::new(origin, size), Some(message.serial)));
             y -= MARGIN / 2.;
         }
     }
 
-    /// 'showmode' (and "recording @q"), 'showcmd' and the ruler: there's no
-    /// command line row with `ext_messages`, so they float in the bottom-left.
-    pub(super) fn status_area(&mut self) {
+    /// The status row under the grids: 'showmode' (and "recording @q") on the
+    /// left; 'showcmd', the search count and the ruler on the right. With
+    /// `ext_messages` there's no command line row, and floating these over
+    /// the buffer would cover the line being edited, so they get a row of
+    /// their own.
+    pub(super) fn status_row(&mut self, height: Pixels) {
+        if height <= px(0.) {
+            return;
+        }
         let ui = self.ui;
-        // Pending keys mean nothing while the command line has the focus.
-        let showcmd: &[StyledChunk] = if ui.active_cmdline().is_some() {
+        let base = self.hl_any(&["MsgArea", "Normal"]);
+        let y = self.area_bottom();
+        let width = self.area_right().max(self.full_width);
+        self.frame.rect(
+            Bounds::new(point(px(0.), y), size(width, height)),
+            color(self.ui.colors(base).bg),
+        );
+        let cols = self.cols.max(2);
+
+        let (mut left, _) = layout_cells(&ui.showmode, base, cols, None);
+        left.truncate(1);
+        let left = left.pop().unwrap_or_default();
+
+        // Pending keys mean nothing while the command line has the focus, and
+        // Neovim leaves the key that dismissed a hit-enter prompt in showcmd
+        // when that key brings up another prompt.
+        let at_prompt = ui.messages.iter().any(|m| m.kind == "return_prompt");
+        let showcmd: &[StyledChunk] = if ui.active_cmdline().is_some() || at_prompt {
             &[]
         } else {
             &ui.showcmd
         };
-        let parts: Vec<&[StyledChunk]> = [&ui.showmode[..], showcmd, &ui.ruler[..]]
-            .into_iter()
-            .filter(|c| !styled_plain(c).trim().is_empty())
-            .collect();
-        if parts.is_empty() {
-            return;
-        }
-        let base = self.hl_any(&["NormalFloat", "Pmenu"]);
+        let search: &[StyledChunk] = ui.search_count().map_or(&[], |m| &m.content);
         let mut chunks = Vec::new();
-        for (i, part) in parts.iter().enumerate() {
-            if i > 0 {
+        for part in [showcmd, search, &ui.ruler[..]] {
+            let plain = styled_plain(part);
+            if plain.trim().is_empty() {
+                continue;
+            }
+            if !chunks.is_empty() {
                 chunks.push(StyledChunk {
                     hl: 0,
-                    text: "  ".into(),
+                    text: "   ".into(),
                 });
             }
-            chunks.extend(part.iter().cloned());
+            // Trim the padding Neovim adds for its own fixed-width columns.
+            let mut part = part.to_vec();
+            if let Some(first) = part.first_mut() {
+                first.text = first.text.trim_start().to_string();
+            }
+            if let Some(last) = part.last_mut() {
+                last.text = last.text.trim_end().to_string();
+            }
+            chunks.extend(part);
         }
-        let (mut rows, _) = layout_cells(&chunks, base, self.cols.max(2), None);
-        rows.truncate(1);
-        let cols = rows[0].len().max(1);
-        pad_rows(&mut rows, cols, base);
-        let size = self.panel_size(cols, 1);
-        let y = self.area_bottom() - self.m.cell_height - MARGIN - size.height;
-        self.panel(point(MARGIN, y), &rows, cols, base, None);
+        let (mut right, _) = layout_cells(&chunks, base, cols, None);
+        right.truncate(1);
+        let right = right.pop().unwrap_or_default();
+
+        let text_y = y + (height - self.m.cell_height) / 2.;
+        let pad = self.m.cell_width;
+        // The right side wins when both don't fit: it's what was just typed.
+        let right_cols = right.len().min(cols);
+        let left_room = cols.saturating_sub(right_cols + 2);
+        let left: Vec<Cell> = left.into_iter().take(left_room).collect();
+        self.row_text(&left, point(pad, text_y));
+        let right_x = (width - pad - self.m.cell_width * right_cols as f32).max(px(0.));
+        self.row_text(&right[..right_cols], point(right_x, text_y));
     }
 
     /// `:messages` output, in a large panel in the middle of the window.
@@ -589,6 +804,30 @@ mod tests {
         rows.iter()
             .map(|r| r.iter().map(|c| c.text.as_str()).collect())
             .collect()
+    }
+
+    #[test]
+    fn tab_names_add_a_folder_only_to_tell_files_apart() {
+        let names = tab_names(
+            [
+                "/a/src/lib.rs",
+                "/a/tests/lib.rs",
+                "/a/README.md",
+                "",
+                "/a/README.md",
+            ]
+            .into_iter(),
+        );
+        assert_eq!(
+            names,
+            [
+                "src/lib.rs",
+                "tests/lib.rs",
+                "README.md",
+                "[No Name]",
+                "README.md"
+            ]
+        );
     }
 
     #[test]

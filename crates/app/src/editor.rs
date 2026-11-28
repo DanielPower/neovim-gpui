@@ -7,20 +7,23 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AsyncWindowContext, Bounds, Context, ElementInputHandler, EntityInputHandler, FocusHandle,
-    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
-    ScrollDelta, ScrollEvent, UTF16Selection, WeakEntity, Window, canvas, div, point, prelude::*,
-    px, rgb,
+    AsyncWindowContext, Bounds, Context, CursorStyle, ElementInputHandler, EntityInputHandler,
+    FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
+    Point, ScrollDelta, ScrollEvent, UTF16Selection, WeakEntity, Window, canvas, div, point,
+    prelude::*, px, rgb,
 };
 use nvim_ui::redraw::{GridId, Handle, RedrawEvent, decode_redraw};
-use nvim_ui::ui::UiState;
+use nvim_ui::ui::{GLOBAL_GRID, UiState};
 use nvim_ui::{
-    CONFIG_NOTIFICATION, MIN_VERSION, Neovim, Notification, SpawnConfig, UiOptions,
-    config_disabled_extensions,
+    BufferState, CONFIG_NOTIFICATION, MIN_VERSION, Neovim, Notification, STATE_NOTIFICATION,
+    SpawnConfig, UiOptions, ZOOM_NOTIFICATION, config_disabled_extensions,
 };
 
 use crate::input::{escape_text, keystroke_to_nvim, mouse_modifiers};
-use crate::renderer::{FontSettings, Layout, Metrics, build_frame, tabline_height};
+use crate::menu;
+use crate::renderer::{
+    FontSettings, Layout, Metrics, TabHit, build_frame, status_row_height, tabline_height,
+};
 
 /// Whether Alt/Option sends Meta (`<M-x>`) rather than typing a character. On
 /// macOS Option is how people type é, ß and friends, so it types there.
@@ -28,6 +31,9 @@ const ALT_IS_META: bool = !cfg!(target_os = "macos");
 
 /// How long after the last scroll event a scroll lines up with a row.
 const SETTLE_AFTER: Duration = Duration::from_millis(150);
+
+/// The smallest font zooming out goes to, in points.
+const MIN_FONT_SIZE: f32 = 6.0;
 
 /// A mouse button being held, and the grid the press landed on. Drags keep
 /// reporting against that grid, which is how Neovim resizes splits.
@@ -38,12 +44,50 @@ struct MouseDrag {
     last_cell: (i64, i64),
 }
 
+/// Why Neovim isn't running, for the error screen.
+struct StartError {
+    message: String,
+    /// Folders searched for `nvim`, when it wasn't found.
+    searched: Vec<std::path::PathBuf>,
+}
+
+impl StartError {
+    fn new(message: impl Into<String>) -> Self {
+        StartError {
+            message: message.into(),
+            searched: Vec::new(),
+        }
+    }
+}
+
 pub struct Editor {
     ui: UiState,
-    error: Option<String>,
+    config: SpawnConfig,
+    error: Option<StartError>,
     nvim: Option<Arc<Neovim>>,
     /// Set once `nvim_ui_attach` has succeeded; resizes before that are moot.
     attached: bool,
+    /// Keys typed before Neovim attached, sent once it has.
+    queued_keys: Vec<String>,
+    /// The 'guifont' value last checked for missing fonts, so each is
+    /// reported once.
+    warned_guifont: Option<String>,
+    /// Font size change from zooming, in points.
+    zoom: i32,
+    /// Whether the window has keyboard focus.
+    focused: bool,
+    /// Last time the cursor moved or a key was pressed; blinking restarts.
+    cursor_activity: Instant,
+    /// The current buffer, for the window title.
+    buffer_state: BufferState,
+    /// What the window title, edited marker and document path were last set to.
+    shown_title: Option<(String, bool, Option<std::path::PathBuf>)>,
+    /// The mouse pointer for where it is now.
+    pointer: CursorStyle,
+    /// Last cell a plain mouse move was reported in, for 'mousemoveevent'.
+    last_move_cell: Option<(GridId, u64, u64)>,
+    /// Wakes the view for the next blink.
+    _blink_task: Option<gpui::Task<()>>,
     default_font: FontSettings,
     installed_fonts: Vec<String>,
     metrics: Metrics,
@@ -57,7 +101,10 @@ pub struct Editor {
     scroll_remainder: Point<f32>,
     /// From the last frame: where the IME popup goes, and clickable tabs.
     ime_cursor: Option<Bounds<Pixels>>,
-    tab_hits: Vec<(Bounds<Pixels>, usize)>,
+    tab_hits: Vec<(Bounds<Pixels>, TabHit)>,
+    /// The tabline part under the mouse, so hover effects redraw.
+    tab_hover: Option<TabHit>,
+    message_hits: Vec<(Bounds<Pixels>, Option<u64>)>,
     /// Height of the tabline in the last frame; the grid area starts below it.
     tabline_height: Pixels,
     /// Messages that already have a dismiss timer, by serial.
@@ -80,17 +127,36 @@ impl Editor {
         let default_font = FontSettings::platform_default(&installed_fonts)
             .with_symbol_fallbacks(&installed_fonts);
         let metrics = Metrics::new(default_font.clone(), 0, window);
-        // The tabline only shows once there are tabs, so it takes no room yet.
-        let initial_size = metrics.grid_size(window.viewport_size());
+        // The tabline only shows once there are tabs, so it takes no room yet;
+        // the status row does.
+        let mut viewport = window.viewport_size();
+        viewport.height = (viewport.height - metrics.cell_height).max(px(0.));
+        let initial_size = metrics.grid_size(viewport);
 
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
         let subscriptions = vec![
-            cx.on_focus_in(&focus_handle, window, |editor: &mut Self, _, _| {
-                editor.send(|nvim| nvim.send_focus(true))
+            cx.on_focus_in(&focus_handle, window, |editor: &mut Self, _, cx| {
+                editor.focused = true;
+                editor.cursor_activity = Instant::now();
+                editor.send(|nvim| nvim.send_focus(true));
+                cx.notify();
             }),
-            cx.on_blur(&focus_handle, window, |editor: &mut Self, _, _| {
-                editor.send(|nvim| nvim.send_focus(false))
+            cx.on_blur(&focus_handle, window, |editor: &mut Self, _, cx| {
+                editor.focused = false;
+                editor.send(|nvim| nvim.send_focus(false));
+                cx.notify();
+            }),
+            // Switching apps doesn't move GPUI focus, but the window stops
+            // taking keys all the same.
+            cx.observe_window_activation(window, |editor: &mut Self, window, cx| {
+                let active = window.is_window_active();
+                if active != editor.focused {
+                    editor.focused = active;
+                    editor.cursor_activity = Instant::now();
+                    editor.send(|nvim| nvim.send_focus(active));
+                    cx.notify();
+                }
             }),
         ];
 
@@ -113,9 +179,20 @@ impl Editor {
 
         let mut editor = Editor {
             ui: UiState::new(),
+            config,
             error: None,
             nvim: None,
             attached: false,
+            queued_keys: Vec::new(),
+            zoom: 0,
+            warned_guifont: None,
+            focused: true,
+            cursor_activity: Instant::now(),
+            _blink_task: None,
+            buffer_state: BufferState::default(),
+            shown_title: None,
+            pointer: CursorStyle::Arrow,
+            last_move_cell: None,
             default_font,
             installed_fonts,
             metrics,
@@ -126,6 +203,8 @@ impl Editor {
             scroll_remainder: Point::default(),
             ime_cursor: None,
             tab_hits: Vec::new(),
+            tab_hover: None,
+            message_hits: Vec::new(),
             tabline_height: px(0.),
             timed_messages: Default::default(),
             last_scroll_frame: None,
@@ -135,32 +214,62 @@ impl Editor {
             _subscriptions: subscriptions,
         };
 
-        match Neovim::spawn(&config) {
-            Ok((nvim, notifications)) => {
-                let nvim = Arc::new(nvim);
-                editor._io_task = Some(cx.spawn_in(window, {
-                    let nvim = nvim.clone();
-                    async move |this, cx| run(nvim, notifications, initial_size, this, cx).await
-                }));
-                editor.nvim = Some(nvim);
-            }
-            Err(err) => {
-                log::error!("{err}");
-                editor.error = Some(err.to_string());
-            }
-        }
+        editor.start(window, cx);
         editor
+    }
+
+    /// Find and start Neovim, then attach to it. Also used by the error
+    /// screen's Retry button.
+    fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.error = None;
+        self.attached = false;
+        self.nvim = None;
+        self.ui = UiState::new();
+        let config = self.config.clone();
+        let size = self.requested_size;
+        self._io_task = Some(cx.spawn_in(window, async move |this, cx| {
+            // Reading the login shell's environment can take a moment.
+            let resolved = cx
+                .background_executor()
+                .spawn(async move { config.resolve() })
+                .await;
+            match resolved.and_then(|config| Neovim::spawn(&config)) {
+                Ok((nvim, notifications)) => {
+                    let nvim = Arc::new(nvim);
+                    let alive = this
+                        .update(cx, |editor, _| editor.nvim = Some(nvim.clone()))
+                        .is_ok();
+                    if alive {
+                        run(nvim, notifications, size, this, cx).await;
+                    }
+                }
+                Err(err) => {
+                    log::error!("{err}");
+                    let error = match err {
+                        nvim_ui::SpawnError::NotFound { program, searched } => StartError {
+                            message: format!("Couldn't find {program}."),
+                            searched,
+                        },
+                        other => StartError::new(other.to_string()),
+                    };
+                    this.update(cx, |editor, cx| {
+                        editor.error = Some(error);
+                        cx.notify();
+                    })
+                    .ok();
+                }
+            }
+        }));
+        cx.notify();
     }
 
     /// Apply a redraw batch. Returns true if it ended with `flush`, meaning the
     /// state is consistent and worth drawing.
-    fn apply(&mut self, events: Vec<RedrawEvent>, window: &mut Window) -> bool {
+    fn apply(&mut self, events: Vec<RedrawEvent>) -> bool {
         let mut flushed = false;
         for event in events {
-            match &event {
-                RedrawEvent::SetTitle { title } => window.set_window_title(title),
-                RedrawEvent::Unknown { name, .. } => log::trace!("unhandled redraw event: {name}"),
-                _ => {}
+            if let RedrawEvent::Unknown { name, .. } = &event {
+                log::trace!("unhandled redraw event: {name}");
             }
             flushed |= self.ui.apply(event);
         }
@@ -169,13 +278,27 @@ impl Editor {
 
     /// Recompute cell metrics if `guifont` or `linespace` changed.
     fn update_metrics(&mut self, window: &Window) {
-        let settings = self
-            .ui
-            .option_str("guifont")
-            .and_then(FontSettings::from_guifont)
-            .and_then(|f| f.installed_only(&self.installed_fonts))
+        let guifont = self.ui.option_str("guifont").unwrap_or("").to_string();
+        let (settings, missing) = match FontSettings::from_guifont(&guifont) {
+            Some(f) => f.split_installed(&self.installed_fonts),
+            None => (None, Vec::new()),
+        };
+        let settings = settings
             .map(|f| f.with_symbol_fallbacks(&self.installed_fonts))
             .unwrap_or_else(|| self.default_font.clone());
+        if self.warned_guifont.as_deref() != Some(&guifont) {
+            self.warned_guifont = Some(guifont);
+            if !missing.is_empty() {
+                let message = format!(
+                    "neovim-gpui: font not installed: {}. Using {}.",
+                    missing.join(", "),
+                    settings.families[0]
+                );
+                self.send(|nvim| nvim.echo_warning(&message));
+            }
+        }
+        let mut settings = settings;
+        settings.size = (settings.size + px(self.zoom as f32)).max(px(MIN_FONT_SIZE));
         let linespace = self.ui.option_i64("linespace").unwrap_or(0);
         if settings != self.metrics.settings || linespace != self.metrics.linespace {
             log::info!(
@@ -197,17 +320,98 @@ impl Editor {
         }
     }
 
+    /// Keep the window title, the edited marker (the dot in the macOS close
+    /// button) and the document path (the macOS title bar icon) in step with
+    /// the current buffer. A user who sets 'title' gets Neovim's title.
+    fn sync_title(&mut self, window: &mut Window) {
+        let state = &self.buffer_state;
+        // Neovim only sends a title when 'title' is set.
+        let title = match &self.ui.title {
+            Some(title) if !title.is_empty() => title.clone(),
+            _ => state.title(),
+        };
+        let path = (state.buftype.is_empty() && !state.name.is_empty())
+            .then(|| std::path::PathBuf::from(&state.name))
+            .filter(|p| p.exists());
+        let wanted = (title, state.modified, path);
+        if self.shown_title.as_ref() == Some(&wanted) {
+            return;
+        }
+        window.set_window_title(&wanted.0);
+        window.set_window_edited(wanted.1);
+        window.set_document_path(wanted.2.as_deref());
+        self.shown_title = Some(wanted);
+    }
+
+    /// Whether a blinking cursor is in its on phase, scheduling a redraw for
+    /// the next change. Always on when the cursor doesn't blink.
+    fn blink_phase(&mut self, cx: &mut Context<Self>) -> bool {
+        let blink = self.ui.cursor_style().blink.filter(|_| self.focused);
+        let Some(blink) = blink else {
+            self._blink_task = None;
+            return true;
+        };
+        let (on, wait) = blink.phase(self.cursor_activity.elapsed());
+        self._blink_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            this.update(cx, |_, cx| cx.notify()).ok();
+        }));
+        on
+    }
+
+    /// Change the font size by `step` points, or back to normal for 0.
+    fn zoom(&mut self, step: i64, cx: &mut Context<Self>) {
+        self.zoom = if step == 0 {
+            0
+        } else {
+            (self.zoom + step as i32).clamp(-20, 60)
+        };
+        cx.notify();
+    }
+
+    /// Run a command for a menu item, in whatever mode Neovim is in.
+    fn menu_command(&mut self, keys: &str) {
+        self.send(|nvim| nvim.send_input(keys));
+    }
+
+    fn in_visual_mode(&self) -> bool {
+        self.ui.mode.starts_with("visual") || self.ui.mode.starts_with("select")
+    }
+
+    /// Send typed keys, holding on to them until Neovim has attached so that
+    /// typing right after launch isn't lost.
+    fn send_keys(&mut self, keys: String) {
+        if !self.attached && self.error.is_none() {
+            self.queued_keys.push(keys);
+            return;
+        }
+        self.send(|nvim| nvim.send_input(&keys));
+    }
+
+    /// Mark Neovim as attached and send anything typed while it started.
+    fn attached(&mut self) {
+        self.attached = true;
+        log::debug!(
+            "sending {} keys typed during startup",
+            self.queued_keys.len()
+        );
+        for keys in std::mem::take(&mut self.queued_keys) {
+            self.send(|nvim| nvim.send_input(&keys));
+        }
+    }
+
     fn key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
         // While an IME is composing, keys like Enter and Escape belong to it.
         if self.preedit.is_some() {
             return;
         }
+        self.cursor_activity = Instant::now();
         let k = &event.keystroke;
         if event.prefer_character_input && k.key_char.is_some() {
             return;
         }
         if let Some(keys) = keystroke_to_nvim(k, ALT_IS_META) {
-            self.send(|nvim| nvim.send_input(&keys));
+            self.send_keys(keys);
             cx.stop_propagation();
         }
         // `:messages` stays up until the next key, like the hit-enter prompt.
@@ -226,17 +430,40 @@ impl Editor {
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.focus_handle.focus(window, cx);
-        if let Some(&(_, tab)) = self
-            .tab_hits
+        // Clicking a message answers a hit-enter prompt, or dismisses it.
+        if let Some(&(_, serial)) = self
+            .message_hits
             .iter()
             .find(|(bounds, _)| bounds.contains(&event.position))
         {
-            if event.button == MouseButton::Left {
-                self.send(|nvim| nvim.send_input(&format!("<Cmd>tabnext {tab}<CR>")));
+            if self.ui.return_prompt {
+                self.send(|nvim| nvim.send_input("<CR>"));
+            } else if let Some(serial) = serial
+                && self
+                    .ui
+                    .messages
+                    .iter()
+                    .any(|m| m.serial == serial && !m.is_prompt())
+                && self.ui.dismiss_message(serial)
+            {
+                cx.notify();
             }
             return;
         }
         if event.position.y < self.tabline_height {
+            let hit = self.tab_hit(event.position);
+            let command = match (event.button, hit) {
+                (MouseButton::Left, Some(TabHit::Select(n))) => format!("tabnext {n}"),
+                (MouseButton::Left, Some(TabHit::Close(n)))
+                | (MouseButton::Middle, Some(TabHit::Select(n) | TabHit::Close(n))) => {
+                    format!("{n}tabclose")
+                }
+                (MouseButton::Left, Some(TabHit::New)) => "tabnew".into(),
+                // A double click on the empty part of the bar.
+                (MouseButton::Left, None) if event.click_count == 2 => "tabnew".into(),
+                _ => return,
+            };
+            self.send(|nvim| nvim.send_input(&format!("<Cmd>{command}<CR>")));
             return;
         }
         let button = match event.button {
@@ -261,8 +488,22 @@ impl Editor {
         });
     }
 
-    fn mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, _: &mut Context<Self>) {
-        let Some(drag) = self.drag else { return };
+    fn mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(drag) = self.drag else {
+            let hover = self.tab_hit(event.position);
+            if hover != self.tab_hover {
+                self.tab_hover = hover;
+                cx.notify();
+            }
+            let pointer = self.pointer_at(event.position);
+            if pointer != self.pointer {
+                log::trace!("pointer: {pointer:?}");
+                self.pointer = pointer;
+                cx.notify();
+            }
+            self.report_mouse_move(event);
+            return;
+        };
         let Some((r, c)) = self.cell_in_grid(drag.grid, event.position) else {
             return;
         };
@@ -276,6 +517,68 @@ impl Editor {
             last_cell: (r, c),
             ..drag
         });
+    }
+
+    fn tab_hit(&self, position: Point<Pixels>) -> Option<TabHit> {
+        self.tab_hits
+            .iter()
+            .find(|(bounds, _)| bounds.contains(&position))
+            .map(|(_, hit)| *hit)
+    }
+
+    /// With 'mousemoveevent' set, tell Neovim when the pointer enters a new
+    /// cell, for hover features.
+    fn report_mouse_move(&mut self, event: &MouseMoveEvent) {
+        if !self.ui.mouse_enabled || self.ui.option_bool("mousemoveevent") != Some(true) {
+            return;
+        }
+        let (row, col) = self.cell_at(event.position);
+        let Some(cell) = self.ui.grid_at(row, col) else {
+            return;
+        };
+        if self.last_move_cell == Some(cell) {
+            return;
+        }
+        self.last_move_cell = Some(cell);
+        let (grid, r, c) = cell;
+        let mods = mouse_modifiers(&event.modifiers);
+        self.send(|nvim| nvim.send_mouse("move", "", &mods, grid, r, c));
+    }
+
+    /// The pointer for a window position: a text cursor over text, resize
+    /// arrows over window separators and statuslines (dragging them resizes
+    /// windows), and an arrow elsewhere.
+    fn pointer_at(&self, position: Point<Pixels>) -> CursorStyle {
+        if !self.attached || !self.ui.mouse_enabled || position.y < self.tabline_height {
+            return CursorStyle::Arrow;
+        }
+        let (row, col) = self.cell_at(position);
+        let Some((grid, r, c)) = self.ui.grid_at(row, col) else {
+            return CursorStyle::Arrow;
+        };
+        if grid != GLOBAL_GRID {
+            return CursorStyle::IBeam;
+        }
+        let Some(cell) = self
+            .ui
+            .grids
+            .get(&grid)
+            .and_then(|g| g.cell(r as usize, c as usize))
+        else {
+            return CursorStyle::Arrow;
+        };
+        let is = |groups: &[&str]| {
+            groups
+                .iter()
+                .any(|g| self.ui.hl_groups.get(*g) == Some(&cell.hl))
+        };
+        if is(&["WinSeparator", "VertSplit"]) {
+            CursorStyle::ResizeLeftRight
+        } else if is(&["StatusLine", "StatusLineNC"]) {
+            CursorStyle::ResizeUpDown
+        } else {
+            CursorStyle::Arrow
+        }
     }
 
     fn mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
@@ -490,7 +793,11 @@ impl Editor {
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(delay).await;
                 this.update(cx, |editor, cx| {
-                    if editor.ui.dismiss_message(serial) {
+                    if editor.ui.return_prompt {
+                        // Keep output up while Neovim waits for Enter; time
+                        // it again once the prompt is answered.
+                        editor.timed_messages.remove(&serial);
+                    } else if editor.ui.dismiss_message(serial) {
                         cx.notify();
                     }
                 })
@@ -551,11 +858,11 @@ async fn run(
                         info.version,
                         info.channel_id
                     );
-                    editor.attached = true;
+                    editor.attached();
                 }
                 Err(err) => {
                     log::error!("failed to attach to Neovim: {err:#}");
-                    editor.error = Some(format!("{err:#}"));
+                    editor.error = Some(StartError::new(format!("{err:#}")));
                 }
             }
             cx.notify();
@@ -569,8 +876,9 @@ async fn run(
         match note.method.as_str() {
             "redraw" => {
                 let events = decode_redraw(&note.params);
-                let applied = this.update_in(cx, |editor, window, cx| {
-                    if editor.apply(events, window) {
+                let applied = this.update(cx, |editor, cx| {
+                    if editor.apply(events) {
+                        editor.cursor_activity = Instant::now();
                         cx.notify();
                     }
                 });
@@ -591,6 +899,25 @@ async fn run(
                     }
                 }
             }
+            STATE_NOTIFICATION => {
+                let Some(state) = note.params.first().and_then(BufferState::from_value) else {
+                    continue;
+                };
+                let alive = this.update(cx, |editor, cx| {
+                    editor.ui.modified_tabs = state.modified_tabs.clone();
+                    editor.buffer_state = state;
+                    cx.notify();
+                });
+                if alive.is_err() {
+                    return;
+                }
+            }
+            ZOOM_NOTIFICATION => {
+                let step = note.params.first().and_then(|v| v.as_i64()).unwrap_or(0);
+                if this.update(cx, |editor, cx| editor.zoom(step, cx)).is_err() {
+                    return;
+                }
+            }
             other => log::debug!("ignoring notification {other}"),
         }
     }
@@ -603,19 +930,17 @@ async fn run(
 impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some(error) = &self.error {
-            return div()
-                .size_full()
-                .p_4()
-                .bg(rgb(0x1e1e2e))
-                .text_color(rgb(0xf38ba8))
-                .child(format!("Could not start Neovim: {error}"))
-                .into_any_element();
+            return self.error_screen(error, cx).into_any_element();
         }
 
         self.update_metrics(window);
+        if self.attached {
+            self.sync_title(window);
+        }
         self.tabline_height = tabline_height(&self.ui, self.metrics.cell_height);
+        let status_height = status_row_height(&self.ui, self.metrics.cell_height);
         let mut area = window.viewport_size();
-        area.height = (area.height - self.tabline_height).max(px(0.));
+        area.height = (area.height - self.tabline_height - status_height).max(px(0.));
         self.sync_size(area, cx);
         self.schedule_message_dismissal(cx);
 
@@ -625,9 +950,14 @@ impl Render for Editor {
             window.request_animation_frame();
         }
 
+        let cursor_on = self.blink_phase(cx);
         let layout = Layout {
             tabline_height: self.tabline_height,
+            status_height,
             area,
+            focused: self.focused,
+            cursor_on,
+            mouse: Some(window.mouse_position()),
             scrollbars,
         };
         let mut frame = build_frame(
@@ -639,13 +969,51 @@ impl Render for Editor {
         );
         self.ime_cursor = frame.ime_cursor;
         self.tab_hits = std::mem::take(&mut frame.tab_hits);
+        self.message_hits = std::mem::take(&mut frame.message_hits);
         let entity = cx.entity();
         let focus_handle = self.focus_handle.clone();
+        let pointer = self.pointer;
         div()
             .size_full()
             .bg(frame.background)
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::key_down))
+            .on_action(cx.listener(|editor, _: &menu::Quit, window, _| {
+                if editor.attached {
+                    editor.menu_command("<Cmd>confirm qall<CR>");
+                } else {
+                    window.remove_window();
+                }
+            }))
+            .on_action(cx.listener(|editor, _: &menu::CloseWindow, window, _| {
+                if editor.attached {
+                    editor.menu_command("<Cmd>confirm quit<CR>");
+                } else {
+                    window.remove_window();
+                }
+            }))
+            .on_action(cx.listener(|e, _: &menu::Save, _, _| e.menu_command("<Cmd>write<CR>")))
+            .on_action(cx.listener(|e, _: &menu::Undo, _, _| e.menu_command("<Cmd>undo<CR>")))
+            .on_action(cx.listener(|e, _: &menu::Redo, _, _| e.menu_command("<Cmd>redo<CR>")))
+            .on_action(cx.listener(|e, _: &menu::Cut, _, _| {
+                if e.in_visual_mode() {
+                    e.menu_command("\"+d");
+                }
+            }))
+            .on_action(cx.listener(|e, _: &menu::Copy, _, _| {
+                if e.in_visual_mode() {
+                    e.menu_command("\"+y");
+                }
+            }))
+            .on_action(cx.listener(|e, _: &menu::Paste, _, _| {
+                e.menu_command("<Cmd>lua vim.api.nvim_paste(vim.fn.getreg('+'), true, -1)<CR>")
+            }))
+            .on_action(
+                cx.listener(|e, _: &menu::SelectAll, _, _| e.menu_command("<C-\\><C-n>ggVG")),
+            )
+            .on_action(cx.listener(|e, _: &menu::ZoomIn, _, cx| e.zoom(1, cx)))
+            .on_action(cx.listener(|e, _: &menu::ZoomOut, _, cx| e.zoom(-1, cx)))
+            .on_action(cx.listener(|e, _: &menu::ResetZoom, _, cx| e.zoom(0, cx)))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::mouse_down))
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::mouse_down))
@@ -664,12 +1032,75 @@ impl Render for Editor {
                             ElementInputHandler::new(bounds, entity),
                             cx,
                         );
+                        window.set_window_cursor_style(pointer);
                         frame.paint(bounds.origin, window, cx)
                     },
                 )
                 .size_full(),
             )
             .into_any_element()
+    }
+}
+
+impl Editor {
+    /// What to show when Neovim can't be started: what went wrong, where we
+    /// looked, how to fix it, and a way to try again.
+    fn error_screen(&self, error: &StartError, cx: &mut Context<Self>) -> impl IntoElement {
+        let muted = rgb(0xa6adc8);
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .max_w(px(640.))
+            .child(
+                div()
+                    .text_xl()
+                    .text_color(rgb(0xf38ba8))
+                    .child("Couldn't start Neovim"),
+            )
+            .child(div().child(error.message.clone()));
+        body = body
+            .child(div().child(format!(
+                "Install Neovim {MIN_VERSION} or newer, or set NVIM_GPUI_NVIM to the path of the nvim binary, then try again."
+            )))
+            .child(
+                div()
+                    .id("retry")
+                    .px_3()
+                    .py_1()
+                    .w(px(96.))
+                    .flex()
+                    .justify_center()
+                    .rounded_md()
+                    .bg(rgb(0x45475a))
+                    .hover(|s| s.bg(rgb(0x585b70)))
+                    .cursor_pointer()
+                    .child("Try again")
+                    .on_click(cx.listener(|editor, _, window, cx| editor.start(window, cx))),
+            );
+        if !error.searched.is_empty() {
+            let list = error
+                .searched
+                .iter()
+                .map(|dir| div().pl_4().child(dir.display().to_string()));
+            body = body.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .text_sm()
+                    .text_color(muted)
+                    .child("Looked in:")
+                    .children(list),
+            );
+        }
+        div()
+            .id("error")
+            .size_full()
+            .overflow_y_scroll()
+            .p_8()
+            .bg(rgb(0x1e1e2e))
+            .text_color(rgb(0xcdd6f4))
+            .child(body)
     }
 }
 
@@ -728,8 +1159,7 @@ impl EntityInputHandler for Editor {
             cx.notify();
         }
         if !text.is_empty() {
-            let keys = escape_text(text);
-            self.send(|nvim| nvim.send_input(&keys));
+            self.send_keys(escape_text(text));
         }
     }
 

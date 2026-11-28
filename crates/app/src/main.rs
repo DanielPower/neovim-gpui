@@ -1,5 +1,6 @@
 mod editor;
 mod input;
+mod menu;
 mod renderer;
 
 use gpui::{App, Bounds, WindowBounds, WindowOptions, prelude::*, px, size};
@@ -26,6 +27,8 @@ fn main() {
             log::error!("failed to load the bundled icon font: {err:#}");
         }
 
+        menu::install(cx);
+
         cx.on_window_closed(|cx, _window_id| {
             if cx.windows().is_empty() {
                 cx.quit();
@@ -37,6 +40,7 @@ fn main() {
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
+                app_id: Some("neovim-gpui".into()),
                 ..Default::default()
             },
             |window, cx| cx.new(|cx| Editor::new(config, window, cx)),

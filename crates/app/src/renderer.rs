@@ -11,8 +11,8 @@
 
 use gpui::{
     App, BorderStyle, Bounds, ContentMask, Corners, Edges, Font, FontFallbacks, FontStyle,
-    FontWeight, Hsla, Pixels, Point, ShapedLine, SharedString, StrikethroughStyle, TextAlign,
-    TextRun, UnderlineStyle, Window, fill, font, point, px, quad, rgb, size,
+    FontWeight, Hsla, PathBuilder, Pixels, Point, ShapedLine, SharedString, StrikethroughStyle,
+    TextAlign, TextRun, UnderlineStyle, Window, fill, font, point, px, quad, rgb, size,
 };
 use nvim_ui::redraw::{CursorShape, HlId};
 use std::collections::HashMap;
@@ -21,8 +21,9 @@ use nvim_ui::redraw::GridId;
 use nvim_ui::scroll::ScrollRows;
 use nvim_ui::ui::{Cell, GLOBAL_GRID, Grid, UiState};
 
+mod boxdraw;
 mod chrome;
-pub use chrome::tabline_height;
+pub use chrome::{status_row_height, tabline_height};
 
 /// Font family and size, from Neovim's `guifont` option or our defaults.
 #[derive(Debug, Clone, PartialEq)]
@@ -30,14 +31,17 @@ pub struct FontSettings {
     /// Preferred family first, then fallbacks.
     pub families: Vec<String>,
     pub size: Pixels,
+    /// `:b` and `:i` in `guifont`: the whole editor in bold or italic.
+    pub bold: bool,
+    pub italic: bool,
 }
 
 const DEFAULT_FONT_SIZE: f32 = 14.0;
 
 impl FontSettings {
     /// Parse `guifont`, e.g. `JetBrains Mono,Symbols Nerd Font:h13`. Underscores
-    /// stand for spaces, as in other Neovim GUIs. Options other than `:h` are
-    /// ignored for now.
+    /// stand for spaces, as in other Neovim GUIs. Supports `:h` (size), `:b`
+    /// (bold) and `:i` (italic); other options are ignored.
     pub fn from_guifont(guifont: &str) -> Option<Self> {
         let guifont = guifont.trim();
         if guifont.is_empty() || guifont == "*" {
@@ -51,17 +55,26 @@ impl FontSettings {
             .filter(|f| !f.is_empty())
             .collect();
         let mut size = DEFAULT_FONT_SIZE;
+        let (mut bold, mut italic) = (false, false);
         for opt in parts {
-            if let Some(h) = opt.strip_prefix('h')
-                && let Ok(h) = h.parse::<f32>()
-                && h > 0.0
-            {
-                size = h;
+            match opt {
+                "b" => bold = true,
+                "i" => italic = true,
+                _ => {
+                    if let Some(h) = opt.strip_prefix('h')
+                        && let Ok(h) = h.parse::<f32>()
+                        && h > 0.0
+                    {
+                        size = h;
+                    }
+                }
             }
         }
         Some(FontSettings {
             families,
             size: px(size),
+            bold,
+            italic,
         })
     }
 
@@ -69,14 +82,22 @@ impl FontSettings {
     /// (`JetBrainsMono Nerd Font` and `JetBrainsMono  nerd font` are the same
     /// font to a user), and drop the ones that aren't. Neovim's default `guifont`
     /// lists several candidates, and GPUI won't fall back from a missing primary
-    /// family. Returns `None` if nothing is left.
-    pub fn installed_only(mut self, installed: &[String]) -> Option<Self> {
+    /// family. Returns what's left (`None` if nothing is), and the families
+    /// that aren't installed, so the user can be told.
+    pub fn split_installed(mut self, installed: &[String]) -> (Option<Self>, Vec<String>) {
+        let mut missing = Vec::new();
         self.families = self
             .families
             .iter()
-            .filter_map(|f| find_installed(f, installed))
+            .filter_map(|f| {
+                let found = find_installed(f, installed);
+                if found.is_none() {
+                    missing.push(f.clone());
+                }
+                found
+            })
             .collect();
-        (!self.families.is_empty()).then_some(self)
+        ((!self.families.is_empty()).then_some(self), missing)
     }
 
     /// Append installed symbol fonts as fallbacks, so Powerline separators and
@@ -123,11 +144,19 @@ impl FontSettings {
         FontSettings {
             families,
             size: px(DEFAULT_FONT_SIZE),
+            bold: false,
+            italic: false,
         }
     }
 
     fn font(&self) -> Font {
         let mut f = font(self.families[0].clone());
+        if self.bold {
+            f.weight = FontWeight::BOLD;
+        }
+        if self.italic {
+            f.style = FontStyle::Italic;
+        }
         if self.families.len() > 1 {
             f.fallbacks = Some(FontFallbacks::from_fonts(self.families[1..].to_vec()));
         }
@@ -315,6 +344,14 @@ impl Metrics {
     }
 }
 
+/// What a click in the tabline does. Tabs are numbered from 1.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum TabHit {
+    Select(usize),
+    Close(usize),
+    New,
+}
+
 /// Everything to paint for one frame, relative to the editor's origin.
 ///
 /// Items paint in order, so a float's background covers the text of the window
@@ -323,8 +360,11 @@ pub struct Frame {
     pub background: Hsla,
     items: Vec<Item>,
     line_height: Pixels,
-    /// Clickable tabs in the tabline: bounds and tab number (from 1).
-    pub tab_hits: Vec<(Bounds<Pixels>, usize)>,
+    /// Clickable parts of the tabline, first match wins.
+    pub tab_hits: Vec<(Bounds<Pixels>, TabHit)>,
+    /// Message panels, for clicking them away: bounds and message serial
+    /// (`None` for the hit-enter hint on its own).
+    pub message_hits: Vec<(Bounds<Pixels>, Option<u64>)>,
     /// Where text input is going: the grid cursor or the command line cursor.
     /// The IME candidate window is placed here.
     pub ime_cursor: Option<Bounds<Pixels>>,
@@ -343,6 +383,8 @@ enum Item {
     Pill(Bounds<Pixels>, Hsla),
     /// Items painted only inside `bounds`.
     Clip(Bounds<Pixels>, Vec<Item>),
+    /// A shape, in frame coordinates (see [`boxdraw`]).
+    Path(PathBuilder, Hsla),
 }
 
 impl Frame {
@@ -390,6 +432,13 @@ fn paint_items(
                         paint_items(items, origin, line_height, window, cx)
                     });
                 }
+                Item::Path(mut path, color) => {
+                    path.translate(origin);
+                    match path.build() {
+                        Ok(path) => window.paint_path(path, color),
+                        Err(err) => log::warn!("failed to build a path: {err}"),
+                    }
+                }
                 Item::Text(pos, line) => {
                     if let Err(err) =
                         line.paint(origin + pos, line_height, TextAlign::Left, None, window, cx)
@@ -400,6 +449,12 @@ fn paint_items(
             }
         }
     }
+}
+
+/// A cell holding one character that [`boxdraw`] draws.
+fn is_box_cell(cell: &Cell) -> bool {
+    let mut chars = cell.text.chars();
+    chars.next().is_some_and(boxdraw::is_drawn) && chars.next().is_none()
 }
 
 fn color(c: u32) -> Hsla {
@@ -418,14 +473,24 @@ struct Builder<'a> {
     /// Size of the grid area, in cells.
     cols: usize,
     rows: usize,
+    /// Width of the whole window, for bars that span it.
+    full_width: Pixels,
 }
 
 /// How the editor is laid out this frame.
 pub struct Layout {
     /// Height of the tabline, or zero when it's hidden.
     pub tabline_height: Pixels,
+    /// Height of the status row under the grids, or zero without one.
+    pub status_height: Pixels,
     /// Size of the grid area in pixels.
     pub area: gpui::Size<Pixels>,
+    /// Where the mouse is, for hover effects.
+    pub mouse: Option<Point<Pixels>>,
+    /// Whether the window has keyboard focus; the cursor is hollow without.
+    pub focused: bool,
+    /// False during the off phase of a blinking cursor.
+    pub cursor_on: bool,
     /// Opacity of each window's scrollbar; windows not listed have none showing.
     pub scrollbars: HashMap<GridId, f32>,
 }
@@ -451,14 +516,16 @@ pub fn build_frame(
             items: Vec::new(),
             line_height: metrics.cell_height,
             tab_hits: Vec::new(),
+            message_hits: Vec::new(),
             ime_cursor: None,
         },
         offset: point(px(0.), layout.tabline_height),
         cols: cols as usize,
         rows: rows as usize,
+        full_width: layout.area.width,
     };
     if layout.tabline_height > px(0.) {
-        b.tabline(layout.tabline_height);
+        b.tabline(layout.tabline_height, layout.mouse);
     }
     for (grid_id, (row, col)) in ui.draw_order() {
         let grid = &ui.grids[&grid_id];
@@ -468,7 +535,7 @@ pub fn build_frame(
             b.scrollbar(grid_id, grid, origin, alpha);
         }
     }
-    b.status_area();
+    b.status_row(layout.status_height);
     b.messages();
     let cmdline_anchor = b.cmdline();
     b.popupmenu(cmdline_anchor);
@@ -484,7 +551,9 @@ pub fn build_frame(
     }
     match preedit {
         Some(text) if !text.is_empty() => b.preedit(text),
-        _ if !ui.busy && cmdline_anchor.is_none() => b.cursor(),
+        _ if !ui.busy && cmdline_anchor.is_none() && (layout.cursor_on || !layout.focused) => {
+            b.cursor(layout.focused)
+        }
         _ => {}
     }
     b.frame
@@ -606,6 +675,10 @@ impl Builder<'_> {
                 continue;
             }
             let wide = row.get(col + 1).is_some_and(Cell::is_continuation);
+            if !wide && self.draw_box(cell, origin, col) {
+                col += 1;
+                continue;
+            }
             let icon = self.is_icon_cell(cell);
             let start = col;
             let mut text = String::new();
@@ -620,6 +693,7 @@ impl Builder<'_> {
                     && !row[col].is_continuation()
                     && !row.get(col + 1).is_some_and(Cell::is_continuation)
                     && self.is_icon_cell(&row[col]) == icon
+                    && !is_box_cell(&row[col])
                 {
                     text.push_str(&row[col].text);
                     col += 1;
@@ -629,6 +703,21 @@ impl Builder<'_> {
             let pos = origin + point(self.m.cell_width * start as f32, px(0.));
             self.push_text(text, cell.hl, pos, width_cells, None);
         }
+    }
+
+    /// Draw a box-drawing, block or Powerline cell as shapes. False if the
+    /// cell isn't one.
+    fn draw_box(&mut self, cell: &Cell, origin: Point<Pixels>, col: usize) -> bool {
+        if !is_box_cell(cell) {
+            return false;
+        }
+        let c = cell.text.chars().next().unwrap_or(' ');
+        let bounds = Bounds::new(
+            origin + point(self.m.cell_width * col as f32, px(0.)),
+            size(self.m.cell_width, self.m.cell_height),
+        );
+        let fg = color(self.ui.colors(cell.hl).fg);
+        boxdraw::draw(c, bounds, fg, &mut self.frame.items)
     }
 
     fn is_icon_cell(&self, cell: &Cell) -> bool {
@@ -742,7 +831,7 @@ impl Builder<'_> {
         }
     }
 
-    fn cursor(&mut self) {
+    fn cursor(&mut self, focused: bool) {
         let ui = self.ui;
         let Some(cursor) = ui.cursor else { return };
         let Some((row, col)) = ui.cursor_screen_pos() else {
@@ -772,6 +861,19 @@ impl Builder<'_> {
         let m = self.m;
         let origin = self.at(row, col);
         let cell_w = m.cell_width * if wide { 2.0 } else { 1.0 };
+        if !focused {
+            // A hollow block, as GUIs draw a cursor that isn't taking keys.
+            let t = px(1.);
+            let (w, h) = (cell_w, m.cell_height);
+            let c = color(cursor_bg);
+            self.frame.rect(Bounds::new(origin, size(w, t)), c);
+            self.frame
+                .rect(Bounds::new(origin + point(px(0.), h - t), size(w, t)), c);
+            self.frame.rect(Bounds::new(origin, size(t, h)), c);
+            self.frame
+                .rect(Bounds::new(origin + point(w - t, px(0.)), size(t, h)), c);
+            return;
+        }
         let bounds = match style.shape {
             CursorShape::Block => Bounds::new(origin, size(cell_w, m.cell_height)),
             CursorShape::Vertical => Bounds::new(
@@ -807,6 +909,7 @@ mod tests {
         let f = FontSettings::from_guifont("JetBrains_Mono,Symbols Nerd Font:h13.5:b").unwrap();
         assert_eq!(f.families, ["JetBrains Mono", "Symbols Nerd Font"]);
         assert_eq!(f.size, px(13.5));
+        assert!(f.bold && !f.italic);
         assert_eq!(FontSettings::from_guifont(""), None);
         assert_eq!(
             FontSettings::from_guifont("Menlo").unwrap().size,
@@ -823,11 +926,17 @@ mod tests {
         let installed = names(&["JetBrainsMono Nerd Font", "Menlo"]);
         let f = FontSettings::from_guifont("jetbrainsmono_nerd_font,Missing Font:h12")
             .unwrap()
-            .installed_only(&installed)
+            .split_installed(&installed)
+            .0
             .unwrap();
         assert_eq!(f.families, ["JetBrainsMono Nerd Font"]);
         let missing = FontSettings::from_guifont("Missing").unwrap();
-        assert!(missing.installed_only(&installed).is_none());
+        assert!(missing.split_installed(&installed).0.is_none());
+        let (found, missing) = FontSettings::from_guifont("Menlo,Nope:h12")
+            .unwrap()
+            .split_installed(&installed);
+        assert_eq!(found.unwrap().families, ["Menlo"]);
+        assert_eq!(missing, ["Nope"]);
     }
 
     #[test]
@@ -842,6 +951,8 @@ mod tests {
         let menlo = || FontSettings {
             families: names(&["Menlo"]),
             size: px(14.),
+            bold: false,
+            italic: false,
         };
         assert_eq!(
             menlo().with_symbol_fallbacks(&installed).families,
