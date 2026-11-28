@@ -935,10 +935,23 @@ async fn run(
         return;
     }
 
+    let mut pending: Vec<RedrawEvent> = Vec::new();
     while let Ok(note) = notifications.recv().await {
         match note.method.as_str() {
             "redraw" => {
-                let events = decode_redraw(&note.params);
+                // Neovim splits a big redraw (a sideways scroll rewrites
+                // every line) over several notifications, with `flush` only
+                // in the last. Applying the pieces as they come would let a
+                // frame draw the grid half updated, so hold them until then.
+                pending.extend(decode_redraw(&note.params));
+                let Some(end) = pending
+                    .iter()
+                    .rposition(|e| matches!(e, RedrawEvent::Flush))
+                else {
+                    continue;
+                };
+                let rest = pending.split_off(end + 1);
+                let events = std::mem::replace(&mut pending, rest);
                 let applied = this.update(cx, |editor, cx| {
                     if editor.apply(events) {
                         editor.cursor_activity = Instant::now();
