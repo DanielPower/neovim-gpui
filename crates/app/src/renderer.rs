@@ -171,12 +171,77 @@ fn symbol_fallbacks(installed: &[String]) -> Vec<String> {
     out
 }
 
+/// Codepoints Nerd Fonts and Powerline put their icons at: the Private Use Areas.
+///
+/// These have no standard meaning, so the main font or a system fallback may
+/// well have *something* there (a logo, a legacy symbol), and normal font
+/// fallback never reaches the Nerd Font. We shape them with the icon font
+/// directly, as terminals do with their symbol maps.
+pub fn is_icon_char(c: char) -> bool {
+    matches!(c as u32, 0xE000..=0xF8FF | 0xF0000..=0x10FFFD)
+}
+
+fn is_nerd_family(name: &str) -> bool {
+    let n = normalize_family(name);
+    n.contains("nerdfont") || n.ends_with("nf") || n.ends_with("nfm") || n.contains("powerline")
+}
+
+/// The first Nerd/Powerline family in the font chain that the platform can load
+/// as a primary font (GPUI on Linux refuses fonts without an `m`, which rules out
+/// the symbols-only Nerd Font there).
+fn pick_icon_font(settings: &FontSettings, window: &Window) -> Option<Font> {
+    let text_system = window.text_system();
+    settings
+        .families
+        .iter()
+        .filter(|f| is_nerd_family(f))
+        .map(|f| font(f.clone()))
+        .find(|f| {
+            let id = text_system.resolve_font(f);
+            text_system
+                .get_font_for_id(id)
+                .is_some_and(|loaded| loaded.family == f.family)
+        })
+}
+
+/// Log, once per codepoint, which font an icon ended up drawn with. Font
+/// fallback problems are otherwise invisible from the outside.
+fn log_icon_font(text: &str, line: &ShapedLine, window: &Window) {
+    use std::collections::HashSet;
+    use std::sync::{Mutex, OnceLock};
+    static SEEN: OnceLock<Mutex<HashSet<char>>> = OnceLock::new();
+    let seen = SEEN.get_or_init(Default::default);
+    for run in &line.runs {
+        for glyph in &run.glyphs {
+            let Some(ch) = text[glyph.index..].chars().next() else {
+                continue;
+            };
+            if !is_icon_char(ch) || !seen.lock().unwrap().insert(ch) {
+                continue;
+            }
+            let family = window
+                .text_system()
+                .get_font_for_id(run.font_id)
+                .map(|f| f.family.to_string())
+                .unwrap_or_else(|| "a system fallback font".into());
+            log::info!(
+                "U+{:04X} drawn with {family} (glyph {})",
+                ch as u32,
+                glyph.id.0
+            );
+        }
+    }
+}
+
 /// Font and cell size for the current settings.
 #[derive(Debug, Clone)]
 pub struct Metrics {
     pub settings: FontSettings,
     pub linespace: i64,
     pub font: Font,
+    /// Font for Nerd Font / Powerline icons (Private Use Area codepoints), if a
+    /// usable one is installed. See [`is_icon_char`].
+    pub icon_font: Option<Font>,
     pub cell_width: Pixels,
     pub cell_height: Pixels,
 }
@@ -194,10 +259,16 @@ impl Metrics {
             .unwrap_or(size * 0.6);
         let natural = text_system.ascent(font_id, size) + text_system.descent(font_id, size).abs();
         let cell_height = (natural + px(linespace as f32)).max(px(1.0));
+        let icon_font = pick_icon_font(&settings, window);
+        match &icon_font {
+            Some(f) => log::info!("icon font: {}", f.family),
+            None => log::info!("icon font: none installed, icons use the main font's fallbacks"),
+        }
         Metrics {
             settings,
             linespace,
             font,
+            icon_font,
             // Whole pixels keep cell edges crisp and backgrounds seamless.
             cell_width: cell_width.round().max(px(1.0)),
             cell_height: cell_height.ceil(),
@@ -344,17 +415,20 @@ impl Builder<'_> {
                 continue;
             }
             let wide = row.get(col + 1).is_some_and(Cell::is_continuation);
+            let icon = self.is_icon_cell(cell);
             let start = col;
             let mut text = String::new();
             if wide {
                 text.push_str(&cell.text);
                 col += 2;
             } else {
-                // Extend over following single-width cells with the same highlight.
+                // Extend over following single-width cells with the same highlight
+                // and the same font (icon or not).
                 while col < row.len()
                     && row[col].hl == cell.hl
                     && !row[col].is_continuation()
                     && !row.get(col + 1).is_some_and(Cell::is_continuation)
+                    && self.is_icon_cell(&row[col]) == icon
                 {
                     text.push_str(&row[col].text);
                     col += 1;
@@ -364,6 +438,10 @@ impl Builder<'_> {
             let pos = origin + point(self.m.cell_width * start as f32, px(0.));
             self.push_text(text, cell.hl, pos, width_cells, None);
         }
+    }
+
+    fn is_icon_cell(&self, cell: &Cell) -> bool {
+        self.m.icon_font.is_some() && cell.text.chars().next().is_some_and(is_icon_char)
     }
 
     /// Shape `text` in highlight `hl`, one glyph per `width_cells` cells.
@@ -390,7 +468,11 @@ impl Builder<'_> {
         let colors = self.ui.colors(hl);
         let fg = fg_override.unwrap_or(colors.fg);
 
-        let mut f = self.m.font.clone();
+        let icon = text.chars().next().is_some_and(is_icon_char);
+        let mut f = match (&self.m.icon_font, icon) {
+            (Some(icon_font), true) => icon_font.clone(),
+            _ => self.m.font.clone(),
+        };
         if attrs.is_some_and(|a| a.bold) {
             f.weight = FontWeight::BOLD;
         }
@@ -427,6 +509,9 @@ impl Builder<'_> {
             &[run],
             Some(self.m.cell_width * width_cells as f32),
         );
+        if icon {
+            log_icon_font(&line.text, &line, self.window);
+        }
         self.frame.items.push(Item::Text(pos, Box::new(line)));
     }
 
