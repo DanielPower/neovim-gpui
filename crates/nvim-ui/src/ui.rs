@@ -12,6 +12,7 @@ use crate::redraw::{
     BufferInfo, CursorShape, GridId, Handle, HlAttrs, HlId, ModeInfo, PopupmenuItem, RedrawEvent,
     StyledText, TabInfo,
 };
+use crate::scroll::{Viewport, WindowScroll};
 
 /// The global grid. With `ext_multigrid` it holds what isn't part of a window:
 /// statuslines, window separators, and the tabline when Neovim draws it.
@@ -332,6 +333,8 @@ pub struct UiState {
     /// `:messages` output, while shown.
     pub message_history: Option<Vec<(String, StyledText)>>,
     pub tabline: Option<Tabline>,
+    /// Viewport and smooth-scroll state for each window grid.
+    pub scroll: HashMap<GridId, WindowScroll>,
 }
 
 impl UiState {
@@ -354,15 +357,18 @@ impl UiState {
                     .entry(grid)
                     .or_insert_with(|| Grid::new(w, h))
                     .resize(w, h);
+                self.stop_scroll(grid);
             }
             E::GridClear { grid } => {
                 if let Some(g) = self.grids.get_mut(&grid) {
                     g.clear();
                 }
+                self.stop_scroll(grid);
             }
             E::GridDestroy { grid } => {
                 self.grids.remove(&grid);
                 self.placements.remove(&grid);
+                self.scroll.remove(&grid);
             }
             E::GridLine {
                 grid,
@@ -385,6 +391,11 @@ impl UiState {
                 ..
             } => {
                 if let Some(g) = self.grids.get_mut(&grid) {
+                    let region = (top as usize, bot as usize, left as usize, right as usize);
+                    self.scroll
+                        .entry(grid)
+                        .or_default()
+                        .grid_scrolled(g, region, rows);
                     g.scroll(
                         top as usize,
                         bot as usize,
@@ -479,7 +490,40 @@ impl UiState {
                 }
                 self.options.insert(name, value);
             }
-            E::Flush => return true,
+            E::WinViewport {
+                grid,
+                topline,
+                botline,
+                line_count,
+                scroll_delta,
+                ..
+            } => {
+                let viewport = Viewport {
+                    topline,
+                    botline,
+                    line_count,
+                };
+                self.scroll
+                    .entry(grid)
+                    .or_default()
+                    .set_viewport(viewport, scroll_delta);
+            }
+            E::WinViewportMargins {
+                grid, top, bottom, ..
+            } => {
+                self.scroll
+                    .entry(grid)
+                    .or_default()
+                    .set_margins(top, bottom);
+            }
+            E::Flush => {
+                for (grid, scroll) in &mut self.scroll {
+                    if let Some(g) = self.grids.get(grid) {
+                        scroll.flush(g.height);
+                    }
+                }
+                return true;
+            }
 
             E::HlGroupSet { name, id } => {
                 self.hl_groups.insert(name, id);
@@ -623,6 +667,31 @@ impl UiState {
             }
             None => self.messages.push(message),
         }
+    }
+
+    fn stop_scroll(&mut self, grid: GridId) {
+        if let Some(s) = self.scroll.get_mut(&grid) {
+            s.stop();
+        }
+    }
+
+    /// Whether any window is mid-scroll and needs another frame.
+    pub fn is_scrolling(&self) -> bool {
+        self.scroll.values().any(WindowScroll::is_animating)
+    }
+
+    /// Step every window's scroll animation by `dt` seconds.
+    pub fn advance_scroll(&mut self, dt: f32) {
+        for s in self.scroll.values_mut() {
+            s.advance(dt);
+        }
+    }
+
+    /// Where a grid row is drawn right now, accounting for smooth scrolling.
+    pub fn visual_row(&self, grid: GridId, row: usize) -> f32 {
+        self.scroll
+            .get(&grid)
+            .map_or(row as f32, |s| s.visual_row(row))
     }
 
     /// Forget what an `ext_*` extension was showing once it's turned off;
@@ -794,7 +863,9 @@ impl UiState {
         } else {
             self.placements.get(&cursor.grid)?.origin()
         };
-        Some((row + cursor.row as f64, col + cursor.col as f64))
+        // The cursor rides along with a smooth scroll.
+        let visual_row = self.visual_row(cursor.grid, cursor.row as usize) as f64;
+        Some((row + visual_row, col + cursor.col as f64))
     }
 
     pub fn option_str(&self, name: &str) -> Option<&str> {

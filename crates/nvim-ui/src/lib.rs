@@ -6,6 +6,7 @@
 
 pub mod redraw;
 pub mod rpc;
+pub mod scroll;
 pub mod ui;
 
 use std::ffi::OsString;

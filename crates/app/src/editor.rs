@@ -1,9 +1,10 @@
 //! The editor view: owns the embedded Neovim, folds its redraw stream into a
 //! [`UiState`], and paints that state with GPUI.
 
+use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{
     AsyncWindowContext, Bounds, Context, ElementInputHandler, EntityInputHandler, FocusHandle,
@@ -58,6 +59,11 @@ pub struct Editor {
     tabline_height: Pixels,
     /// Messages that already have a dismiss timer, by serial.
     timed_messages: std::collections::HashSet<u64>,
+    /// When the last frame of a smooth scroll was drawn, while one is running.
+    last_scroll_frame: Option<Instant>,
+    /// Each window's last seen scroll serial, and when it changed, for
+    /// showing scrollbars after a scroll.
+    scroll_seen: HashMap<GridId, (u64, Option<Instant>)>,
     _io_task: Option<gpui::Task<()>>,
     _subscriptions: Vec<gpui::Subscription>,
 }
@@ -116,6 +122,8 @@ impl Editor {
             tab_hits: Vec::new(),
             tabline_height: px(0.),
             timed_messages: Default::default(),
+            last_scroll_frame: None,
+            scroll_seen: HashMap::new(),
             _io_task: None,
             _subscriptions: subscriptions,
         };
@@ -323,6 +331,59 @@ impl Editor {
         send(if dx > 0 { "left" } else { "right" }, dx);
     }
 
+    /// Advance smooth scrolling to now. Returns whether it needs more frames.
+    fn step_scroll_animation(&mut self) -> bool {
+        let now = Instant::now();
+        if self.ui.is_scrolling() {
+            // The first frame of a scroll starts it off; after that, real time
+            // (capped, so a stall doesn't skip the whole slide).
+            let dt = self
+                .last_scroll_frame
+                .map_or(1.0 / 120.0, |t| (now - t).as_secs_f32().min(0.05));
+            self.ui.advance_scroll(dt);
+        }
+        let animating = self.ui.is_scrolling();
+        self.last_scroll_frame = animating.then_some(now);
+        animating
+    }
+
+    /// How visible each window's scrollbar is: fully for a moment after the
+    /// window scrolls, then fading out. Also returns whether any is showing,
+    /// so frames keep coming until it's gone.
+    fn scrollbar_opacity(&mut self) -> (HashMap<GridId, f32>, bool) {
+        const SHOW: f32 = 0.8;
+        const FADE: f32 = 0.3;
+        let now = Instant::now();
+        self.scroll_seen
+            .retain(|grid, _| self.ui.scroll.contains_key(grid));
+        let mut out = HashMap::new();
+        let mut changing = false;
+        for (&grid, scroll) in &self.ui.scroll {
+            let seen = self
+                .scroll_seen
+                .entry(grid)
+                .or_insert((scroll.serial, None));
+            if seen.0 != scroll.serial {
+                *seen = (scroll.serial, Some(now));
+            }
+            let Some(at) = seen.1 else { continue };
+            let t = (now - at).as_secs_f32();
+            let alpha = if t < SHOW {
+                1.0
+            } else {
+                1.0 - (t - SHOW) / FADE
+            };
+            if alpha > 0.0 {
+                out.insert(grid, alpha);
+                // Keep drawing until it has faded out.
+                changing = true;
+            } else {
+                seen.1 = None;
+            }
+        }
+        (out, changing)
+    }
+
     /// Start a timer for each new message that should go away on its own.
     /// Prompts (like "Press ENTER" or `confirm()`) stay until Neovim clears them.
     fn schedule_message_dismissal(&mut self, cx: &mut Context<Self>) {
@@ -472,9 +533,16 @@ impl Render for Editor {
         self.sync_size(area, cx);
         self.schedule_message_dismissal(cx);
 
+        let animating = self.step_scroll_animation();
+        let (scrollbars, fading) = self.scrollbar_opacity();
+        if animating || fading {
+            window.request_animation_frame();
+        }
+
         let layout = Layout {
             tabline_height: self.tabline_height,
             area,
+            scrollbars,
         };
         let mut frame = build_frame(
             &self.ui,

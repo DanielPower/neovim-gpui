@@ -307,3 +307,52 @@ fn config_hook_reports_disabled_extensions() {
     let cmdheight = block_on(nvim.exec_lua("return vim.o.cmdheight", vec![])).unwrap();
     assert_eq!(cmdheight, rmpv::Value::from(1));
 }
+
+#[test]
+fn scrolling_a_window_starts_a_smooth_scroll() {
+    let Some((nvim, rx)) = spawn() else { return };
+    block_on(nvim.ui_attach(40, 10, &UiOptions::default())).expect("ui_attach");
+    let mut ui = nvim_ui::ui::UiState::new();
+    let mut pump = |ui: &mut nvim_ui::ui::UiState| {
+        for e in redraw_until(&rx, |evs| {
+            evs.iter().any(|e| matches!(e, RedrawEvent::Flush))
+        }) {
+            ui.apply(e);
+        }
+    };
+    pump(&mut ui);
+    block_on(nvim.command("call setline(1, map(range(1, 100), 'string(v:val)'))")).unwrap();
+    pump(&mut ui);
+    let grid = *ui
+        .placements
+        .iter()
+        .find(|(_, p)| matches!(p, nvim_ui::ui::Placement::Window { .. }))
+        .unwrap()
+        .0;
+
+    // Deleting a line moves rows, but isn't a scroll.
+    nvim.send_input("dd").unwrap();
+    pump(&mut ui);
+    assert!(!ui.is_scrolling());
+
+    // Scrolling by three lines animates.
+    nvim.send_input("3<C-e>").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while ui
+        .scroll
+        .get(&grid)
+        .and_then(|s| s.viewport)
+        .map(|v| v.topline)
+        != Some(3)
+    {
+        assert!(Instant::now() < deadline, "never scrolled");
+        pump(&mut ui);
+    }
+    let scroll = &ui.scroll[&grid];
+    assert_eq!(scroll.offset, 3.0);
+    assert!(scroll.viewport.unwrap().is_scrollable());
+    let rows = scroll.rows(&ui.grids[&grid]);
+    // Before it moves, the top row drawn is the old top line ("2", after `dd`).
+    let (y, cells) = rows.moving[0];
+    assert_eq!((y, cells[0].text.as_str()), (0.0, "2"));
+}

@@ -10,11 +10,15 @@
 //! its own, two cells wide.
 
 use gpui::{
-    App, BorderStyle, Bounds, Corners, Edges, Font, FontFallbacks, FontStyle, FontWeight, Hsla,
-    Pixels, Point, ShapedLine, SharedString, StrikethroughStyle, TextAlign, TextRun,
-    UnderlineStyle, Window, fill, font, point, px, quad, rgb, size,
+    App, BorderStyle, Bounds, ContentMask, Corners, Edges, Font, FontFallbacks, FontStyle,
+    FontWeight, Hsla, Pixels, Point, ShapedLine, SharedString, StrikethroughStyle, TextAlign,
+    TextRun, UnderlineStyle, Window, fill, font, point, px, quad, rgb, size,
 };
 use nvim_ui::redraw::{CursorShape, HlId};
+use std::collections::HashMap;
+
+use nvim_ui::redraw::GridId;
+use nvim_ui::scroll::ScrollRows;
 use nvim_ui::ui::{Cell, GLOBAL_GRID, Grid, UiState};
 
 mod chrome;
@@ -335,11 +339,31 @@ enum Item {
         border: Hsla,
     },
     Text(Point<Pixels>, Box<ShapedLine>),
+    /// A filled shape with fully rounded ends.
+    Pill(Bounds<Pixels>, Hsla),
+    /// Items painted only inside `bounds`.
+    Clip(Bounds<Pixels>, Vec<Item>),
 }
 
 impl Frame {
     pub fn paint(self, origin: Point<Pixels>, window: &mut Window, cx: &mut App) {
-        for item in self.items {
+        paint_items(self.items, origin, self.line_height, window, cx);
+    }
+
+    fn rect(&mut self, bounds: Bounds<Pixels>, color: Hsla) {
+        self.items.push(Item::Rect(bounds, color));
+    }
+}
+
+fn paint_items(
+    items: Vec<Item>,
+    origin: Point<Pixels>,
+    line_height: Pixels,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    {
+        for item in items {
             match item {
                 Item::Rect(bounds, color) => window.paint_quad(fill(bounds + origin, color)),
                 Item::Panel {
@@ -354,24 +378,27 @@ impl Frame {
                     border,
                     BorderStyle::Solid,
                 )),
+                Item::Pill(bounds, color) => {
+                    let radius = bounds.size.width.min(bounds.size.height) / 2.;
+                    window.paint_quad(fill(bounds + origin, color).corner_radii(radius))
+                }
+                Item::Clip(bounds, items) => {
+                    let mask = ContentMask {
+                        bounds: bounds + origin,
+                    };
+                    window.with_content_mask(Some(mask), |window| {
+                        paint_items(items, origin, line_height, window, cx)
+                    });
+                }
                 Item::Text(pos, line) => {
-                    if let Err(err) = line.paint(
-                        origin + pos,
-                        self.line_height,
-                        TextAlign::Left,
-                        None,
-                        window,
-                        cx,
-                    ) {
+                    if let Err(err) =
+                        line.paint(origin + pos, line_height, TextAlign::Left, None, window, cx)
+                    {
                         log::warn!("failed to paint text: {err}");
                     }
                 }
             }
         }
-    }
-
-    fn rect(&mut self, bounds: Bounds<Pixels>, color: Hsla) {
-        self.items.push(Item::Rect(bounds, color));
     }
 }
 
@@ -399,6 +426,8 @@ pub struct Layout {
     pub tabline_height: Pixels,
     /// Size of the grid area in pixels.
     pub area: gpui::Size<Pixels>,
+    /// Opacity of each window's scrollbar; windows not listed have none showing.
+    pub scrollbars: HashMap<GridId, f32>,
 }
 
 /// Build the frame for the current UI state.
@@ -434,7 +463,10 @@ pub fn build_frame(
     for (grid_id, (row, col)) in ui.draw_order() {
         let grid = &ui.grids[&grid_id];
         let origin = b.at(row, col);
-        b.grid(grid, origin, grid_id == GLOBAL_GRID);
+        b.grid(grid_id, grid, origin);
+        if let Some(&alpha) = layout.scrollbars.get(&grid_id) {
+            b.scrollbar(grid_id, grid, origin, alpha);
+        }
     }
     b.status_area();
     b.messages();
@@ -464,10 +496,10 @@ impl Builder<'_> {
         self.offset + self.m.cell_origin(row, col)
     }
 
-    fn grid(&mut self, grid: &Grid, origin: Point<Pixels>, is_global: bool) {
+    fn grid(&mut self, grid_id: GridId, grid: &Grid, origin: Point<Pixels>) {
         let m = self.m;
         // Windows and floats are opaque: cover whatever is beneath them.
-        if !is_global {
+        if grid_id != GLOBAL_GRID {
             let bounds = Bounds::new(
                 origin,
                 size(
@@ -477,14 +509,71 @@ impl Builder<'_> {
             );
             self.frame.rect(bounds, color(self.ui.default_colors.bg));
         }
+        let rows = match self.ui.scroll.get(&grid_id) {
+            Some(scroll) => scroll.rows(grid),
+            None => ScrollRows {
+                fixed: grid.rows().enumerate().collect(),
+                region: (0, 0),
+                moving: Vec::new(),
+            },
+        };
+        let row_origin = |y: f32| origin + point(px(0.), m.cell_height * y);
+
+        // Mid-scroll rows slide by fractions of a row, clipped to the region
+        // that scrolls so they don't spill over the winbar or statusline.
+        if !rows.moving.is_empty() {
+            let (top, bot) = rows.region;
+            let clip = Bounds::new(
+                row_origin(top as f32),
+                size(
+                    m.cell_width * grid.width as f32,
+                    m.cell_height * (bot - top) as f32,
+                ),
+            );
+            let outer = std::mem::take(&mut self.frame.items);
+            for &(y, row) in &rows.moving {
+                self.row_backgrounds(row, row_origin(y));
+            }
+            for &(y, row) in &rows.moving {
+                self.row_text(row, row_origin(y));
+            }
+            let inner = std::mem::replace(&mut self.frame.items, outer);
+            self.frame.items.push(Item::Clip(clip, inner));
+        }
+
         // All backgrounds first, so one row's background can't clip the descenders
         // or underlines of the row above.
-        for (r, row) in grid.rows().enumerate() {
-            self.row_backgrounds(row, origin + point(px(0.), m.cell_height * r as f32));
+        for &(r, row) in &rows.fixed {
+            self.row_backgrounds(row, row_origin(r as f32));
         }
-        for (r, row) in grid.rows().enumerate() {
-            self.row_text(row, origin + point(px(0.), m.cell_height * r as f32));
+        for &(r, row) in &rows.fixed {
+            self.row_text(row, row_origin(r as f32));
         }
+    }
+
+    /// A thin overlay scrollbar on the right edge of a window, shown for a
+    /// moment after it scrolls.
+    fn scrollbar(&mut self, grid_id: GridId, grid: &Grid, origin: Point<Pixels>, alpha: f32) {
+        let Some(scroll) = self.ui.scroll.get(&grid_id) else {
+            return;
+        };
+        let Some(viewport) = scroll.viewport.filter(|v| v.is_scrollable()) else {
+            return;
+        };
+        let m = self.m;
+        let track_h = m.cell_height * grid.height as f32;
+        let total = viewport.line_count as f32;
+        // Follow the slide, so the thumb moves as smoothly as the text.
+        let top = (viewport.topline as f32 - scroll.offset).max(0.0);
+        let thumb_h = (track_h * (viewport.visible_lines() as f32 / total)).max(m.cell_height * 2.);
+        let thumb_y = ((track_h - thumb_h) * (top / (total - viewport.visible_lines() as f32)))
+            .clamp(px(0.), track_h - thumb_h);
+        let width = px(6.);
+        let x = m.cell_width * grid.width as f32 - width - px(2.);
+        let mut thumb = color(self.ui.default_colors.fg);
+        thumb.a = 0.35 * alpha;
+        let bounds = Bounds::new(origin + point(x, thumb_y), size(width, thumb_h));
+        self.frame.items.push(Item::Pill(bounds, thumb));
     }
 
     fn row_backgrounds(&mut self, row: &[Cell], origin: Point<Pixels>) {

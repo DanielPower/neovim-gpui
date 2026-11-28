@@ -12,7 +12,9 @@ in GPUI.
 Early, but usable as a basic editor. Neovim's windows, floats, highlights and
 cursor are drawn natively in GPUI, and so are the command line (a centered
 panel), the completion menu, messages (stacked in the bottom right, timing out
-unless they're a prompt), `:messages` history and the tabline. Keyboard (including dead keys and IME
+unless they're a prompt), `:messages` history and the tabline. Windows
+scroll smoothly: Neovim still decides what's in view, and the GUI slides the
+content there by pixels, with an overlay scrollbar that shows while scrolling. Keyboard (including dead keys and IME
 composition), mouse clicks, drags and scrolling are passed to Neovim, and
 closing the window runs `:confirm qall`, so unsaved changes prompt first.
 
@@ -93,7 +95,8 @@ Set `RUST_LOG=debug` to see RPC traffic, and `RUST_LOG=trace` for unhandled UI e
 - `crates/nvim-ui`: runtime-agnostic msgpack-RPC client, process spawning, typed
   decoding of `redraw` events, and `UiState`, which folds those events into grids,
   highlights, window placements, cursor state and the command line, menu,
-  messages and tabline. No GPUI dependency, so it's
+  messages and tabline. `scroll.rs` tracks viewport scrolls for smooth
+  scrolling. No GPUI dependency, so it's
   testable on its own.
 - `crates/app`: the GPUI application. `renderer.rs` turns `UiState` into painted
   backgrounds and shaped text, with `renderer/chrome.rs` drawing the command
