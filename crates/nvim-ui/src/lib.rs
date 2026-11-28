@@ -108,7 +108,7 @@ if not vim.api.nvim_win_is_valid(win) then
   return 0
 end
 local key = vim.keycode(n > 0 and "<C-e>" or "<C-y>")
-local done = 0
+local done, notified = 0, false
 vim.api.nvim_win_call(win, function()
   local start = vim.fn.winsaveview()
   -- Scrolled sideways, the cursor dragged along onto a line too short to
@@ -129,6 +129,13 @@ vim.api.nvim_win_call(win, function()
     done = done + 1
   end
   if not keep then return end
+  -- Show the rows scrolled first, in a redraw of their own: moving the
+  -- cursor below may move the window sideways, which redraws every line
+  -- instead of scrolling them.
+  done = n > 0 and done or -done
+  vim.rpcnotify(chan, method, win, false, n, done, 0, 0, -1, false)
+  notified = true
+  vim.cmd("redraw")
   local view = vim.fn.winsaveview()
   local so = math.min(vim.api.nvim_get_option_value("scrolloff", {}),
     math.floor((vim.api.nvim_win_get_height(0) - 1) / 2))
@@ -148,15 +155,23 @@ vim.api.nvim_win_call(win, function()
     end
   end
   ::found::
-  if best then
-    local vcol = math.min(math.max(vim.fn.virtcol(".") - 1, start.leftcol), best_width - 1)
-    vim.api.nvim_win_set_cursor(0, { best, vim.fn.virtcol2col(0, best, vcol + 1) - 1 })
-  end
+  local vcol = vim.fn.virtcol(".") - 1
   vim.cmd("noautocmd setlocal virtualedit=" .. ve)
+  if best then
+    vcol = math.min(math.max(vcol, start.leftcol), best_width - 1)
+  else
+    -- None does: the end of the nearest line in view.
+    best = math.min(math.max(view.lnum, lo), math.max(hi, lo))
+    vcol = vim.fn.strdisplaywidth(vim.fn.getline(best)) - 1
+  end
+  vim.api.nvim_win_set_cursor(0, { best, math.max(vim.fn.virtcol2col(0, best, vcol + 1) - 1, 0) })
+  -- Have Neovim bring the cursor into view now (wincol does), so any move
+  -- sideways is known before the redraw.
+  vim.fn.wincol()
   local now = vim.fn.winsaveview()
   if now.leftcol ~= start.leftcol then
     -- No line in view reaches that far: it had to move sideways after all.
-    -- Say so before the redraw.
+    -- Say so before the redraw, which the GUI slides across.
     vim.cmd("normal! 99999zl")
     local max = vim.fn.winsaveview().leftcol
     vim.fn.winrestview(now)
@@ -164,9 +179,11 @@ vim.api.nvim_win_call(win, function()
       vim.fn.getwininfo(win)[1].textoff, now.leftcol, max, true)
   end
 end)
-done = n > 0 and done or -done
--- Before the redraw that shows it, so the GUI knows those rows are ours.
-vim.rpcnotify(chan, method, win, false, n, done, 0, 0, -1, false)
+if not notified then
+  done = n > 0 and done or -done
+  -- Before the redraw that shows it, so the GUI knows those rows are ours.
+  vim.rpcnotify(chan, method, win, false, n, done, 0, 0, -1, false)
+end
 return done
 "#;
 

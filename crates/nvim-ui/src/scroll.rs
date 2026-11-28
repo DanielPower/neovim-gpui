@@ -160,6 +160,9 @@ pub struct HorizontalScroll {
     requested: i64,
     heading_right: bool,
     hurry: bool,
+    /// Sliding across a jump Neovim made on its own: at the usual pace even
+    /// while the user scrolls vertically, so it reads as a move.
+    gliding: bool,
     /// Where the text starts, after the number, sign and fold columns,
     /// which don't scroll sideways.
     pub textoff: usize,
@@ -170,9 +173,6 @@ pub struct HorizontalScroll {
     /// Columns Neovim has scrolled sideways in all (as reported), so rows
     /// kept from earlier can be drawn where they belong.
     shifted: i64,
-    /// A sideways jump Neovim made on its own (see [`HorizontalScroll::jumped`]),
-    /// shown with the next redraw.
-    jump: i64,
     /// Neovim's `leftcol` for what the grid shows, when known.
     leftcol: Option<i64>,
     /// The most `leftcol` can be (`zl` stops at the cursor line's end), or
@@ -187,6 +187,8 @@ pub struct HorizontalScroll {
 #[derive(Debug, Clone)]
 struct Expected {
     shift: i64,
+    /// The part of `shift` Neovim made on its own, not asked for.
+    jumped: i64,
     before: Vec<Vec<Cell>>,
     leftcol: i64,
     max_leftcol: Option<i64>,
@@ -213,7 +215,9 @@ impl HorizontalScroll {
 
     /// Settle quickly from now on, until idle.
     pub fn hurry(&mut self) {
-        self.hurry = true;
+        if !self.gliding {
+            self.hurry = true;
+        }
     }
 
     fn advance(&mut self, dt: f32) {
@@ -230,6 +234,9 @@ impl HorizontalScroll {
         if (self.offset - self.target).abs() < 0.01 {
             self.offset = self.target;
         }
+        if !self.is_animating() {
+            self.gliding = false;
+        }
         self.trim();
     }
 
@@ -237,6 +244,7 @@ impl HorizontalScroll {
         // Show the grid as it is; what's asked and on its way still counts.
         self.offset = 0.0;
         self.target = 0.0;
+        self.gliding = false;
         self.left.clear();
         self.right.clear();
         if let Some(e) = &mut self.expected {
@@ -281,6 +289,7 @@ impl HorizontalScroll {
         if cols == 0.0 {
             return 0;
         }
+        self.gliding = false;
         self.target -= cols;
         if immediate {
             self.offset -= cols;
@@ -341,6 +350,32 @@ impl HorizontalScroll {
         max_leftcol: Option<i64>,
         grid: &Grid,
     ) {
+        self.expect_shift(shift, 0, textoff, leftcol, max_leftcol, grid);
+    }
+
+    /// Neovim moved the window's `leftcol` by `shift` on its own (to keep the
+    /// cursor in view during a vertical scroll) and is about to redraw it.
+    /// It slides there like a sideways scroll, just one nobody asked for.
+    pub(crate) fn jumped(
+        &mut self,
+        shift: i64,
+        textoff: usize,
+        leftcol: i64,
+        max_leftcol: Option<i64>,
+        grid: &Grid,
+    ) {
+        self.expect_shift(shift, shift, textoff, leftcol, max_leftcol, grid);
+    }
+
+    fn expect_shift(
+        &mut self,
+        shift: i64,
+        jumped: i64,
+        textoff: usize,
+        leftcol: i64,
+        max_leftcol: Option<i64>,
+        grid: &Grid,
+    ) {
         if textoff != self.textoff {
             self.textoff = textoff;
             self.left.clear();
@@ -350,12 +385,14 @@ impl HorizontalScroll {
             // Two before one redraw: both against the grid from before the first.
             Some(e) => {
                 e.shift += shift;
+                e.jumped += jumped;
                 e.leftcol = leftcol;
                 e.max_leftcol = max_leftcol;
             }
             None => {
                 self.expected = Some(Expected {
                     shift,
+                    jumped,
                     before: grid.rows().map(<[Cell]>::to_vec).collect(),
                     leftcol,
                     max_leftcol,
@@ -364,24 +401,11 @@ impl HorizontalScroll {
         }
     }
 
-    /// Neovim moved the window's `leftcol` by `shift` on its own (to keep the
-    /// cursor in view during a vertical scroll); the redraw is on its way.
-    pub(crate) fn jumped(&mut self, shift: i64, leftcol: i64, max_leftcol: Option<i64>) {
-        self.jump += shift;
-        self.leftcol = Some(leftcol);
-        self.max_leftcol = max_leftcol;
-    }
-
     /// End of a batch: finish a sideways scroll Neovim reported, if any.
     pub(crate) fn flush(&mut self, grid: &Grid) {
-        if self.jump != 0 {
-            // The view moved; columns kept for it no longer line up.
-            self.shifted += std::mem::take(&mut self.jump);
-            self.left.clear();
-            self.right.clear();
-        }
         let Some(Expected {
             shift,
+            jumped,
             before,
             leftcol,
             max_leftcol,
@@ -395,19 +419,27 @@ impl HorizontalScroll {
         if shift == 0 {
             return;
         }
-        self.offset += shift as f32;
-        self.target += shift as f32;
-        self.requested -= shift;
+        // What was asked for lands where the user already is; a jump starts
+        // where the text was and slides to where Neovim put it.
+        let asked = shift - jumped;
+        self.target += asked as f32;
+        self.requested -= asked;
         let (textoff, width) = (self.textoff, grid.width);
         if before.len() != grid.height
             || before.iter().any(|r| r.len() != width)
             || textoff >= width
         {
             // Resized meanwhile: nothing to fill in from.
+            self.offset += asked as f32;
             self.left.clear();
             self.right.clear();
             self.trim();
             return;
+        }
+        self.offset += shift as f32;
+        if jumped != 0 {
+            self.gliding = true;
+            self.hurry = false;
         }
         let n = (shift.unsigned_abs() as usize).min(width - textoff);
         self.left.resize(before.len(), Vec::new());
@@ -426,6 +458,22 @@ impl HorizontalScroll {
             }
         }
         self.trim();
+    }
+
+    /// Whether grid row `r`, just scrolled in, has text running off the
+    /// side that the sideways offset would leave empty.
+    fn cut_short(&self, grid: &Grid, r: usize) -> bool {
+        if !self.gliding || r >= grid.height || self.textoff >= grid.width {
+            return false;
+        }
+        let row = grid.row(r);
+        let edge = if self.offset < 0.0 {
+            // Drawn left of where it belongs: the end of the row is short.
+            row.last()
+        } else {
+            row.get(self.textoff)
+        };
+        edge.is_some_and(|c| !c.text.trim().is_empty())
     }
 
     /// Neovim moved the rows of `region` up by `rows` (down if negative):
@@ -775,7 +823,8 @@ impl WindowScroll {
 
     /// End of a redraw batch: start (or extend) the slide if the batch scrolled
     /// the viewport.
-    pub(crate) fn flush(&mut self, grid_height: usize) {
+    pub(crate) fn flush(&mut self, grid: &Grid) {
+        let grid_height = grid.height;
         let region = (
             self.margin_top,
             grid_height.saturating_sub(self.margin_bottom),
@@ -813,10 +862,17 @@ impl WindowScroll {
             self.stop();
             return;
         }
+        let mut cut_short = false;
         for p in pending {
             // Columns kept for a sideways scroll go with their lines.
             self.h.shift_rows(region, p.rows);
             let shift = p.rows.unsigned_abs() as usize;
+            let new_rows = if p.rows > 0 {
+                region.1 - shift..region.1
+            } else {
+                region.0..region.0 + shift
+            };
+            cut_short |= new_rows.into_iter().any(|r| self.h.cut_short(grid, r));
             self.offset += p.rows as f32;
             // Keep `above` and `below` the lines right next to the region.
             if p.rows > 0 {
@@ -828,6 +884,12 @@ impl WindowScroll {
                 self.below = lost;
                 self.above.truncate(self.above.len().saturating_sub(shift));
             }
+        }
+        if cut_short {
+            // Rows came in with text where the slide across a jump would
+            // show nothing beside them: finish it quickly.
+            self.h.gliding = false;
+            self.h.hurry = true;
         }
         self.target += ours as f32;
         // Never slide more than a window's worth (plus the lookahead).
@@ -845,10 +907,41 @@ impl WindowScroll {
             self.above.drain(..self.above.len() - keep_above);
         }
         self.below.truncate(reach(-self.offset.min(self.target)));
+        self.drop_misaligned();
         if self.vertical_idle() {
             self.above.clear();
             self.below.clear();
             self.hurry = false;
+        }
+    }
+
+    /// Rows kept from a different sideways position (before Neovim jumped
+    /// sideways, say) may not have the columns that are in view by the time
+    /// they come back into it. Once out of view, drop those and the rows
+    /// beyond them, so a scroll back waits for Neovim's rows instead of
+    /// showing them empty.
+    fn drop_misaligned(&mut self) {
+        let (top, bot) = self.region;
+        let h = &self.h;
+        let aligned = |l: &Line| {
+            let ds = (h.shifted - l.shifted) as f32;
+            let (left, right) = (l.left.len() as f32 + ds, l.right.len() as f32 - ds);
+            (-right - 0.5..=left + 0.5).contains(&h.target)
+        };
+        let n = self.above.len();
+        let visible = |y: f32| y > top as f32 - 1.0 && y < bot as f32;
+        // From the region outwards.
+        if let Some(i) = (0..n).rev().find(|&i| {
+            let y = top as f32 - (n - i) as f32 + self.offset;
+            !visible(y) && !aligned(&self.above[i])
+        }) {
+            self.above.drain(..=i);
+        }
+        if let Some(i) = (0..self.below.len()).find(|&i| {
+            let y = (bot + i) as f32 + self.offset;
+            !visible(y) && !aligned(&self.below[i])
+        }) {
+            self.below.truncate(i);
         }
     }
 

@@ -412,7 +412,15 @@ impl Sim {
                     ' '
                 };
                 match drawn {
-                    None if want != ' ' => frame.gaps += 1,
+                    None if want != ' ' => {
+                        frame.gaps += 1;
+                        if std::env::var_os("SCROLL_TRACE").is_some() {
+                            println!(
+                                "gap {:?} row {k} line {line} col {col} screen {screen_col} y {y}",
+                                self.t
+                            );
+                        }
+                    }
                     Some(ch) if ch != want => {
                         self.errors.push(format!(
                             "{:?}: row {k} (line {number}) column {j}: drew {ch:?}, want {want:?} \
@@ -492,35 +500,52 @@ impl Sim {
     /// further than that moved, plus part of the way it was behind (an
     /// ease, not a jump), and never past it.
     fn assert_no_jumps(&self, name: &str) {
-        for w in self.frames.windows(2) {
-            let (a, b) = (&w[0], &w[1]);
-            for (axis, x, y, aim_a, aim_b) in [
-                ("top", a.top, b.top, a.aim.0, b.aim.0),
-                ("left", a.left, b.left, a.aim.1, b.aim.1),
-            ] {
-                let (Some(x), Some(y), Some(aim_a), Some(aim_b)) = (x, y, aim_a, aim_b) else {
+        type Pick = fn(&Frame) -> (Option<f32>, Option<f32>);
+        let axes: [(&str, Pick); 2] = [
+            ("top", |f| (f.top, f.aim.0)),
+            ("left", |f| (f.left, f.aim.1)),
+        ];
+        for (axis, pick) in axes {
+            // Compare each frame with the last one where the position could
+            // be read (an empty view can't be), so a snap across frames
+            // with nothing on screen is caught too.
+            let mut last: Option<(usize, f32, f32)> = None;
+            let mut aim_moved = 0.0;
+            let mut prev_aim: Option<f32> = None;
+            for (j, b) in self.frames.iter().enumerate() {
+                let (y, aim_b) = pick(b);
+                if let (Some(p), Some(a)) = (prev_aim, aim_b) {
+                    aim_moved += (a - p).abs();
+                }
+                prev_aim = aim_b;
+                let (Some(y), Some(aim_b)) = (y, aim_b) else {
                     continue;
                 };
-                let moved = y - x;
-                let behind = aim_a - x;
-                let allowed = (aim_b - aim_a).abs() + 0.5 * behind.abs() + 0.3;
-                assert!(
-                    moved.abs() <= allowed,
-                    "{name}: {axis} jumped {moved:.2} at {:?} (aim {aim_a:.2} -> {aim_b:.2}, \
-                     was at {x:.2})",
-                    b.t
-                );
-                let crossed = (x - aim_b).signum() != (y - aim_b).signum();
-                assert!(
-                    // Following the fingers may cross an aim that jumps
-                    // (turning round while catching up); easing must not.
-                    !(crossed
-                        && moved.abs() > (aim_b - aim_a).abs() + 0.01
-                        && (y - aim_b).abs() > 0.3),
-                    "{name}: {axis} went past where it was headed at {:?} ({x:.2} -> {y:.2}, \
-                     aim {aim_b:.2})",
-                    b.t
-                );
+                if let Some((i, x, aim_a)) = last {
+                    let k = (j - i) as i32;
+                    let moved = y - x;
+                    let behind = aim_a - x;
+                    // Easing covers at most half of what's left per frame.
+                    let allowed =
+                        aim_moved + (1.0 - 0.5f32.powi(k)) * behind.abs() + 0.3 * k as f32;
+                    assert!(
+                        moved.abs() <= allowed,
+                        "{name}: {axis} jumped {moved:.2} at {:?} over {k} frames \
+                         (aim {aim_a:.2} -> {aim_b:.2}, was at {x:.2})",
+                        b.t
+                    );
+                    let crossed = (x - aim_b).signum() != (y - aim_b).signum();
+                    assert!(
+                        // Following the fingers may cross an aim that jumps
+                        // (turning round while catching up); easing must not.
+                        !(crossed && moved.abs() > aim_moved + 0.01 && (y - aim_b).abs() > 0.3),
+                        "{name}: {axis} went past where it was headed at {:?} \
+                         ({x:.2} -> {y:.2}, aim {aim_b:.2})",
+                        b.t
+                    );
+                }
+                last = Some((j, y, aim_b));
+                aim_moved = 0.0;
             }
         }
     }
@@ -888,8 +913,9 @@ fn with_scrolloff() {
 }
 
 /// Scrolled further right than any line in a stretch of short lines:
-/// Neovim has to move sideways to keep the cursor in view. That's a jump,
-/// but what's drawn must stay right throughout.
+/// Neovim has to move sideways to keep the cursor in view. The vertical
+/// scroll carries on smoothly, and the view slides left to the short lines
+/// instead of jumping.
 #[test]
 fn past_every_line_in_view() {
     // 30 long lines, then 200 short ones.
@@ -903,6 +929,73 @@ fn past_every_line_in_view() {
         sim.play(&input, ms(800));
         let name = format!("past every line, latency {lat}ms");
         sim.report(&name);
+        sim.assert_no_jumps(&name);
         sim.assert_at_rest(&name);
+        assert_eq!(sim.total_gaps(), 0, "{name}: gaps");
+    }
+}
+
+/// Like [`past_every_line_in_view`], but the short lines are long enough to
+/// show text partway: the slide to them is seen, over many frames.
+#[test]
+fn slides_to_shorter_lines() {
+    // 30 long lines, then 200 of 40 columns. With 'sidescroll' 0, Neovim
+    // puts the cursor mid-window when it moves sideways, so the text it
+    // slides to is in view.
+    let lines = lines(300, |i| if i < 30 { 400 } else { 40 });
+    for lat in LATENCIES {
+        let Some(mut sim) = Sim::new(lines.clone(), ms(lat), "set sidescroll=0") else {
+            return;
+        };
+        let mut input = swipe(ms(0), 0.0, 60.0, 150, false);
+        input.extend(swipe(ms(600), 60.0, 0.0, 300, true));
+        sim.play(&input, ms(800));
+        let name = format!("slides to shorter lines, latency {lat}ms");
+        sim.report(&name);
+        sim.assert_no_jumps(&name);
+        sim.assert_at_rest(&name);
+        assert_eq!(sim.total_gaps(), 0, "{name}: gaps");
+        let (_, left) = sim.neovim_view();
+        assert!(
+            left > 0.0 && left < 40.0,
+            "{name}: Neovim ended at leftcol {left}"
+        );
+        let start = sim.frames.iter().filter_map(|f| f.left).fold(0.0, f32::max);
+        // Seen sliding through the columns where the text is: a quarter of
+        // a second or so, not a snap.
+        let sliding = sim
+            .frames
+            .iter()
+            .filter(|f| {
+                f.left
+                    .is_some_and(|l| l > left + 1.0 && l < 39.0 && l < start - 1.0)
+            })
+            .count();
+        assert!(
+            sliding >= 6,
+            "{name}: seen sliding in only {sliding} frames"
+        );
+    }
+}
+
+/// Into the short lines with wheel notches, then straight back up while
+/// the slide to them is still going, then sideways.
+#[test]
+fn back_and_sideways_during_the_slide() {
+    let lines = lines(300, |i| if i < 30 { 400 } else { 40 });
+    for lat in LATENCIES {
+        let Some(mut sim) = Sim::new(lines.clone(), ms(lat), "set sidescroll=0") else {
+            return;
+        };
+        let mut input = swipe(ms(0), 0.0, 60.0, 150, false);
+        input.extend(notches(ms(600), 14, Axis::Vertical));
+        input.extend(swipe(ms(1100), -30.0, 0.0, 200, false));
+        input.extend(swipe(ms(1400), 0.0, 10.0, 120, false));
+        sim.play(&input, ms(900));
+        let name = format!("back and sideways during the slide, latency {lat}ms");
+        sim.report(&name);
+        sim.assert_no_jumps(&name);
+        sim.assert_at_rest(&name);
+        assert_eq!(sim.total_gaps(), 0, "{name}: gaps");
     }
 }

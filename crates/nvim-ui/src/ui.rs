@@ -585,7 +585,7 @@ impl UiState {
                 self.serial_at_flush = self.message_serial;
                 for (grid, scroll) in &mut self.scroll {
                     if let Some(g) = self.grids.get(grid) {
-                        scroll.flush(g.height);
+                        scroll.flush(g);
                         scroll.h.flush(g);
                     }
                 }
@@ -803,7 +803,11 @@ impl UiState {
         if !sc.sideways {
             scroll.request_done(sc.requested, sc.done);
         } else if sc.jump {
-            scroll.h.jumped(sc.done, sc.leftcol, sc.max_leftcol);
+            if let Some(g) = self.grids.get(grid) {
+                scroll
+                    .h
+                    .jumped(sc.done, sc.textoff, sc.leftcol, sc.max_leftcol, g);
+            }
         } else {
             scroll.h.request_done(sc.requested, sc.done, sc.textoff);
             if sc.done != 0
