@@ -132,8 +132,8 @@ item:set({
 item:remove()
 ```
 
-`align` is the half of the bar it starts in and `priority` its place there
-(lower sits further out). Users can drag items to reorder them, but status
+`align` is the half of the bar it starts in and `priority` its place there:
+lower sits nearer the bar's edge. Users can drag items to reorder them, but status
 items never move into a dock.
 
 ## Docks
@@ -147,7 +147,7 @@ items never move into a dock.
 vim.g.neovim_gpui = {
   layout = {
     left = { "my-plugin.counter" },          -- widgets pinned to a dock, in order
-    status = { right = { "ruler", "search" } }, -- status items, from the edge in
+    status = { right = { "search", "ruler" } }, -- status items, left to right
   },
 }
 ```

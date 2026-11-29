@@ -265,22 +265,44 @@ for name, source in pairs(runtime) do
 end
 local gui = require("neovim_gpui")
 gui._setup(chan, ui_method)
-local dock = gui.dock
 local sides = { left = true, right = true, bottom = true }
+local usage = "usage: :Gpui toggle|open|close left|right|bottom, :Gpui focus {widget}, "
+  .. ":Gpui move {widget} left|right|bottom"
 vim.api.nvim_create_user_command("Gpui", function(opts)
-  local sub, side = opts.fargs[1], opts.fargs[2]
-  if (sub == "toggle" or sub == "open" or sub == "close") and sides[side] then
-    dock(sub, side)
+  local sub, a, b = opts.fargs[1], opts.fargs[2], opts.fargs[3]
+  if (sub == "toggle" or sub == "open" or sub == "close") and sides[a] then
+    gui.dock(sub, a)
+  elseif (sub == "focus" or sub == "move") and a then
+    local w = gui.get_widget(a)
+    if not w then
+      vim.notify("Gpui: no widget " .. a, vim.log.levels.ERROR)
+    elseif sub == "focus" then
+      w:focus()
+    elseif sides[b] then
+      w:move(b)
+    else
+      vim.notify(usage, vim.log.levels.ERROR)
+    end
   else
-    vim.notify("usage: :Gpui toggle|open|close left|right|bottom", vim.log.levels.ERROR)
+    vim.notify(usage, vim.log.levels.ERROR)
   end
 end, {
   nargs = "+",
   desc = "neovim-gpui: control the window around the editor",
   complete = function(arg, line)
-    local n = #vim.split(line, "%s+")
-    local words = n <= 2 and { "toggle", "open", "close" } or { "left", "right", "bottom" }
-    return vim.tbl_filter(function(w) return vim.startswith(w, arg) end, words)
+    local words = vim.split(line, "%s+")
+    local n, sub = #words, words[2]
+    local choices
+    if n <= 2 then
+      choices = { "toggle", "open", "close", "focus", "move" }
+    elseif n == 3 and (sub == "focus" or sub == "move") then
+      choices = gui.widget_ids()
+    elseif n == 3 or (n == 4 and sub == "move") then
+      choices = { "left", "right", "bottom" }
+    else
+      choices = {}
+    end
+    return vim.tbl_filter(function(w) return vim.startswith(w, arg) end, choices)
   end,
 })
 
@@ -390,9 +412,9 @@ local function default_mappings()
     map(all, "<D-+>", zoom(1), "zoom in")
     map(all, "<D-->", zoom(-1), "zoom out")
     map(all, "<D-0>", zoom(0), "reset zoom")
-    map(all, "<D-b>", function() dock("toggle", "left") end, "toggle left panel")
-    map(all, "<D-M-b>", function() dock("toggle", "right") end, "toggle right panel")
-    map(all, "<D-j>", function() dock("toggle", "bottom") end, "toggle bottom panel")
+    map(all, "<D-b>", function() gui.dock("toggle", "left") end, "toggle left panel")
+    map(all, "<D-M-b>", function() gui.dock("toggle", "right") end, "toggle right panel")
+    map(all, "<D-j>", function() gui.dock("toggle", "bottom") end, "toggle bottom panel")
   else
     map({ "v" }, "<C-S-c>", '"+y', "copy")
     map(all, "<C-S-v>", paste, "paste")

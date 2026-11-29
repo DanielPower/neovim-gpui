@@ -348,6 +348,19 @@ function M.get_widget(id)
   return widgets[id]
 end
 
+--- Move a widget to another dock ("left", "right" or "bottom"), as if the
+--- user dragged its tab there.
+function Widget:move(side)
+  M._send({ op = "move", id = self.id, side = side })
+end
+
+--- The ids of all widgets, sorted.
+function M.widget_ids()
+  local ids = vim.tbl_keys(widgets)
+  table.sort(ids)
+  return ids
+end
+
 ---------------------------------------------------------------------------
 -- Status bar items
 ---------------------------------------------------------------------------

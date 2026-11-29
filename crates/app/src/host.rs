@@ -168,6 +168,12 @@ impl Host {
                     }
                     layout_changed = true;
                 }
+                Op::Move { id, side } => {
+                    let end = self.layout.widgets(side).len();
+                    self.layout.move_widget(&id, side, end);
+                    self.layout.activate(&id);
+                    layout_changed = true;
+                }
                 Op::Model(op) => {
                     let model = op.model;
                     for key in self.models.apply(op) {

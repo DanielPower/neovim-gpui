@@ -343,3 +343,32 @@ fn errors_in_callbacks_are_reported_not_fatal() {
     // Neovim is still fine.
     assert_eq!(gui.lua("return 1 + 1"), Value::from(2));
 }
+
+#[test]
+fn gpui_command_moves_and_focuses_widgets() {
+    let Some(gui) = start() else { return };
+    gui.lua(r#"require("neovim_gpui").widget({ id = "files", title = "Files" })"#);
+    gui.ops_until(|ops| ops.iter().any(|op| matches!(op, Op::Widget(_))));
+    block_on(gui.nvim.command("Gpui move files bottom")).expect("move");
+    block_on(gui.nvim.command("Gpui focus files")).expect("focus");
+    block_on(gui.nvim.command("Gpui toggle right")).expect("toggle");
+    let ops = gui
+        .ops_until(|ops| ops.iter().any(|op| matches!(op, Op::Dock { .. })))
+        .concat();
+    assert_eq!(
+        ops,
+        [
+            Op::Move {
+                id: "files".into(),
+                side: gui_model::layout::Side::Bottom
+            },
+            Op::Focus("files".into()),
+            Op::Dock {
+                action: "toggle".into(),
+                side: gui_model::layout::Side::Right
+            },
+        ]
+    );
+    let completions = gui.lua("return vim.fn.getcompletion('Gpui move f', 'cmdline')");
+    assert_eq!(completions, Value::Array(vec!["files".into()]));
+}

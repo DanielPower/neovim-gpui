@@ -344,13 +344,22 @@ impl Workspace {
                 .collect()
         };
         let (left, right) = (half(Align::Left), half(Align::Right));
-        let drop_end = |align: Align| {
+        let drop_at = |align: Align, index: usize| {
             let host = self.host.clone();
-            let count = host.read(cx).layout.status(align).len();
             move |d: &DraggedStatus, _: &mut Window, cx: &mut App| {
                 let id = d.id.clone();
-                host.update(cx, |h, cx| h.move_status(&id, align, count, cx));
+                host.update(cx, |h, cx| h.move_status(&id, align, index, cx));
             }
+        };
+        let left_count = host.layout.status(Align::Left).len();
+        let right_count = host.layout.status(Align::Right).len();
+        let gap = |id: &'static str, align: Align, index: usize| {
+            div()
+                .id(id)
+                .flex_1()
+                .h_full()
+                .drag_over::<DraggedStatus>(move |s, _, _, _| s.bg(chrome.hover_bg))
+                .on_drop(drop_at(align, index))
         };
         div()
             .id("status-bar")
@@ -368,22 +377,18 @@ impl Workspace {
             .border_t_1()
             .border_color(chrome.border)
             .children(left)
-            // The space between the halves: dropping there puts an item at
-            // the end of the left half.
-            .child(
-                div()
-                    .id("status-gap")
-                    .flex_1()
-                    .h_full()
-                    .on_drop(drop_end(Align::Left)),
-            )
+            // The space between the halves: dropping in its left part puts
+            // an item at the end of the left half, in its right part at the
+            // start of the right half.
+            .child(gap("status-gap-left", Align::Left, left_count))
+            .child(gap("status-gap-right", Align::Right, 0))
             .children(right)
             .child(
                 div()
                     .id("status-end")
                     .w(px(8.))
                     .h_full()
-                    .on_drop(drop_end(Align::Right)),
+                    .on_drop(drop_at(Align::Right, right_count)),
             )
             .into_any_element()
     }

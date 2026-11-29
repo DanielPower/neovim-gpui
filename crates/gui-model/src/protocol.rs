@@ -363,6 +363,11 @@ pub enum Op {
         action: String,
         side: crate::layout::Side,
     },
+    /// Move a widget to the end of another dock and show it there.
+    Move {
+        id: String,
+        side: crate::layout::Side,
+    },
     /// Changes to a list, tree or text model.
     Model(crate::model::ModelOp),
     Unknown(String),
@@ -423,6 +428,10 @@ impl Op {
             "unstatus" => Op::Unstatus(id()?),
             "dock" => Op::Dock {
                 action: get_str(v, "action")?,
+                side: crate::layout::Side::parse(get(v, "side")?.as_str()?)?,
+            },
+            "move" => Op::Move {
+                id: id()?,
                 side: crate::layout::Side::parse(get(v, "side")?.as_str()?)?,
             },
             "model" => Op::Model(crate::model::ModelOp::decode(v)?),
