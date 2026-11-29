@@ -111,16 +111,15 @@ pub fn tooltip(
 fn container(c: &Container, row: bool) -> gpui::Div {
     let mut d = div().flex().gap(px(c.gap)).p(px(c.pad));
     d = if row { d.flex_row() } else { d.flex_col() };
-    d = match c.align {
-        Align::Start => d.items_start(),
-        Align::Center => d.items_center(),
-        Align::End => d.items_end(),
+    d = match (c.align, row) {
         // Rows of items line up on their centres unless asked otherwise.
-        Align::Between => d.items_center(),
+        (Align::Start | Align::Between, true) => d.items_center(),
+        // Columns stretch their children across by default, so a row in a
+        // column can push things to its right edge.
+        (Align::Start | Align::Between, false) => d,
+        (Align::Center, _) => d.items_center(),
+        (Align::End, _) => d.items_end(),
     };
-    if row && c.align == Align::Start {
-        d = d.items_center();
-    }
     d = match c.justify {
         Align::Start => d.justify_start(),
         Align::Center => d.justify_center(),
@@ -224,12 +223,22 @@ pub fn element(el: &Element, ctx: &Ctx, path: &str) -> AnyElement {
                 b.into_any_element()
             }
             Element::Section {
+                id,
                 title,
                 collapsed,
                 actions,
                 on_toggle,
                 body,
-            } => section(ctx, path, title, *collapsed, actions, *on_toggle, body),
+            } => section(
+                ctx,
+                path,
+                id.as_deref(),
+                title,
+                *collapsed,
+                actions,
+                *on_toggle,
+                body,
+            ),
             Element::Badge { text, hl } => {
                 let style = ctx.host.style(hl.as_deref());
                 let bg = style.and_then(|s| s.bg).map_or(chrome.hover_bg, color);
@@ -265,9 +274,11 @@ pub fn element(el: &Element, ctx: &Ctx, path: &str) -> AnyElement {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn section(
     ctx: &Ctx,
     path: &str,
+    id: Option<&str>,
     title: &[Span],
     default_collapsed: bool,
     actions: &[Element],
@@ -275,8 +286,8 @@ fn section(
     body: &Container,
 ) -> AnyElement {
     let chrome = ctx.chrome;
-    let title_text = gui_model::protocol::spans_text(title);
-    let state_key = (ctx.widget.to_string(), title_text.clone());
+    let name = id.map_or_else(|| gui_model::protocol::spans_text(title), str::to_string);
+    let state_key = (ctx.widget.to_string(), name);
     let collapsed = ctx
         .host
         .collapsed

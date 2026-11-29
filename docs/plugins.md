@@ -51,15 +51,16 @@ and updating models in the same function costs one message.
 
 ## Elements
 
-Containers take their children in the list part of the table.
+Containers take their children in the list part of the table. A `nil` or
+`false` child is skipped, so `gui.col{ busy and gui.spinner(), list }` works.
 
 | Element | Props |
 | --- | --- |
-| `gui.col{...}`, `gui.row{...}` | `gap`, `pad`, `align` (`"start"`, `"center"`, `"end"`), `justify` (rows, also `"between"`), `grow` (fill the space left), `scroll` (columns) |
+| `gui.col{...}`, `gui.row{...}` | `gap`, `pad`, `align` (`"center"` or `"end"`; by default a column stretches its children across and a row centres them), `justify` (rows, also `"between"`), `grow` (fill the space left), `scroll` (columns) |
 | `gui.text(text, hl, opts)` | `text` is a string or chunks `{ { "M ", "DiffChange" }, { "main.rs" } }`; opts `wrap = false` truncates instead of wrapping, `grow` |
 | `gui.icon(glyph, hl)` | one glyph in a highlight group's colour |
 | `gui.button{...}` | `label`, `icon`, `tooltip`, `on_click`, `disabled`, `hl` |
-| `gui.section{...}` | a collapsible header like VS Code's side bar views: `title`, `collapsed`, `actions` (buttons in the header), `on_toggle(collapsed)`, `grow` |
+| `gui.section{...}` | a collapsible header like VS Code's side bar views: `title`, `collapsed`, `actions` (buttons in the header), `on_toggle(collapsed)`, `grow`, `id` (keeps it collapsed or open when the title changes) |
 | `gui.badge{...}` | `text`, `hl`: a small label such as a count |
 | `gui.spacer()`, `gui.divider()`, `gui.spinner()` | |
 | `gui.list{...}`, `gui.tree{...}` | see below |

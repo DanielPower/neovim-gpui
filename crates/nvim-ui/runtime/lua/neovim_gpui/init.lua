@@ -132,9 +132,11 @@ local function serialize(owner, el)
   end
   local out = {}
   local children = {}
+  local n = 0 -- highest child index: children may be nil or false (skipped)
   for k, v in pairs(el) do
     if type(k) == "number" then
       children[k] = v
+      n = math.max(n, k)
     elseif type(v) == "function" then
       out[k] = handler(owner, v)
     elseif text_props[k] then
@@ -144,8 +146,8 @@ local function serialize(owner, el)
       out[k] = v
     elseif k == "actions" or k == "items" or k == "menu" then
       local list = {}
-      for i, item in ipairs(v) do
-        list[i] = serialize(owner, item)
+      for i = 1, table.maxn(v) do
+        list[#list + 1] = v[i] and serialize(owner, v[i]) or nil
       end
       out[k] = list
     elseif k == "model" and type(v) == "table" then
@@ -154,10 +156,12 @@ local function serialize(owner, el)
       out[k] = v
     end
   end
-  if #children > 0 then
+  if n > 0 then
     local c = {}
-    for i = 1, #children do
-      c[#c + 1] = serialize(owner, children[i])
+    for i = 1, n do
+      if children[i] then
+        c[#c + 1] = serialize(owner, children[i])
+      end
     end
     out.c = c
   end
@@ -168,6 +172,7 @@ M._serialize = serialize
 ---------------------------------------------------------------------------
 -- Element constructors. Each takes a table of props, with children (if it
 -- has any) in its list part: gui.col{ gap = 4, gui.text("a"), gui.text("b") }
+-- A nil or false child is skipped: gui.col{ show and gui.text("a") }
 ---------------------------------------------------------------------------
 
 local function element(t)
@@ -188,7 +193,9 @@ M.col = element("col")
 --- "end"|"between"), grow.
 M.row = element("row")
 --- A collapsible section with a header, like the views in VS Code's side bar.
---- Props: title, collapsed, actions (a list of buttons in the header), grow.
+--- Props: title, collapsed, actions (a list of buttons in the header),
+--- on_toggle(collapsed), grow, id (remembers collapsing when the title
+--- changes; defaults to the title).
 M.section = element("section")
 --- A clickable label or icon. Props: label, icon, on_click, tooltip, disabled,
 --- hl.

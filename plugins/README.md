@@ -12,6 +12,15 @@ directory; in other Neovim frontends they do nothing.
   the path, `R` refresh, `W` collapse folders; right-click for a menu.
   `:FileTree` focuses it and `:FileTree reveal` shows the current file.
   Uses nvim-web-devicons for icons if you have it.
+- **git-explorer**: a Source Control panel. Staged changes and changes
+  (including untracked files); click one to compare it side by side in a new
+  tab, in Neovim's diff mode. Right-click to stage, unstage, discard or open
+  the file. Below them is the history of the current file, which loads more
+  commits as you scroll; click a commit to see its change to the file. Keys
+  while it has focus: `s` stage, `u` unstage, `X` discard the selected change,
+  `A` stage everything, `c` commit, `R` refresh. It only asks git while it's
+  showing, and refreshes when you save, when the index or HEAD changes, and
+  when the window regains focus. `:GitExplorer` focuses it.
 - **branch-picker**: the current Git branch in the status bar, with how far
   it is ahead of or behind its upstream. Click it to switch branches or make a
   new one.

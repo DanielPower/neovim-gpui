@@ -82,6 +82,26 @@ impl Gui {
     }
 }
 
+impl Gui {
+    /// Whatever ops arrive in the next `ms` milliseconds.
+    fn ops_for(&self, ms: u64) -> Vec<Op> {
+        let deadline = Instant::now() + Duration::from_millis(ms);
+        let mut ops = Vec::new();
+        while Instant::now() < deadline {
+            match self.rx.try_recv() {
+                Ok(n) if n.method == nvim_ui::UI_NOTIFICATION => {
+                    if let Some(Value::Array(raw)) = n.params.first() {
+                        ops.extend(raw.iter().filter_map(Op::decode));
+                    }
+                }
+                Ok(_) => {}
+                Err(_) => std::thread::sleep(Duration::from_millis(5)),
+            }
+        }
+        ops
+    }
+}
+
 fn find_button(el: &Element) -> Option<(&str, u64)> {
     match el {
         Element::Button {
@@ -477,5 +497,87 @@ fn file_tree_plugin_loads_watches_and_reveals() {
             "A.txt"
         ]
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The example git explorer plugin, on a scratch repository.
+#[test]
+fn git_explorer_lists_staged_and_unstaged_changes() {
+    if std::process::Command::new("git")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        eprintln!("skipping: no git");
+        return;
+    }
+    let Some(gui) = start() else { return };
+    let dir = std::env::temp_dir().join(format!("nvim-gpui-git-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args(["-c", "user.email=t@t", "-c", "user.name=T"])
+            .args(args)
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+    };
+    git(&["init", "-q", "-b", "main"]);
+    std::fs::write(dir.join("a.txt"), "1\n").unwrap();
+    std::fs::write(dir.join("src/b.rs"), "2\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-qm", "first"]);
+    std::fs::write(dir.join("a.txt"), "1 changed\n").unwrap();
+    std::fs::write(dir.join("src/b.rs"), "2 staged\n").unwrap();
+    git(&["add", "src/b.rs"]);
+    std::fs::write(dir.join("new.txt"), "new\n").unwrap();
+
+    let plugin = concat!(env!("CARGO_MANIFEST_DIR"), "/../../plugins/git-explorer");
+    gui.lua(&format!(
+        "vim.opt.rtp:append({plugin:?}); vim.cmd.cd({:?}); require('git_explorer').setup({{}})",
+        dir.to_str().unwrap()
+    ));
+    // The panel only asks git while it's showing.
+    gui.call("_visible", vec!["git-explorer".into(), true.into()]);
+
+    let mut models = Models::default();
+    let texts = |models: &Models| -> Vec<Vec<String>> {
+        let mut ids: Vec<_> = models.trees.keys().copied().collect();
+        ids.sort();
+        ids.iter()
+            .map(|id| {
+                let t = &models.trees[id];
+                t.visible_rows()
+                    .iter()
+                    .map(|r| {
+                        let item = t.item(&r.key).unwrap();
+                        format!("{} {}", spans_text(&item.badge), spans_text(&item.text))
+                    })
+                    .collect()
+            })
+            .collect()
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        for op in gui.ops_for(200) {
+            if let Op::Model(m) = op {
+                models.apply(m);
+                for t in models.trees.values_mut() {
+                    t.rows();
+                }
+            }
+        }
+        let t = texts(&models);
+        if t.len() >= 2 && !t[1].is_empty() {
+            // Staged, then changes (the history has nothing until a file
+            // is open).
+            assert_eq!(t[0], ["M b.rs"]);
+            assert_eq!(t[1], ["M a.txt", "U new.txt"]);
+            break;
+        }
+        assert!(Instant::now() < deadline, "got {t:?}");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }

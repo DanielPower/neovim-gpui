@@ -178,6 +178,9 @@ pub enum Element {
         hl: Option<String>,
     },
     Section {
+        /// Names the section for remembering whether it's collapsed, when
+        /// its title changes (defaults to the title).
+        id: Option<String>,
         title: Vec<Span>,
         collapsed: bool,
         actions: Vec<Element>,
@@ -277,6 +280,7 @@ impl Element {
                 hl: get_str(v, "hl"),
             },
             "section" => Element::Section {
+                id: get_str(v, "id"),
                 title: decode_spans(get(v, "title")),
                 collapsed: get_bool(v, "collapsed"),
                 actions: match get(v, "actions") {
