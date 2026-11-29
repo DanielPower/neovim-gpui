@@ -35,6 +35,10 @@ closing the window runs `:confirm qall`, so unsaved changes prompt first.
   onto a split's edge to split it; middle-click or × closes, and a ● marks
   unsaved changes. See [docs/plugins.md](docs/plugins.md#buffer-tabs) for the
   Lua API and how to turn them off.
+- **Several windows.** `:Gpui window` (Cmd+N on macOS, Ctrl+Shift+N
+  elsewhere) opens another window with its own Neovim, in the same folder.
+  Drag a tab out of the window to open it in a new one, or onto another
+  window to move it there, unsaved changes and undo history included.
 - **Plugins in Lua.** Neovim plugins can add panels to the docks (with
   buttons, sections, and lists and trees that stay fast with 100,000 items)
   and items to the status bar through `require("neovim_gpui")`. Users drag a

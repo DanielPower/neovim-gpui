@@ -160,6 +160,18 @@ what the drags do. A buffer whose last tab closes is deleted, unless
 `vim.g.neovim_gpui = { tabs_close = "hide" }`. If you use a winbar plugin,
 turn the tabs off with `vim.g.neovim_gpui = { tabs = false }`.
 
+### Other windows
+
+Every window of the app runs its own Neovim. `gui.new_window()` (or
+`:Gpui window`) opens one in the current folder, started with the app's
+options (`-u`, `--cmd`, ...) but not its files. A tab dragged to another
+window, or out of all of them into a new one, moves its buffer there: the
+first Neovim writes its undo history and any unsaved text to temporary
+files and wipes the buffer, freeing the swap file, and the other loads them.
+Only file buffers move; a help or terminal tab stays put. If you open a file
+already open in another window of the app, it opens read-only instead of
+stopping at the swap file prompt.
+
 ## Docks
 
 `gui.dock(action, side)` with `"toggle"`, `"open"` or `"close"` and `"left"`,

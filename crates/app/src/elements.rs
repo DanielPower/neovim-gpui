@@ -374,3 +374,39 @@ pub fn spinner(id: String, color: Hsla) -> AnyElement {
         )
         .into_any_element()
 }
+
+/// What follows the pointer while something is dragged: a label, shown only
+/// in the window the drag started in (GPUI draws the drag in every window
+/// that redraws, at that window's last known pointer position).
+pub struct DragGhost {
+    window: gpui::AnyWindowHandle,
+    label: SharedString,
+    chrome: Chrome,
+}
+
+impl DragGhost {
+    pub fn new(label: impl Into<SharedString>, chrome: Chrome, window: &Window) -> Self {
+        DragGhost {
+            window: window.window_handle(),
+            label: label.into(),
+            chrome,
+        }
+    }
+}
+
+impl Render for DragGhost {
+    fn render(&mut self, window: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        if window.window_handle() != self.window {
+            return gpui::Empty.into_any_element();
+        }
+        div()
+            .px_2()
+            .rounded_sm()
+            .bg(self.chrome.panel_bg)
+            .text_color(self.chrome.panel_fg)
+            .border_1()
+            .border_color(self.chrome.accent)
+            .child(self.label.clone())
+            .into_any_element()
+    }
+}

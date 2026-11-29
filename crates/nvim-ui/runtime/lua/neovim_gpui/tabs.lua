@@ -356,7 +356,7 @@ end
 --- Move the tab of `buf` from window `from` to position `index` (1-based)
 --- of window `to`'s strip; the same window reorders it.
 function M.move(buf, from, to, index)
-  if not (api.nvim_win_is_valid(from) and api.nvim_win_is_valid(to)) then
+  if not api.nvim_win_is_valid(to) then
     return
   end
   local l = M.list(to)
@@ -374,7 +374,9 @@ function M.move(buf, from, to, index)
     touch(to, buf)
     api.nvim_win_set_buf(to, buf)
     api.nvim_set_current_win(to)
-    remove(from, buf)
+    if api.nvim_win_is_valid(from) then
+      remove(from, buf)
+    end
   else
     M.select(buf, to)
   end
@@ -406,6 +408,154 @@ function M.close_others(buf, win)
       M.close(b, win)
     end
   end
+end
+
+---------------------------------------------------------------------------
+-- Moving a tab to another window of the app (another Neovim)
+---------------------------------------------------------------------------
+
+--- What another Neovim needs to take over `buf`: its file, view, and if it
+--- has unsaved changes, its text and undo history (in a temporary undo
+--- file). Or { error = ... } for buffers that can't move.
+function M._export(buf)
+  if not api.nvim_buf_is_valid(buf) then
+    return { error = "That buffer is gone" }
+  end
+  local bt = vim.bo[buf].buftype
+  if bt ~= "" and bt ~= "acwrite" then
+    return { error = "Only file tabs can move to another window" }
+  end
+  local name = api.nvim_buf_get_name(buf)
+  local out = {
+    path = name ~= "" and name or nil,
+    filetype = vim.bo[buf].filetype,
+    cwd = vim.fn.getcwd(),
+  }
+  local win = vim.fn.bufwinid(buf)
+  if win ~= -1 then
+    out.view = api.nvim_win_call(win, vim.fn.winsaveview)
+  end
+  if vim.bo[buf].modified or not out.path then
+    out.lines = api.nvim_buf_get_lines(buf, 0, -1, false)
+    local undo = vim.fn.tempname()
+    local ok = pcall(api.nvim_buf_call, buf, function()
+      vim.cmd("silent wundo! " .. vim.fn.fnameescape(undo))
+    end)
+    out.undofile = ok and undo or nil
+  end
+  return out
+end
+
+--- The tab moved to another window: let go of the buffer (and its swap
+--- file, so the other Neovim can open it).
+function M._release(buf)
+  if not api.nvim_buf_is_valid(buf) then
+    return
+  end
+  for _, win in ipairs(api.nvim_list_wins()) do
+    if index_of(M.list(win), buf) or api.nvim_win_get_buf(win) == buf then
+      remove(win, buf)
+    end
+  end
+  pcall(vim.cmd, ("silent bwipeout! %d"):format(buf))
+  schedule_sync()
+end
+
+-- An empty, unnamed, unchanged buffer: what a new window starts with.
+local function is_blank(buf)
+  return api.nvim_buf_is_valid(buf)
+    and api.nvim_buf_get_name(buf) == ""
+    and vim.bo[buf].buftype == ""
+    and not vim.bo[buf].modified
+    and api.nvim_buf_line_count(buf) == 1
+    and api.nvim_buf_get_lines(buf, 0, 1, false)[1] == ""
+end
+
+--- Take over a buffer another window exported (see _export). `action` is
+--- { kind = "move", win, index } or { kind = "split", win, dir }, or nil for
+--- the current window.
+function M._import(data, action)
+  if action == vim.NIL then
+    action = nil
+  end
+  local function run()
+    local buf
+    if data.path then
+      -- Relative to our folder, as `:edit` would name it.
+      buf = vim.fn.bufadd(vim.fn.fnamemodify(data.path, ":."))
+      vim.bo[buf].buflisted = true
+      if vim.b[buf].neovim_gpui_borrowed then
+        -- Open read-only while the other window had it: now it's ours.
+        vim.b[buf].neovim_gpui_borrowed = nil
+        api.nvim_buf_call(buf, function()
+          vim.cmd("silent edit!")
+        end)
+        vim.bo[buf].readonly = false
+      end
+      vim.fn.bufload(buf)
+    else
+      buf = api.nvim_create_buf(true, false)
+    end
+    if data.lines then
+      -- Put the unsaved text back without an undo step of its own, then
+      -- the undo history, which matches that text.
+      local levels = vim.bo[buf].undolevels
+      vim.bo[buf].undolevels = -1
+      api.nvim_buf_set_lines(buf, 0, -1, false, data.lines)
+      vim.bo[buf].undolevels = levels
+      if data.undofile then
+        api.nvim_buf_call(buf, function()
+          pcall(vim.cmd, "silent rundo " .. vim.fn.fnameescape(data.undofile))
+        end)
+        os.remove(data.undofile)
+      end
+    end
+    if data.filetype and data.filetype ~= "" and vim.bo[buf].filetype == "" then
+      vim.bo[buf].filetype = data.filetype
+    end
+    local win
+    if action and action.kind == "split" and api.nvim_win_is_valid(action.win) then
+      M.split(buf, -1, action.win, action.dir)
+      win = api.nvim_get_current_win()
+    else
+      win = action and action.win and api.nvim_win_is_valid(action.win) and action.win
+        or api.nvim_get_current_win()
+      local prev = api.nvim_win_get_buf(win)
+      M.move(buf, -1, win, action and action.index or 1e6)
+      -- A new window's empty buffer makes way.
+      if prev ~= buf and is_blank(prev) then
+        remove(win, prev)
+        pcall(vim.cmd, ("silent bwipeout %d"):format(prev))
+      end
+    end
+    if data.view then
+      api.nvim_win_call(win, function()
+        vim.fn.winrestview(data.view)
+      end)
+    end
+    schedule_sync()
+  end
+  if vim.v.vim_did_enter == 1 then
+    run()
+  else
+    api.nvim_create_autocmd("VimEnter", {
+      once = true,
+      callback = function()
+        vim.schedule(run)
+      end,
+    })
+  end
+end
+
+-- Another window of this app has the file open: a sibling Neovim, started
+-- by the same parent.
+local function from_sibling(pid)
+  if not pid or pid == 0 then
+    return false
+  end
+  local ok, other = pcall(api.nvim_get_proc, pid)
+  local ok2, me = pcall(api.nvim_get_proc, vim.fn.getpid())
+  return ok and ok2 and other and me and other.ppid == me.ppid and pid ~= vim.fn.getpid()
 end
 
 -- From the GUI: what the user did to a tab.
@@ -461,6 +611,25 @@ function M._setup()
     "VimEnter",
     "VimResized",
   }, schedule_sync)
+  -- The same file open in two windows of the app: open it read-only here
+  -- rather than ask about the swap file.
+  api.nvim_create_autocmd("SwapExists", {
+    group = group,
+    callback = function(args)
+      local info = vim.fn.swapinfo(vim.v.swapname)
+      if from_sibling(info.pid) then
+        vim.v.swapchoice = "o"
+        vim.b[args.buf].neovim_gpui_borrowed = true
+        local name = vim.fn.fnamemodify(vim.fn.expand("<afile>"), ":~:.")
+        vim.schedule(function()
+          vim.notify(
+            name .. " is open in another neovim-gpui window, so it opened read-only here."
+              .. " Drag its tab into this window to edit it here."
+          )
+        end)
+      end
+    end,
+  })
   -- `neovim-gpui a.rs b.rs` opens a tab for each file.
   on("VimEnter", function()
     local win = api.nvim_get_current_win()

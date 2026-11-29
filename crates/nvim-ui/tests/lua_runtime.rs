@@ -703,3 +703,59 @@ fn buffer_tabs_follow_edits_moves_splits_and_closes() {
     assert_eq!(s, [(w1, String::new(), Vec::<String>::new())]);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A tab with unsaved changes moves to another Neovim (another window of
+/// the app) with its text and undo history.
+#[test]
+fn a_modified_buffer_moves_between_neovims_with_its_undo_history() {
+    let (Some(a), Some(b)) = (start(), start()) else {
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("nvim-gpui-move-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("f.txt");
+    std::fs::write(&file, "one\n").unwrap();
+    let path = file.to_str().unwrap();
+    a.lua(&format!("vim.cmd.edit({path:?})"));
+    // Two separate changes, so two undo steps.
+    a.lua("vim.cmd('normal! otwo'); vim.cmd('let &undolevels = &undolevels'); vim.cmd('normal! othree')");
+    let buf = a.lua("return vim.api.nvim_get_current_buf()");
+    let data = a.lua(&format!(
+        "return require('neovim_gpui.tabs')._export({buf})"
+    ));
+    a.lua(&format!("require('neovim_gpui.tabs')._release({buf})"));
+    // The source let go: no buffer for the file, no swap file in the way.
+    assert_eq!(
+        a.lua(&format!("return vim.fn.bufnr({path:?})")),
+        Value::from(-1)
+    );
+
+    b.call("_import", vec![data, Value::Nil]);
+    let lines = b.lua("return vim.api.nvim_buf_get_lines(0, 0, -1, false)");
+    assert_eq!(
+        lines,
+        Value::Array(vec!["one".into(), "two".into(), "three".into()])
+    );
+    assert_eq!(b.lua("return vim.bo.modified"), Value::from(true));
+    assert_eq!(
+        b.lua("return vim.api.nvim_buf_get_name(0)"),
+        Value::from(path)
+    );
+    // Undo goes back through both changes, to the saved text, unmodified.
+    b.lua("vim.cmd('silent undo')");
+    assert_eq!(
+        b.lua("return vim.api.nvim_buf_get_lines(0, 0, -1, false)"),
+        Value::Array(vec!["one".into(), "two".into()])
+    );
+    b.lua("vim.cmd('silent undo')");
+    assert_eq!(
+        b.lua("return vim.api.nvim_buf_get_lines(0, 0, -1, false)"),
+        Value::Array(vec!["one".into()])
+    );
+    assert_eq!(b.lua("return vim.bo.modified"), Value::from(false));
+    // The new window's empty buffer made way: one tab.
+    let tabs = b.lua("return #require('neovim_gpui.tabs').list()");
+    assert_eq!(tabs, Value::from(1));
+    let _ = std::fs::remove_dir_all(&dir);
+}

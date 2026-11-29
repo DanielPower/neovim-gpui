@@ -8,6 +8,7 @@ mod menu;
 mod renderer;
 mod status;
 mod theme;
+mod windows;
 mod workspace;
 
 use gpui::App;
@@ -41,7 +42,9 @@ fn main() {
         })
         .detach();
 
-        workspace::open_window(config, cx);
+        windows::set_base_config(&config, cx);
+        let bounds = windows::cascade(None, cx);
+        windows::open(config, bounds, None, cx);
         cx.activate(true);
     });
 }

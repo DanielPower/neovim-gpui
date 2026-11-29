@@ -5,14 +5,14 @@
 //! sends what the user does back as `_tab` calls.
 
 use gpui::{
-    AnyElement, App, Context, Entity, Hsla, MouseButton, Pixels, SharedString, Window, div,
-    prelude::*, px,
+    AnyElement, App, Bounds, Entity, Hsla, MouseButton, Pixels, Point, SharedString, div, point,
+    prelude::*, px, size,
 };
 use gui_model::protocol::{BufTab, WinTabs};
 use nvim_ui::ui::{Placement, UiState};
 use rmpv::Value;
 
-use crate::elements::{color, tooltip};
+use crate::elements::{DragGhost, color, tooltip};
 use crate::host::Host;
 use crate::theme::Chrome;
 
@@ -23,19 +23,6 @@ pub struct DraggedBufTab {
     pub buf: u64,
     pub name: String,
     pub chrome: Chrome,
-}
-
-impl Render for DraggedBufTab {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .px_2()
-            .rounded_sm()
-            .bg(self.chrome.panel_bg)
-            .text_color(self.chrome.panel_fg)
-            .border_1()
-            .border_color(self.chrome.accent)
-            .child(self.name.clone())
-    }
 }
 
 /// What the strips need to know about the editor.
@@ -75,6 +62,99 @@ fn windows(ui: &UiState, geo: &Geometry) -> Vec<(u64, WinArea)> {
         .collect()
 }
 
+/// Where a tab dropped at a point would go.
+#[derive(Clone, Debug, PartialEq)]
+pub enum DropAction {
+    /// Into a window's strip, at a 1-based position (past the end appends).
+    Move { win: u64, index: usize },
+    /// Beside a window, in a new split: "left", "right", "above", "below".
+    Split { win: u64, dir: &'static str },
+}
+
+impl DropAction {
+    /// As `_import` takes it.
+    pub fn to_value(&self) -> Value {
+        match self {
+            DropAction::Move { win, index } => Value::Map(vec![
+                ("kind".into(), "move".into()),
+                ("win".into(), (*win).into()),
+                ("index".into(), (*index as u64).into()),
+            ]),
+            DropAction::Split { win, dir } => Value::Map(vec![
+                ("kind".into(), "split".into()),
+                ("win".into(), (*win).into()),
+                ("dir".into(), (*dir).into()),
+            ]),
+        }
+    }
+}
+
+/// A drop target and the area to highlight for it, from the editor's
+/// top-left.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DropTarget {
+    pub action: DropAction,
+    pub rect: Bounds<Pixels>,
+}
+
+/// The zones of a window's body: (x, y, width, height, split direction or
+/// `None` for the middle), relative to the body's top-left.
+fn zones(w: Pixels, h: Pixels) -> [(Pixels, Pixels, Pixels, Pixels, Option<&'static str>); 5] {
+    let edge_w = w * 0.25;
+    let edge_h = h * 0.25;
+    [
+        (px(0.), px(0.), edge_w, h, Some("left")),
+        (w - edge_w, px(0.), edge_w, h, Some("right")),
+        (edge_w, px(0.), w - edge_w * 2., edge_h, Some("above")),
+        (edge_w, h - edge_h, w - edge_w * 2., edge_h, Some("below")),
+        (edge_w, edge_h, w - edge_w * 2., h - edge_h * 2., None),
+    ]
+}
+
+/// What's under `point` (from the editor's top-left) for a tab dragged in
+/// from another window.
+pub fn hit_test(
+    ui: &UiState,
+    geo: &Geometry,
+    host: &Host,
+    at: Point<Pixels>,
+) -> Option<DropTarget> {
+    for (win, area) in windows(ui, geo) {
+        let Some(tabs) = host.tabs.iter().find(|t| t.win == win) else {
+            continue;
+        };
+        let strip = Bounds::new(point(area.x, area.y), size(area.width, geo.cell_height));
+        if strip.contains(&at) {
+            return Some(DropTarget {
+                action: DropAction::Move {
+                    win,
+                    index: tabs.tabs.len() + 1,
+                },
+                rect: strip,
+            });
+        }
+        let body_origin = point(area.x, area.y + geo.cell_height);
+        let body = Bounds::new(body_origin, size(area.width, area.height - geo.cell_height));
+        if !body.contains(&at) {
+            continue;
+        }
+        for (x, y, w, h, dir) in zones(body.size.width, body.size.height) {
+            let rect = Bounds::new(point(body_origin.x + x, body_origin.y + y), size(w, h));
+            if rect.contains(&at) {
+                let action = match dir {
+                    Some(dir) => DropAction::Split { win, dir },
+                    None => DropAction::Move {
+                        win,
+                        index: tabs.tabs.len() + 1,
+                    },
+                };
+                return Some(DropTarget { action, rect });
+            }
+        }
+    }
+    None
+}
+
 fn call(host: &Entity<Host>, args: Vec<Value>, cx: &mut App) {
     host.update(cx, |h, cx| h.call("_tab", args, cx));
 }
@@ -85,7 +165,7 @@ pub fn overlay(
     host_entity: &Entity<Host>,
     ui: &UiState,
     geo: Geometry,
-    window: &Window,
+    hint: Option<&DropTarget>,
     cx: &App,
 ) -> AnyElement {
     let host = host_entity.read(cx);
@@ -95,7 +175,6 @@ pub fn overlay(
         return layer.into_any_element();
     }
     let dragging = cx.has_active_drag();
-    let _ = window;
     for (win, area) in windows(ui, &geo) {
         let Some(tabs) = host.tabs.iter().find(|t| t.win == win) else {
             continue;
@@ -112,6 +191,18 @@ pub fn overlay(
         if dragging && area.height > geo.cell_height * 2. {
             layer = layer.child(drop_zones(host_entity, win, &area, &geo, chrome));
         }
+    }
+    // A tab dragged from another window over this one (over the strips).
+    if let Some(hint) = hint {
+        layer = layer.child(
+            div()
+                .absolute()
+                .left(hint.rect.origin.x)
+                .top(hint.rect.origin.y)
+                .w(hint.rect.size.width)
+                .h(hint.rect.size.height)
+                .bg(translucent(chrome.accent, 0.25)),
+        );
     }
     layer.into_any_element()
 }
@@ -305,7 +396,7 @@ fn tab_element(
                 name,
                 chrome,
             },
-            |d, _, _, cx| cx.new(|_| d.clone()),
+            |d, _, window, cx| cx.new(|_| DragGhost::new(d.name.clone(), d.chrome, window)),
         )
         // Dropping on a tab puts the dragged one before it.
         .drag_over::<DraggedBufTab>(move |s, _, _, _| s.border_l_2().border_color(chrome.accent))
@@ -343,40 +434,9 @@ fn drop_zones(
     let top = area.y + geo.cell_height;
     let height = area.height - geo.cell_height;
     let (w, h) = (area.width, height);
-    let edge_w = w * 0.25;
-    let edge_h = h * 0.25;
-    // (name, x, y, width, height, split direction or None to move)
-    #[allow(clippy::type_complexity)]
-    let zones: [(&str, Pixels, Pixels, Pixels, Pixels, Option<&str>); 5] = [
-        ("left", px(0.), px(0.), edge_w, h, Some("left")),
-        ("right", w - edge_w, px(0.), edge_w, h, Some("right")),
-        (
-            "top",
-            edge_w,
-            px(0.),
-            w - edge_w * 2.,
-            edge_h,
-            Some("above"),
-        ),
-        (
-            "bottom",
-            edge_w,
-            h - edge_h,
-            w - edge_w * 2.,
-            edge_h,
-            Some("below"),
-        ),
-        (
-            "middle",
-            edge_w,
-            edge_h,
-            w - edge_w * 2.,
-            h - edge_h * 2.,
-            None,
-        ),
-    ];
+    let names = ["left", "right", "top", "bottom", "middle"];
     let mut layer = div().absolute().left(area.x).top(top).w(w).h(h);
-    for (name, x, y, zw, zh, dir) in zones {
+    for (name, (x, y, zw, zh, dir)) in names.into_iter().zip(zones(w, h)) {
         let host = host_entity.clone();
         layer = layer.child(
             div()

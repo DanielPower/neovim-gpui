@@ -726,6 +726,16 @@ function M._tab(...)
   require("neovim_gpui.tabs")._action(...)
 end
 
+--- From the GUI: take over a tab dragged from another window.
+function M._import(...)
+  require("neovim_gpui.tabs")._import(...)
+end
+
+--- Open another window of the app (its own Neovim), in this folder.
+function M.new_window()
+  M._send({ op = "new_window", cwd = vim.fn.getcwd() })
+end
+
 function M._setup(channel, method)
   chan, ui_method = channel, method
   vim.api.nvim_create_autocmd("ColorScheme", {

@@ -1,0 +1,177 @@
+//! The app's windows: each one is a [`Workspace`] running its own Neovim.
+//!
+//! New windows start Neovim with the options the app was launched with, but
+//! not its files: those went to the first window.
+
+use std::ffi::OsString;
+use std::path::PathBuf;
+
+use gpui::{
+    App, AppContext as _, Bounds, Global, Pixels, Point, Window, WindowHandle, WindowOptions,
+    point, px, size,
+};
+use nvim_ui::SpawnConfig;
+use rmpv::Value;
+
+use crate::workspace::Workspace;
+
+/// How new windows start Neovim.
+struct BaseConfig(SpawnConfig);
+
+impl Global for BaseConfig {}
+
+/// Remember how the app was launched, for the windows opened later.
+pub fn set_base_config(launch: &SpawnConfig, cx: &mut App) {
+    let mut base = launch.clone();
+    base.args = option_args(&launch.args);
+    cx.set_global(BaseConfig(base));
+}
+
+/// Neovim's options from a command line, without files, `+cmd`s (they're
+/// for the files) or `--listen` (one server per address).
+pub fn option_args(args: &[OsString]) -> Vec<OsString> {
+    // The options that take the next argument as their value.
+    const WITH_VALUE: &[&str] = &[
+        "-u",
+        "-i",
+        "-c",
+        "--cmd",
+        "-s",
+        "-w",
+        "-W",
+        "-t",
+        "-q",
+        "--startuptime",
+        "--listen",
+        "-r",
+    ];
+    let mut out = Vec::new();
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        let s = arg.to_string_lossy();
+        if s == "--" {
+            break; // Only files after this.
+        }
+        if s == "--listen" {
+            iter.next();
+            continue;
+        }
+        if !s.starts_with('-') || s == "-" {
+            continue; // A file, a `+cmd`, or stdin.
+        }
+        out.push(arg.clone());
+        if WITH_VALUE.contains(&s.as_ref())
+            && let Some(value) = iter.next()
+        {
+            out.push(value.clone());
+        }
+    }
+    out
+}
+
+/// The config for a new window, started in `cwd`.
+pub fn new_config(cwd: Option<PathBuf>, cx: &App) -> SpawnConfig {
+    let mut config = cx
+        .try_global::<BaseConfig>()
+        .map(|b| b.0.clone())
+        .unwrap_or_default();
+    if cwd.is_some() {
+        config.cwd = cwd;
+    }
+    config
+}
+
+/// The window's content area on screen: where pointer positions start.
+pub fn content_bounds(window: &Window) -> Bounds<Pixels> {
+    let frame = window.bounds();
+    let viewport = window.viewport_size();
+    // Where the frame includes a title bar (macOS), the content sits at its
+    // bottom.
+    let title = (frame.size.height - viewport.height).max(px(0.));
+    Bounds::new(point(frame.origin.x, frame.origin.y + title), viewport)
+}
+
+/// Where a new window goes when nothing says: a little down and right of
+/// `from`, or centered.
+pub fn cascade(from: Option<Bounds<Pixels>>, cx: &App) -> Bounds<Pixels> {
+    match from {
+        Some(b) => Bounds::new(b.origin + point(px(30.), px(30.)), b.size),
+        None => Bounds::centered(None, size(px(1100.), px(700.)), cx),
+    }
+}
+
+/// Open a window. `import` is a tab exported from another window (see
+/// `tabs._export`), to open once Neovim is up.
+pub fn open(
+    config: SpawnConfig,
+    bounds: Bounds<Pixels>,
+    import: Option<Value>,
+    cx: &mut App,
+) -> Option<WindowHandle<Workspace>> {
+    let result = cx.open_window(
+        WindowOptions {
+            window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
+            app_id: Some("neovim-gpui".into()),
+            ..Default::default()
+        },
+        |window, cx| cx.new(|cx| Workspace::new(config, import, window, cx)),
+    );
+    match result {
+        Ok(handle) => Some(handle),
+        Err(err) => {
+            log::error!("could not open a window: {err:#}");
+            None
+        }
+    }
+}
+
+/// Every workspace window, front to back where the platform says.
+pub fn workspaces(cx: &App) -> Vec<WindowHandle<Workspace>> {
+    // The stack can leave windows out (on X11 without a window manager it's
+    // empty), so the rest follow it.
+    let mut all = cx.window_stack().unwrap_or_default();
+    for w in cx.windows() {
+        if !all.contains(&w) {
+            all.push(w);
+        }
+    }
+    all.into_iter()
+        .filter_map(|w| w.downcast::<Workspace>())
+        .collect()
+}
+
+/// A tab dropped at `screen`, outside every window: where its new window
+/// goes, so the tab lands under the pointer.
+pub fn bounds_at(screen: Point<Pixels>, like: Bounds<Pixels>) -> Bounds<Pixels> {
+    Bounds::new(screen - point(px(120.), px(20.)), like.size)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(list: &[&str]) -> Vec<OsString> {
+        list.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn new_windows_keep_options_but_not_files() {
+        assert_eq!(
+            option_args(&args(&[
+                "-u",
+                "init.lua",
+                "a.txt",
+                "+10",
+                "--clean",
+                "--listen",
+                "/tmp/s",
+                "-c",
+                "set nu",
+                "b.txt",
+                "--",
+                "-weird-file",
+            ])),
+            args(&["-u", "init.lua", "--clean", "-c", "set nu"])
+        );
+    }
+}

@@ -18,7 +18,7 @@ use gui_model::layout::Side;
 use gui_model::protocol::{Element, HandlerId, MenuItem, spans_text};
 use rmpv::Value;
 
-use crate::elements::{Ctx, element, icon, styled};
+use crate::elements::{Ctx, DragGhost, element, icon, styled};
 use crate::host::Host;
 use crate::input::keystroke_to_nvim;
 
@@ -28,20 +28,6 @@ pub struct DraggedTab {
     pub id: String,
     pub title: String,
     pub chrome: crate::theme::Chrome,
-}
-
-impl Render for DraggedTab {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .px_2()
-            .py_1()
-            .rounded_md()
-            .bg(self.chrome.panel_bg)
-            .text_color(self.chrome.panel_fg)
-            .border_1()
-            .border_color(self.chrome.accent)
-            .child(self.title.clone())
-    }
 }
 
 /// What a dock asks of the window.
@@ -467,7 +453,9 @@ impl DockView {
                 .on_click(move |_, _, cx| {
                     click_host.update(cx, |h, cx| h.activate(&id_click, cx));
                 })
-                .on_drag(dragged, |tab, _, _, cx| cx.new(|_| tab.clone()))
+                .on_drag(dragged, |tab, _, window, cx| {
+                    cx.new(|_| DragGhost::new(tab.title.clone(), tab.chrome, window))
+                })
                 .drag_over::<DraggedTab>(move |s, _, _, _| s.bg(chrome.hover_bg))
                 .on_drop(move |tab: &DraggedTab, _, cx| {
                     let tab = tab.id.clone();

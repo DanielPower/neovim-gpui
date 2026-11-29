@@ -29,6 +29,8 @@ pub enum HostEvent {
     Focus(String),
     /// Give the editor keyboard focus.
     FocusEditor,
+    /// Open another window, its Neovim started in this folder.
+    NewWindow(Option<String>),
 }
 
 impl gpui::EventEmitter<HostEvent> for Host {}
@@ -155,6 +157,7 @@ impl Host {
                     self.tabs = wins;
                 }
                 Op::FocusEditor => cx.emit(HostEvent::FocusEditor),
+                Op::NewWindow { cwd } => cx.emit(HostEvent::NewWindow(cwd)),
                 Op::Status(spec) => {
                     self.layout.register_status(
                         &spec.id,

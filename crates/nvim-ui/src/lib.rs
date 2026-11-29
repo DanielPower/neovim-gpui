@@ -54,6 +54,8 @@ pub struct SpawnConfig {
     pub args: Vec<OsString>,
     /// Environment variables to set for Neovim, on top of ours.
     pub env: Vec<(OsString, OsString)>,
+    /// The folder Neovim starts in (ours if `None`).
+    pub cwd: Option<PathBuf>,
 }
 
 impl Default for SpawnConfig {
@@ -65,6 +67,7 @@ impl Default for SpawnConfig {
             program,
             args: Vec::new(),
             env: Vec::new(),
+            cwd: None,
         }
     }
 }
@@ -273,11 +276,13 @@ local gui = require("neovim_gpui")
 gui._setup(chan, ui_method)
 local sides = { left = true, right = true, bottom = true }
 local usage = "usage: :Gpui toggle|open|close left|right|bottom, :Gpui focus {widget}, "
-  .. ":Gpui move {widget} left|right|bottom"
+  .. ":Gpui move {widget} left|right|bottom, :Gpui window"
 vim.api.nvim_create_user_command("Gpui", function(opts)
   local sub, a, b = opts.fargs[1], opts.fargs[2], opts.fargs[3]
   if (sub == "toggle" or sub == "open" or sub == "close") and sides[a] then
     gui.dock(sub, a)
+  elseif sub == "window" then
+    gui.new_window()
   elseif (sub == "focus" or sub == "move") and a then
     local w = gui.get_widget(a)
     if not w then
@@ -300,7 +305,7 @@ end, {
     local n, sub = #words, words[2]
     local choices
     if n <= 2 then
-      choices = { "toggle", "open", "close", "focus", "move" }
+      choices = { "toggle", "open", "close", "focus", "move", "window" }
     elseif n == 3 and (sub == "focus" or sub == "move") then
       choices = gui.widget_ids()
     elseif n == 3 or (n == 4 and sub == "move") then
@@ -418,6 +423,7 @@ local function default_mappings()
     map(all, "<D-+>", zoom(1), "zoom in")
     map(all, "<D-->", zoom(-1), "zoom out")
     map(all, "<D-0>", zoom(0), "reset zoom")
+    map(all, "<D-n>", function() gui.new_window() end, "new window")
     map(all, "<D-b>", function() gui.dock("toggle", "left") end, "toggle left panel")
     map(all, "<D-M-b>", function() gui.dock("toggle", "right") end, "toggle right panel")
     map(all, "<D-j>", function() gui.dock("toggle", "bottom") end, "toggle bottom panel")
@@ -428,6 +434,7 @@ local function default_mappings()
     map(all, "<C-+>", zoom(1), "zoom in")
     map(all, "<C-->", zoom(-1), "zoom out")
     map(all, "<C-0>", zoom(0), "reset zoom")
+    map(all, "<C-S-n>", function() gui.new_window() end, "new window")
   end
 end
 
@@ -676,7 +683,11 @@ impl Neovim {
     pub fn spawn(
         config: &SpawnConfig,
     ) -> Result<(Self, async_channel::Receiver<Notification>), SpawnError> {
-        let mut child = Command::new(&config.program)
+        let mut command = Command::new(&config.program);
+        if let Some(cwd) = &config.cwd {
+            command.current_dir(cwd);
+        }
+        let mut child = command
             .arg("--embed")
             .args(&config.args)
             .envs(config.env.iter().map(|(k, v)| (k, v)))

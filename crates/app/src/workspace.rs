@@ -6,8 +6,9 @@
 //! order of status bar items (see [`crate::host`]).
 
 use gpui::{
-    AnyElement, App, Context, DragMoveEvent, Entity, FontWeight, HighlightStyle, MouseButton,
-    Pixels, SharedString, StyleRefinement, StyledText, Window, div, prelude::*, px,
+    AnyElement, App, Bounds, Context, DispatchPhase, DragMoveEvent, Entity, FontWeight,
+    HighlightStyle, MouseButton, MouseUpEvent, Pixels, Point, SharedString, StyleRefinement,
+    StyledText, Window, WindowHandle, canvas, div, prelude::*, px,
 };
 use gui_model::layout::{Align, MIN_DOCK_SIZE, Side};
 use gui_model::protocol::StatusSpec;
@@ -16,14 +17,15 @@ use nvim_ui::redraw::StyledChunk;
 use nvim_ui::ui::UiState;
 use rmpv::Value;
 
-use crate::buftabs;
+use crate::buftabs::{self, DraggedBufTab, DropAction, DropTarget};
 use crate::dock::{DockEvent, DockView};
 use crate::editor::{Editor, EditorEvent};
-use crate::elements::{color, styled};
+use crate::elements::{DragGhost, color, styled};
 use crate::host::{Host, HostEvent};
 use crate::menu;
 use crate::status;
 use crate::theme::Chrome;
+use crate::windows;
 
 /// Room between the status bar's text and its edges, top and bottom.
 const STATUS_PAD_Y: Pixels = px(3.);
@@ -42,19 +44,6 @@ struct DraggedStatus {
     chrome: Chrome,
 }
 
-impl Render for DraggedStatus {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .px_2()
-            .rounded_sm()
-            .bg(self.chrome.panel_bg)
-            .text_color(self.chrome.panel_fg)
-            .border_1()
-            .border_color(self.chrome.accent)
-            .child(self.text.clone())
-    }
-}
-
 /// Drawn under the pointer while dragging a dock edge: nothing.
 struct NoPreview;
 
@@ -62,6 +51,24 @@ impl Render for NoPreview {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         gpui::Empty
     }
+}
+
+/// Where a dragged buffer tab would go if dropped now.
+#[derive(Clone)]
+enum TabDestination {
+    /// Over this window: its own drop targets take it.
+    Here,
+    /// Over another window, onto one of its drop targets.
+    Window(WindowHandle<Workspace>, DropAction),
+    /// Over another window, but nowhere a tab can go.
+    Nowhere,
+    /// Outside every window: a new window, at this screen point.
+    NewWindow(Point<Pixels>),
+}
+
+struct TabDrag {
+    tab: DraggedBufTab,
+    to: TabDestination,
 }
 
 pub struct Workspace {
@@ -73,11 +80,24 @@ pub struct Workspace {
     /// The dock (by index) that had focus when Neovim asked a question;
     /// it gets focus back once answered.
     answering_for: Option<usize>,
+    /// A tab exported from another window, to open once Neovim is up.
+    pending_import: Option<Value>,
+    /// A buffer tab of this window being dragged.
+    tab_drag: Option<TabDrag>,
+    /// The other window showing where our dragged tab would land.
+    hinted: Option<WindowHandle<Workspace>>,
+    /// Where a tab dragged from another window would land in this one.
+    remote_hint: Option<DropTarget>,
     _subscriptions: Vec<gpui::Subscription>,
 }
 
 impl Workspace {
-    pub fn new(config: SpawnConfig, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        config: SpawnConfig,
+        import: Option<Value>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         // Before layout runs, guess how much room the frame takes so the
         // first grid is about the right size: the status bar. Docks show only
         // once widgets register, after startup.
@@ -137,6 +157,10 @@ impl Workspace {
             docks,
             resized: false,
             answering_for: None,
+            pending_import: import,
+            tab_drag: None,
+            hinted: None,
+            remote_hint: None,
             _subscriptions: subscriptions,
         }
     }
@@ -159,6 +183,13 @@ impl Workspace {
             }
             EditorEvent::Ui(ops) => {
                 self.host.update(cx, |h, cx| h.apply_ops(ops, cx));
+            }
+            EditorEvent::Attached => {
+                if let Some(data) = self.pending_import.take() {
+                    self.editor
+                        .read(cx)
+                        .call_runtime("_import", vec![data, Value::Nil]);
+                }
             }
         }
     }
@@ -183,7 +214,183 @@ impl Workspace {
                 self.answering_for = None;
                 self.focus_editor(window, cx);
             }
+            HostEvent::NewWindow(cwd) => {
+                let config = windows::new_config(cwd.as_ref().map(Into::into), cx);
+                let bounds = windows::cascade(Some(window.bounds()), cx);
+                windows::open(config, bounds, None, cx);
+            }
         }
+    }
+
+    /// Where a tab dragged from another window would land at `at` (from
+    /// this window's top-left), showing it.
+    fn show_remote_drop(
+        &mut self,
+        at: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> Option<DropAction> {
+        let editor = self.editor.read(cx);
+        let target = editor.bounds().and_then(|b| {
+            let geo = buftabs::Geometry {
+                cell_width: editor.cell_width(),
+                cell_height: editor.cell_height(),
+                top: editor.tabline_height(),
+            };
+            buftabs::hit_test(editor.ui(), &geo, self.host.read(cx), at - b.origin)
+        });
+        let action = target.as_ref().map(|t| t.action.clone());
+        if self.remote_hint != target {
+            self.remote_hint = target;
+            cx.notify();
+        }
+        action
+    }
+
+    fn clear_remote_drop(&mut self, cx: &mut Context<Self>) {
+        if self.remote_hint.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// One of our tabs is being dragged, the pointer at `position`.
+    fn drag_tab(
+        &mut self,
+        tab: DraggedBufTab,
+        position: Point<Pixels>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let viewport = Bounds::new(Point::default(), window.viewport_size());
+        let me = window.window_handle();
+        let mut hinted = None;
+        let to = if viewport.contains(&position) {
+            TabDestination::Here
+        } else {
+            let screen = windows::content_bounds(window).origin + position;
+            let mut to = TabDestination::NewWindow(screen);
+            for handle in windows::workspaces(cx) {
+                if *handle == me {
+                    continue;
+                }
+                let over = handle.update(cx, |ws, window, cx| {
+                    let area = windows::content_bounds(window);
+                    area.contains(&screen)
+                        .then(|| ws.show_remote_drop(screen - area.origin, cx))
+                });
+                match over {
+                    Ok(Some(action)) => {
+                        hinted = Some(handle);
+                        to = match action {
+                            Some(action) => TabDestination::Window(handle, action),
+                            None => TabDestination::Nowhere,
+                        };
+                        break;
+                    }
+                    _ => continue,
+                }
+            }
+            to
+        };
+        if self.hinted != hinted
+            && let Some(old) = self.hinted.take()
+        {
+            old.update(cx, |ws, _, cx| ws.clear_remote_drop(cx)).ok();
+        }
+        self.hinted = hinted;
+        self.tab_drag = Some(TabDrag { tab, to });
+    }
+
+    /// The mouse went up while one of our tabs was dragged: if it was over
+    /// another window or outside them all, the tab goes there.
+    fn end_tab_drag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(drag) = self.tab_drag.take() else {
+            return;
+        };
+        if let Some(old) = self.hinted.take() {
+            old.update(cx, |ws, _, cx| ws.clear_remote_drop(cx)).ok();
+        }
+        match drag.to {
+            TabDestination::Here | TabDestination::Nowhere => {}
+            TabDestination::Window(handle, action) => {
+                self.send_tab(drag.tab.buf, Some((handle, action)), None, window, cx)
+            }
+            TabDestination::NewWindow(screen) => {
+                let bounds = windows::bounds_at(screen, window.bounds());
+                self.send_tab(drag.tab.buf, None, Some(bounds), window, cx)
+            }
+        }
+    }
+
+    /// Hand buffer `buf` to another window's Neovim, or a new window's.
+    fn send_tab(
+        &mut self,
+        buf: u64,
+        to: Option<(WindowHandle<Workspace>, DropAction)>,
+        new_bounds: Option<Bounds<Pixels>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(nvim) = self.editor.read(cx).nvim() else {
+            return;
+        };
+        cx.spawn_in(window, async move |_, cx| {
+            let data = match nvim
+                .exec_lua(
+                    "return require('neovim_gpui.tabs')._export(...)",
+                    vec![buf.into()],
+                )
+                .await
+            {
+                Ok(data) => data,
+                Err(err) => {
+                    log::warn!("could not export the tab: {err}");
+                    return;
+                }
+            };
+            if let Some(err) = map_get(&data, "error").and_then(Value::as_str) {
+                nvim.echo_warning(err).ok();
+                return;
+            }
+            // Let go first: the other Neovim can't open the file while our
+            // swap file holds it.
+            if let Err(err) = nvim
+                .exec_lua(
+                    "require('neovim_gpui.tabs')._release(...)",
+                    vec![buf.into()],
+                )
+                .await
+            {
+                log::warn!("could not release the tab: {err}");
+            }
+            cx.update(|_, cx| match (to, new_bounds) {
+                (Some((handle, action)), _) => {
+                    handle
+                        .update(cx, |ws, window, cx| {
+                            ws.editor
+                                .read(cx)
+                                .call_runtime("_import", vec![data, action.to_value()]);
+                            window.activate_window();
+                        })
+                        .ok();
+                }
+                (None, Some(bounds)) => {
+                    let cwd = map_get(&data, "cwd")
+                        .and_then(Value::as_str)
+                        .map(Into::into);
+                    let config = windows::new_config(cwd, cx);
+                    windows::open(config, bounds, Some(data), cx);
+                }
+                (None, None) => {}
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Quit: ask every window's Neovim to quit (each asks about its own
+    /// unsaved changes).
+    pub fn quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor.update(cx, |e, _| e.quit(window));
     }
 
     fn dock_view(&self, side: Side) -> &Entity<DockView> {
@@ -345,7 +552,7 @@ impl Workspace {
                     text,
                     chrome,
                 },
-                |d, _, _, cx| cx.new(|_| d.clone()),
+                |d, _, window, cx| cx.new(|_| DragGhost::new(d.text.clone(), d.chrome, window)),
             )
             .drag_over::<DraggedStatus>(move |s, _, _, _| s.bg(chrome.hover_bg))
             .on_drop(move |d: &DraggedStatus, _, cx| {
@@ -453,7 +660,7 @@ fn chunks_text(ui: &UiState, chunks: &[StyledChunk]) -> StyledText {
 }
 
 impl Render for Workspace {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let editor = self.editor.read(cx);
         let tabs = buftabs::overlay(
             &self.host,
@@ -463,7 +670,7 @@ impl Render for Workspace {
                 cell_height: editor.cell_height(),
                 top: editor.tabline_height(),
             },
-            window,
+            self.remote_hint.as_ref(),
             cx,
         );
         let chrome = Chrome::from_ui(editor.ui());
@@ -537,6 +744,29 @@ impl Render for Workspace {
                     this.drag_edge(side, e.event.position, window, cx);
                 }),
             )
+            .on_drag_move(
+                cx.listener(|this, e: &DragMoveEvent<DraggedBufTab>, window, cx| {
+                    let tab = e.drag(cx).clone();
+                    this.drag_tab(tab, e.event.position, window, cx);
+                }),
+            )
+            // A mouse up outside the window doesn't reach elements, so
+            // listen to the window for it: a tab dropped elsewhere.
+            .child({
+                let this = cx.entity().downgrade();
+                canvas(
+                    |_, _, _| (),
+                    move |_, _, window, _| {
+                        window.on_mouse_event(move |_: &MouseUpEvent, phase, window, cx| {
+                            if phase == DispatchPhase::Capture {
+                                this.update(cx, |ws, cx| ws.end_tab_drag(window, cx)).ok();
+                            }
+                        });
+                    },
+                )
+                .absolute()
+                .size_0()
+            })
             // Save the new size once the drag ends.
             .on_mouse_up(
                 MouseButton::Left,
@@ -562,16 +792,9 @@ impl Render for Workspace {
     }
 }
 
-/// Open a new window running its own Neovim.
-pub fn open_window(config: SpawnConfig, cx: &mut App) {
-    let bounds = gpui::Bounds::centered(None, gpui::size(px(1100.), px(700.)), cx);
-    cx.open_window(
-        gpui::WindowOptions {
-            window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
-            app_id: Some("neovim-gpui".into()),
-            ..Default::default()
-        },
-        |window, cx| cx.new(|cx| Workspace::new(config, window, cx)),
-    )
-    .expect("failed to open window");
+fn map_get<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
+    v.as_map()?
+        .iter()
+        .find(|(k, _)| k.as_str() == Some(key))
+        .map(|(_, v)| v)
 }

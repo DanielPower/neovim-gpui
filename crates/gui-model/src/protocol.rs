@@ -427,6 +427,10 @@ pub enum Op {
         current: u64,
         wins: Vec<WinTabs>,
     },
+    /// Open another window of the app, with its own Neovim, in `cwd`.
+    NewWindow {
+        cwd: Option<String>,
+    },
     /// Changes to a list, tree or text model.
     Model(crate::model::ModelOp),
     Unknown(String),
@@ -500,6 +504,9 @@ impl Op {
                     Some(Value::Array(w)) => w.iter().filter_map(WinTabs::decode).collect(),
                     _ => Vec::new(),
                 },
+            },
+            "new_window" => Op::NewWindow {
+                cwd: get_str(v, "cwd"),
             },
             "model" => Op::Model(crate::model::ModelOp::decode(v)?),
             other => Op::Unknown(other.to_string()),

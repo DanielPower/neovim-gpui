@@ -132,6 +132,8 @@ pub enum EditorEvent {
     Ui(Vec<rmpv::Value>),
     /// The user's `g:neovim_gpui` table, once startup is done.
     Config(rmpv::Value),
+    /// Neovim is up and the UI attached.
+    Attached,
 }
 
 impl gpui::EventEmitter<EditorEvent> for Editor {}
@@ -394,6 +396,16 @@ impl Editor {
     }
 
     /// Run a command for a menu item, in whatever mode Neovim is in.
+    /// Ask Neovim to quit, which closes the window (or just close it if
+    /// Neovim isn't running).
+    pub fn quit(&mut self, window: &mut Window) {
+        if self.attached {
+            self.menu_command("<Cmd>confirm qall<CR>");
+        } else {
+            window.remove_window();
+        }
+    }
+
     fn menu_command(&mut self, keys: &str) {
         self.send(|nvim| nvim.send_input(keys));
     }
@@ -449,6 +461,17 @@ impl Editor {
     pub fn call_runtime(&self, function: &str, args: Vec<rmpv::Value>) {
         let code = format!("require('neovim_gpui').{function}(...)");
         self.send(|nvim| nvim.notify_lua(&code, args));
+    }
+
+    /// The Neovim behind this editor, once attached, for requests that
+    /// need an answer.
+    pub fn nvim(&self) -> Option<Arc<Neovim>> {
+        self.nvim.clone().filter(|_| self.attached)
+    }
+
+    /// The editor's bounds in the window, as last drawn.
+    pub fn bounds(&self) -> Option<Bounds<Pixels>> {
+        self.bounds.get()
     }
 
     pub fn focus_handle(&self) -> FocusHandle {
@@ -958,6 +981,7 @@ async fn run(
                         info.channel_id
                     );
                     editor.attached();
+                    cx.emit(EditorEvent::Attached);
                 }
                 Err(err) => {
                     log::error!("failed to attach to Neovim: {err:#}");
@@ -1136,13 +1160,6 @@ impl Render for Editor {
             .bg(frame.background)
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::key_down))
-            .on_action(cx.listener(|editor, _: &menu::Quit, window, _| {
-                if editor.attached {
-                    editor.menu_command("<Cmd>confirm qall<CR>");
-                } else {
-                    window.remove_window();
-                }
-            }))
             .on_action(cx.listener(|editor, _: &menu::CloseWindow, window, _| {
                 if editor.attached {
                     editor.menu_command("<Cmd>confirm quit<CR>");

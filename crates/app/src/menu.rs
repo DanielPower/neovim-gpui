@@ -9,10 +9,13 @@
 
 use gpui::{App, KeyBinding, Menu, MenuItem, actions};
 
+use crate::windows;
+
 actions!(
     neovim_gpui,
     [
         Quit,
+        NewWindow,
         CloseWindow,
         Save,
         Undo,
@@ -34,13 +37,30 @@ actions!(
 const DISPLAY_ONLY: &str = "NeovimGpuiMenuShortcut";
 
 pub fn install(cx: &mut App) {
-    // Handled by the editor while Neovim runs; this is the fallback (e.g. on
-    // the error screen).
-    cx.on_action(|_: &Quit, cx| cx.quit());
+    // Every window's Neovim is asked to quit; the app quits once the last
+    // window closes.
+    cx.on_action(|_: &Quit, cx| {
+        let all = windows::workspaces(cx);
+        if all.is_empty() {
+            cx.quit();
+        }
+        for handle in all {
+            handle.update(cx, |ws, window, cx| ws.quit(window, cx)).ok();
+        }
+    });
+    cx.on_action(|_: &NewWindow, cx| {
+        let from = cx
+            .active_window()
+            .and_then(|w| w.update(cx, |_, window, _| window.bounds()).ok());
+        let config = windows::new_config(None, cx);
+        let bounds = windows::cascade(from, cx);
+        windows::open(config, bounds, None, cx);
+    });
 
     if cfg!(target_os = "macos") {
         cx.bind_keys([
             KeyBinding::new("cmd-q", Quit, Some(DISPLAY_ONLY)),
+            KeyBinding::new("cmd-n", NewWindow, Some(DISPLAY_ONLY)),
             KeyBinding::new("cmd-w", CloseWindow, Some(DISPLAY_ONLY)),
             KeyBinding::new("cmd-s", Save, Some(DISPLAY_ONLY)),
             KeyBinding::new("cmd-z", Undo, Some(DISPLAY_ONLY)),
@@ -61,6 +81,8 @@ pub fn install(cx: &mut App) {
     cx.set_menus(vec![
         Menu::new("Neovim GPUI").items([MenuItem::action("Quit Neovim GPUI", Quit)]),
         Menu::new("File").items([
+            MenuItem::action("New Window", NewWindow),
+            MenuItem::separator(),
             MenuItem::action("Save", Save),
             MenuItem::separator(),
             MenuItem::action("Close Window", CloseWindow),
