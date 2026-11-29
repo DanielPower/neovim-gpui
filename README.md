@@ -35,6 +35,9 @@ closing the window runs `:confirm qall`, so unsaved changes prompt first.
   onto a split's edge to split it; middle-click or × closes, and a ● marks
   unsaved changes. See [docs/plugins.md](docs/plugins.md#buffer-tabs) for the
   Lua API and how to turn them off.
+- **Quick pick.** `vim.ui.select()` and `vim.ui.input()` show as a
+  filterable list or text field at the top of the window instead of on the
+  command line.
 - **Several windows.** `:Gpui window` (Cmd+N on macOS, Ctrl+Shift+N
   elsewhere) opens another window with its own Neovim, in the same folder.
   Drag a tab out of the window to open it in a new one, or onto another

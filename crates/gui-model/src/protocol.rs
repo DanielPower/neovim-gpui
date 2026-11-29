@@ -331,6 +331,17 @@ impl Element {
     }
 }
 
+/// `vim.ui.select()` (items) or `vim.ui.input()` (`input`), answered with
+/// `_picked(id, index or text)`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PickerSpec {
+    pub id: u64,
+    pub prompt: Option<String>,
+    pub items: Vec<String>,
+    pub input: bool,
+    pub default: Option<String>,
+}
+
 /// A widget a plugin registered.
 #[derive(Debug, Clone, PartialEq)]
 pub struct WidgetSpec {
@@ -433,6 +444,8 @@ pub enum Op {
         current: u64,
         wins: Vec<WinTabs>,
     },
+    /// Ask the user to pick from a list or type something.
+    Picker(PickerSpec),
     /// Open another window of the app, with its own Neovim, in `cwd`.
     NewWindow {
         cwd: Option<String>,
@@ -511,6 +524,19 @@ impl Op {
                     _ => Vec::new(),
                 },
             },
+            "picker" => Op::Picker(PickerSpec {
+                id: get(v, "id").and_then(Value::as_u64)?,
+                prompt: get_str(v, "prompt"),
+                items: match get(v, "items") {
+                    Some(Value::Array(items)) => items
+                        .iter()
+                        .map(|i| i.as_str().unwrap_or_default().to_string())
+                        .collect(),
+                    _ => Vec::new(),
+                },
+                input: get_bool(v, "input"),
+                default: get_str(v, "default"),
+            }),
             "new_window" => Op::NewWindow {
                 cwd: get_str(v, "cwd"),
             },

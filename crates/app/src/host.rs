@@ -29,6 +29,8 @@ pub enum HostEvent {
     Focus(String),
     /// Give the editor keyboard focus.
     FocusEditor,
+    /// Show a quick pick.
+    Picker(gui_model::protocol::PickerSpec),
     /// Open another window, its Neovim started in this folder.
     NewWindow(Option<String>),
 }
@@ -157,6 +159,7 @@ impl Host {
                     self.tabs = wins;
                 }
                 Op::FocusEditor => cx.emit(HostEvent::FocusEditor),
+                Op::Picker(spec) => cx.emit(HostEvent::Picker(spec)),
                 Op::NewWindow { cwd } => cx.emit(HostEvent::NewWindow(cwd)),
                 Op::Status(spec) => {
                     self.layout.register_status(

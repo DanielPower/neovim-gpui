@@ -6,6 +6,7 @@ mod host;
 mod input;
 mod markdown;
 mod menu;
+mod picker;
 mod renderer;
 mod status;
 mod textfield;

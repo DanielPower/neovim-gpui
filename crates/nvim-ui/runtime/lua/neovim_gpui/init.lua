@@ -754,7 +754,74 @@ function M.new_window()
   M._send({ op = "new_window", cwd = vim.fn.getcwd() })
 end
 
+---------------------------------------------------------------------------
+-- vim.ui.select() and vim.ui.input() as a quick pick in the window
+---------------------------------------------------------------------------
+
+local pickers = {}
+local next_picker = 1
+local builtin_select, builtin_input
+
+local function picker_enabled()
+  local cfg = vim.g.neovim_gpui
+  return not (type(cfg) == "table" and cfg.picker == false)
+end
+
+local function select(items, opts, on_choice)
+  if not picker_enabled() then
+    return builtin_select(items, opts, on_choice)
+  end
+  opts = opts or {}
+  local format = opts.format_item or tostring
+  local labels = {}
+  for i, item in ipairs(items) do
+    labels[i] = tostring(format(item)):gsub("\n", " ")
+  end
+  local id = next_picker
+  next_picker = next_picker + 1
+  pickers[id] = function(answer)
+    if type(answer) == "number" and items[answer] ~= nil then
+      on_choice(items[answer], answer)
+    else
+      on_choice(nil, nil)
+    end
+  end
+  M._send({ op = "picker", id = id, prompt = opts.prompt, items = labels })
+end
+
+local function input(opts, on_confirm)
+  if not picker_enabled() then
+    return builtin_input(opts, on_confirm)
+  end
+  opts = opts or {}
+  local id = next_picker
+  next_picker = next_picker + 1
+  pickers[id] = function(answer)
+    if type(answer) == "string" then
+      on_confirm(answer)
+    else
+      on_confirm(nil)
+    end
+  end
+  M._send({ op = "picker", id = id, prompt = opts.prompt, input = true, default = opts.default })
+end
+
+--- From the GUI: the answer to a quick pick (an item's index, the text
+--- typed, or nil).
+function M._picked(id, answer)
+  local done = pickers[id]
+  pickers[id] = nil
+  if done then
+    if answer == vim.NIL then
+      answer = nil
+    end
+    done(answer)
+  end
+end
+
 function M._setup(channel, method)
+  builtin_select, builtin_input = vim.ui.select, vim.ui.input
+  vim.ui.select, vim.ui.input = select, input
   chan, ui_method = channel, method
   vim.api.nvim_create_autocmd("ColorScheme", {
     group = vim.api.nvim_create_augroup("neovim_gpui_theme", { clear = true }),

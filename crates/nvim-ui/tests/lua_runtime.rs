@@ -909,3 +909,38 @@ fn the_agent_panel_talks_to_an_acp_agent() {
     assert_eq!(gui.lua(&format!("return #{state}.entries")), Value::from(0));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn ui_select_and_input_go_to_the_quick_pick() {
+    let Some(gui) = start() else { return };
+    gui.lua(
+        r#"
+        _G.got = {}
+        vim.ui.select({ { n = "a" }, { n = "b" } }, {
+          prompt = "Pick:", format_item = function(i) return "item " .. i.n end,
+        }, function(item, idx) got.select = item and (item.n .. idx) or "none" end)
+        vim.ui.input({ prompt = "Name: ", default = "x" }, function(t) got.input = t or "none" end)
+        "#,
+    );
+    let mut specs = Vec::new();
+    gui.ops_until(|ops| {
+        specs = ops
+            .iter()
+            .filter_map(|op| match op {
+                Op::Picker(p) => Some(p.clone()),
+                _ => None,
+            })
+            .collect();
+        specs.len() == 2
+    });
+    assert_eq!(specs[0].items, ["item a", "item b"]);
+    assert_eq!(specs[0].prompt.as_deref(), Some("Pick:"));
+    assert!(specs[1].input);
+    assert_eq!(specs[1].default.as_deref(), Some("x"));
+    gui.call("_picked", vec![specs[0].id.into(), 2.into()]);
+    gui.call("_picked", vec![specs[1].id.into(), Value::Nil]);
+    assert_eq!(
+        gui.lua("return { got.select, got.input }"),
+        Value::Array(vec!["b2".into(), "none".into()])
+    );
+}

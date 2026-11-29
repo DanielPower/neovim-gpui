@@ -184,6 +184,16 @@ Only file buffers move; a help or terminal tab stays put. If you open a file
 already open in another window of the app, it opens read-only instead of
 stopping at the swap file prompt.
 
+## Prompts
+
+`vim.ui.select()` and `vim.ui.input()` show as a quick pick at the top of
+the window, like VS Code's, instead of on the command line: type to filter
+(fuzzy), Up/Down or Ctrl+N/Ctrl+P to move, Enter to pick, Escape to cancel.
+Plugins that use them (and the buffer tabs' save prompt) get this for free.
+To keep Neovim's own prompts, or a plugin's such as telescope's, set
+`vim.g.neovim_gpui = { picker = false }`; a plugin that replaces
+`vim.ui.select` after startup wins anyway.
+
 ## Docks
 
 `gui.dock(action, side)` with `"toggle"`, `"open"` or `"close"` and `"left"`,

@@ -23,6 +23,7 @@ use crate::editor::{Editor, EditorEvent};
 use crate::elements::{DragGhost, color, styled};
 use crate::host::{Host, HostEvent};
 use crate::menu;
+use crate::picker::{PickerEvent, PickerView};
 use crate::status;
 use crate::theme::Chrome;
 use crate::windows;
@@ -88,6 +89,12 @@ pub struct Workspace {
     hinted: Option<WindowHandle<Workspace>>,
     /// Where a tab dragged from another window would land in this one.
     remote_hint: Option<DropTarget>,
+    /// The quick pick showing, and what had focus before it.
+    picker: Option<(
+        Entity<PickerView>,
+        Option<gpui::FocusHandle>,
+        gpui::Subscription,
+    )>,
     _subscriptions: Vec<gpui::Subscription>,
 }
 
@@ -162,6 +169,7 @@ impl Workspace {
             tab_drag: None,
             hinted: None,
             remote_hint: None,
+            picker: None,
             _subscriptions: subscriptions,
         }
     }
@@ -214,6 +222,35 @@ impl Workspace {
                 // The plugin decided where focus goes after its question.
                 self.answering_for = None;
                 self.focus_editor(window, cx);
+            }
+            HostEvent::Picker(spec) => {
+                // A new question replaces an open one, which is cancelled.
+                let mut before = window.focused(cx);
+                if let Some((old, old_before, _)) = self.picker.take() {
+                    let id = old.read(cx).id();
+                    self.host.update(cx, |h, cx| {
+                        h.call("_picked", vec![id.into(), Value::Nil], cx)
+                    });
+                    before = old_before;
+                }
+                let chrome = self.host.read(cx).chrome;
+                let spec = spec.clone();
+                let view = cx.new(|cx| PickerView::new(spec, chrome, window, cx));
+                let sub =
+                    cx.subscribe_in(&view, window, |this, _, event: &PickerEvent, window, cx| {
+                        let PickerEvent::Done(id, answer) = event;
+                        let args = vec![Value::from(*id), answer.clone()];
+                        this.host.update(cx, |h, cx| h.call("_picked", args, cx));
+                        if let Some((_, before, _)) = this.picker.take() {
+                            match before {
+                                Some(handle) => handle.focus(window, cx),
+                                None => this.focus_editor(window, cx),
+                            }
+                        }
+                        cx.notify();
+                    });
+                self.picker = Some((view, before, sub));
+                cx.notify();
             }
             HostEvent::NewWindow(cwd) => {
                 let config = windows::new_config(cwd.as_ref().map(Into::into), cx);
@@ -790,6 +827,7 @@ impl Render for Workspace {
             }))
             .child(row)
             .child(status_bar)
+            .children(self.picker.as_ref().map(|(view, _, _)| view.clone()))
     }
 }
 
