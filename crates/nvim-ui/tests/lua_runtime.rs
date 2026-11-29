@@ -823,3 +823,89 @@ fn streamed_text_is_sent_once_per_turn_and_inputs_call_back() {
         Value::Array(vec!["draft".into(), "hello".into()])
     );
 }
+
+/// Wait until a Lua expression is true, draining ops meanwhile.
+fn wait_lua(gui: &Gui, cond: &str) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        gui.ops_for(50);
+        if gui.lua(&format!("return {cond}")) == Value::Boolean(true) {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for {cond}: {}",
+            gui.lua("return vim.inspect(require('agent_panel')._state())")
+        );
+    }
+}
+
+#[test]
+fn the_agent_panel_talks_to_an_acp_agent() {
+    let Some(gui) = start() else { return };
+    let dir = std::env::temp_dir().join(format!("gpui-agent-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("notes.txt");
+    std::fs::write(&file, "on disk\n").unwrap();
+    let plugin = concat!(env!("CARGO_MANIFEST_DIR"), "/../../plugins/agent-panel");
+    gui.lua(&format!(
+        r#"vim.opt.rtp:append({plugin:?}); vim.cmd.cd({dir:?})
+        require('agent_panel').setup({{ agents = {{ Fake = {{ cmd = {{ vim.v.progpath, '-l', {fake:?} }} }} }} }})
+        vim.cmd.edit('notes.txt')
+        -- Unsaved text: the agent should read this, not the file on disk.
+        vim.api.nvim_buf_set_lines(0, 0, -1, false, {{ 'in the buffer' }})"#,
+        dir = dir.to_str().unwrap(),
+        fake = format!("{plugin}/test/fake_agent.lua"),
+    ));
+    let state = "require('agent_panel')._state()";
+    gui.lua("require('agent_panel').send('hello')");
+    wait_lua(
+        &gui,
+        &format!("{state}.status == 'idle' and #{state}.entries >= 6"),
+    );
+    let kinds = gui.lua(&format!(
+        "return vim.tbl_map(function(e) return e.kind end, {state}.entries)"
+    ));
+    assert_eq!(
+        kinds,
+        Value::Array(
+            ["user", "thought", "plan", "agent", "tool", "agent"]
+                .map(Into::into)
+                .to_vec()
+        )
+    );
+    // The answer streamed into one Markdown entry, and the agent read the
+    // buffer's text.
+    assert_eq!(
+        gui.lua(&format!(
+            "return {state}.entries[4].text .. {state}.entries[6].text"
+        )),
+        Value::from("You said **hello**.\n\nFirst line: `in the buffer`")
+    );
+    assert_eq!(
+        gui.lua(&format!("return {state}.entries[5].status")),
+        Value::from("completed")
+    );
+
+    // An edit asks first; allowing it writes the buffer.
+    gui.lua("vim.cmd('silent write!')");
+    gui.lua("require('agent_panel').send('please edit')");
+    wait_lua(
+        &gui,
+        &format!(
+            "vim.tbl_contains(vim.tbl_map(function(e) return e.kind end, {state}.entries), 'permission')"
+        ),
+    );
+    gui.lua("require('agent_panel')._answer('yes')");
+    wait_lua(&gui, &format!("{state}.status == 'idle'"));
+    assert_eq!(
+        gui.lua("return vim.api.nvim_buf_get_lines(0, 0, -1, false)"),
+        Value::Array(vec!["edited by agent".into()])
+    );
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "edited by agent\n");
+
+    // A new session starts empty.
+    gui.lua("require('agent_panel').new_session()");
+    assert_eq!(gui.lua(&format!("return #{state}.entries")), Value::from(0));
+    let _ = std::fs::remove_dir_all(&dir);
+}

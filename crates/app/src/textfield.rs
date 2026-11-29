@@ -726,7 +726,12 @@ impl Element for TextElement {
             style.size.height = window.line_height().into();
             return (window.request_layout(style, [], cx), ());
         }
-        let text = field.text.clone();
+        // An empty field is as tall as its placeholder.
+        let text = if field.text.is_empty() {
+            field.placeholder.to_string()
+        } else {
+            field.text.clone()
+        };
         let entity = self.field.clone();
         let id = window.request_measured_layout(style, move |known, available, window, cx| {
             let width = known.width.or(match available.width {

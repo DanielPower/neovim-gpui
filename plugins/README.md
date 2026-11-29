@@ -21,6 +21,20 @@ directory; in other Neovim frontends they do nothing.
   `A` stage everything, `c` commit, `R` refresh. It only asks git while it's
   showing, and refreshes when you save, when the index or HEAD changes, and
   when the window regains focus. `:GitExplorer` focuses it.
+- **agent-panel**: chat with a coding agent that speaks the
+  [Agent Client Protocol](https://agentclientprotocol.com), such as Claude
+  Code (through `claude-code-acp`) or Gemini CLI (`gemini
+  --experimental-acp`). Answers stream in as Markdown; thinking, the agent's
+  plan and its tool calls show inline, with buttons to open the files they
+  touch or see an edit as a diff. The agent reads and writes files through
+  Neovim, so it sees unsaved changes and its edits land in open buffers, and
+  it asks before running tools. The current file is attached to each prompt
+  (click the `@file` chip to leave it out). Enter sends, Shift+Enter adds a
+  line, Escape goes back to the editor. `:AgentPanel` focuses it;
+  `:AgentPanel new`, `stop` and `agent` start over, stop the agent, or switch
+  agents. Configure agents with
+  `agents = { Name = { cmd = { ... }, env = { ... } } }`; the first one
+  installed is used.
 - **branch-picker**: the current Git branch in the status bar, with how far
   it is ahead of or behind its upstream. Click it to switch branches or make a
   new one.
