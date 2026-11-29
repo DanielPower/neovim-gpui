@@ -187,7 +187,8 @@ local function element(t)
 end
 
 --- A column of children. Props: gap, pad, align ("start"|"center"|"end"),
---- grow (fill the space left), scroll (scroll when too tall).
+--- grow (fill the space left), scroll (scroll when too tall), follow (with
+--- scroll: while at the bottom, stay there as content is added).
 M.col = element("col")
 --- A row of children. Props: gap, pad, align, justify ("start"|"center"|
 --- "end"|"between"), grow.
@@ -221,8 +222,11 @@ M.list = element("list")
 M.tree = element("tree")
 --- Rendered Markdown from a text_model. Props: model, grow.
 M.markdown = element("markdown")
---- A text field. Props: key (keeps its text across re-renders), value,
---- placeholder, multiline, on_change(text), on_submit(text), grow.
+--- A text field. Props: key (keeps its text across re-renders), value (a
+--- new value replaces what's typed), placeholder, multiline (wraps; Enter
+--- submits, Shift+Enter adds a line), on_change(text), on_submit(text) (the
+--- field clears), autofocus (takes the keyboard when the dock gets focus;
+--- Escape gives it back to the editor), grow.
 M.input = element("input")
 
 --- Text: gui.text("plain"), gui.text("warn", "WarningMsg"), or chunks
@@ -454,6 +458,12 @@ local next_model = 1
 local function change(model, c)
   local last = queue[#queue]
   if last and last.op == "model" and last.id == model.id then
+    local prev = last.changes[#last.changes]
+    if c.k == "append" and prev.k == "append" then
+      -- A streamed answer: one append per loop turn, not per chunk.
+      prev.text = prev.text .. c.text
+      return
+    end
     table.insert(last.changes, c)
   else
     M._send({ op = "model", id = model.id, changes = { c } })
@@ -538,6 +548,9 @@ end
 --- Replace the items. When only some items changed (same keys in the same
 --- order), only those are sent.
 function Model:set(items)
+  if self.kind == "text" then
+    return self:set_text(items)
+  end
   local new = norm_items(items)
   local old = self._items
   local same_keys = #old == #new and #new > 0
@@ -581,6 +594,9 @@ end
 
 --- Add items at the end (of the top level, or of a node's children).
 function Model:append(items, parent)
+  if self.kind == "text" then
+    return self:append_text(items)
+  end
   if parent == nil then
     self:splice(#self._items, 0, items)
   else
@@ -626,13 +642,15 @@ function Model:reveal(key)
   change(self, { k = "reveal", key = tostring(key) })
 end
 
---- Text models: replace the text.
+--- Text models: replace the text (also :set(text)).
 function Model:set_text(text)
+  self.text = text
   change(self, { k = "set_text", text = text })
 end
 
---- Text models: add to the end of the text.
+--- Text models: add to the end of the text (also :append(text)).
 function Model:append_text(text)
+  self.text = (self.text or "") .. text
   change(self, { k = "append", text = text })
 end
 

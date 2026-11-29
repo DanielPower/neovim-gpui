@@ -151,9 +151,18 @@ pub fn element(el: &Element, ctx: &Ctx, path: &str) -> AnyElement {
                     .collect();
                 let d = container(c, row).children(children);
                 if c.scroll && !row {
-                    d.id(SharedString::from(format!("{}:{path}", ctx.widget)))
-                        .overflow_y_scroll()
-                        .into_any_element()
+                    let id = format!("{}:{path}", ctx.widget);
+                    let d = d.id(SharedString::from(id.clone())).overflow_y_scroll();
+                    if c.follow {
+                        let handle = ctx.state.borrow_mut().follow.entry(id).or_default().clone();
+                        let at_end = handle.offset().y <= -handle.max_offset().y + px(4.);
+                        if at_end {
+                            handle.scroll_to_bottom();
+                        }
+                        d.track_scroll(&handle).into_any_element()
+                    } else {
+                        d.into_any_element()
+                    }
                 } else {
                     d.into_any_element()
                 }
@@ -262,10 +271,49 @@ pub fn element(el: &Element, ctx: &Ctx, path: &str) -> AnyElement {
                 .into_any_element(),
             Element::Spinner => spinner(format!("{}:{path}", ctx.widget), chrome.muted),
             Element::List { .. } => list(el, ctx, path),
-            Element::Markdown { .. } | Element::Input { .. } => div()
-                .text_color(chrome.muted)
-                .child("(not supported yet)")
-                .into_any_element(),
+            Element::Markdown { model, grow } => {
+                let blocks = match ctx.host.models.texts.get(model) {
+                    Some(text) => {
+                        let mut state = ctx.state.borrow_mut();
+                        let cached = state
+                            .markdown
+                            .get(model)
+                            .filter(|(v, _)| *v == text.version);
+                        match cached {
+                            Some((_, blocks)) => blocks.clone(),
+                            None => {
+                                let blocks = Rc::new(crate::markdown::parse(&text.text));
+                                state
+                                    .markdown
+                                    .insert(*model, (text.version, blocks.clone()));
+                                blocks
+                            }
+                        }
+                    }
+                    None => Rc::new(Vec::new()),
+                };
+                let d = div().min_w_0().child(crate::markdown::render(
+                    &blocks,
+                    &format!("{}:{path}", ctx.widget),
+                    chrome,
+                ));
+                if *grow { d.flex_1() } else { d }.into_any_element()
+            }
+            Element::Input { key, grow, .. } => {
+                let field = ctx
+                    .state
+                    .borrow()
+                    .inputs
+                    .get(&crate::dock::input_name(ctx.widget, key))
+                    .cloned();
+                match field {
+                    Some(field) => {
+                        let d = div().w_full().min_w_0().child(field);
+                        if *grow { d.flex_1() } else { d }.into_any_element()
+                    }
+                    None => div().into_any_element(),
+                }
+            }
             Element::Unknown(name) => div()
                 .text_color(chrome.muted)
                 .child(format!("(unknown element \"{name}\")"))

@@ -759,3 +759,67 @@ fn a_modified_buffer_moves_between_neovims_with_its_undo_history() {
     assert_eq!(tabs, Value::from(1));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn streamed_text_is_sent_once_per_turn_and_inputs_call_back() {
+    let Some(gui) = start() else { return };
+    gui.lua(
+        r##"
+        local gui = require("neovim_gpui")
+        _G.answer = gui.text_model()
+        _G.typed, _G.sent = nil, nil
+        gui.widget({ id = "chat", title = "Chat", render = function()
+          return gui.col({
+            gui.markdown({ model = answer }),
+            gui.input({ key = "prompt", multiline = true, autofocus = true,
+              on_change = function(t) typed = t end,
+              on_submit = function(t) sent = t end }),
+          })
+        end })
+        answer:set("# Hi\n\n")
+        for i = 1, 50 do answer:append("w" .. i .. " ") end
+        "##,
+    );
+    let mut models = Models::default();
+    let mut input = None;
+    let batches = gui.ops_until(|ops| {
+        ops.iter().any(|op| matches!(op, Op::Model(_))) && tree_of(ops, "chat").is_some()
+    });
+    let mut changes = 0;
+    for op in batches.into_iter().flatten() {
+        match op {
+            Op::Model(m) => {
+                changes += m.changes.len();
+                models.apply(m);
+            }
+            Op::Tree { tree, .. } => tree.visit(&mut |el| {
+                if let Element::Input {
+                    on_change,
+                    on_submit,
+                    autofocus,
+                    multiline,
+                    ..
+                } = el
+                {
+                    input = Some((*on_change, *on_submit, *autofocus, *multiline));
+                }
+            }),
+            _ => {}
+        }
+    }
+    // One set and one append for 50 appends.
+    assert_eq!(changes, 2);
+    let text = &models.texts.values().next().expect("text model").text;
+    assert!(text.starts_with("# Hi\n\nw1 w2 "), "{text}");
+    assert!(text.ends_with("w50 "), "{text}");
+
+    let (Some(change), Some(submit), true, true) = input.expect("an input") else {
+        panic!("input props: {input:?}");
+    };
+    gui.call("_event", vec![change.into(), "draft".into()]);
+    gui.call("_event", vec![submit.into(), "hello".into()]);
+    assert_eq!(
+        gui.lua("return { typed, sent }"),
+        Value::Array(vec!["draft".into(), "hello".into()])
+    );
+}

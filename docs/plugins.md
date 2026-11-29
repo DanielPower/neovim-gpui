@@ -56,7 +56,7 @@ Containers take their children in the list part of the table. A `nil` or
 
 | Element | Props |
 | --- | --- |
-| `gui.col{...}`, `gui.row{...}` | `gap`, `pad`, `align` (`"center"` or `"end"`; by default a column stretches its children across and a row centres them), `justify` (rows, also `"between"`), `grow` (fill the space left), `scroll` (columns) |
+| `gui.col{...}`, `gui.row{...}` | `gap`, `pad`, `align` (`"center"` or `"end"`; by default a column stretches its children across and a row centres them), `justify` (rows, also `"between"`), `grow` (fill the space left), `scroll` (columns), `follow` (with `scroll`: stay at the bottom as content is added, unless the user scrolled up) |
 | `gui.text(text, hl, opts)` | `text` is a string or chunks `{ { "M ", "DiffChange" }, { "main.rs" } }`; opts `wrap = false` truncates instead of wrapping, `grow` |
 | `gui.icon(glyph, hl)` | one glyph in a highlight group's colour |
 | `gui.button{...}` | `label`, `icon`, `tooltip`, `on_click`, `disabled`, `hl` |
@@ -64,8 +64,20 @@ Containers take their children in the list part of the table. A `nil` or
 | `gui.badge{...}` | `text`, `hl`: a small label such as a count |
 | `gui.spacer()`, `gui.divider()`, `gui.spinner()` | |
 | `gui.list{...}`, `gui.tree{...}` | see below |
+| `gui.markdown{...}` | `model` (a `gui.text_model()`), `grow`: headings, emphasis, code, lists, quotes and links |
+| `gui.input{...}` | a text field: `key` (keeps what's typed across re-renders), `value` (a new value replaces it), `placeholder`, `multiline` (wraps; Enter submits, Shift+Enter adds a line), `on_change(text)`, `on_submit(text)` (the field then clears), `autofocus` (takes the keyboard when the dock gets focus; Escape goes back to the editor), `grow` |
 
 Colours come from highlight groups, so widgets follow the colorscheme.
+
+A text model holds Markdown that can be streamed in, which only sends what
+was added:
+
+```lua
+local answer = gui.text_model()
+w:set(gui.col{ scroll = true, follow = true, grow = true, gui.markdown{ model = answer } })
+answer:set("# Result\n\n")
+answer:append("some **streamed** text")
+```
 
 ## Lists and trees
 

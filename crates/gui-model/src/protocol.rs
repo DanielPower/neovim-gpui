@@ -146,6 +146,8 @@ pub struct Container {
     pub justify: Align,
     pub grow: bool,
     pub scroll: bool,
+    /// While scrolled to the bottom, stay there as content grows (a chat).
+    pub follow: bool,
 }
 
 /// An entry in a context menu.
@@ -219,6 +221,8 @@ pub enum Element {
         on_change: Option<HandlerId>,
         on_submit: Option<HandlerId>,
         grow: bool,
+        /// Takes the keyboard when its dock gets focus.
+        autofocus: bool,
     },
     /// Something this version doesn't know how to draw.
     Unknown(String),
@@ -240,6 +244,7 @@ fn decode_container(v: &Value) -> Container {
         justify: Align::decode(v, "justify"),
         grow: get_bool(v, "grow"),
         scroll: get_bool(v, "scroll"),
+        follow: get_bool(v, "follow"),
     }
 }
 
@@ -319,6 +324,7 @@ impl Element {
                 on_change: get_handler(v, "on_change"),
                 on_submit: get_handler(v, "on_submit"),
                 grow: get_bool(v, "grow"),
+                autofocus: get_bool(v, "autofocus"),
             },
             other => Element::Unknown(other.to_string()),
         }
@@ -511,6 +517,21 @@ impl Op {
             "model" => Op::Model(crate::model::ModelOp::decode(v)?),
             other => Op::Unknown(other.to_string()),
         })
+    }
+}
+
+impl Element {
+    /// Call `f` on this element and everything inside it.
+    pub fn visit<'a>(&'a self, f: &mut impl FnMut(&'a Element)) {
+        f(self);
+        match self {
+            Element::Col(c) | Element::Row(c) => c.children.iter().for_each(|e| e.visit(f)),
+            Element::Section { actions, body, .. } => {
+                actions.iter().for_each(|e| e.visit(f));
+                body.children.iter().for_each(|e| e.visit(f));
+            }
+            _ => {}
+        }
     }
 }
 

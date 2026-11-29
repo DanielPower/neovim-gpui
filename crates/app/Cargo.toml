@@ -25,3 +25,5 @@ nvim-ui.workspace = true
 rmpv.workspace = true
 serde_json.workspace = true
 gui-model.workspace = true
+pulldown-cmark.workspace = true
+unicode-segmentation.workspace = true

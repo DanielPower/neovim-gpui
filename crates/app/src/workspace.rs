@@ -105,7 +105,8 @@ impl Workspace {
         let editor = cx.new(|cx| Editor::new(config, reserved, window, cx));
         let chrome = Chrome::from_ui(editor.read(cx).ui());
         let host = cx.new(|_| Host::new(editor.downgrade(), chrome));
-        let docks = Side::ALL.map(|side| cx.new(|cx| DockView::new(side, host.clone(), cx)));
+        let docks =
+            Side::ALL.map(|side| cx.new(|cx| DockView::new(side, host.clone(), window, cx)));
         let mut subscriptions = vec![
             cx.subscribe_in(&editor, window, Self::on_editor_event),
             cx.subscribe_in(&host, window, Self::on_host_event),

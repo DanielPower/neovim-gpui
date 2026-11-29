@@ -21,6 +21,7 @@ use rmpv::Value;
 use crate::elements::{Ctx, DragGhost, element, icon, styled};
 use crate::host::Host;
 use crate::input::keystroke_to_nvim;
+use crate::textfield::{FieldEvent, TextField};
 
 /// A widget tab being dragged.
 #[derive(Clone)]
@@ -70,6 +71,24 @@ pub struct DockState {
     /// The last item scrolled to for each model's `reveal`, and the model
     /// version then.
     revealed: HashMap<u64, (String, u64)>,
+    /// Parsed Markdown per text model, and the model version parsed.
+    pub markdown: HashMap<u64, (u64, Rc<Vec<crate::markdown::Block>>)>,
+    /// Text fields by widget and key, kept across renders.
+    pub inputs: HashMap<String, Entity<TextField>>,
+    /// Scroll positions of columns that follow their end.
+    pub follow: HashMap<String, gpui::ScrollHandle>,
+}
+
+/// What a text field's events go to.
+#[derive(Clone, Copy, Default)]
+struct FieldHandlers {
+    on_change: Option<HandlerId>,
+    on_submit: Option<HandlerId>,
+}
+
+/// The name a text field goes by in [`DockState::inputs`].
+pub fn input_name(widget: &str, key: &str) -> String {
+    format!("{widget}\u{0}{key}")
 }
 
 pub struct DockView {
@@ -77,6 +96,10 @@ pub struct DockView {
     host: Entity<Host>,
     pub focus_handle: FocusHandle,
     state: Rc<RefCell<DockState>>,
+    field_handlers: Rc<RefCell<HashMap<String, FieldHandlers>>>,
+    field_subscriptions: HashMap<String, gpui::Subscription>,
+    /// The text field that takes focus when the dock gets it.
+    autofocus: Option<Entity<TextField>>,
 }
 
 /// `{ key = key }`, the argument list and tree handlers get.
@@ -376,13 +399,123 @@ fn row(
 }
 
 impl DockView {
-    pub fn new(side: Side, host: Entity<Host>, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        side: Side,
+        host: Entity<Host>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         cx.observe(&host, |_, _, cx| cx.notify()).detach();
+        let focus_handle = cx.focus_handle();
+        // A widget with a text field to type in hands it the keyboard.
+        cx.on_focus(&focus_handle, window, |this: &mut Self, window, cx| {
+            if let Some(field) = &this.autofocus {
+                let handle = field.read(cx).focus_handle.clone();
+                handle.focus(window, cx);
+            }
+        })
+        .detach();
         DockView {
             side,
             host,
-            focus_handle: cx.focus_handle(),
+            focus_handle,
             state: Rc::default(),
+            field_handlers: Rc::default(),
+            field_subscriptions: HashMap::new(),
+            autofocus: None,
+        }
+    }
+
+    /// Make sure the active widget's text fields exist and match its tree.
+    fn sync_fields(&mut self, cx: &mut Context<Self>) {
+        let host = self.host.read(cx);
+        let chrome = host.chrome;
+        let Some(widget) = host.layout.active(self.side).map(str::to_string) else {
+            self.autofocus = None;
+            return;
+        };
+        let mut found = Vec::new();
+        if let Some(tree) = host.widgets.get(&widget).and_then(|w| w.tree.as_ref()) {
+            tree.visit(&mut |el| {
+                if let Element::Input {
+                    key,
+                    value,
+                    placeholder,
+                    multiline,
+                    on_change,
+                    on_submit,
+                    autofocus,
+                    ..
+                } = el
+                {
+                    found.push((
+                        input_name(&widget, key),
+                        value.clone(),
+                        spans_text(placeholder),
+                        *multiline,
+                        FieldHandlers {
+                            on_change: *on_change,
+                            on_submit: *on_submit,
+                        },
+                        *autofocus,
+                    ));
+                }
+            });
+        }
+        self.autofocus = None;
+        for (name, value, placeholder, multiline, handlers, autofocus) in found {
+            self.field_handlers
+                .borrow_mut()
+                .insert(name.clone(), handlers);
+            let existing = self.state.borrow().inputs.get(&name).cloned();
+            let field = match existing {
+                Some(f) => f,
+                None => {
+                    let f = cx.new(|cx| TextField::new(multiline, chrome, cx));
+                    let handlers = self.field_handlers.clone();
+                    let host = self.host.clone();
+                    let sub_name = name.clone();
+                    let sub = cx.subscribe(&f, move |_, _, event: &FieldEvent, cx| {
+                        let h = handlers
+                            .borrow()
+                            .get(&sub_name)
+                            .copied()
+                            .unwrap_or_default();
+                        let (handler, text) = match event {
+                            FieldEvent::Changed(t) => (h.on_change, t),
+                            FieldEvent::Submitted(t) => (h.on_submit, t),
+                            FieldEvent::Cancelled => {
+                                cx.emit(DockEvent::FocusEditor);
+                                return;
+                            }
+                        };
+                        if let Some(handler) = handler {
+                            let text = text.clone();
+                            host.update(cx, |h, cx| h.fire(handler, text.into(), cx));
+                        }
+                    });
+                    self.field_subscriptions.insert(name.clone(), sub);
+                    self.state
+                        .borrow_mut()
+                        .inputs
+                        .insert(name.clone(), f.clone());
+                    f
+                }
+            };
+            field.update(cx, |f, cx| {
+                f.multiline = multiline;
+                f.chrome = chrome;
+                f.placeholder = placeholder.into();
+                if value != f.last_value {
+                    if let Some(v) = &value {
+                        f.set_text(v.clone(), cx);
+                    }
+                    f.last_value = value;
+                }
+            });
+            if autofocus && self.autofocus.is_none() {
+                self.autofocus = Some(field);
+            }
         }
     }
 
@@ -484,7 +617,11 @@ impl DockView {
     }
 
     /// Keys while the dock has focus.
-    fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // A text field in the widget has the keyboard.
+        if !self.focus_handle.is_focused(window) {
+            return;
+        }
         let k = &event.keystroke;
         let Some(lhs) = keystroke_to_nvim(k, false).or_else(|| {
             k.key_char
@@ -671,6 +808,7 @@ impl DockView {
 impl Render for DockView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.state.borrow_mut().lists.clear();
+        self.sync_fields(cx);
         let tab_bar = self.tab_bar(cx);
         let menu = self.context_menu(cx);
         let dock = cx.weak_entity();
