@@ -357,6 +357,8 @@ pub enum Op {
     },
     Show(String),
     Focus(String),
+    /// Give the editor keyboard focus back.
+    FocusEditor,
     Status(StatusSpec),
     Unstatus(String),
     Dock {
@@ -412,6 +414,7 @@ impl Op {
             },
             "show" => Op::Show(id()?),
             "focus" => Op::Focus(id()?),
+            "focus_editor" => Op::FocusEditor,
             "status" => Op::Status(StatusSpec {
                 id: id()?,
                 align: get(v, "align")

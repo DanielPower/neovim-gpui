@@ -27,6 +27,8 @@ pub struct WidgetState {
 pub enum HostEvent {
     /// Give a widget keyboard focus.
     Focus(String),
+    /// Give the editor keyboard focus.
+    FocusEditor,
 }
 
 impl gpui::EventEmitter<HostEvent> for Host {}
@@ -143,6 +145,7 @@ impl Host {
                     layout_changed = true;
                     cx.emit(HostEvent::Focus(id));
                 }
+                Op::FocusEditor => cx.emit(HostEvent::FocusEditor),
                 Op::Status(spec) => {
                     self.layout.register_status(
                         &spec.id,

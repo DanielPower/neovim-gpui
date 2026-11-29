@@ -117,9 +117,22 @@ fn select(host: &Entity<Host>, info: &ListInfo, key: &str, cx: &mut App) {
     });
 }
 
-fn open(host: &Entity<Host>, info: &ListInfo, key: &str, cx: &mut App) {
+/// How an item was opened, for `on_open`: plugins usually move focus to
+/// what they opened from the keyboard but not from a click.
+#[derive(Clone, Copy)]
+enum Via {
+    Mouse,
+    Key,
+}
+
+fn open(host: &Entity<Host>, info: &ListInfo, key: &str, via: Via, cx: &mut App) {
     if let Some(handler) = info.on_open {
-        host.update(cx, |h, cx| h.fire(handler, args_key(key), cx));
+        let via = match via {
+            Via::Mouse => "mouse",
+            Via::Key => "key",
+        };
+        let args = Value::Map(vec![("key".into(), key.into()), ("via".into(), via.into())]);
+        host.update(cx, |h, cx| h.fire(handler, args, cx));
     }
 }
 
@@ -349,7 +362,7 @@ fn row(
             if expandable && e.click_count() < 2 {
                 toggle(&host, model, &key, cx);
             } else {
-                open(&host, &info, &key, cx);
+                open(&host, &info, &key, Via::Mouse, cx);
             }
         });
     }
@@ -585,10 +598,10 @@ impl DockView {
         let parent = m.parent(&key).map(str::to_string);
         match lhs {
             "<CR>" | "o" if expandable => toggle(&host_entity, model, &key, cx),
-            "<CR>" | "o" => open(&host_entity, &list, &key, cx),
+            "<CR>" | "o" => open(&host_entity, &list, &key, Via::Key, cx),
             "<Space>" if expandable => toggle(&host_entity, model, &key, cx),
             "l" | "<Right>" if expandable && !expanded => toggle(&host_entity, model, &key, cx),
-            "l" | "<Right>" if !expandable => open(&host_entity, &list, &key, cx),
+            "l" | "<Right>" if !expandable => open(&host_entity, &list, &key, Via::Key, cx),
             "h" | "<Left>" if expandable && expanded => toggle(&host_entity, model, &key, cx),
             "h" | "<Left>" => {
                 if let Some(parent) = parent {

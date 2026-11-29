@@ -206,7 +206,8 @@ M.spinner = element("spinner")
 --- (scrolled near the bottom: load more), menu (right-click items:
 --- { { label = "Stage", on_click = function(item) end } }), empty (text when
 --- there are no items), grow (default true: fill the space left).
---- Handlers get { key = item_key }.
+--- Handlers get { key = item_key }; on_open also gets via = "mouse" or
+--- "key", since opening from the keyboard usually moves focus too.
 M.list = element("list")
 --- A tree showing a tree_model. Same props as gui.list; clicking a node
 --- with children expands it, double-clicking opens it.
@@ -352,6 +353,11 @@ end
 --- user dragged its tab there.
 function Widget:move(side)
   M._send({ op = "move", id = self.id, side = side })
+end
+
+--- Give the editor keyboard focus (from a widget), e.g. after opening a file.
+function M.focus_editor()
+  M._send({ op = "focus_editor" })
 end
 
 --- The ids of all widgets, sorted.
@@ -597,7 +603,9 @@ function Model:remove(key)
   change(self, { k = "remove", key = key })
 end
 
---- Set a tree node's children.
+--- Set a tree node's children. Children that were there before keep their
+--- expansion and what was loaded under them (as do top-level items with
+--- :set()), so refreshing a folder doesn't fold up the ones inside it.
 function Model:children(parent, items)
   change(self, { k = "children", parent = tostring(parent), items = norm_items(items) })
 end

@@ -159,6 +159,37 @@ fn decode_change(v: &Value) -> Option<Change> {
     })
 }
 
+/// `item`, given again, with the expansion and loaded children its node had
+/// before (in `old`, nodes taken out of the tree), unless it brings its own
+/// children or can't have any now.
+fn keep_state(old: &mut HashMap<String, Node>, mut item: Item) -> Item {
+    if let Some(o) = old.get(&item.key)
+        && item.children.is_none()
+        && item.has_children
+    {
+        item.expanded |= o.expanded;
+        item.children = rebuild_children(old, o);
+    }
+    item
+}
+
+/// The loaded children of `node` (taken out of a tree into `nodes`) as
+/// items, with their own children and state, or `None` if they never loaded.
+fn rebuild_children(nodes: &HashMap<String, Node>, node: &Node) -> Option<Vec<Item>> {
+    let children = node.children.as_ref()?;
+    Some(
+        children
+            .iter()
+            .filter_map(|c| nodes.get(c))
+            .map(|n| Item {
+                expanded: n.expanded,
+                children: rebuild_children(nodes, n),
+                ..n.item.clone()
+            })
+            .collect(),
+    )
+}
+
 #[derive(Debug, Clone)]
 struct Node {
     item: Item,
@@ -278,6 +309,17 @@ impl TreeModel {
         self.drop_nodes(key);
     }
 
+    /// Move a node and everything under it out of the tree into `into`,
+    /// leaving its parent's list alone.
+    fn take_nodes(&mut self, key: &str, into: &mut HashMap<String, Node>) {
+        if let Some(node) = self.nodes.remove(key) {
+            for child in node.children.iter().flatten() {
+                self.take_nodes(child, into);
+            }
+            into.insert(key.to_string(), node);
+        }
+    }
+
     /// Forget a node and everything under it, leaving its parent's list alone.
     fn drop_nodes(&mut self, key: &str) {
         if let Some(node) = self.nodes.remove(key) {
@@ -302,27 +344,15 @@ impl TreeModel {
         self.version += 1;
         match change {
             Change::Set(items) => {
-                // Keep expansion of nodes that are still there, so a refresh
-                // doesn't fold the tree up.
-                let expanded: HashMap<String, (bool, Option<Vec<String>>)> = self
-                    .nodes
-                    .iter()
-                    .filter(|(_, n)| n.expanded)
-                    .map(|(k, n)| (k.clone(), (true, n.children.clone())))
-                    .collect();
-                let old_nodes = std::mem::take(&mut self.nodes);
+                // Items that are still there keep their state and what was
+                // loaded under them, so a refresh doesn't fold the tree up.
+                let mut old = std::mem::take(&mut self.nodes);
                 self.roots.clear();
-                for mut item in items {
-                    let key = item.key.clone();
-                    if let Some((_, _)) = expanded.get(&key) {
-                        item.expanded = true;
-                    }
+                for item in items {
+                    let item = keep_state(&mut old, item);
                     let k = self.insert(item, None, &mut effects);
                     self.roots.push(k);
                 }
-                // Restore loaded children of still-expanded nodes that weren't
-                // given again.
-                self.restore_children(&old_nodes, &mut effects);
                 self.rows_dirty = true;
             }
             Change::Splice {
@@ -371,13 +401,19 @@ impl TreeModel {
                     return effects;
                 };
                 node.loading = false;
-                let old = node.children.take().unwrap_or_default();
-                for key in old {
-                    self.drop_nodes(&key);
+                // Children that are still there keep their state and what was
+                // loaded under them, so refreshing a directory doesn't fold up
+                // the folders inside it.
+                let mut old = HashMap::new();
+                for key in node.children.take().unwrap_or_default() {
+                    self.take_nodes(&key, &mut old);
                 }
                 let keys: Vec<String> = items
                     .into_iter()
-                    .map(|i| self.insert(i, Some(&parent), &mut effects))
+                    .map(|item| {
+                        let item = keep_state(&mut old, item);
+                        self.insert(item, Some(&parent), &mut effects)
+                    })
                     .collect();
                 if let Some(node) = self.nodes.get_mut(&parent) {
                     node.item.has_children = !keys.is_empty() || node.item.has_children;
@@ -403,48 +439,6 @@ impl TreeModel {
             Change::SetText(_) | Change::Append(_) => {}
         }
         effects
-    }
-
-    fn restore_children(&mut self, old: &HashMap<String, Node>, effects: &mut Effects) {
-        let expanded: Vec<String> = self
-            .nodes
-            .iter()
-            .filter(|(_, n)| n.expanded && n.children.is_none())
-            .map(|(k, _)| k.clone())
-            .collect();
-        for key in expanded {
-            let Some(old_node) = old.get(&key) else {
-                continue;
-            };
-            let Some(children) = &old_node.children else {
-                continue;
-            };
-            // It was asked to load in insert(); the old children stand in
-            // until fresh ones arrive.
-            let items: Vec<Item> = children
-                .iter()
-                .filter_map(|c| old.get(c))
-                .map(|n| Item {
-                    expanded: n.expanded,
-                    ..n.item.clone()
-                })
-                .collect();
-            let keys: Vec<String> = items
-                .into_iter()
-                .map(|i| self.insert(i, Some(&key), effects))
-                .collect();
-            if let Some(node) = self.nodes.get_mut(&key) {
-                node.children = Some(keys);
-            }
-        }
-        // Children restored from the old tree may themselves be expanded.
-        if self.nodes.values().any(|n| {
-            n.expanded
-                && n.children.is_none()
-                && old.get(&n.item.key).is_some_and(|o| o.children.is_some())
-        }) {
-            self.restore_children(old, effects);
-        }
     }
 
     /// Expand or collapse a node. Expanding one whose children haven't been
@@ -609,6 +603,54 @@ mod tests {
     }
 
     #[test]
+    fn refreshing_children_keeps_folders_open_below() {
+        let mut m = TreeModel::new();
+        m.apply(Change::Set(vec![dir("/")]));
+        m.set_expanded("/", true);
+        m.apply(Change::Children {
+            parent: "/".into(),
+            items: vec![dir("/src"), item("/a")],
+        });
+        m.set_expanded("/src", true);
+        m.apply(Change::Children {
+            parent: "/src".into(),
+            items: vec![dir("/src/sub"), item("/src/x")],
+        });
+        m.set_expanded("/src/sub", true);
+        m.apply(Change::Children {
+            parent: "/src/sub".into(),
+            items: vec![item("/src/sub/y")],
+        });
+        // A file appears in "/": the folders inside stay open and loaded.
+        let e = m.apply(Change::Children {
+            parent: "/".into(),
+            items: vec![item("/0"), dir("/src"), item("/a")],
+        });
+        assert!(e.load.is_empty(), "{:?}", e.load);
+        assert_eq!(
+            keys(&mut m),
+            [
+                "/",
+                "  /0",
+                "  /src",
+                "    /src/sub",
+                "      /src/sub/y",
+                "    /src/x",
+                "  /a"
+            ]
+        );
+        // A folder that went away takes its children with it, and one that
+        // became a file loses them.
+        m.apply(Change::Children {
+            parent: "/".into(),
+            items: vec![item("/src")],
+        });
+        assert_eq!(keys(&mut m), ["/", "  /src"]);
+        assert!(m.item("/src/x").is_none());
+        assert_eq!(m.len(), 2);
+    }
+
+    #[test]
     fn expanding_an_unloaded_node_asks_for_children_once() {
         let mut m = TreeModel::new();
         m.apply(Change::Set(vec![dir("src"), item("README")]));
@@ -651,8 +693,9 @@ mod tests {
             items: vec![item("src/a")],
         });
         let e = m.apply(Change::Set(vec![dir("src"), item("y")]));
-        // Stays open and refreshes its children; the old ones show meanwhile.
-        assert_eq!(e.load, ["src"]);
+        // Stays open with the children it had; the plugin refreshes them
+        // with Children if they changed.
+        assert!(e.load.is_empty());
         assert_eq!(keys(&mut m), ["src", "  src/a", "y"]);
     }
 

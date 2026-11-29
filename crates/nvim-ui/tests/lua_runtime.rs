@@ -372,3 +372,110 @@ fn gpui_command_moves_and_focuses_widgets() {
     let completions = gui.lua("return vim.fn.getcompletion('Gpui move f', 'cmdline')");
     assert_eq!(completions, Value::Array(vec!["files".into()]));
 }
+
+/// The example file tree plugin, driven as the GUI would drive it.
+#[test]
+fn file_tree_plugin_loads_watches_and_reveals() {
+    let Some(gui) = start() else { return };
+    let dir = std::env::temp_dir().join(format!("nvim-gpui-tree-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src/deep/er")).unwrap();
+    for f in [
+        "b.txt",
+        "A.txt",
+        "src/main.rs",
+        "src/deep/er/leaf.rs",
+        ".git",
+    ] {
+        std::fs::write(dir.join(f), "").unwrap();
+    }
+    let plugin = concat!(env!("CARGO_MANIFEST_DIR"), "/../../plugins/file-tree");
+    gui.lua(&format!(
+        "vim.opt.rtp:append({plugin:?}); vim.cmd.cd({:?}); require('file_tree').setup({{}})",
+        dir.to_str().unwrap()
+    ));
+    let mut models = Models::default();
+    // Apply what the plugin sends, asking it for children as the GUI would,
+    // until `until` holds.
+    let mut feed = |until: &dyn Fn(&mut Models) -> bool| -> Vec<String> {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let tree = models.trees.values_mut().next();
+            if let Some(tree) = tree {
+                let rows: Vec<String> = tree
+                    .rows()
+                    .iter()
+                    .map(|r| {
+                        let name = r.key.rsplit('/').next().unwrap();
+                        format!("{}{name}", "  ".repeat(r.depth))
+                    })
+                    .collect();
+                if until(&mut models) {
+                    return rows;
+                }
+            }
+            assert!(Instant::now() < deadline, "timed out");
+            let deadline = Instant::now() + Duration::from_millis(300);
+            while Instant::now() < deadline {
+                match gui.rx.try_recv() {
+                    Ok(n) if n.method == nvim_ui::UI_NOTIFICATION => {
+                        let Some(Value::Array(raw)) = n.params.first() else {
+                            continue;
+                        };
+                        for op in raw.iter().filter_map(Op::decode) {
+                            if let Op::Model(m) = op {
+                                let id = m.model;
+                                for key in models.apply(m) {
+                                    gui.call("_load", vec![id.into(), key.into()]);
+                                }
+                            }
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(_) => std::thread::sleep(Duration::from_millis(5)),
+                }
+            }
+        }
+    };
+    // Folders first, names in any case, .git hidden.
+    let rows = feed(&|m| m.trees.values().any(|t| !t.is_empty()));
+    assert_eq!(rows, ["src", "A.txt", "b.txt"]);
+
+    // Opening a file deep down reveals it: each folder on the way loads.
+    gui.lua("vim.cmd.edit('src/deep/er/leaf.rs')");
+    let rows = feed(&|m| m.trees.values().any(|t| t.reveal.is_some()));
+    assert_eq!(
+        rows,
+        [
+            "src",
+            "  deep",
+            "    er",
+            "      leaf.rs",
+            "  main.rs",
+            "A.txt",
+            "b.txt"
+        ]
+    );
+
+    // Files appearing and going away on disk show up, and the open folders
+    // stay open.
+    std::fs::write(dir.join("src/deep/new.rs"), "").unwrap();
+    std::fs::remove_file(dir.join("b.txt")).unwrap();
+    let rows = feed(&|m| {
+        let t = m.trees.values_mut().next().unwrap();
+        t.rows().len() == 7 && !t.rows().iter().any(|r| r.key.ends_with("b.txt"))
+    });
+    assert_eq!(
+        rows,
+        [
+            "src",
+            "  deep",
+            "    er",
+            "      leaf.rs",
+            "    new.rs",
+            "  main.rs",
+            "A.txt"
+        ]
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

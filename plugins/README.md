@@ -4,6 +4,14 @@ Plugins for neovim-gpui, written against its Lua API
 ([docs/plugins.md](../docs/plugins.md)). Each is a normal Neovim plugin
 directory; in other Neovim frontends they do nothing.
 
+- **file-tree**: an Explorer panel like VS Code's. Folders load when opened
+  and update as files change on disk (a folder of 30,000 files opens in about
+  a quarter of a second, and a change in it sends only what changed). The
+  current file is revealed as you switch buffers. Keys while it has focus:
+  `a` new file (end with `/` for a folder), `r` rename, `d` delete, `y` copy
+  the path, `R` refresh, `W` collapse folders; right-click for a menu.
+  `:FileTree` focuses it and `:FileTree reveal` shows the current file.
+  Uses nvim-web-devicons for icons if you have it.
 - **branch-picker**: the current Git branch in the status bar, with how far
   it is ahead of or behind its upstream. Click it to switch branches or make a
   new one.
@@ -15,5 +23,7 @@ Install one with your plugin manager by path, e.g. with lazy.nvim:
 ```
 
 or add it to `runtimepath` yourself. Each sets itself up with defaults; to
-pass options without a plugin manager, set `vim.g.branch_picker = { ... }`
-before it loads, or call `require("branch_picker").setup({ ... })`.
+pass options without a plugin manager, set `vim.g.file_tree = { ... }` (or
+`vim.g.branch_picker`) before it loads, or call
+`require("file_tree").setup({ ... })`. The options are at the top of each
+plugin's `lua/*/init.lua`.

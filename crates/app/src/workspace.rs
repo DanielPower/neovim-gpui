@@ -69,6 +69,9 @@ pub struct Workspace {
     docks: [Entity<DockView>; 3],
     /// A dock edge was dragged and the new size isn't saved yet.
     resized: bool,
+    /// The dock (by index) that had focus when Neovim asked a question;
+    /// it gets focus back once answered.
+    answering_for: Option<usize>,
     _subscriptions: Vec<gpui::Subscription>,
 }
 
@@ -86,12 +89,36 @@ impl Workspace {
             cx.subscribe_in(&editor, window, Self::on_editor_event),
             cx.subscribe_in(&host, window, Self::on_host_event),
             // The status bar and dock colours follow the editor's state.
-            cx.observe(&editor, |this, editor, cx| {
+            cx.observe_in(&editor, window, |this, editor, window, cx| {
                 let e = editor.read(cx);
                 let chrome = Chrome::from_ui(e.ui());
                 let (font, size, line) = (e.ui_font(), e.ui_font_size(), e.cell_height());
+                // Neovim wants an answer (a plugin's vim.ui.input(), a
+                // confirm(), "Press ENTER"): typing goes to it, even if a
+                // dock has focus.
+                let ui = e.ui();
+                let asking = !ui.cmdlines.is_empty()
+                    || ui.return_prompt
+                    || ui.messages.iter().any(|m| m.is_confirm());
+                let focused_dock = (0..3).find(|&i| {
+                    this.docks[i]
+                        .read(cx)
+                        .focus_handle
+                        .contains_focused(window, cx)
+                });
+                let editor_focused = e.focus_handle().is_focused(window);
                 this.host
                     .update(cx, |h, cx| h.set_appearance(chrome, font, size, line, cx));
+                if asking && let Some(i) = focused_dock {
+                    this.answering_for = Some(i);
+                    this.focus_editor(window, cx);
+                } else if !asking && let Some(i) = this.answering_for.take() {
+                    // Answered: back to the widget that asked.
+                    if editor_focused {
+                        let handle = this.docks[i].read(cx).focus_handle.clone();
+                        handle.focus(window, cx);
+                    }
+                }
                 cx.notify();
             }),
             cx.observe(&host, |_, _, cx| cx.notify()),
@@ -108,6 +135,7 @@ impl Workspace {
             host,
             docks,
             resized: false,
+            answering_for: None,
             _subscriptions: subscriptions,
         }
     }
@@ -148,6 +176,11 @@ impl Workspace {
                     let handle = self.dock_view(side).read(cx).focus_handle.clone();
                     handle.focus(window, cx);
                 }
+            }
+            HostEvent::FocusEditor => {
+                // The plugin decided where focus goes after its question.
+                self.answering_for = None;
+                self.focus_editor(window, cx);
             }
         }
     }
