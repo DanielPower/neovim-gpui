@@ -1,0 +1,581 @@
+//! What Lua sends the GUI: the `neovim_gpui.ui` notification's operations,
+//! decoded into types. See `runtime/lua/neovim_gpui/init.lua` in nvim-ui for
+//! the sending side.
+
+use std::collections::HashMap;
+
+use rmpv::Value;
+
+/// A Lua function, by the id the runtime gave it.
+pub type HandlerId = u64;
+
+/// `map[key]` for a msgpack map with string keys.
+pub fn get<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
+    value
+        .as_map()?
+        .iter()
+        .find(|(k, _)| k.as_str() == Some(key))
+        .map(|(_, v)| v)
+}
+
+fn get_str(value: &Value, key: &str) -> Option<String> {
+    get(value, key).and_then(Value::as_str).map(str::to_string)
+}
+
+fn get_bool(value: &Value, key: &str) -> bool {
+    get(value, key).and_then(Value::as_bool).unwrap_or(false)
+}
+
+fn get_i64(value: &Value, key: &str) -> Option<i64> {
+    get(value, key).and_then(Value::as_i64)
+}
+
+fn get_f32(value: &Value, key: &str) -> Option<f32> {
+    get(value, key)
+        .and_then(|v| v.as_f64().or_else(|| v.as_i64().map(|i| i as f64)))
+        .map(|f| f as f32)
+}
+
+/// A `{ ["$fn"] = id }` handler reference.
+fn get_handler(value: &Value, key: &str) -> Option<HandlerId> {
+    get(value, key)
+        .and_then(|h| get(h, "$fn"))
+        .and_then(Value::as_u64)
+}
+
+/// A run of text in one highlight group.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Span {
+    pub text: String,
+    pub hl: Option<String>,
+}
+
+impl Span {
+    pub fn plain(text: impl Into<String>) -> Self {
+        Span {
+            text: text.into(),
+            hl: None,
+        }
+    }
+}
+
+/// `{ { text, hl }, ... }` chunks.
+pub fn decode_spans(value: Option<&Value>) -> Vec<Span> {
+    let Some(Value::Array(chunks)) = value else {
+        return match value.and_then(Value::as_str) {
+            Some(s) => vec![Span::plain(s)],
+            None => Vec::new(),
+        };
+    };
+    chunks
+        .iter()
+        .filter_map(|c| {
+            let parts = c.as_array()?;
+            Some(Span {
+                text: parts.first()?.as_str()?.to_string(),
+                hl: parts.get(1).and_then(Value::as_str).map(str::to_string),
+            })
+        })
+        .collect()
+}
+
+pub fn spans_text(spans: &[Span]) -> String {
+    spans.iter().map(|s| s.text.as_str()).collect()
+}
+
+/// A highlight group's attributes, from `nvim_get_hl`.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Style {
+    pub fg: Option<u32>,
+    pub bg: Option<u32>,
+    pub sp: Option<u32>,
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
+    pub strikethrough: bool,
+    pub reverse: bool,
+}
+
+impl Style {
+    fn decode(v: &Value) -> Style {
+        let color = |k| get(v, k).and_then(Value::as_u64).map(|c| c as u32);
+        let mut style = Style {
+            fg: color("fg"),
+            bg: color("bg"),
+            sp: color("sp"),
+            bold: get_bool(v, "bold"),
+            italic: get_bool(v, "italic"),
+            underline: get_bool(v, "underline"),
+            strikethrough: get_bool(v, "strikethrough"),
+            reverse: get_bool(v, "reverse"),
+        };
+        if style.reverse {
+            std::mem::swap(&mut style.fg, &mut style.bg);
+        }
+        style
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum Align {
+    #[default]
+    Start,
+    Center,
+    End,
+    Between,
+}
+
+impl Align {
+    fn decode(v: &Value, key: &str) -> Align {
+        match get(v, key).and_then(Value::as_str) {
+            Some("center") => Align::Center,
+            Some("end") => Align::End,
+            Some("between") => Align::Between,
+            _ => Align::Start,
+        }
+    }
+}
+
+/// Layout props shared by rows and columns.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Container {
+    pub children: Vec<Element>,
+    pub gap: f32,
+    pub pad: f32,
+    pub align: Align,
+    pub justify: Align,
+    pub grow: bool,
+    pub scroll: bool,
+}
+
+/// An entry in a context menu.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MenuItem {
+    pub label: Vec<Span>,
+    pub on_click: Option<HandlerId>,
+}
+
+/// A widget's content: a tree of these.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Element {
+    Col(Container),
+    Row(Container),
+    Text {
+        spans: Vec<Span>,
+        wrap: bool,
+        grow: bool,
+    },
+    Icon {
+        glyph: String,
+        hl: Option<String>,
+    },
+    Button {
+        label: Vec<Span>,
+        icon: Option<String>,
+        tooltip: Option<String>,
+        on_click: Option<HandlerId>,
+        disabled: bool,
+        hl: Option<String>,
+    },
+    Section {
+        title: Vec<Span>,
+        collapsed: bool,
+        actions: Vec<Element>,
+        on_toggle: Option<HandlerId>,
+        body: Container,
+    },
+    Badge {
+        text: Vec<Span>,
+        hl: Option<String>,
+    },
+    Spacer,
+    Divider,
+    Spinner,
+    /// A virtualized list or tree showing a model (see [`crate::model`]).
+    List {
+        model: u64,
+        tree: bool,
+        on_open: Option<HandlerId>,
+        on_select: Option<HandlerId>,
+        on_near_end: Option<HandlerId>,
+        menu: Vec<MenuItem>,
+        empty: Vec<Span>,
+        grow: bool,
+    },
+    /// Rendered Markdown from a text model.
+    Markdown {
+        model: u64,
+        grow: bool,
+    },
+    /// A text field.
+    Input {
+        key: String,
+        value: Option<String>,
+        placeholder: Vec<Span>,
+        multiline: bool,
+        on_change: Option<HandlerId>,
+        on_submit: Option<HandlerId>,
+        grow: bool,
+    },
+    /// Something this version doesn't know how to draw.
+    Unknown(String),
+}
+
+fn decode_children(v: &Value) -> Vec<Element> {
+    match get(v, "c") {
+        Some(Value::Array(c)) => c.iter().map(Element::decode).collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn decode_container(v: &Value) -> Container {
+    Container {
+        children: decode_children(v),
+        gap: get_f32(v, "gap").unwrap_or(0.),
+        pad: get_f32(v, "pad").unwrap_or(0.),
+        align: Align::decode(v, "align"),
+        justify: Align::decode(v, "justify"),
+        grow: get_bool(v, "grow"),
+        scroll: get_bool(v, "scroll"),
+    }
+}
+
+fn decode_menu(v: &Value) -> Vec<MenuItem> {
+    match get(v, "menu") {
+        Some(Value::Array(items)) => items
+            .iter()
+            .map(|item| MenuItem {
+                label: decode_spans(get(item, "label")),
+                on_click: get_handler(item, "on_click"),
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+impl Element {
+    pub fn decode(v: &Value) -> Element {
+        let t = get(v, "t").and_then(Value::as_str).unwrap_or("");
+        match t {
+            "col" => Element::Col(decode_container(v)),
+            "row" => Element::Row(decode_container(v)),
+            "text" => Element::Text {
+                spans: decode_spans(get(v, "text")),
+                wrap: get(v, "wrap").and_then(Value::as_bool).unwrap_or(true),
+                grow: get_bool(v, "grow"),
+            },
+            "icon" => Element::Icon {
+                glyph: get_str(v, "glyph").unwrap_or_default(),
+                hl: get_str(v, "hl"),
+            },
+            "button" => Element::Button {
+                label: decode_spans(get(v, "label")),
+                icon: get_str(v, "icon"),
+                tooltip: get(v, "tooltip").map(|t| spans_text(&decode_spans(Some(t)))),
+                on_click: get_handler(v, "on_click"),
+                disabled: get_bool(v, "disabled"),
+                hl: get_str(v, "hl"),
+            },
+            "section" => Element::Section {
+                title: decode_spans(get(v, "title")),
+                collapsed: get_bool(v, "collapsed"),
+                actions: match get(v, "actions") {
+                    Some(Value::Array(a)) => a.iter().map(Element::decode).collect(),
+                    _ => Vec::new(),
+                },
+                on_toggle: get_handler(v, "on_toggle"),
+                body: decode_container(v),
+            },
+            "badge" => Element::Badge {
+                text: decode_spans(get(v, "text")),
+                hl: get_str(v, "hl"),
+            },
+            "spacer" => Element::Spacer,
+            "divider" => Element::Divider,
+            "spinner" => Element::Spinner,
+            "list" | "tree" => Element::List {
+                model: get(v, "model").and_then(Value::as_u64).unwrap_or(0),
+                tree: t == "tree",
+                on_open: get_handler(v, "on_open"),
+                on_select: get_handler(v, "on_select"),
+                on_near_end: get_handler(v, "on_near_end"),
+                menu: decode_menu(v),
+                empty: decode_spans(get(v, "empty")),
+                grow: get(v, "grow").and_then(Value::as_bool).unwrap_or(true),
+            },
+            "markdown" => Element::Markdown {
+                model: get(v, "model").and_then(Value::as_u64).unwrap_or(0),
+                grow: get_bool(v, "grow"),
+            },
+            "input" => Element::Input {
+                key: get_str(v, "key").unwrap_or_default(),
+                value: get_str(v, "value"),
+                placeholder: decode_spans(get(v, "placeholder")),
+                multiline: get_bool(v, "multiline"),
+                on_change: get_handler(v, "on_change"),
+                on_submit: get_handler(v, "on_submit"),
+                grow: get_bool(v, "grow"),
+            },
+            other => Element::Unknown(other.to_string()),
+        }
+    }
+}
+
+/// A widget a plugin registered.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WidgetSpec {
+    pub id: String,
+    pub title: Vec<Span>,
+    pub icon: Option<String>,
+    pub location: crate::layout::Side,
+    pub order: i64,
+    /// Keys (Neovim notation) the widget handles itself while focused.
+    pub keys: Vec<String>,
+}
+
+/// A status bar item.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StatusSpec {
+    pub id: String,
+    pub align: crate::layout::Align,
+    pub priority: i64,
+    pub icon: Option<String>,
+    pub icon_hl: Option<String>,
+    pub text: Vec<Span>,
+    pub tooltip: Option<String>,
+    pub on_click: Option<HandlerId>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Op {
+    Theme(HashMap<String, Style>),
+    Widget(WidgetSpec),
+    Unwidget(String),
+    Tree {
+        id: String,
+        tree: Element,
+    },
+    Show(String),
+    Focus(String),
+    Status(StatusSpec),
+    Unstatus(String),
+    Dock {
+        action: String,
+        side: crate::layout::Side,
+    },
+    /// Changes to a list, tree or text model.
+    Model(crate::model::ModelOp),
+    Unknown(String),
+}
+
+impl Op {
+    pub fn decode(v: &Value) -> Option<Op> {
+        let kind = get(v, "op").and_then(Value::as_str).unwrap_or("");
+        let id = || get_str(v, "id");
+        Some(match kind {
+            "theme" => Op::Theme(
+                get(v, "groups")
+                    .and_then(Value::as_map)
+                    .map(|m| {
+                        m.iter()
+                            .filter_map(|(k, v)| Some((k.as_str()?.to_string(), Style::decode(v))))
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+            ),
+            "widget" => Op::Widget(WidgetSpec {
+                id: id()?,
+                title: decode_spans(get(v, "title")),
+                icon: get_str(v, "icon"),
+                location: get(v, "location")
+                    .and_then(Value::as_str)
+                    .and_then(crate::layout::Side::parse)
+                    .unwrap_or(crate::layout::Side::Left),
+                order: get_i64(v, "order").unwrap_or(100),
+                keys: match get(v, "keys") {
+                    Some(Value::Array(keys)) => keys
+                        .iter()
+                        .filter_map(|k| k.as_str().map(str::to_string))
+                        .collect(),
+                    _ => Vec::new(),
+                },
+            }),
+            "unwidget" => Op::Unwidget(id()?),
+            "tree" => Op::Tree {
+                id: id()?,
+                tree: get(v, "tree").map_or(Element::Unknown(String::new()), Element::decode),
+            },
+            "show" => Op::Show(id()?),
+            "focus" => Op::Focus(id()?),
+            "status" => Op::Status(StatusSpec {
+                id: id()?,
+                align: get(v, "align")
+                    .and_then(Value::as_str)
+                    .and_then(crate::layout::Align::parse)
+                    .unwrap_or(crate::layout::Align::Left),
+                priority: get_i64(v, "priority").unwrap_or(100),
+                icon: get_str(v, "icon"),
+                icon_hl: get_str(v, "icon_hl"),
+                text: decode_spans(get(v, "text")),
+                tooltip: get_str(v, "tooltip"),
+                on_click: get_handler(v, "on_click"),
+            }),
+            "unstatus" => Op::Unstatus(id()?),
+            "dock" => Op::Dock {
+                action: get_str(v, "action")?,
+                side: crate::layout::Side::parse(get(v, "side")?.as_str()?)?,
+            },
+            "model" => Op::Model(crate::model::ModelOp::decode(v)?),
+            other => Op::Unknown(other.to_string()),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn map(pairs: Vec<(&str, Value)>) -> Value {
+        Value::Map(pairs.into_iter().map(|(k, v)| (k.into(), v)).collect())
+    }
+
+    fn handler(id: u64) -> Value {
+        map(vec![("$fn", id.into())])
+    }
+
+    fn chunks(parts: &[(&str, Option<&str>)]) -> Value {
+        Value::Array(
+            parts
+                .iter()
+                .map(|(t, hl)| {
+                    let mut c = vec![Value::from(*t)];
+                    if let Some(hl) = hl {
+                        c.push((*hl).into());
+                    }
+                    Value::Array(c)
+                })
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn decodes_a_widget_registration() {
+        let op = map(vec![
+            ("op", "widget".into()),
+            ("id", "git".into()),
+            ("title", chunks(&[("Git", None)])),
+            ("icon", "\u{e702}".into()),
+            ("location", "right".into()),
+            ("order", 5.into()),
+            ("keys", Value::Array(vec!["<CR>".into(), "s".into()])),
+        ]);
+        let Some(Op::Widget(w)) = Op::decode(&op) else {
+            panic!("not a widget op");
+        };
+        assert_eq!(w.id, "git");
+        assert_eq!(spans_text(&w.title), "Git");
+        assert_eq!(w.location, crate::layout::Side::Right);
+        assert_eq!(w.order, 5);
+        assert_eq!(w.keys, ["<CR>", "s"]);
+    }
+
+    #[test]
+    fn decodes_an_element_tree() {
+        let tree = map(vec![
+            ("t", "col".into()),
+            ("gap", 4.into()),
+            (
+                "c",
+                Value::Array(vec![
+                    map(vec![
+                        ("t", "text".into()),
+                        (
+                            "text",
+                            chunks(&[("M ", Some("DiffChange")), ("a.rs", None)]),
+                        ),
+                    ]),
+                    map(vec![
+                        ("t", "button".into()),
+                        ("label", chunks(&[("Commit", None)])),
+                        ("on_click", handler(7)),
+                    ]),
+                    map(vec![("t", "fancy-new-thing".into())]),
+                ]),
+            ),
+        ]);
+        let Element::Col(col) = Element::decode(&tree) else {
+            panic!("not a column");
+        };
+        assert_eq!(col.gap, 4.);
+        assert_eq!(
+            col.children[0],
+            Element::Text {
+                spans: vec![
+                    Span {
+                        text: "M ".into(),
+                        hl: Some("DiffChange".into())
+                    },
+                    Span::plain("a.rs")
+                ],
+                wrap: true,
+                grow: false,
+            }
+        );
+        assert!(matches!(
+            col.children[1],
+            Element::Button {
+                on_click: Some(7),
+                ..
+            }
+        ));
+        assert_eq!(col.children[2], Element::Unknown("fancy-new-thing".into()));
+    }
+
+    #[test]
+    fn theme_applies_reverse() {
+        let op = map(vec![
+            ("op", "theme".into()),
+            (
+                "groups",
+                map(vec![(
+                    "Search",
+                    map(vec![
+                        ("fg", 0x111111.into()),
+                        ("bg", 0xeeeeee.into()),
+                        ("reverse", true.into()),
+                    ]),
+                )]),
+            ),
+        ]);
+        let Some(Op::Theme(t)) = Op::decode(&op) else {
+            panic!()
+        };
+        assert_eq!(t["Search"].fg, Some(0xeeeeee));
+        assert_eq!(t["Search"].bg, Some(0x111111));
+    }
+
+    #[test]
+    fn bad_ops_are_skipped_not_fatal() {
+        assert_eq!(Op::decode(&map(vec![("op", "widget".into())])), None);
+        assert_eq!(
+            Op::decode(&map(vec![
+                ("op", "dock".into()),
+                ("side", "up".into()),
+                ("action", "toggle".into())
+            ])),
+            None
+        );
+        assert_eq!(
+            Op::decode(&map(vec![("op", "later".into())])),
+            Some(Op::Unknown("later".into()))
+        );
+    }
+
+    #[test]
+    fn plain_string_text_is_one_span() {
+        assert_eq!(
+            decode_spans(Some(&Value::from("hi"))),
+            vec![Span::plain("hi")]
+        );
+    }
+}

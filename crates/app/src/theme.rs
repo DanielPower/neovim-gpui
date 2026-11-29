@@ -5,9 +5,7 @@
 use gpui::{Hsla, Rgba, rgb};
 use nvim_ui::ui::UiState;
 
-// Some colours are for widgets, which come next.
-#[allow(dead_code)]
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Chrome {
     /// The editor's own background, for the area behind everything.
     pub editor_bg: Hsla,
@@ -78,7 +76,9 @@ impl Chrome {
             .map(|c| hsla(c.bg))
             .filter(|c| *c != panel_bg)
             .unwrap_or(mix(panel_fg, panel_bg, 0.3));
-        let selection = group("PmenuSel").or_else(|| group("Visual"));
+        // Visual, like a selection in the editor: usually a quiet background
+        // that keeps the text and icon colours readable.
+        let selection = group("Visual").or_else(|| group("PmenuSel"));
         // Not StatusLine: items keep Neovim's colours (ModeMsg, the ruler),
         // which are meant to be read on the editor background.
         let status = group("MsgArea").unwrap_or(defaults);
@@ -94,7 +94,10 @@ impl Chrome {
             tab_active_fg: hsla(sel.fg),
             accent,
             selection_bg: selection.map_or(mix(panel_fg, panel_bg, 0.8), |c| hsla(c.bg)),
-            selection_fg: selection.map_or(panel_fg, |c| hsla(c.fg)),
+            selection_fg: selection
+                .map(|c| hsla(c.fg))
+                .filter(|&fg| fg != editor_fg)
+                .unwrap_or(panel_fg),
             hover_bg: mix(panel_fg, panel_bg, 0.9),
             status_bg: hsla(status.bg),
             status_fg: hsla(status.fg),

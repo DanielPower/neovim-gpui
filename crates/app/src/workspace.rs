@@ -3,24 +3,23 @@
 //!
 //! Neovim owns everything inside the editor. The window owns the frame around
 //! it: which docks show and how big they are, which widgets go where, and the
-//! order of status bar items. That's saved between sessions (see
-//! [`gui_model::layout`]).
-
-use std::path::PathBuf;
+//! order of status bar items (see [`crate::host`]).
 
 use gpui::{
     AnyElement, App, Context, DragMoveEvent, Entity, FontWeight, HighlightStyle, MouseButton,
-    Pixels, SharedString, StyledText, Window, div, prelude::*, px,
+    Pixels, SharedString, StyleRefinement, StyledText, Window, div, prelude::*, px,
 };
-use gui_model::layout::{
-    Align, ConfigLayout, Layout, MIN_DOCK_SIZE, Saved, Side, StatusDefaults, layout_file,
-};
+use gui_model::layout::{Align, MIN_DOCK_SIZE, Side};
+use gui_model::protocol::StatusSpec;
 use nvim_ui::SpawnConfig;
 use nvim_ui::redraw::StyledChunk;
 use nvim_ui::ui::UiState;
 use rmpv::Value;
 
+use crate::dock::{DockEvent, DockView};
 use crate::editor::{Editor, EditorEvent};
+use crate::elements::{color, styled};
+use crate::host::{Host, HostEvent};
 use crate::menu;
 use crate::status;
 use crate::theme::Chrome;
@@ -34,6 +33,27 @@ const SPLITTER: Pixels = px(5.);
 #[derive(Clone, Copy)]
 struct DraggedEdge(Side);
 
+/// A status bar item being dragged to a new place.
+#[derive(Clone)]
+struct DraggedStatus {
+    id: String,
+    text: String,
+    chrome: Chrome,
+}
+
+impl Render for DraggedStatus {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_2()
+            .rounded_sm()
+            .bg(self.chrome.panel_bg)
+            .text_color(self.chrome.panel_fg)
+            .border_1()
+            .border_color(self.chrome.accent)
+            .child(self.text.clone())
+    }
+}
+
 /// Drawn under the pointer while dragging a dock edge: nothing.
 struct NoPreview;
 
@@ -45,9 +65,8 @@ impl Render for NoPreview {
 
 pub struct Workspace {
     editor: Entity<Editor>,
-    layout: Layout,
-    /// Where the layout is saved, if there's a state folder.
-    layout_path: Option<PathBuf>,
+    host: Entity<Host>,
+    docks: [Entity<DockView>; 3],
     /// A dock edge was dragged and the new size isn't saved yet.
     resized: bool,
     _subscriptions: Vec<gpui::Subscription>,
@@ -55,30 +74,47 @@ pub struct Workspace {
 
 impl Workspace {
     pub fn new(config: SpawnConfig, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let layout_path = layout_file();
-        let saved = layout_path.as_deref().map(Saved::load).unwrap_or_default();
-        let mut layout = Layout::new(saved);
-        for (id, align, priority) in status::BUILTIN {
-            layout.register_status(id, StatusDefaults { align, priority });
-        }
-
         // Before layout runs, guess how much room the frame takes so the
-        // first grid is the right size: the status bar, plus the docks that
-        // will show (none until widgets register).
+        // first grid is about the right size: the status bar. Docks show only
+        // once widgets register, after startup.
         let reserved = gpui::size(px(0.), px(20.) + STATUS_PAD_Y * 2.);
         let editor = cx.new(|cx| Editor::new(config, reserved, window, cx));
-        let subscriptions = vec![
+        let chrome = Chrome::from_ui(editor.read(cx).ui());
+        let host = cx.new(|_| Host::new(editor.downgrade(), chrome));
+        let docks = Side::ALL.map(|side| cx.new(|cx| DockView::new(side, host.clone(), cx)));
+        let mut subscriptions = vec![
             cx.subscribe_in(&editor, window, Self::on_editor_event),
+            cx.subscribe_in(&host, window, Self::on_host_event),
             // The status bar and dock colours follow the editor's state.
-            cx.observe(&editor, |_, _, cx| cx.notify()),
+            cx.observe(&editor, |this, editor, cx| {
+                let e = editor.read(cx);
+                let chrome = Chrome::from_ui(e.ui());
+                let (font, size, line) = (e.ui_font(), e.ui_font_size(), e.cell_height());
+                this.host
+                    .update(cx, |h, cx| h.set_appearance(chrome, font, size, line, cx));
+                cx.notify();
+            }),
+            cx.observe(&host, |_, _, cx| cx.notify()),
         ];
+        for dock in &docks {
+            subscriptions.push(cx.subscribe_in(dock, window, |this, _, event, window, cx| {
+                match event {
+                    DockEvent::FocusEditor => this.focus_editor(window, cx),
+                }
+            }));
+        }
         Workspace {
             editor,
-            layout,
-            layout_path,
+            host,
+            docks,
             resized: false,
             _subscriptions: subscriptions,
         }
+    }
+
+    fn focus_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let handle = self.editor.read(cx).focus_handle();
+        handle.focus(window, cx);
     }
 
     fn on_editor_event(
@@ -90,63 +126,52 @@ impl Workspace {
     ) {
         match event {
             EditorEvent::Config(config) => {
-                if let Some(layout) = map_get(config, "layout") {
-                    self.layout.apply_config(ConfigLayout::from_value(layout));
-                    cx.notify();
-                }
+                self.host.update(cx, |h, cx| h.apply_config(config, cx));
             }
             EditorEvent::Ui(ops) => {
-                for op in ops {
-                    self.apply_op(op, cx);
+                self.host.update(cx, |h, cx| h.apply_ops(ops, cx));
+            }
+        }
+    }
+
+    fn on_host_event(
+        &mut self,
+        _: &Entity<Host>,
+        event: &HostEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            HostEvent::Focus(id) => {
+                let side = self.host.read(cx).layout.side_of(id);
+                if let Some(side) = side {
+                    let handle = self.dock_view(side).read(cx).focus_handle.clone();
+                    handle.focus(window, cx);
                 }
             }
         }
     }
 
-    /// One operation from Neovim (see `UI_NOTIFICATION`).
-    fn apply_op(&mut self, op: &Value, cx: &mut Context<Self>) {
-        let kind = map_get(op, "op").and_then(Value::as_str).unwrap_or("");
-        match kind {
-            "dock" => {
-                let side = map_get(op, "side")
-                    .and_then(Value::as_str)
-                    .and_then(Side::parse);
-                let action = map_get(op, "action").and_then(Value::as_str);
-                let Some(side) = side else {
-                    log::warn!("dock op without a valid side: {op}");
-                    return;
-                };
-                match action {
-                    Some("toggle") => {
-                        self.layout.toggle(side);
-                    }
-                    Some("open") => self.layout.set_open(side, true),
-                    Some("close") => self.layout.set_open(side, false),
-                    other => log::warn!("unknown dock action {other:?}"),
-                }
-                self.layout_changed(cx);
-            }
-            other => log::debug!("ignoring ui op {other:?}"),
+    fn dock_view(&self, side: Side) -> &Entity<DockView> {
+        match side {
+            Side::Left => &self.docks[0],
+            Side::Right => &self.docks[1],
+            Side::Bottom => &self.docks[2],
         }
-    }
-
-    /// Save the layout and redraw.
-    fn layout_changed(&mut self, cx: &mut Context<Self>) {
-        if let Some(path) = &self.layout_path
-            && let Err(err) = self.layout.saved.save(path)
-        {
-            log::warn!("could not save the layout to {}: {err}", path.display());
-        }
-        cx.notify();
     }
 
     fn toggle_dock(&mut self, side: Side, cx: &mut Context<Self>) {
-        self.layout.toggle(side);
-        self.layout_changed(cx);
+        self.host.update(cx, |h, cx| h.toggle_dock(side, cx));
     }
 
     /// A dock edge was dragged to `position`.
-    fn drag_edge(&mut self, side: Side, position: gpui::Point<Pixels>, window: &Window, cx: &App) {
+    fn drag_edge(
+        &mut self,
+        side: Side,
+        position: gpui::Point<Pixels>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         let viewport = window.viewport_size();
         let status = self.status_height(cx);
         let size = match side {
@@ -154,119 +179,38 @@ impl Workspace {
             Side::Right => viewport.width - position.x,
             Side::Bottom => viewport.height - status - position.y,
         };
+        let layout = &self.host.read(cx).layout;
         // Leave the editor room for a few columns or rows.
         let max = match side {
             Side::Left | Side::Right => {
                 let other = [Side::Left, Side::Right]
                     .into_iter()
-                    .filter(|s| *s != side && self.layout.visible(*s))
-                    .map(|s| px(self.layout.dock(s).size))
+                    .filter(|s| *s != side && layout.visible(*s))
+                    .map(|s| px(layout.dock(s).size))
                     .sum::<Pixels>();
                 viewport.width - other - px(160.)
             }
             Side::Bottom => viewport.height - status - px(120.),
         };
         let size = size.min(max).max(px(MIN_DOCK_SIZE));
-        self.layout.set_size(side, size.into());
+        self.host.update(cx, |h, cx| {
+            h.layout.set_size(side, size.into());
+            cx.notify();
+        });
         self.resized = true;
     }
 
     fn status_height(&self, cx: &App) -> Pixels {
         self.editor.read(cx).cell_height() + STATUS_PAD_Y * 2.
     }
-}
 
-/// `map[key]` for a msgpack map with string keys.
-pub fn map_get<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
-    value
-        .as_map()?
-        .iter()
-        .find(|(k, _)| k.as_str() == Some(key))
-        .map(|(_, v)| v)
-}
-
-/// Styled text for Neovim chunks (`[hl, text]` runs) in the given colours.
-fn chunks_text(ui: &UiState, chunks: &[StyledChunk]) -> StyledText {
-    let mut text = String::new();
-    let mut highlights = Vec::new();
-    for chunk in chunks {
-        let start = text.len();
-        text.push_str(&chunk.text);
-        if chunk.hl == 0 {
-            continue;
-        }
-        let colors = ui.colors(chunk.hl);
-        let attrs = ui.attrs(chunk.hl);
-        highlights.push((
-            start..text.len(),
-            HighlightStyle {
-                color: Some(gpui::rgb(colors.fg).into()),
-                font_weight: attrs.filter(|a| a.bold).map(|_| FontWeight::BOLD),
-                ..Default::default()
-            },
-        ));
-    }
-    StyledText::new(SharedString::from(text)).with_highlights(highlights)
-}
-
-impl Workspace {
-    fn dock(&self, side: Side, chrome: &Chrome, cx: &mut Context<Self>) -> AnyElement {
-        let size = px(self.layout.dock(side).size);
-        let widgets = self.layout.widgets(side);
-        let mut tabbar = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .h(px(30.))
-            .px_2()
-            .gap_2()
-            .bg(chrome.tabbar_bg)
-            .text_color(chrome.tab_fg)
-            .border_b_1()
-            .border_color(chrome.border);
-        let body = if widgets.is_empty() {
-            tabbar = tabbar.child(
-                div()
-                    .text_color(chrome.tab_active_fg)
-                    .child(format!("{} panel", capitalize(side.name()))),
-            );
-            div()
-                .p_3()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .text_color(chrome.muted)
-                .child("Nothing here yet.")
-                .child(
-                    "Plugins add panels with require(\"neovim_gpui\").widget(), and you can drag any panel's tab here.",
-                )
-                .into_any_element()
-        } else {
-            let active = self.layout.active(side);
-            for id in &widgets {
-                let selected = Some(*id) == active;
-                tabbar = tabbar.child(
-                    div()
-                        .when(selected, |d| d.text_color(chrome.tab_active_fg))
-                        .child(id.to_string()),
-                );
-            }
-            div().into_any_element()
-        };
-        let panel = div()
-            .flex()
-            .flex_col()
-            .overflow_hidden()
-            .bg(chrome.panel_bg)
-            .text_color(chrome.panel_fg)
-            .child(tabbar)
-            .child(div().flex_1().min_h_0().child(body));
-        let panel = match side {
-            Side::Left | Side::Right => panel.w(size).h_full().flex_none(),
-            Side::Bottom => panel.h(size).w_full().flex_none(),
-        };
-        let _ = cx;
-        panel.into_any_element()
+    /// A dock, drawn again only when it or the host changes, not on every
+    /// editor frame.
+    fn dock(&self, side: Side) -> AnyElement {
+        self.dock_view(side)
+            .clone()
+            .cached(StyleRefinement::default().size_full())
+            .into_any_element()
     }
 
     /// The draggable line between a dock and the editor.
@@ -299,61 +243,174 @@ impl Workspace {
         .into_any_element()
     }
 
-    fn status_bar(&self, chrome: &Chrome, ui: &UiState, height: Pixels) -> AnyElement {
-        let item = |id: &str| -> Option<AnyElement> {
+    /// One status bar item, built-in or a plugin's, or None when it has
+    /// nothing to show.
+    #[allow(clippy::too_many_arguments)]
+    fn status_item(
+        &self,
+        id: &str,
+        align: Align,
+        index: usize,
+        ui: &UiState,
+        host: &Host,
+        chrome: Chrome,
+    ) -> Option<AnyElement> {
+        let (content, text, on_click, tooltip) = if let Some(spec) = host.status.get(id) {
+            let StatusSpec {
+                icon,
+                icon_hl,
+                text,
+                on_click,
+                tooltip,
+                ..
+            } = spec;
+            if icon.is_none() && text.iter().all(|s| s.text.is_empty()) {
+                return None;
+            }
+            let mut row = div().flex().flex_row().items_center().gap_1();
+            if let Some(icon) = icon {
+                row = row.child(crate::elements::icon(
+                    host,
+                    icon,
+                    icon_hl.as_deref(),
+                    chrome.status_fg,
+                ));
+            }
+            row = row.child(styled(host, text));
+            (
+                row.into_any_element(),
+                gui_model::protocol::spans_text(text),
+                *on_click,
+                tooltip.clone(),
+            )
+        } else {
             let chunks = status::builtin(ui, id);
             if chunks.is_empty() {
                 return None;
             }
-            Some(
-                div()
-                    .id(SharedString::from(format!("status-{id}")))
-                    .flex_none()
-                    .whitespace_nowrap()
-                    .child(chunks_text(ui, &chunks))
-                    .into_any_element(),
+            let text: String = chunks.iter().map(|c| c.text.as_str()).collect();
+            (
+                chunks_text(ui, &chunks).into_any_element(),
+                text,
+                None,
+                None,
             )
         };
-        let left: Vec<AnyElement> = self
-            .layout
-            .status(Align::Left)
-            .into_iter()
-            .filter_map(item)
-            .collect();
-        let right: Vec<AnyElement> = self
-            .layout
-            .status(Align::Right)
-            .into_iter()
-            .filter_map(item)
-            .collect();
+        let host_entity = self.host.clone();
+        let drop_id = id.to_string();
+        let mut item = div()
+            .id(SharedString::from(format!("status-{id}")))
+            .flex_none()
+            .px_1()
+            .rounded_sm()
+            .whitespace_nowrap()
+            .child(content)
+            .on_drag(
+                DraggedStatus {
+                    id: id.to_string(),
+                    text,
+                    chrome,
+                },
+                |d, _, _, cx| cx.new(|_| d.clone()),
+            )
+            .drag_over::<DraggedStatus>(move |s, _, _, _| s.bg(chrome.hover_bg))
+            .on_drop(move |d: &DraggedStatus, _, cx| {
+                if d.id != drop_id {
+                    let id = d.id.clone();
+                    host_entity.update(cx, |h, cx| h.move_status(&id, align, index, cx));
+                }
+            });
+        if let Some(handler) = on_click {
+            let host = self.host.clone();
+            item = item
+                .cursor_pointer()
+                .hover(move |s| s.bg(chrome.hover_bg))
+                .on_click(move |_, _, cx| host.update(cx, |h, cx| h.fire(handler, Value::Nil, cx)));
+        }
+        if let Some(tip) = tooltip {
+            item = item.tooltip(crate::elements::tooltip(tip, chrome));
+        }
+        Some(item.into_any_element())
+    }
+
+    fn status_bar(&self, chrome: Chrome, ui: &UiState, height: Pixels, cx: &App) -> AnyElement {
+        let host = self.host.read(cx);
+        let half = |align: Align| -> Vec<AnyElement> {
+            host.layout
+                .status(align)
+                .into_iter()
+                .enumerate()
+                .filter_map(|(i, id)| self.status_item(id, align, i, ui, host, chrome))
+                .collect()
+        };
+        let (left, right) = (half(Align::Left), half(Align::Right));
+        let drop_end = |align: Align| {
+            let host = self.host.clone();
+            let count = host.read(cx).layout.status(align).len();
+            move |d: &DraggedStatus, _: &mut Window, cx: &mut App| {
+                let id = d.id.clone();
+                host.update(cx, |h, cx| h.move_status(&id, align, count, cx));
+            }
+        };
         div()
+            .id("status-bar")
             .flex()
             .flex_row()
             .flex_none()
             .items_center()
             .w_full()
-            .overflow_hidden()
             .h(height)
-            .py(STATUS_PAD_Y)
-            .px_3()
-            .gap_4()
+            .overflow_hidden()
+            .px_2()
+            .gap_3()
             .bg(chrome.status_bg)
             .text_color(chrome.status_fg)
             .border_t_1()
             .border_color(chrome.border)
             .children(left)
-            .child(div().flex_1())
+            // The space between the halves: dropping there puts an item at
+            // the end of the left half.
+            .child(
+                div()
+                    .id("status-gap")
+                    .flex_1()
+                    .h_full()
+                    .on_drop(drop_end(Align::Left)),
+            )
             .children(right)
+            .child(
+                div()
+                    .id("status-end")
+                    .w(px(8.))
+                    .h_full()
+                    .on_drop(drop_end(Align::Right)),
+            )
             .into_any_element()
     }
 }
 
-fn capitalize(s: &str) -> String {
-    let mut c = s.chars();
-    match c.next() {
-        Some(f) => f.to_uppercase().chain(c).collect(),
-        None => String::new(),
+/// Styled text for Neovim chunks (`[hl, text]` runs).
+fn chunks_text(ui: &UiState, chunks: &[StyledChunk]) -> StyledText {
+    let mut text = String::new();
+    let mut highlights = Vec::new();
+    for chunk in chunks {
+        let start = text.len();
+        text.push_str(&chunk.text);
+        if chunk.hl == 0 {
+            continue;
+        }
+        let colors = ui.colors(chunk.hl);
+        let attrs = ui.attrs(chunk.hl);
+        highlights.push((
+            start..text.len(),
+            HighlightStyle {
+                color: Some(color(colors.fg)),
+                font_weight: attrs.filter(|a| a.bold).map(|_| FontWeight::BOLD),
+                ..Default::default()
+            },
+        ));
     }
+    StyledText::new(SharedString::from(text)).with_highlights(highlights)
 }
 
 impl Render for Workspace {
@@ -363,12 +420,18 @@ impl Render for Workspace {
         let font = editor.ui_font();
         let font_size = editor.ui_font_size();
         let status_bar = self.status_bar(
-            &chrome,
+            chrome,
             editor.ui(),
             editor.cell_height() + STATUS_PAD_Y * 2.,
+            cx,
         );
+        let layout = &self.host.read(cx).layout;
+        let show = |side| layout.visible(side);
+        let size = |side| px(layout.dock(side).size);
+        let (left, right, bottom) = (show(Side::Left), show(Side::Right), show(Side::Bottom));
+        let (left_size, right_size, bottom_size) =
+            (size(Side::Left), size(Side::Right), size(Side::Bottom));
 
-        let show = |side| self.layout.visible(side);
         let mut middle = div().flex().flex_col().flex_1().min_w_0().h_full().child(
             div()
                 .flex_1()
@@ -377,22 +440,36 @@ impl Render for Workspace {
                 .overflow_hidden()
                 .child(self.editor.clone()),
         );
-        if show(Side::Bottom) {
-            middle = middle
-                .child(self.splitter(Side::Bottom, &chrome))
-                .child(self.dock(Side::Bottom, &chrome, cx));
+        if bottom {
+            middle = middle.child(self.splitter(Side::Bottom, &chrome)).child(
+                div()
+                    .h(bottom_size)
+                    .w_full()
+                    .flex_none()
+                    .child(self.dock(Side::Bottom)),
+            );
         }
         let mut row = div().flex().flex_row().flex_1().min_h_0().w_full();
-        if show(Side::Left) {
+        if left {
             row = row
-                .child(self.dock(Side::Left, &chrome, cx))
+                .child(
+                    div()
+                        .w(left_size)
+                        .h_full()
+                        .flex_none()
+                        .child(self.dock(Side::Left)),
+                )
                 .child(self.splitter(Side::Left, &chrome));
         }
         row = row.child(middle);
-        if show(Side::Right) {
-            row = row
-                .child(self.splitter(Side::Right, &chrome))
-                .child(self.dock(Side::Right, &chrome, cx));
+        if right {
+            row = row.child(self.splitter(Side::Right, &chrome)).child(
+                div()
+                    .w(right_size)
+                    .h_full()
+                    .flex_none()
+                    .child(self.dock(Side::Right)),
+            );
         }
 
         div()
@@ -406,7 +483,6 @@ impl Render for Workspace {
                 cx.listener(|this, e: &DragMoveEvent<DraggedEdge>, window, cx| {
                     let side = e.drag(cx).0;
                     this.drag_edge(side, e.event.position, window, cx);
-                    cx.notify();
                 }),
             )
             // Save the new size once the drag ends.
@@ -414,7 +490,7 @@ impl Render for Workspace {
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
                     if std::mem::take(&mut this.resized) {
-                        this.layout_changed(cx);
+                        this.host.update(cx, |h, cx| h.layout_changed(cx));
                     }
                 }),
             )

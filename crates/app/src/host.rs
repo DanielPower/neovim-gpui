@@ -1,0 +1,262 @@
+//! The state behind the frame around the editor: the dock layout, the
+//! widgets and status items plugins registered, their highlight groups and
+//! data models. Fed by `neovim_gpui.ui` notifications; read by the docks and
+//! the status bar.
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+
+use gpui::{Context, Font, Pixels, WeakEntity, px};
+use gui_model::layout::{
+    Align, ConfigLayout, Layout, Saved, Side, StatusDefaults, WidgetDefaults, layout_file,
+};
+use gui_model::model::Models;
+use gui_model::protocol::{Element, HandlerId, Op, StatusSpec, Style, WidgetSpec};
+use rmpv::Value;
+
+use crate::editor::Editor;
+use crate::status;
+use crate::theme::Chrome;
+
+pub struct WidgetState {
+    pub spec: WidgetSpec,
+    pub tree: Option<Element>,
+}
+
+/// Something the window should do after the host changed.
+pub enum HostEvent {
+    /// Give a widget keyboard focus.
+    Focus(String),
+}
+
+impl gpui::EventEmitter<HostEvent> for Host {}
+
+pub struct Host {
+    pub layout: Layout,
+    layout_path: Option<PathBuf>,
+    pub widgets: HashMap<String, WidgetState>,
+    pub status: HashMap<String, StatusSpec>,
+    pub theme: HashMap<String, Style>,
+    pub models: Models,
+    /// Colours and font for the frame, from the editor.
+    pub chrome: Chrome,
+    pub font: Option<Font>,
+    pub font_size: Pixels,
+    pub line_height: Pixels,
+    /// Selected item of each list or tree, by model id.
+    pub selection: HashMap<u64, String>,
+    /// Sections the user collapsed or expanded, by widget and title.
+    pub collapsed: HashMap<(String, String), bool>,
+    editor: WeakEntity<Editor>,
+    /// Widgets last reported visible to Lua.
+    visible: HashSet<String>,
+}
+
+impl Host {
+    pub fn new(editor: WeakEntity<Editor>, chrome: Chrome) -> Self {
+        let layout_path = layout_file();
+        let saved = layout_path.as_deref().map(Saved::load).unwrap_or_default();
+        let mut layout = Layout::new(saved);
+        for (id, align, priority) in status::BUILTIN {
+            layout.register_status(id, StatusDefaults { align, priority });
+        }
+        Host {
+            layout,
+            layout_path,
+            widgets: HashMap::new(),
+            status: HashMap::new(),
+            theme: HashMap::new(),
+            models: Models::default(),
+            chrome,
+            font: None,
+            font_size: px(14.),
+            line_height: px(17.),
+            selection: HashMap::new(),
+            collapsed: HashMap::new(),
+            editor,
+            visible: HashSet::new(),
+        }
+    }
+
+    /// Call a function of the Lua runtime (`_event`, `_visible`, ...).
+    pub fn call(&self, function: &str, args: Vec<Value>, cx: &mut Context<Self>) {
+        if let Some(editor) = self.editor.upgrade() {
+            editor.read(cx).call_runtime(function, args);
+        }
+    }
+
+    /// Tell Lua a handler fired.
+    pub fn fire(&self, handler: HandlerId, args: Value, cx: &mut Context<Self>) {
+        self.call("_event", vec![handler.into(), args], cx);
+    }
+
+    pub fn style(&self, hl: Option<&str>) -> Option<&Style> {
+        self.theme.get(hl?)
+    }
+
+    pub fn apply_config(&mut self, config: &Value, cx: &mut Context<Self>) {
+        if let Some(layout) = gui_model::protocol::get(config, "layout") {
+            self.layout.apply_config(ConfigLayout::from_value(layout));
+            self.layout_changed(cx);
+        }
+    }
+
+    pub fn apply_ops(&mut self, ops: &[Value], cx: &mut Context<Self>) {
+        let mut layout_changed = false;
+        for raw in ops {
+            let Some(op) = Op::decode(raw) else {
+                log::warn!("ignoring a malformed ui op: {raw}");
+                continue;
+            };
+            match op {
+                Op::Theme(groups) => self.theme.extend(groups),
+                Op::Widget(spec) => {
+                    self.layout.register_widget(
+                        &spec.id,
+                        WidgetDefaults {
+                            side: spec.location,
+                            order: spec.order,
+                        },
+                    );
+                    let id = spec.id.clone();
+                    let tree = self.widgets.remove(&id).and_then(|w| w.tree);
+                    self.widgets.insert(id, WidgetState { spec, tree });
+                    layout_changed = true;
+                }
+                Op::Unwidget(id) => {
+                    self.widgets.remove(&id);
+                    self.layout.unregister_widget(&id);
+                    self.visible.remove(&id);
+                    layout_changed = true;
+                }
+                Op::Tree { id, tree } => {
+                    if let Some(w) = self.widgets.get_mut(&id) {
+                        w.tree = Some(tree);
+                    }
+                }
+                Op::Show(id) => {
+                    self.layout.activate(&id);
+                    layout_changed = true;
+                }
+                Op::Focus(id) => {
+                    self.layout.activate(&id);
+                    layout_changed = true;
+                    cx.emit(HostEvent::Focus(id));
+                }
+                Op::Status(spec) => {
+                    self.layout.register_status(
+                        &spec.id,
+                        StatusDefaults {
+                            align: spec.align,
+                            priority: spec.priority,
+                        },
+                    );
+                    self.status.insert(spec.id.clone(), spec);
+                }
+                Op::Unstatus(id) => {
+                    self.status.remove(&id);
+                    self.layout.unregister_status(&id);
+                }
+                Op::Dock { action, side } => {
+                    match action.as_str() {
+                        "toggle" => {
+                            self.layout.toggle(side);
+                        }
+                        "open" => self.layout.set_open(side, true),
+                        "close" => self.layout.set_open(side, false),
+                        other => log::warn!("unknown dock action {other:?}"),
+                    }
+                    layout_changed = true;
+                }
+                Op::Model(op) => {
+                    let model = op.model;
+                    for key in self.models.apply(op) {
+                        self.call("_load", vec![model.into(), key.into()], cx);
+                    }
+                    if let Some(key) = self.models.trees.get(&model).and_then(|m| m.reveal.clone())
+                    {
+                        self.selection.insert(model, key);
+                    }
+                }
+                Op::Unknown(name) => log::debug!("ignoring ui op {name:?}"),
+            }
+        }
+        if layout_changed {
+            self.layout_changed(cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    /// Save the layout, tell Lua which widgets are showing, and redraw.
+    pub fn layout_changed(&mut self, cx: &mut Context<Self>) {
+        if let Some(path) = &self.layout_path
+            && let Err(err) = self.layout.saved.save(path)
+        {
+            log::warn!("could not save the layout to {}: {err}", path.display());
+        }
+        self.report_visibility(cx);
+        cx.notify();
+    }
+
+    /// `on_show` / `on_hide` for widgets whose tab came into or out of view.
+    fn report_visibility(&mut self, cx: &mut Context<Self>) {
+        let now: HashSet<String> = Side::ALL
+            .into_iter()
+            .filter(|&side| self.layout.visible(side))
+            .filter_map(|side| self.layout.active(side).map(str::to_string))
+            .collect();
+        let shown: Vec<String> = now.difference(&self.visible).cloned().collect();
+        let hidden: Vec<String> = self.visible.difference(&now).cloned().collect();
+        for id in hidden {
+            self.call("_visible", vec![id.into(), false.into()], cx);
+        }
+        for id in shown {
+            self.call("_visible", vec![id.into(), true.into()], cx);
+        }
+        self.visible = now;
+    }
+
+    pub fn toggle_dock(&mut self, side: Side, cx: &mut Context<Self>) {
+        self.layout.toggle(side);
+        self.layout_changed(cx);
+    }
+
+    pub fn activate(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.layout.activate(id);
+        self.layout_changed(cx);
+    }
+
+    pub fn move_widget(&mut self, id: &str, side: Side, index: usize, cx: &mut Context<Self>) {
+        self.layout.move_widget(id, side, index);
+        self.layout_changed(cx);
+    }
+
+    pub fn move_status(&mut self, id: &str, align: Align, index: usize, cx: &mut Context<Self>) {
+        self.layout.move_status(id, align, index);
+        self.layout_changed(cx);
+    }
+
+    /// Update the frame's colours and font from the editor, redrawing only if
+    /// they changed.
+    pub fn set_appearance(
+        &mut self,
+        chrome: Chrome,
+        font: Font,
+        font_size: Pixels,
+        line_height: Pixels,
+        cx: &mut Context<Self>,
+    ) {
+        let same = self.font.as_ref() == Some(&font)
+            && self.font_size == font_size
+            && self.line_height == line_height
+            && self.chrome == chrome;
+        if !same {
+            self.chrome = chrome;
+            self.font = Some(font);
+            self.font_size = font_size;
+            self.line_height = line_height;
+            cx.notify();
+        }
+    }
+}

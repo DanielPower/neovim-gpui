@@ -1,4 +1,7 @@
+mod dock;
 mod editor;
+mod elements;
+mod host;
 mod input;
 mod menu;
 mod renderer;

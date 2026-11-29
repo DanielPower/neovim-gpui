@@ -30,6 +30,12 @@ closing the window runs `:confirm qall`, so unsaved changes prompt first.
   saved in `~/.local/state/neovim-gpui/layout.json`. The status bar along the
   bottom shows the mode (`-- INSERT --`), pending keys (`showcmd`), the search
   count and the ruler, which Neovim would otherwise put on its message line.
+- **Plugins in Lua.** Neovim plugins can add panels to the docks (with
+  buttons, sections, and lists and trees that stay fast with 100,000 items)
+  and items to the status bar through `require("neovim_gpui")`. Users drag a
+  panel's tab to another dock, and status items along the bar. See
+  [docs/plugins.md](docs/plugins.md), and [plugins/](plugins) for examples
+  such as a Git branch picker in the status bar.
 - **Messages** stack in the bottom right, newest first, and time out unless
   they're a prompt. A command's output (`:ls`, `:version`) is one message, a
   repeated message shows a count, and long output says how much is cut off.

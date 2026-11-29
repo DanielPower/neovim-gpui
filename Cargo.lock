@@ -3204,6 +3204,7 @@ version = "0.1.0"
 dependencies = [
  "async-channel",
  "futures",
+ "gui-model",
  "log",
  "rmpv",
  "thiserror 2.0.21",

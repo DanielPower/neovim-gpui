@@ -1,0 +1,705 @@
+-- neovim-gpui's Lua API: widgets in the docks around the editor, status bar
+-- items, and the plumbing that sends them to the GUI.
+--
+-- Only exists when running inside neovim-gpui, so plugins should load it with
+--   local ok, gui = pcall(require, "neovim_gpui")
+--
+-- Everything sent to the GUI is queued and flushed once per event loop turn,
+-- so a plugin can update freely without flooding the channel.
+
+local M = {}
+
+local chan, ui_method
+local queue = {}
+local flush_scheduled = false
+
+-- Handlers: functions in element trees and status items are replaced by ids
+-- the GUI sends back when something is clicked. Each owner (a widget or a
+-- status item) has its own set, dropped when it sets new content.
+local handlers = {}
+local owner_handlers = {}
+local next_handler = 1
+
+-- Highlight groups the GUI has been told about, so each is sent once (and
+-- again after a colorscheme change).
+local sent_groups = {}
+local pending_groups = {}
+
+local widgets = {}
+local status_items = {}
+
+local function flush()
+  flush_scheduled = false
+  if not chan then
+    return
+  end
+  if next(pending_groups) then
+    local groups = {}
+    for name in pairs(pending_groups) do
+      local hl = vim.api.nvim_get_hl(0, { name = name, link = false })
+      groups[name] = {
+        fg = hl.fg,
+        bg = hl.bg,
+        sp = hl.sp,
+        bold = hl.bold or nil,
+        italic = hl.italic or nil,
+        underline = (hl.underline or hl.undercurl) or nil,
+        strikethrough = hl.strikethrough or nil,
+        reverse = hl.reverse or nil,
+      }
+      sent_groups[name] = true
+    end
+    pending_groups = {}
+    -- Ahead of the ops that use them.
+    table.insert(queue, 1, { op = "theme", groups = groups })
+  end
+  if #queue == 0 then
+    return
+  end
+  local ops = queue
+  queue = {}
+  vim.rpcnotify(chan, ui_method, ops)
+end
+
+--- Queue an operation for the GUI. Internal, but plugins extending the GUI
+--- protocol may use it.
+function M._send(op)
+  queue[#queue + 1] = op
+  if not flush_scheduled then
+    flush_scheduled = true
+    vim.schedule(flush)
+  end
+end
+
+--- Send everything queued now instead of at the end of this event loop turn.
+--- Tests use it; plugins shouldn't need to.
+M._flush = flush
+
+local function use_group(name)
+  if type(name) == "string" and name ~= "" and not sent_groups[name] then
+    pending_groups[name] = true
+  end
+end
+
+local function release(owner)
+  for _, id in ipairs(owner_handlers[owner] or {}) do
+    handlers[id] = nil
+  end
+  owner_handlers[owner] = {}
+end
+
+local function handler(owner, fn)
+  local id = next_handler
+  next_handler = next_handler + 1
+  handlers[id] = fn
+  table.insert(owner_handlers[owner], id)
+  return { ["$fn"] = id }
+end
+
+-- Text: a string, or a list of { text, hl_group } chunks.
+local function spans(text, hl)
+  if text == nil then
+    return nil
+  end
+  if type(text) ~= "table" then
+    use_group(hl)
+    return { { tostring(text), hl } }
+  end
+  local out = {}
+  for _, chunk in ipairs(text) do
+    if type(chunk) == "string" then
+      chunk = { chunk, hl }
+    end
+    local group = chunk[2] or hl
+    use_group(group)
+    out[#out + 1] = { tostring(chunk[1] or ""), group }
+  end
+  return out
+end
+M._spans = spans
+
+-- Props whose values are text, highlight groups or handlers, by name.
+local text_props = { text = true, label = true, title = true, desc = true, placeholder = true, tooltip = true }
+
+-- Turn an element tree into what the GUI reads: functions become handler
+-- ids, text becomes chunks, highlight groups are noted for the theme.
+local function serialize(owner, el)
+  if type(el) == "string" then
+    return { t = "text", text = spans(el) }
+  end
+  if type(el) ~= "table" then
+    return nil
+  end
+  local out = {}
+  local children = {}
+  for k, v in pairs(el) do
+    if type(k) == "number" then
+      children[k] = v
+    elseif type(v) == "function" then
+      out[k] = handler(owner, v)
+    elseif text_props[k] then
+      out[k] = spans(v, el.hl)
+    elseif k == "hl" or k:match("_hl$") then
+      use_group(v)
+      out[k] = v
+    elseif k == "actions" or k == "items" or k == "menu" then
+      local list = {}
+      for i, item in ipairs(v) do
+        list[i] = serialize(owner, item)
+      end
+      out[k] = list
+    elseif k == "model" and type(v) == "table" then
+      out[k] = v.id
+    else
+      out[k] = v
+    end
+  end
+  if #children > 0 then
+    local c = {}
+    for i = 1, #children do
+      c[#c + 1] = serialize(owner, children[i])
+    end
+    out.c = c
+  end
+  return out
+end
+M._serialize = serialize
+
+---------------------------------------------------------------------------
+-- Element constructors. Each takes a table of props, with children (if it
+-- has any) in its list part: gui.col{ gap = 4, gui.text("a"), gui.text("b") }
+---------------------------------------------------------------------------
+
+local function element(t)
+  return function(props)
+    props = props or {}
+    if type(props) ~= "table" then
+      props = { props }
+    end
+    props.t = t
+    return props
+  end
+end
+
+--- A column of children. Props: gap, pad, align ("start"|"center"|"end"),
+--- grow (fill the space left), scroll (scroll when too tall).
+M.col = element("col")
+--- A row of children. Props: gap, pad, align, justify ("start"|"center"|
+--- "end"|"between"), grow.
+M.row = element("row")
+--- A collapsible section with a header, like the views in VS Code's side bar.
+--- Props: title, collapsed, actions (a list of buttons in the header), grow.
+M.section = element("section")
+--- A clickable label or icon. Props: label, icon, on_click, tooltip, disabled,
+--- hl.
+M.button = element("button")
+--- Fills the space left in a row or column.
+M.spacer = element("spacer")
+--- A thin line between things.
+M.divider = element("divider")
+--- A small highlighted label, e.g. a count. Props: text, hl.
+M.badge = element("badge")
+--- A pulsing dot, for work in progress.
+M.spinner = element("spinner")
+--- A list showing a list_model, drawing only the rows in view. Props:
+--- model, on_open(item) (click or Enter), on_select(item), on_near_end()
+--- (scrolled near the bottom: load more), menu (right-click items:
+--- { { label = "Stage", on_click = function(item) end } }), empty (text when
+--- there are no items), grow (default true: fill the space left).
+--- Handlers get { key = item_key }.
+M.list = element("list")
+--- A tree showing a tree_model. Same props as gui.list; clicking a node
+--- with children expands it, double-clicking opens it.
+M.tree = element("tree")
+--- Rendered Markdown from a text_model. Props: model, grow.
+M.markdown = element("markdown")
+--- A text field. Props: key (keeps its text across re-renders), value,
+--- placeholder, multiline, on_change(text), on_submit(text), grow.
+M.input = element("input")
+
+--- Text: gui.text("plain"), gui.text("warn", "WarningMsg"), or chunks
+--- gui.text{ { "M ", "DiffChange" }, { "src/main.rs" } }. Wraps by default;
+--- pass { wrap = false } as the third argument to truncate instead.
+function M.text(text, hl, opts)
+  local el = { t = "text", text = text, hl = hl }
+  if type(hl) == "table" then
+    el.hl, opts = nil, hl
+  end
+  for k, v in pairs(opts or {}) do
+    el[k] = v
+  end
+  return el
+end
+
+--- One glyph (a Nerd Font icon works without installing a Nerd Font).
+function M.icon(glyph, hl)
+  return { t = "icon", glyph = glyph, hl = hl }
+end
+
+---------------------------------------------------------------------------
+-- Widgets
+---------------------------------------------------------------------------
+
+local Widget = {}
+Widget.__index = Widget
+
+local function register(w)
+  M._send({
+    op = "widget",
+    id = w.id,
+    title = w.title,
+    icon = w.icon,
+    location = w.location,
+    order = w.order,
+    keys = w._keys,
+  })
+end
+
+--- Add a widget (a panel) to one of the docks around the editor.
+---
+--- spec:
+---   id        stable id; the saved layout and g:neovim_gpui.layout use it
+---   title     tab title
+---   icon      a glyph for the tab
+---   location  default dock: "left" | "right" | "bottom" (default "left")
+---   order     position among the dock's widgets (default 100)
+---   keys      { [lhs] = function() end } for when the widget has focus,
+---             in Neovim key notation ("<CR>", "j", "<C-r>")
+---   on_show   called when the widget's tab becomes visible
+---   on_hide   called when it's hidden
+---   render    optional function(widget) returning the element tree; called
+---             by widget:render()
+---
+--- Returns a widget with :set(tree), :render(), :focus(), :show(), :remove()
+--- and a `visible` field.
+function M.widget(spec)
+  assert(type(spec) == "table" and type(spec.id) == "string", "widget needs an id")
+  local old = widgets[spec.id]
+  if old then
+    old:remove()
+  end
+  local w = setmetatable({
+    id = spec.id,
+    title = spec.title or spec.id,
+    icon = spec.icon,
+    location = spec.location or "left",
+    order = spec.order or 100,
+    on_show = spec.on_show,
+    on_hide = spec.on_hide,
+    render_fn = spec.render,
+    visible = false,
+    _key_fns = {},
+    _keys = {},
+  }, Widget)
+  for lhs, fn in pairs(spec.keys or {}) do
+    w._key_fns[lhs] = fn
+    w._keys[#w._keys + 1] = lhs
+  end
+  widgets[w.id] = w
+  owner_handlers[w] = {}
+  register(w)
+  if w.render_fn then
+    w:render()
+  end
+  return w
+end
+
+--- Replace the widget's content with an element tree.
+function Widget:set(tree)
+  release(self)
+  self._tree = tree
+  M._send({ op = "tree", id = self.id, tree = serialize(self, tree) })
+end
+
+--- Call the widget's render function and show the result.
+function Widget:render()
+  if self.render_fn then
+    self:set(self.render_fn(self))
+  end
+end
+
+--- Change the title or icon shown on the widget's tab.
+function Widget:update(props)
+  self.title = props.title or self.title
+  self.icon = props.icon or self.icon
+  register(self)
+end
+
+--- Show the widget's dock and select its tab.
+function Widget:show()
+  M._send({ op = "show", id = self.id })
+end
+
+--- Show the widget and give it keyboard focus.
+function Widget:focus()
+  M._send({ op = "focus", id = self.id })
+end
+
+function Widget:remove()
+  release(self)
+  owner_handlers[self] = nil
+  if widgets[self.id] == self then
+    widgets[self.id] = nil
+  end
+  M._send({ op = "unwidget", id = self.id })
+end
+
+function M.get_widget(id)
+  return widgets[id]
+end
+
+---------------------------------------------------------------------------
+-- Status bar items
+---------------------------------------------------------------------------
+
+local StatusItem = {}
+StatusItem.__index = StatusItem
+
+--- Add an item to the status bar. Status items can be reordered (and moved
+--- between the bar's left and right halves) but not into a dock.
+---
+--- spec: id, align ("left"|"right", default "left"), priority (lower sits
+--- further out; default 100).
+---
+--- Returns an item with :set{ icon, text, hl, icon_hl, tooltip, on_click }
+--- and :remove().
+function M.status_item(spec)
+  assert(type(spec) == "table" and type(spec.id) == "string", "status item needs an id")
+  local old = status_items[spec.id]
+  if old then
+    old:remove()
+  end
+  local item = setmetatable({
+    id = spec.id,
+    align = spec.align or "left",
+    priority = spec.priority or 100,
+  }, StatusItem)
+  status_items[item.id] = item
+  owner_handlers[item] = {}
+  item:set(spec.content or {})
+  return item
+end
+
+function StatusItem:set(content)
+  release(self)
+  self.content = content
+  use_group(content.hl)
+  use_group(content.icon_hl)
+  M._send({
+    op = "status",
+    id = self.id,
+    align = self.align,
+    priority = self.priority,
+    icon = content.icon,
+    icon_hl = content.icon_hl,
+    text = spans(content.text, content.hl),
+    tooltip = content.tooltip,
+    on_click = content.on_click and handler(self, content.on_click) or nil,
+  })
+end
+
+function StatusItem:remove()
+  release(self)
+  owner_handlers[self] = nil
+  if status_items[self.id] == self then
+    status_items[self.id] = nil
+  end
+  M._send({ op = "unstatus", id = self.id })
+end
+
+---------------------------------------------------------------------------
+-- Docks
+---------------------------------------------------------------------------
+
+--- Show, hide or toggle a dock: action is "toggle" | "open" | "close", side
+--- is "left" | "right" | "bottom".
+function M.dock(action, side)
+  M._send({ op = "dock", action = action, side = side })
+end
+
+---------------------------------------------------------------------------
+-- Models: the data behind lists, trees and Markdown views
+---------------------------------------------------------------------------
+
+local models = {}
+local next_model = 1
+
+-- Changes to one model in one event loop turn go out as one op.
+local function change(model, c)
+  local last = queue[#queue]
+  if last and last.op == "model" and last.id == model.id then
+    table.insert(last.changes, c)
+  else
+    M._send({ op = "model", id = model.id, changes = { c } })
+  end
+end
+
+-- An item as the GUI reads it: key as a string, text as chunks.
+local function norm_item(item)
+  local out = {
+    key = tostring(item.key),
+    text = spans(item.text or item.key, item.hl),
+    icon = item.icon,
+    icon_hl = item.icon_hl,
+    desc = spans(item.desc, item.desc_hl or "Comment"),
+    badge = spans(item.badge, item.badge_hl),
+    tooltip = item.tooltip,
+    has_children = item.has_children,
+    expanded = item.expanded,
+  }
+  use_group(item.icon_hl)
+  if item.children then
+    local children = {}
+    for i, c in ipairs(item.children) do
+      children[i] = norm_item(c)
+    end
+    out.children = children
+  end
+  return out
+end
+
+local function norm_items(items)
+  local out = {}
+  for i, item in ipairs(items or {}) do
+    out[i] = norm_item(item)
+  end
+  return out
+end
+
+local Model = {}
+Model.__index = Model
+
+local function new_model(kind, opts)
+  opts = opts or {}
+  local m = setmetatable({
+    id = next_model,
+    kind = kind,
+    load = opts.load,
+    _items = {},
+  }, Model)
+  next_model = next_model + 1
+  models[m.id] = m
+  return m
+end
+
+--- A list's data. Items are tables:
+---   key        unique id (string or number); events name items by it
+---   text       a string or { { text, hl }, ... } chunks; defaults to key
+---   hl         highlight group for a plain-string text
+---   icon       a glyph; icon_hl its highlight group
+---   desc       quieter text after it (desc_hl, default "Comment")
+---   badge      short text at the right edge (badge_hl)
+---   tooltip    text shown on hover
+function M.list_model()
+  return new_model("list")
+end
+
+--- A tree's data. Items take the list fields plus:
+---   has_children   can be expanded; children are loaded on first expand
+---   expanded       start expanded
+---   children       children given up front (small trees)
+--- opts.load(key, done) loads a node's children: call done(items), now or
+--- later (after async work).
+function M.tree_model(opts)
+  return new_model("tree", opts)
+end
+
+--- Markdown text, which can be streamed in with :append().
+function M.text_model()
+  return new_model("text")
+end
+
+--- Replace the items. When only some items changed (same keys in the same
+--- order), only those are sent.
+function Model:set(items)
+  local new = norm_items(items)
+  local old = self._items
+  local same_keys = #old == #new and #new > 0
+  if same_keys then
+    for i = 1, #new do
+      if old[i].key ~= new[i].key then
+        same_keys = false
+        break
+      end
+    end
+  end
+  if same_keys then
+    for i = 1, #new do
+      if not vim.deep_equal(old[i], new[i]) then
+        if new[i].children and not vim.deep_equal(old[i].children, new[i].children) then
+          change(self, { k = "children", parent = new[i].key, items = new[i].children })
+        end
+        change(self, { k = "update", item = new[i] })
+      end
+    end
+  else
+    change(self, { k = "set", items = new })
+  end
+  self._items = new
+end
+
+--- Remove `delete` items at index `at` (0-based) and insert `items` there.
+--- `parent` is a tree node's key, or nil for the top level.
+function Model:splice(at, delete, items, parent)
+  local n = norm_items(items)
+  if parent == nil then
+    for _ = 1, delete do
+      table.remove(self._items, at + 1)
+    end
+    for i, item in ipairs(n) do
+      table.insert(self._items, at + i, item)
+    end
+  end
+  change(self, { k = "splice", at = at, delete = delete, items = n, parent = parent and tostring(parent) })
+end
+
+--- Add items at the end (of the top level, or of a node's children).
+function Model:append(items, parent)
+  if parent == nil then
+    self:splice(#self._items, 0, items)
+  else
+    change(self, { k = "splice", at = 2147483647, delete = 0, items = norm_items(items), parent = tostring(parent) })
+  end
+end
+
+--- Change one item, found by its key.
+function Model:update(item)
+  local n = norm_item(item)
+  for i, old in ipairs(self._items) do
+    if old.key == n.key then
+      self._items[i] = n
+    end
+  end
+  change(self, { k = "update", item = n })
+end
+
+function Model:remove(key)
+  key = tostring(key)
+  for i, old in ipairs(self._items) do
+    if old.key == key then
+      table.remove(self._items, i)
+      break
+    end
+  end
+  change(self, { k = "remove", key = key })
+end
+
+--- Set a tree node's children.
+function Model:children(parent, items)
+  change(self, { k = "children", parent = tostring(parent), items = norm_items(items) })
+end
+
+function Model:expand(key, expanded)
+  change(self, { k = "expand", key = tostring(key), expanded = expanded ~= false })
+end
+
+--- Select an item and scroll to it, expanding its parents.
+function Model:reveal(key)
+  change(self, { k = "reveal", key = tostring(key) })
+end
+
+--- Text models: replace the text.
+function Model:set_text(text)
+  change(self, { k = "set_text", text = text })
+end
+
+--- Text models: add to the end of the text.
+function Model:append_text(text)
+  change(self, { k = "append", text = text })
+end
+
+function Model:drop()
+  models[self.id] = nil
+  M._send({ op = "model", id = self.id, drop = true })
+end
+
+---------------------------------------------------------------------------
+-- Called by the GUI
+---------------------------------------------------------------------------
+
+local function report(err)
+  vim.notify("neovim-gpui: " .. tostring(err), vim.log.levels.ERROR)
+end
+
+--- A handler fired: a click, a submit. `args` depends on the element.
+function M._event(id, args)
+  local fn = handlers[id]
+  if fn then
+    xpcall(fn, function(e)
+      report(debug.traceback(e, 2))
+    end, args)
+  end
+end
+
+--- A key the widget declared was pressed while it had focus.
+function M._key(widget_id, lhs)
+  local w = widgets[widget_id]
+  local fn = w and w._key_fns[lhs]
+  if fn then
+    xpcall(fn, function(e)
+      report(debug.traceback(e, 2))
+    end, w)
+  end
+end
+
+--- A tree node was expanded and its children are needed.
+function M._load(model_id, key)
+  local m = models[model_id]
+  if not m then
+    return
+  end
+  if not m.load then
+    m:children(key, {})
+    return
+  end
+  local answered = false
+  local ok, err = pcall(m.load, key, function(items)
+    if answered then
+      return
+    end
+    answered = true
+    m:children(key, items or {})
+  end)
+  if not ok then
+    report(err)
+    if not answered then
+      m:children(key, {})
+    end
+  end
+end
+
+--- A widget's tab was shown or hidden.
+function M._visible(widget_id, visible)
+  local w = widgets[widget_id]
+  if not w or w.visible == visible then
+    return
+  end
+  w.visible = visible
+  local fn = visible and w.on_show or w.on_hide
+  if fn then
+    xpcall(fn, function(e)
+      report(debug.traceback(e, 2))
+    end, w)
+  end
+end
+
+--- Connect to the GUI. Called once by neovim-gpui at startup.
+function M._setup(channel, method)
+  chan, ui_method = channel, method
+  vim.api.nvim_create_autocmd("ColorScheme", {
+    group = vim.api.nvim_create_augroup("neovim_gpui_theme", { clear = true }),
+    callback = function()
+      -- Send every group again with its new colours.
+      for name in pairs(sent_groups) do
+        pending_groups[name] = true
+      end
+      sent_groups = {}
+      if not flush_scheduled then
+        flush_scheduled = true
+        vim.schedule(flush)
+      end
+    end,
+  })
+end
+
+return M

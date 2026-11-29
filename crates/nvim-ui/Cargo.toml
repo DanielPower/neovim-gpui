@@ -11,3 +11,6 @@ futures.workspace = true
 log.workspace = true
 rmpv.workspace = true
 thiserror.workspace = true
+
+[dev-dependencies]
+gui-model.workspace = true

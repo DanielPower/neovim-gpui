@@ -1,0 +1,345 @@
+//! The Lua side of the plugin API (`require("neovim_gpui")`) against a real
+//! `nvim --embed`: what plugins send arrives as ops the GUI can decode, and
+//! the GUI's calls back (`_event`, `_load`, ...) reach the plugin.
+//!
+//! Skipped (with a message) when no `nvim` binary is available.
+
+use std::time::{Duration, Instant};
+
+use futures::executor::block_on;
+use gui_model::model::{Change, Models};
+use gui_model::protocol::{Element, Op, spans_text};
+use nvim_ui::{Neovim, Notification, SpawnConfig, UiOptions};
+use rmpv::Value;
+
+struct Gui {
+    nvim: Neovim,
+    rx: async_channel::Receiver<Notification>,
+}
+
+fn start() -> Option<Gui> {
+    let config = SpawnConfig {
+        args: ["--clean", "-n"].map(Into::into).to_vec(),
+        ..Default::default()
+    };
+    let (nvim, rx) = match Neovim::spawn(&config) {
+        Ok(pair) => pair,
+        Err(err) => {
+            eprintln!("skipping: {err}");
+            return None;
+        }
+    };
+    let info = block_on(nvim.get_api_info()).expect("api info");
+    block_on(nvim.install_config_hook(info.channel_id)).expect("hook");
+    block_on(nvim.ui_attach(80, 24, &UiOptions::default())).expect("ui_attach");
+    Some(Gui { nvim, rx })
+}
+
+impl Gui {
+    fn lua(&self, code: &str) -> Value {
+        block_on(self.nvim.exec_lua(code, vec![])).expect(code)
+    }
+
+    /// Call one of the runtime's functions, as the GUI does.
+    fn call(&self, function: &str, args: Vec<Value>) {
+        block_on(
+            self.nvim
+                .exec_lua(&format!("require('neovim_gpui').{function}(...)"), args),
+        )
+        .expect(function);
+    }
+
+    /// Ops from `neovim_gpui.ui` notifications until `done` has seen what it
+    /// wants. Each notification is one batch.
+    fn ops_until(&self, mut done: impl FnMut(&[Op]) -> bool) -> Vec<Vec<Op>> {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut batches = Vec::new();
+        let mut all = Vec::new();
+        while Instant::now() < deadline {
+            match self.rx.try_recv() {
+                Ok(n) if n.method == nvim_ui::UI_NOTIFICATION => {
+                    let Some(Value::Array(raw)) = n.params.first() else {
+                        panic!("bad ui notification {:?}", n.params);
+                    };
+                    let ops: Vec<Op> = raw
+                        .iter()
+                        .map(|v| Op::decode(v).unwrap_or_else(|| panic!("undecodable op {v}")))
+                        .collect();
+                    all.extend(ops.iter().cloned());
+                    batches.push(ops);
+                    if done(&all) {
+                        return batches;
+                    }
+                }
+                Ok(_) => {}
+                Err(async_channel::TryRecvError::Empty) => {
+                    std::thread::sleep(Duration::from_millis(5))
+                }
+                Err(async_channel::TryRecvError::Closed) => panic!("neovim exited"),
+            }
+        }
+        panic!("timed out; got {all:#?}");
+    }
+}
+
+fn find_button(el: &Element) -> Option<(&str, u64)> {
+    match el {
+        Element::Button {
+            label,
+            on_click: Some(h),
+            ..
+        } => Some((label.first().map_or("", |s| s.text.as_str()), *h)),
+        Element::Col(c) | Element::Row(c) => c.children.iter().find_map(find_button),
+        Element::Section { body, .. } => body.children.iter().find_map(find_button),
+        _ => None,
+    }
+}
+
+fn tree_of<'a>(ops: &'a [Op], widget: &str) -> Option<&'a Element> {
+    ops.iter().rev().find_map(|op| match op {
+        Op::Tree { id, tree } if id == widget => Some(tree),
+        _ => None,
+    })
+}
+
+#[test]
+fn a_widget_renders_and_its_button_calls_back() {
+    let Some(gui) = start() else { return };
+    gui.lua(
+        r#"
+        local gui = require("neovim_gpui")
+        _G.clicks = 0
+        local w
+        w = gui.widget({
+          id = "test", title = "Test", location = "right",
+          render = function()
+            return gui.col({
+              gui.text({ { "Clicks: ", "Comment" }, { tostring(clicks) } }),
+              gui.button({ label = "Add", on_click = function() clicks = clicks + 1; w:render() end }),
+            })
+          end,
+        })
+        "#,
+    );
+    let batches = gui.ops_until(|ops| tree_of(ops, "test").is_some());
+    let ops: Vec<Op> = batches.concat();
+    let spec = ops
+        .iter()
+        .find_map(|op| match op {
+            Op::Widget(s) => Some(s),
+            _ => None,
+        })
+        .expect("widget op");
+    assert_eq!(spec.id, "test");
+    assert_eq!(spec.location, gui_model::layout::Side::Right);
+    // The highlight group the text uses comes along, so the GUI can draw it.
+    assert!(
+        ops.iter()
+            .any(|op| matches!(op, Op::Theme(g) if g.contains_key("Comment"))),
+        "no theme op in {ops:#?}"
+    );
+    // Everything the plugin did in one go arrives as one notification.
+    assert_eq!(batches.len(), 1, "{batches:#?}");
+
+    let (label, handler) = find_button(tree_of(&ops, "test").unwrap()).expect("button");
+    assert_eq!(label, "Add");
+    gui.call("_event", vec![handler.into(), Value::Nil]);
+    let ops = gui.ops_until(|ops| tree_of(ops, "test").is_some()).concat();
+    let Element::Col(c) = tree_of(&ops, "test").unwrap() else {
+        panic!("expected a col");
+    };
+    let Element::Text { spans, .. } = &c.children[0] else {
+        panic!("expected text");
+    };
+    assert_eq!(spans_text(spans), "Clicks: 1");
+    assert_eq!(gui.lua("return clicks"), Value::from(1));
+
+    // Re-rendering releases the old handlers: the stale id does nothing.
+    gui.call("_event", vec![handler.into(), Value::Nil]);
+    assert_eq!(gui.lua("return clicks"), Value::from(1));
+}
+
+#[test]
+fn list_models_send_small_diffs() {
+    let Some(gui) = start() else { return };
+    gui.lua(
+        r#"
+        local gui = require("neovim_gpui")
+        _G.list = gui.list_model()
+        local items = {}
+        for i = 1, 5000 do items[i] = { key = i, text = "item " .. i } end
+        list:set(items)
+        "#,
+    );
+    let mut models = Models::default();
+    let ops = gui
+        .ops_until(|ops| ops.iter().any(|op| matches!(op, Op::Model(_))))
+        .concat();
+    for op in ops {
+        if let Op::Model(m) = op {
+            models.apply(m);
+        }
+    }
+    let id = gui.lua("return list.id").as_u64().unwrap();
+    assert_eq!(models.trees[&id].len(), 5000);
+
+    // The same keys with one item changed: an update, not the whole list.
+    gui.lua(
+        r#"
+        local items = {}
+        for i = 1, 5000 do items[i] = { key = i, text = "item " .. i } end
+        items[42].text = "changed"
+        list:set(items)
+        "#,
+    );
+    let ops = gui
+        .ops_until(|ops| ops.iter().any(|op| matches!(op, Op::Model(_))))
+        .concat();
+    let Some(Op::Model(m)) = ops.iter().find(|op| matches!(op, Op::Model(_))) else {
+        unreachable!()
+    };
+    assert_eq!(m.changes.len(), 1, "{:?}", m.changes);
+    assert!(matches!(&m.changes[0], Change::Update(item) if item.key == "42"));
+    models.apply(m.clone());
+    assert_eq!(
+        spans_text(&models.trees[&id].item("42").unwrap().text),
+        "changed"
+    );
+
+    // Appends and removals in one tick coalesce into one model op.
+    gui.lua(
+        r#"
+        list:append({ { key = "new", text = "new" } })
+        list:remove(1)
+        "#,
+    );
+    let ops = gui
+        .ops_until(|ops| ops.iter().any(|op| matches!(op, Op::Model(_))))
+        .concat();
+    let model_ops: Vec<_> = ops.iter().filter(|op| matches!(op, Op::Model(_))).collect();
+    assert_eq!(model_ops.len(), 1);
+    if let Op::Model(m) = model_ops[0] {
+        models.apply(m.clone());
+    }
+    let tree = models.trees.get_mut(&id).unwrap();
+    assert_eq!(tree.len(), 5000);
+    let rows = tree.rows();
+    assert_eq!(rows.first().unwrap().key, "2");
+    assert_eq!(rows.last().unwrap().key, "new");
+}
+
+#[test]
+fn trees_load_children_when_expanded() {
+    let Some(gui) = start() else { return };
+    gui.lua(
+        r#"
+        local gui = require("neovim_gpui")
+        _G.asked = {}
+        _G.tree = gui.tree_model({
+          load = function(key, done)
+            table.insert(asked, key)
+            vim.schedule(function()
+              done({ { key = key .. "/a", text = "a" }, { key = key .. "/b", text = "b", has_children = true } })
+            end)
+          end,
+        })
+        tree:set({ { key = "src", text = "src", has_children = true }, { key = "README", text = "README" } })
+        "#,
+    );
+    let mut models = Models::default();
+    let id = gui.lua("return tree.id").as_u64().unwrap();
+    for op in gui
+        .ops_until(|ops| ops.iter().any(|op| matches!(op, Op::Model(_))))
+        .concat()
+    {
+        if let Op::Model(m) = op {
+            models.apply(m);
+        }
+    }
+    assert_eq!(models.trees[&id].len(), 2);
+
+    // The user expands "src": the GUI asks Lua for its children.
+    let load = models
+        .trees
+        .get_mut(&id)
+        .unwrap()
+        .set_expanded("src", true)
+        .load;
+    assert_eq!(load, ["src"]);
+    gui.call("_load", vec![id.into(), "src".into()]);
+    for op in gui
+        .ops_until(|ops| ops.iter().any(|op| matches!(op, Op::Model(_))))
+        .concat()
+    {
+        if let Op::Model(m) = op {
+            models.apply(m);
+        }
+    }
+    assert_eq!(gui.lua("return asked[1]"), Value::from("src"));
+    let tree = models.trees.get_mut(&id).unwrap();
+    let keys: Vec<_> = tree
+        .rows()
+        .iter()
+        .map(|r| (r.key.clone(), r.depth))
+        .collect();
+    assert_eq!(
+        keys,
+        [
+            ("src".to_string(), 0),
+            ("src/a".to_string(), 1),
+            ("src/b".to_string(), 1),
+            ("README".to_string(), 0),
+        ]
+    );
+}
+
+#[test]
+fn status_items_update_and_go_away() {
+    let Some(gui) = start() else { return };
+    gui.lua(
+        r#"
+        local gui = require("neovim_gpui")
+        _G.hits = 0
+        _G.item = gui.status_item({ id = "branch", align = "right", priority = 5,
+          content = { icon = "x", text = "main", on_click = function() hits = hits + 1 end } })
+        "#,
+    );
+    let ops = gui
+        .ops_until(|ops| ops.iter().any(|op| matches!(op, Op::Status(_))))
+        .concat();
+    let Some(Op::Status(spec)) = ops.iter().find(|op| matches!(op, Op::Status(_))) else {
+        unreachable!()
+    };
+    assert_eq!(spec.id, "branch");
+    assert_eq!(spec.align, gui_model::layout::Align::Right);
+    assert_eq!(spans_text(&spec.text), "main");
+    gui.call("_event", vec![spec.on_click.unwrap().into(), Value::Nil]);
+    assert_eq!(gui.lua("return hits"), Value::from(1));
+
+    gui.lua(r#"item:set({ text = "dev" }); item:remove()"#);
+    let ops = gui
+        .ops_until(|ops| ops.iter().any(|op| matches!(op, Op::Unstatus(_))))
+        .concat();
+    assert!(matches!(ops.last(), Some(Op::Unstatus(id)) if id == "branch"));
+}
+
+#[test]
+fn errors_in_callbacks_are_reported_not_fatal() {
+    let Some(gui) = start() else { return };
+    gui.lua(
+        r#"
+        local gui = require("neovim_gpui")
+        _G.item = gui.status_item({ id = "boom",
+          content = { text = "x", on_click = function() error("kaboom") end } })
+        "#,
+    );
+    let ops = gui
+        .ops_until(|ops| ops.iter().any(|op| matches!(op, Op::Status(_))))
+        .concat();
+    let Some(Op::Status(spec)) = ops.iter().find(|op| matches!(op, Op::Status(_))) else {
+        unreachable!()
+    };
+    gui.call("_event", vec![spec.on_click.unwrap().into(), Value::Nil]);
+    // Neovim is still fine.
+    assert_eq!(gui.lua("return 1 + 1"), Value::from(2));
+}

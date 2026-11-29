@@ -444,6 +444,17 @@ impl Editor {
         }
     }
 
+    /// Call `require("neovim_gpui").<function>(args...)` in Neovim, without
+    /// waiting. Widgets use it to report clicks and keys.
+    pub fn call_runtime(&self, function: &str, args: Vec<rmpv::Value>) {
+        let code = format!("require('neovim_gpui').{function}(...)");
+        self.send(|nvim| nvim.notify_lua(&code, args));
+    }
+
+    pub fn focus_handle(&self) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+
     pub fn ui(&self) -> &UiState {
         &self.ui
     }
@@ -451,7 +462,21 @@ impl Editor {
     /// The font for text around the editor (docks, status bar): the editor's
     /// own, so icons and sizes match.
     pub fn ui_font(&self) -> gpui::Font {
-        self.metrics.font.clone()
+        let mut font = self.metrics.font.clone();
+        // Plugins use Nerd Font icons freely; route them to the icon font
+        // the grid uses, which the main font's fallbacks may not include.
+        if let Some(icon) = &self.metrics.icon_font {
+            let mut list = font
+                .fallbacks
+                .as_ref()
+                .map(|f| f.fallback_list().to_vec())
+                .unwrap_or_default();
+            if !list.contains(&icon.family.to_string()) {
+                list.insert(0, icon.family.to_string());
+            }
+            font.fallbacks = Some(gpui::FontFallbacks::from_fonts(list));
+        }
+        font
     }
 
     pub fn ui_font_size(&self) -> Pixels {

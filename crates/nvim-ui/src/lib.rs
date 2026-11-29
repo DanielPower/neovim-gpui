@@ -246,14 +246,26 @@ pub const STATE_NOTIFICATION: &str = "neovim_gpui.state";
 /// maps, each with an `op` field.
 pub const UI_NOTIFICATION: &str = "neovim_gpui.ui";
 
+/// Lua modules the config hook makes available to `require`, by module name.
+pub const RUNTIME: &[(&str, &str)] = &[(
+    "neovim_gpui",
+    include_str!("../runtime/lua/neovim_gpui/init.lua"),
+)];
+
 const CONFIG_HOOK_LUA: &str = r#"
-local chan, method, zoom_method, platform, state_method, view_method, ui_method = ...
+local chan, method, zoom_method, platform, state_method, view_method, ui_method, runtime = ...
 vim.g.neovim_gpui_running = 1
 
--- Show and hide the docks around the editor.
-local function dock(action, side)
-  vim.rpcnotify(chan, ui_method, { { op = "dock", action = action, side = side } })
+-- Our Lua modules (require("neovim_gpui") and friends), for the user's config
+-- and plugins.
+for name, source in pairs(runtime) do
+  package.preload[name] = function()
+    return assert(loadstring(source, "@" .. name:gsub("%.", "/") .. ".lua"))()
+  end
 end
+local gui = require("neovim_gpui")
+gui._setup(chan, ui_method)
+local dock = gui.dock
 local sides = { left = true, right = true, bottom = true }
 vim.api.nvim_create_user_command("Gpui", function(opts)
   local sub, side = opts.fargs[1], opts.fargs[2]
@@ -715,6 +727,12 @@ impl Neovim {
                 STATE_NOTIFICATION.into(),
                 VIEW_NOTIFICATION.into(),
                 UI_NOTIFICATION.into(),
+                Value::Map(
+                    RUNTIME
+                        .iter()
+                        .map(|(name, source)| ((*name).into(), (*source).into()))
+                        .collect(),
+                ),
             ],
         )
         .await
@@ -845,6 +863,13 @@ impl Neovim {
         self.client
             .request("nvim_exec_lua", vec![code.into(), Value::Array(args)])
             .await
+    }
+
+    /// Run Lua in Neovim without waiting for it to finish, e.g. to tell a
+    /// plugin about a click. Errors come back as `nvim_error_event`.
+    pub fn notify_lua(&self, code: &str, args: Vec<Value>) -> Result<(), RpcError> {
+        self.client
+            .notify("nvim_exec_lua", vec![code.into(), Value::Array(args)])
     }
 
     pub async fn command(&self, command: &str) -> Result<(), RpcError> {

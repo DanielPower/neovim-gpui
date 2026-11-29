@@ -1,0 +1,157 @@
+# Writing plugins for neovim-gpui
+
+Plugins are ordinary Neovim plugins written in Lua. Inside neovim-gpui,
+`require("neovim_gpui")` gives them panels in the docks around the editor and
+items in the status bar. Elsewhere the module doesn't exist, so check first:
+
+```lua
+if not vim.g.neovim_gpui_running then return end
+local gui = require("neovim_gpui")
+```
+
+`vim.g.neovim_gpui_running` is set (and the module is available) before your
+`init.lua` runs, so a plugin's `plugin/*.lua` file can use it directly.
+
+The example plugins in [`plugins/`](../plugins) show the API in use.
+
+## Widgets
+
+A widget is a panel in the left, right or bottom dock. Its `location` is only
+where it starts: users drag tabs between docks, and their choice is saved.
+
+```lua
+local clicks = 0
+local w
+w = gui.widget({
+  id = "my-plugin.counter",  -- stable: the saved layout refers to it
+  title = "Counter",
+  icon = "\u{f05a}",          -- any Nerd Font glyph; no font install needed
+  location = "right",         -- "left" (default), "right" or "bottom"
+  keys = { r = function() clicks = 0; w:render() end },  -- while focused
+  on_show = function() end,   -- the tab became visible
+  on_hide = function() end,   -- skip expensive updates while hidden
+  render = function()
+    return gui.col({ gap = 4, pad = 8,
+      gui.text({ { "Clicks: ", "Comment" }, { tostring(clicks), "Number" } }),
+      gui.button({ label = "Click me", on_click = function()
+        clicks = clicks + 1
+        w:render()
+      end }),
+    })
+  end,
+})
+```
+
+A widget has `:render()` (call its render function again), `:set(tree)` (show
+an element tree), `:update{ title, icon }`, `:show()`, `:focus()`, `:remove()`
+and a `visible` field.
+
+Changes are sent to the window once per event-loop turn, so building a tree
+and updating models in the same function costs one message.
+
+## Elements
+
+Containers take their children in the list part of the table.
+
+| Element | Props |
+| --- | --- |
+| `gui.col{...}`, `gui.row{...}` | `gap`, `pad`, `align` (`"start"`, `"center"`, `"end"`), `justify` (rows, also `"between"`), `grow` (fill the space left), `scroll` (columns) |
+| `gui.text(text, hl, opts)` | `text` is a string or chunks `{ { "M ", "DiffChange" }, { "main.rs" } }`; opts `wrap = false` truncates instead of wrapping, `grow` |
+| `gui.icon(glyph, hl)` | one glyph in a highlight group's colour |
+| `gui.button{...}` | `label`, `icon`, `tooltip`, `on_click`, `disabled`, `hl` |
+| `gui.section{...}` | a collapsible header like VS Code's side bar views: `title`, `collapsed`, `actions` (buttons in the header), `on_toggle(collapsed)`, `grow` |
+| `gui.badge{...}` | `text`, `hl`: a small label such as a count |
+| `gui.spacer()`, `gui.divider()`, `gui.spinner()` | |
+| `gui.list{...}`, `gui.tree{...}` | see below |
+
+Colours come from highlight groups, so widgets follow the colorscheme.
+
+## Lists and trees
+
+Lists hold their items in a model, so a list of 100,000 files costs nothing to
+re-render: the window keeps the items and draws only the rows in view, and
+changing an item sends only that item.
+
+```lua
+local files = gui.list_model()
+files:set({
+  { key = "src/main.rs", text = "main.rs", desc = "src", icon = "\u{e7a8}", icon_hl = "Special" },
+  { key = "README.md", text = "README.md", badge = { { "M", "DiffChange" } } },
+})
+
+w:set(gui.list({
+  model = files,
+  on_open = function(item) vim.cmd.edit(item.key) end,   -- click or Enter
+  on_select = function(item) end,
+  on_near_end = function() end,                           -- load the next page
+  menu = { { label = "Delete", on_click = function(item) end } },  -- right click
+  empty = "No files",
+}))
+```
+
+An item has a `key` (unique in the model) and `text`, and optionally `icon`,
+`icon_hl`, `desc` (dimmed text after it), `badge`, `tooltip`, `has_children`
+and `expanded`.
+
+`model:set(items)` compares keys with what the window has and sends only the
+items that changed when the keys are the same; otherwise it replaces the
+list. For bigger lists, edit in place: `model:append(items)`,
+`model:splice(at, delete, items)`, `model:update(item)`, `model:remove(key)`,
+`model:reveal(key)` (select and scroll to it) and `model:drop()`.
+
+Trees load children when a node is first expanded:
+
+```lua
+local tree = gui.tree_model({
+  load = function(key, done)
+    vim.uv.fs_scandir(key, function(err, handle) ... done(children) end)
+  end,
+})
+tree:set({ { key = root, text = "project", has_children = true, expanded = true } })
+w:set(gui.tree({ model = tree, on_open = function(item) vim.cmd.edit(item.key) end }))
+```
+
+`tree:children(key, items)` replaces a node's children (after a file watcher
+fires, say) and `tree:expand(key, expanded)` opens or closes one.
+
+Lists and trees have Vim keys when focused: `j`/`k`, `gg`/`G`, `<C-d>`/`<C-u>`,
+`<CR>` or `o` to open, `l`/`h` to expand and collapse, and `<Esc>` to go back
+to the editor.
+
+## Status bar items
+
+```lua
+local item = gui.status_item({ id = "my-plugin.branch", align = "left", priority = 50 })
+item:set({
+  icon = "\u{e725}",
+  text = "main",            -- or chunks
+  hl = "Normal",
+  tooltip = "Switch branch",
+  on_click = function() ... end,
+})
+item:remove()
+```
+
+`align` is the half of the bar it starts in and `priority` its place there
+(lower sits further out). Users can drag items to reorder them, but status
+items never move into a dock.
+
+## Docks
+
+`gui.dock(action, side)` with `"toggle"`, `"open"` or `"close"` and `"left"`,
+`"right"` or `"bottom"`, the same as `:Gpui toggle left`.
+
+## Layout from your config
+
+```lua
+vim.g.neovim_gpui = {
+  layout = {
+    left = { "my-plugin.counter" },          -- widgets pinned to a dock, in order
+    status = { right = { "ruler", "search" } }, -- status items, from the edge in
+  },
+}
+```
+
+Widgets named in the config lead their dock and stay there; others follow
+where the user last put them. The built-in status items are `mode`,
+`showcmd`, `search` and `ruler`.
