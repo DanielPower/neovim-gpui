@@ -24,6 +24,9 @@ actions!(
         ZoomIn,
         ZoomOut,
         ResetZoom,
+        ToggleLeftDock,
+        ToggleRightDock,
+        ToggleBottomDock,
     ]
 );
 
@@ -49,6 +52,9 @@ pub fn install(cx: &mut App) {
             KeyBinding::new("cmd-=", ZoomIn, Some(DISPLAY_ONLY)),
             KeyBinding::new("cmd--", ZoomOut, Some(DISPLAY_ONLY)),
             KeyBinding::new("cmd-0", ResetZoom, Some(DISPLAY_ONLY)),
+            KeyBinding::new("cmd-b", ToggleLeftDock, Some(DISPLAY_ONLY)),
+            KeyBinding::new("cmd-alt-b", ToggleRightDock, Some(DISPLAY_ONLY)),
+            KeyBinding::new("cmd-j", ToggleBottomDock, Some(DISPLAY_ONLY)),
         ]);
     }
 
@@ -72,6 +78,10 @@ pub fn install(cx: &mut App) {
             MenuItem::action("Zoom In", ZoomIn),
             MenuItem::action("Zoom Out", ZoomOut),
             MenuItem::action("Actual Size", ResetZoom),
+            MenuItem::separator(),
+            MenuItem::action("Toggle Left Panel", ToggleLeftDock),
+            MenuItem::action("Toggle Right Panel", ToggleRightDock),
+            MenuItem::action("Toggle Bottom Panel", ToggleBottomDock),
         ]),
     ]);
 }

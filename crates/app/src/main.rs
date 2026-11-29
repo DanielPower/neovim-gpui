@@ -2,11 +2,12 @@ mod editor;
 mod input;
 mod menu;
 mod renderer;
+mod status;
+mod theme;
+mod workspace;
 
-use gpui::{App, Bounds, WindowBounds, WindowOptions, prelude::*, px, size};
+use gpui::App;
 use nvim_ui::SpawnConfig;
-
-use editor::Editor;
 
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
@@ -36,16 +37,7 @@ fn main() {
         })
         .detach();
 
-        let bounds = Bounds::centered(None, size(px(960.), px(640.)), cx);
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                app_id: Some("neovim-gpui".into()),
-                ..Default::default()
-            },
-            |window, cx| cx.new(|cx| Editor::new(config, window, cx)),
-        )
-        .expect("failed to open window");
+        workspace::open_window(config, cx);
         cx.activate(true);
     });
 }

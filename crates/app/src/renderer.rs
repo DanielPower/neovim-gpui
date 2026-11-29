@@ -23,7 +23,7 @@ use nvim_ui::ui::{Cell, GLOBAL_GRID, Grid, UiState};
 
 mod boxdraw;
 mod chrome;
-pub use chrome::{status_row_height, tabline_height};
+pub use chrome::tabline_height;
 
 /// Font family and size, from Neovim's `guifont` option or our defaults.
 #[derive(Debug, Clone, PartialEq)]
@@ -481,8 +481,6 @@ struct Builder<'a> {
 pub struct Layout {
     /// Height of the tabline, or zero when it's hidden.
     pub tabline_height: Pixels,
-    /// Height of the status row under the grids, or zero without one.
-    pub status_height: Pixels,
     /// Size of the grid area in pixels.
     pub area: gpui::Size<Pixels>,
     /// Where the mouse is, for hover effects.
@@ -535,7 +533,6 @@ pub fn build_frame(
             b.scrollbar(grid_id, grid, origin, alpha);
         }
     }
-    b.status_row(layout.status_height);
     b.messages();
     let cmdline_anchor = b.cmdline();
     b.popupmenu(cmdline_anchor);

@@ -1,8 +1,10 @@
 //! The editor view: owns the embedded Neovim, folds its redraw stream into a
 //! [`UiState`], and paints that state with GPUI.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::ops::Range;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -17,15 +19,13 @@ use nvim_ui::redraw::{GridId, Handle, RedrawEvent, decode_redraw};
 use nvim_ui::ui::{GLOBAL_GRID, UiState};
 use nvim_ui::{
     BufferState, CONFIG_NOTIFICATION, MIN_VERSION, Neovim, Notification, SCROLLED_NOTIFICATION,
-    STATE_NOTIFICATION, SpawnConfig, UiOptions, VIEW_NOTIFICATION, ZOOM_NOTIFICATION,
-    config_disabled_extensions, decode_scrolled, decode_view,
+    STATE_NOTIFICATION, SpawnConfig, UI_NOTIFICATION, UiOptions, VIEW_NOTIFICATION,
+    ZOOM_NOTIFICATION, config_disabled_extensions, decode_scrolled, decode_view,
 };
 
 use crate::input::{escape_text, keystroke_to_nvim, mouse_modifiers};
 use crate::menu;
-use crate::renderer::{
-    FontSettings, Layout, Metrics, TabHit, build_frame, status_row_height, tabline_height,
-};
+use crate::renderer::{FontSettings, Layout, Metrics, TabHit, build_frame, tabline_height};
 
 /// Whether Alt/Option sends Meta (`<M-x>`) rather than typing a character. On
 /// macOS Option is how people type é, ß and friends, so it types there.
@@ -115,20 +115,44 @@ pub struct Editor {
     scroll_seen: HashMap<GridId, (u64, Option<Instant>)>,
     /// Turns scroll input into smooth scrolling.
     scroller: Scroller,
+    /// Where the editor was laid out in the last frame, in window
+    /// coordinates. Mouse events come in window coordinates too.
+    bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// The grid area before the first layout.
+    initial_area: gpui::Size<Pixels>,
     _io_task: Option<gpui::Task<()>>,
     _subscriptions: Vec<gpui::Subscription>,
 }
 
+/// What the editor tells the window around it.
+#[derive(Debug, Clone)]
+pub enum EditorEvent {
+    /// A batch of `neovim_gpui.*` notifications for the window: dock
+    /// toggles, widgets, status items. See [`nvim_ui::UI_NOTIFICATION`].
+    Ui(Vec<rmpv::Value>),
+    /// The user's `g:neovim_gpui` table, once startup is done.
+    Config(rmpv::Value),
+}
+
+impl gpui::EventEmitter<EditorEvent> for Editor {}
+
 impl Editor {
-    pub fn new(config: SpawnConfig, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// `reserved` is the room the window's other parts (docks, status bar)
+    /// take from the viewport, for sizing the first grid before layout runs.
+    pub fn new(
+        config: SpawnConfig,
+        reserved: gpui::Size<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let installed_fonts = cx.text_system().all_font_names();
         let default_font = FontSettings::platform_default(&installed_fonts)
             .with_symbol_fallbacks(&installed_fonts);
         let metrics = Metrics::new(default_font.clone(), 0, window);
-        // The tabline only shows once there are tabs, so it takes no room yet;
-        // the status row does.
+        // The tabline only shows once there are tabs, so it takes no room yet.
         let mut viewport = window.viewport_size();
-        viewport.height = (viewport.height - metrics.cell_height).max(px(0.));
+        viewport.width = (viewport.width - reserved.width).max(px(0.));
+        viewport.height = (viewport.height - reserved.height).max(px(0.));
         let initial_size = metrics.grid_size(viewport);
 
         let focus_handle = cx.focus_handle();
@@ -208,6 +232,8 @@ impl Editor {
             last_scroll_frame: None,
             scroll_seen: HashMap::new(),
             scroller: Scroller::default(),
+            bounds: Rc::new(Cell::new(None)),
+            initial_area: viewport,
             _io_task: None,
             _subscriptions: subscriptions,
         };
@@ -418,7 +444,33 @@ impl Editor {
         }
     }
 
-    /// The global-grid cell under a window position, fractional.
+    pub fn ui(&self) -> &UiState {
+        &self.ui
+    }
+
+    /// The font for text around the editor (docks, status bar): the editor's
+    /// own, so icons and sizes match.
+    pub fn ui_font(&self) -> gpui::Font {
+        self.metrics.font.clone()
+    }
+
+    pub fn ui_font_size(&self) -> Pixels {
+        self.metrics.settings.size
+    }
+
+    pub fn cell_height(&self) -> Pixels {
+        self.metrics.cell_height
+    }
+
+    /// A window position relative to the editor's top-left.
+    fn local(&self, position: Point<Pixels>) -> Point<Pixels> {
+        match self.bounds.get() {
+            Some(bounds) => position - bounds.origin,
+            None => position,
+        }
+    }
+
+    /// The global-grid cell under an editor position, fractional.
     fn cell_at(&self, position: Point<Pixels>) -> (f64, f64) {
         (
             ((position.y - self.tabline_height) / self.metrics.cell_height) as f64,
@@ -432,7 +484,7 @@ impl Editor {
         if let Some(&(_, serial)) = self
             .message_hits
             .iter()
-            .find(|(bounds, _)| bounds.contains(&event.position))
+            .find(|(bounds, _)| bounds.contains(&self.local(event.position)))
         {
             if self.ui.return_prompt {
                 self.send(|nvim| nvim.send_input("<CR>"));
@@ -448,8 +500,8 @@ impl Editor {
             }
             return;
         }
-        if event.position.y < self.tabline_height {
-            let hit = self.tab_hit(event.position);
+        if self.local(event.position).y < self.tabline_height {
+            let hit = self.tab_hit(self.local(event.position));
             let command = match (event.button, hit) {
                 (MouseButton::Left, Some(TabHit::Select(n))) => format!("tabnext {n}"),
                 (MouseButton::Left, Some(TabHit::Close(n)))
@@ -473,7 +525,7 @@ impl Editor {
         if !self.ui.mouse_enabled {
             return;
         }
-        let (row, col) = self.cell_at(event.position);
+        let (row, col) = self.cell_at(self.local(event.position));
         let Some((grid, r, c)) = self.ui.grid_at(row, col) else {
             return;
         };
@@ -488,12 +540,12 @@ impl Editor {
 
     fn mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
         let Some(drag) = self.drag else {
-            let hover = self.tab_hit(event.position);
+            let hover = self.tab_hit(self.local(event.position));
             if hover != self.tab_hover {
                 self.tab_hover = hover;
                 cx.notify();
             }
-            let pointer = self.pointer_at(event.position);
+            let pointer = self.pointer_at(self.local(event.position));
             if pointer != self.pointer {
                 log::trace!("pointer: {pointer:?}");
                 self.pointer = pointer;
@@ -502,7 +554,7 @@ impl Editor {
             self.report_mouse_move(event);
             return;
         };
-        let Some((r, c)) = self.cell_in_grid(drag.grid, event.position) else {
+        let Some((r, c)) = self.cell_in_grid(drag.grid, self.local(event.position)) else {
             return;
         };
         if (r, c) == drag.last_cell {
@@ -530,7 +582,7 @@ impl Editor {
         if !self.ui.mouse_enabled || self.ui.option_bool("mousemoveevent") != Some(true) {
             return;
         }
-        let (row, col) = self.cell_at(event.position);
+        let (row, col) = self.cell_at(self.local(event.position));
         let Some(cell) = self.ui.grid_at(row, col) else {
             return;
         };
@@ -582,7 +634,7 @@ impl Editor {
     fn mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
         let Some(drag) = self.drag.take() else { return };
         let (r, c) = self
-            .cell_in_grid(drag.grid, event.position)
+            .cell_in_grid(drag.grid, self.local(event.position))
             .unwrap_or(drag.last_cell);
         let mods = mouse_modifiers(&event.modifiers);
         let (row, col) = (r.max(0) as u64, c.max(0) as u64);
@@ -606,7 +658,7 @@ impl Editor {
         const LINES_PER_NOTCH: f32 = if cfg!(target_os = "macos") { 1.0 } else { 3.0 };
         const ROWS_PER_NOTCH: f32 = 3.0;
         const COLS_PER_NOTCH: f32 = 6.0;
-        let (row, col) = self.cell_at(event.position);
+        let (row, col) = self.cell_at(self.local(event.position));
         let Some((grid, r, c)) = self.ui.grid_at(row, col) else {
             return;
         };
@@ -912,7 +964,26 @@ async fn run(
                     return; // The view is gone.
                 }
             }
+            UI_NOTIFICATION => {
+                let ops = match note.params.into_iter().next() {
+                    Some(rmpv::Value::Array(ops)) => ops,
+                    _ => continue,
+                };
+                if this
+                    .update(cx, |_, cx| cx.emit(EditorEvent::Ui(ops)))
+                    .is_err()
+                {
+                    return;
+                }
+            }
             CONFIG_NOTIFICATION => {
+                if let Some(config) = note.params.first().cloned()
+                    && this
+                        .update(cx, |_, cx| cx.emit(EditorEvent::Config(config)))
+                        .is_err()
+                {
+                    return;
+                }
                 let names = note
                     .params
                     .first()
@@ -992,9 +1063,8 @@ impl Render for Editor {
             self.sync_title(window);
         }
         self.tabline_height = tabline_height(&self.ui, self.metrics.cell_height);
-        let status_height = status_row_height(&self.ui, self.metrics.cell_height);
-        let mut area = window.viewport_size();
-        area.height = (area.height - self.tabline_height - status_height).max(px(0.));
+        let mut area = self.bounds.get().map_or(self.initial_area, |b| b.size);
+        area.height = (area.height - self.tabline_height).max(px(0.));
         self.sync_size(area, cx);
         self.schedule_message_dismissal(cx);
 
@@ -1007,11 +1077,10 @@ impl Render for Editor {
         let cursor_on = self.blink_phase(cx);
         let layout = Layout {
             tabline_height: self.tabline_height,
-            status_height,
             area,
             focused: self.focused,
             cursor_on,
-            mouse: Some(window.mouse_position()),
+            mouse: Some(self.local(window.mouse_position())),
             scrollbars,
         };
         let mut frame = build_frame(
@@ -1027,6 +1096,7 @@ impl Render for Editor {
         let entity = cx.entity();
         let focus_handle = self.focus_handle.clone();
         let pointer = self.pointer;
+        let shared_bounds = self.bounds.clone();
         div()
             .size_full()
             .bg(frame.background)
@@ -1074,11 +1144,23 @@ impl Render for Editor {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_up(MouseButton::Right, cx.listener(Self::mouse_up))
             .on_mouse_up(MouseButton::Middle, cx.listener(Self::mouse_up))
+            // A drag (selecting text, resizing a split) let go over a dock.
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
+            .on_mouse_up_out(MouseButton::Right, cx.listener(Self::mouse_up))
+            .on_mouse_up_out(MouseButton::Middle, cx.listener(Self::mouse_up))
             .on_mouse_move(cx.listener(Self::mouse_move))
             .on_scroll(cx.listener(Self::scroll))
             .child(
                 canvas(
-                    |_, _, _| {},
+                    move |bounds, window, _| {
+                        // Docks opening or closing move and resize the editor;
+                        // draw again at the new size, which resizes the grid.
+                        // (Too late to redraw this frame, so ask for the next.)
+                        if shared_bounds.get() != Some(bounds) {
+                            shared_bounds.set(Some(bounds));
+                            window.on_next_frame(|window, _| window.refresh());
+                        }
+                    },
                     move |bounds, (), window, cx| {
                         // Text typed or composed with an IME arrives through this.
                         window.handle_input(
@@ -1087,7 +1169,11 @@ impl Render for Editor {
                             cx,
                         );
                         window.set_window_cursor_style(pointer);
-                        frame.paint(bounds.origin, window, cx)
+                        // Floats and panels near the edge stay off the docks.
+                        let mask = gpui::ContentMask { bounds };
+                        window.with_content_mask(Some(mask), |window| {
+                            frame.paint(bounds.origin, window, cx)
+                        })
                     },
                 )
                 .size_full(),

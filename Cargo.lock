@@ -2108,6 +2108,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "gui-model"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "rmpv",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "half"
 version = "2.7.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3011,8 +3021,11 @@ dependencies = [
  "env_logger",
  "gpui",
  "gpui_platform",
+ "gui-model",
  "log",
  "nvim-ui",
+ "rmpv",
+ "serde_json",
 ]
 
 [[package]]

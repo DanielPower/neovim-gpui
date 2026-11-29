@@ -31,17 +31,6 @@ pub fn tabline_visible(ui: &UiState) -> bool {
     }
 }
 
-/// Height of the status row under the grids, which holds the mode, pending
-/// keys, search count and ruler. Neovim's own command line row does that job
-/// when `ext_messages` is off.
-pub fn status_row_height(ui: &UiState, cell_height: Pixels) -> Pixels {
-    if ui.ext_messages_disabled {
-        px(0.)
-    } else {
-        cell_height
-    }
-}
-
 pub fn tabline_height(ui: &UiState, cell_height: Pixels) -> Pixels {
     if tabline_visible(ui) {
         cell_height + PAD_Y * 2.
@@ -678,76 +667,6 @@ impl Builder<'_> {
                 .push((Bounds::new(origin, size), Some(message.serial)));
             y -= MARGIN / 2.;
         }
-    }
-
-    /// The status row under the grids: 'showmode' (and "recording @q") on the
-    /// left; 'showcmd', the search count and the ruler on the right. With
-    /// `ext_messages` there's no command line row, and floating these over
-    /// the buffer would cover the line being edited, so they get a row of
-    /// their own.
-    pub(super) fn status_row(&mut self, height: Pixels) {
-        if height <= px(0.) {
-            return;
-        }
-        let ui = self.ui;
-        let base = self.hl_any(&["MsgArea", "Normal"]);
-        let y = self.area_bottom();
-        let width = self.area_right().max(self.full_width);
-        self.frame.rect(
-            Bounds::new(point(px(0.), y), size(width, height)),
-            color(self.ui.colors(base).bg),
-        );
-        let cols = self.cols.max(2);
-
-        let (mut left, _) = layout_cells(&ui.showmode, base, cols, None);
-        left.truncate(1);
-        let left = left.pop().unwrap_or_default();
-
-        // Pending keys mean nothing while the command line has the focus, and
-        // Neovim leaves the key that dismissed a hit-enter prompt in showcmd
-        // when that key brings up another prompt.
-        let at_prompt = ui.messages.iter().any(|m| m.kind == "return_prompt");
-        let showcmd: &[StyledChunk] = if ui.active_cmdline().is_some() || at_prompt {
-            &[]
-        } else {
-            &ui.showcmd
-        };
-        let search: &[StyledChunk] = ui.search_count().map_or(&[], |m| &m.content);
-        let mut chunks = Vec::new();
-        for part in [showcmd, search, &ui.ruler[..]] {
-            let plain = styled_plain(part);
-            if plain.trim().is_empty() {
-                continue;
-            }
-            if !chunks.is_empty() {
-                chunks.push(StyledChunk {
-                    hl: 0,
-                    text: "   ".into(),
-                });
-            }
-            // Trim the padding Neovim adds for its own fixed-width columns.
-            let mut part = part.to_vec();
-            if let Some(first) = part.first_mut() {
-                first.text = first.text.trim_start().to_string();
-            }
-            if let Some(last) = part.last_mut() {
-                last.text = last.text.trim_end().to_string();
-            }
-            chunks.extend(part);
-        }
-        let (mut right, _) = layout_cells(&chunks, base, cols, None);
-        right.truncate(1);
-        let right = right.pop().unwrap_or_default();
-
-        let text_y = y + (height - self.m.cell_height) / 2.;
-        let pad = self.m.cell_width;
-        // The right side wins when both don't fit: it's what was just typed.
-        let right_cols = right.len().min(cols);
-        let left_room = cols.saturating_sub(right_cols + 2);
-        let left: Vec<Cell> = left.into_iter().take(left_room).collect();
-        self.row_text(&left, point(pad, text_y));
-        let right_x = (width - pad - self.m.cell_width * right_cols as f32).max(px(0.));
-        self.row_text(&right[..right_cols], point(right_x, text_y));
     }
 
     /// `:messages` output, in a large panel in the middle of the window.
