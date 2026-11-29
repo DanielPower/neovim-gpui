@@ -337,6 +337,54 @@ pub struct WidgetSpec {
     pub keys: Vec<String>,
 }
 
+/// One buffer tab of a window's strip.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BufTab {
+    pub buf: u64,
+    pub name: String,
+    /// A hint to tell tabs with the same name apart (their folder).
+    pub desc: Option<String>,
+    pub tooltip: Option<String>,
+    pub modified: bool,
+    pub icon: Option<String>,
+    pub icon_hl: Option<String>,
+}
+
+/// The tab strip of one Neovim window.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WinTabs {
+    pub win: u64,
+    /// The buffer the window shows.
+    pub active: u64,
+    pub tabs: Vec<BufTab>,
+}
+
+impl WinTabs {
+    fn decode(v: &Value) -> Option<WinTabs> {
+        Some(WinTabs {
+            win: get(v, "win")?.as_u64()?,
+            active: get(v, "active").and_then(Value::as_u64).unwrap_or(0),
+            tabs: match get(v, "tabs") {
+                Some(Value::Array(tabs)) => tabs
+                    .iter()
+                    .filter_map(|t| {
+                        Some(BufTab {
+                            buf: get(t, "buf")?.as_u64()?,
+                            name: get_str(t, "name").unwrap_or_default(),
+                            desc: get_str(t, "desc"),
+                            tooltip: get_str(t, "tooltip"),
+                            modified: get_bool(t, "modified"),
+                            icon: get_str(t, "icon"),
+                            icon_hl: get_str(t, "icon_hl"),
+                        })
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            },
+        })
+    }
+}
+
 /// A status bar item.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StatusSpec {
@@ -373,6 +421,11 @@ pub enum Op {
     Move {
         id: String,
         side: crate::layout::Side,
+    },
+    /// The buffer tabs of the windows on screen (all of them, each time).
+    Tabs {
+        current: u64,
+        wins: Vec<WinTabs>,
     },
     /// Changes to a list, tree or text model.
     Model(crate::model::ModelOp),
@@ -440,6 +493,13 @@ impl Op {
             "move" => Op::Move {
                 id: id()?,
                 side: crate::layout::Side::parse(get(v, "side")?.as_str()?)?,
+            },
+            "tabs" => Op::Tabs {
+                current: get(v, "current").and_then(Value::as_u64).unwrap_or(0),
+                wins: match get(v, "wins") {
+                    Some(Value::Array(w)) => w.iter().filter_map(WinTabs::decode).collect(),
+                    _ => Vec::new(),
+                },
             },
             "model" => Op::Model(crate::model::ModelOp::decode(v)?),
             other => Op::Unknown(other.to_string()),

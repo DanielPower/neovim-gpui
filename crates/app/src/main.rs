@@ -1,3 +1,4 @@
+mod buftabs;
 mod dock;
 mod editor;
 mod elements;

@@ -11,7 +11,7 @@ use gui_model::layout::{
     Align, ConfigLayout, Layout, Saved, Side, StatusDefaults, WidgetDefaults, layout_file,
 };
 use gui_model::model::Models;
-use gui_model::protocol::{Element, HandlerId, Op, StatusSpec, Style, WidgetSpec};
+use gui_model::protocol::{Element, HandlerId, Op, StatusSpec, Style, WidgetSpec, WinTabs};
 use rmpv::Value;
 
 use crate::editor::Editor;
@@ -47,6 +47,9 @@ pub struct Host {
     pub line_height: Pixels,
     /// Selected item of each list or tree, by model id.
     pub selection: HashMap<u64, String>,
+    /// Buffer tabs of the windows on screen, and the current window.
+    pub tabs: Vec<WinTabs>,
+    pub current_win: u64,
     /// Sections the user collapsed or expanded, by widget and title.
     pub collapsed: HashMap<(String, String), bool>,
     editor: WeakEntity<Editor>,
@@ -75,6 +78,8 @@ impl Host {
             line_height: px(17.),
             selection: HashMap::new(),
             collapsed: HashMap::new(),
+            tabs: Vec::new(),
+            current_win: 0,
             editor,
             visible: HashSet::new(),
         }
@@ -144,6 +149,10 @@ impl Host {
                     self.layout.activate(&id);
                     layout_changed = true;
                     cx.emit(HostEvent::Focus(id));
+                }
+                Op::Tabs { current, wins } => {
+                    self.current_win = current;
+                    self.tabs = wins;
                 }
                 Op::FocusEditor => cx.emit(HostEvent::FocusEditor),
                 Op::Status(spec) => {

@@ -487,6 +487,15 @@ impl Editor {
         self.metrics.cell_height
     }
 
+    pub fn cell_width(&self) -> Pixels {
+        self.metrics.cell_width
+    }
+
+    /// Where the global grid starts, below the tabline.
+    pub fn tabline_height(&self) -> Pixels {
+        self.tabline_height
+    }
+
     /// A window position relative to the editor's top-left.
     fn local(&self, position: Point<Pixels>) -> Point<Pixels> {
         match self.bounds.get() {

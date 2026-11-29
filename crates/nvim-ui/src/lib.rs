@@ -247,10 +247,16 @@ pub const STATE_NOTIFICATION: &str = "neovim_gpui.state";
 pub const UI_NOTIFICATION: &str = "neovim_gpui.ui";
 
 /// Lua modules the config hook makes available to `require`, by module name.
-pub const RUNTIME: &[(&str, &str)] = &[(
-    "neovim_gpui",
-    include_str!("../runtime/lua/neovim_gpui/init.lua"),
-)];
+pub const RUNTIME: &[(&str, &str)] = &[
+    (
+        "neovim_gpui",
+        include_str!("../runtime/lua/neovim_gpui/init.lua"),
+    ),
+    (
+        "neovim_gpui.tabs",
+        include_str!("../runtime/lua/neovim_gpui/tabs.lua"),
+    ),
+];
 
 const CONFIG_HOOK_LUA: &str = r#"
 local chan, method, zoom_method, platform, state_method, view_method, ui_method, runtime = ...

@@ -30,6 +30,11 @@ closing the window runs `:confirm qall`, so unsaved changes prompt first.
   saved in `~/.local/state/neovim-gpui/layout.json`. The status bar along the
   bottom shows the mode (`-- INSERT --`), pending keys (`showcmd`), the search
   count and the ruler, which Neovim would otherwise put on its message line.
+- **Buffer tabs.** Each split has its own strip of tabs, like VS Code's
+  editor groups. Drag a tab to reorder it, onto another split to move it, or
+  onto a split's edge to split it; middle-click or × closes, and a ● marks
+  unsaved changes. See [docs/plugins.md](docs/plugins.md#buffer-tabs) for the
+  Lua API and how to turn them off.
 - **Plugins in Lua.** Neovim plugins can add panels to the docks (with
   buttons, sections, and lists and trees that stay fast with 100,000 items)
   and items to the status bar through `require("neovim_gpui")`. Users drag a

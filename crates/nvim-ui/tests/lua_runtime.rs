@@ -581,3 +581,125 @@ fn git_explorer_lists_staged_and_unstaged_changes() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The latest tab strips: (window, active buffer name, tab names).
+fn tab_state(gui: &Gui) -> Vec<(u64, String, Vec<String>)> {
+    let mut last = None;
+    for op in gui.ops_for(150) {
+        if let Op::Tabs { wins, .. } = op {
+            last = Some(wins);
+        }
+    }
+    let wins = last.expect("no tabs op");
+    wins.into_iter()
+        .map(|w| {
+            let active = w
+                .tabs
+                .iter()
+                .find(|t| t.buf == w.active)
+                .map_or(String::new(), |t| t.name.clone());
+            (w.win, active, w.tabs.into_iter().map(|t| t.name).collect())
+        })
+        .collect()
+}
+
+#[test]
+fn buffer_tabs_follow_edits_moves_splits_and_closes() {
+    let Some(gui) = start() else { return };
+    let dir = std::env::temp_dir().join(format!("nvim-gpui-tabs-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("x")).unwrap();
+    for f in ["a.txt", "b.txt", "c.txt", "x/a.txt"] {
+        std::fs::write(dir.join(f), "text\n").unwrap();
+    }
+    gui.lua(&format!("vim.cmd.cd({:?})", dir.to_str().unwrap()));
+    gui.lua("vim.cmd.edit('a.txt'); vim.cmd.edit('b.txt'); vim.cmd.edit('c.txt')");
+    let w1 = gui
+        .lua("return vim.api.nvim_get_current_win()")
+        .as_u64()
+        .unwrap();
+    let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    // Each window reserves its winbar row for the strip.
+    assert_eq!(gui.lua("return vim.wo.winbar"), Value::from("%#Normal# "));
+    let s = tab_state(&gui);
+    assert_eq!(
+        s,
+        [(w1, "c.txt".into(), names(&["a.txt", "b.txt", "c.txt"]))]
+    );
+
+    // Opening a file puts it after the active tab.
+    gui.lua("vim.cmd.buffer('a.txt'); vim.cmd.edit('x/a.txt')");
+    let s = tab_state(&gui);
+    // Same names: told apart elsewhere (desc); here only the order matters.
+    assert_eq!(s[0].2, names(&["a.txt", "a.txt", "b.txt", "c.txt"]));
+
+    // Reorder by dragging c.txt to the front.
+    let buf = |name: &str| gui.lua(&format!("return vim.fn.bufnr('{name}')"));
+    gui.call(
+        "_tab",
+        vec!["move".into(), buf("c.txt"), w1.into(), w1.into(), 1.into()],
+    );
+    let s = tab_state(&gui);
+    assert_eq!(s[0].1, "c.txt");
+    assert_eq!(s[0].2, names(&["c.txt", "a.txt", "a.txt", "b.txt"]));
+
+    // Drag b.txt to the right edge: a new split with just b.txt.
+    gui.call(
+        "_tab",
+        vec![
+            "split".into(),
+            buf("b.txt"),
+            w1.into(),
+            w1.into(),
+            "right".into(),
+        ],
+    );
+    let s = tab_state(&gui);
+    assert_eq!(s.len(), 2);
+    let w2 = s.iter().find(|w| w.0 != w1).unwrap().0;
+    assert_eq!(
+        s,
+        [
+            (w1, "c.txt".into(), names(&["c.txt", "a.txt", "a.txt"])),
+            (w2, "b.txt".into(), names(&["b.txt"])),
+        ]
+    );
+
+    // Move c.txt over to the new split, at the end.
+    gui.call(
+        "_tab",
+        vec!["move".into(), buf("c.txt"), w1.into(), w2.into(), 9.into()],
+    );
+    let s = tab_state(&gui);
+    assert_eq!(s[0].2, names(&["a.txt", "a.txt"]));
+    assert_eq!(s[1], (w2, "c.txt".into(), names(&["b.txt", "c.txt"])));
+
+    // Closing the last tabs of a window closes the window.
+    gui.call("_tab", vec!["close".into(), buf("b.txt"), w2.into()]);
+    gui.call("_tab", vec!["close".into(), buf("c.txt"), w2.into()]);
+    let s = tab_state(&gui);
+    assert_eq!(s.len(), 1);
+    assert_eq!(s[0].0, w1);
+    // A buffer no tab shows any more is deleted (unlisted).
+    assert_eq!(
+        gui.lua("return vim.bo[vim.fn.bufnr('c.txt')].buflisted"),
+        Value::from(false)
+    );
+
+    // :bdelete takes the tab away too.
+    gui.lua("vim.cmd('bdelete x/a.txt')");
+    let s = tab_state(&gui);
+    assert_eq!(s[0].2, names(&["a.txt"]));
+
+    // Closing a modified buffer's tab asks first; cancelling keeps it.
+    gui.lua("vim.api.nvim_buf_set_lines(0, 0, -1, false, {'changed'})");
+    gui.lua("vim.ui.select = function(items, _, cb) cb('Cancel') end");
+    gui.call("_tab", vec!["close".into(), buf("a.txt"), w1.into()]);
+    assert_eq!(tab_state(&gui)[0].2, names(&["a.txt"]));
+    gui.lua("vim.ui.select = function(items, _, cb) cb(\"Don't save\") end");
+    gui.call("_tab", vec!["close".into(), buf("a.txt"), w1.into()]);
+    // The last tab of the last window leaves an empty window, with no tab.
+    let s = tab_state(&gui);
+    assert_eq!(s, [(w1, String::new(), Vec::<String>::new())]);
+    let _ = std::fs::remove_dir_all(&dir);
+}

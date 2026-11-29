@@ -137,6 +137,29 @@ item:remove()
 lower sits nearer the bar's edge. Users can drag items to reorder them, but status
 items never move into a dock.
 
+## Buffer tabs
+
+Each split has a strip of tabs for the buffers opened in it, drawn over the
+window's winbar row. Opening a file adds a tab after the active one; closing
+the last tab of a split closes the split. Drag a tab to reorder it, onto
+another split's strip or middle to move it there, or onto a split's edge to
+split it. The lists are kept in Lua, so keymaps can drive them:
+
+```lua
+local tabs = require("neovim_gpui").tabs
+vim.keymap.set("n", "]b", tabs.next)
+vim.keymap.set("n", "[b", tabs.prev)
+vim.keymap.set("n", "<leader>x", function() tabs.close() end)
+```
+
+`tabs.list(win)` gives a window's buffers in order, also in
+`w:neovim_gpui_tabs`. `tabs.close(buf, win)` asks before dropping unsaved
+changes; `tabs.move(buf, from_win, to_win, index)` and
+`tabs.split(buf, from_win, target_win, "left"|"right"|"above"|"below")` do
+what the drags do. A buffer whose last tab closes is deleted, unless
+`vim.g.neovim_gpui = { tabs_close = "hide" }`. If you use a winbar plugin,
+turn the tabs off with `vim.g.neovim_gpui = { tabs = false }`.
+
 ## Docks
 
 `gui.dock(action, side)` with `"toggle"`, `"open"` or `"close"` and `"left"`,

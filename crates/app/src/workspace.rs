@@ -16,6 +16,7 @@ use nvim_ui::redraw::StyledChunk;
 use nvim_ui::ui::UiState;
 use rmpv::Value;
 
+use crate::buftabs;
 use crate::dock::{DockEvent, DockView};
 use crate::editor::{Editor, EditorEvent};
 use crate::elements::{color, styled};
@@ -452,8 +453,19 @@ fn chunks_text(ui: &UiState, chunks: &[StyledChunk]) -> StyledText {
 }
 
 impl Render for Workspace {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let editor = self.editor.read(cx);
+        let tabs = buftabs::overlay(
+            &self.host,
+            editor.ui(),
+            buftabs::Geometry {
+                cell_width: editor.cell_width(),
+                cell_height: editor.cell_height(),
+                top: editor.tabline_height(),
+            },
+            window,
+            cx,
+        );
         let chrome = Chrome::from_ui(editor.ui());
         let font = editor.ui_font();
         let font_size = editor.ui_font_size();
@@ -472,11 +484,13 @@ impl Render for Workspace {
 
         let mut middle = div().flex().flex_col().flex_1().min_w_0().h_full().child(
             div()
+                .relative()
                 .flex_1()
                 .min_h_0()
                 .w_full()
                 .overflow_hidden()
-                .child(self.editor.clone()),
+                .child(self.editor.clone())
+                .child(tabs),
         );
         if bottom {
             middle = middle.child(self.splitter(Side::Bottom, &chrome)).child(

@@ -712,6 +712,20 @@ function M._visible(widget_id, visible)
 end
 
 --- Connect to the GUI. Called once by neovim-gpui at startup.
+M._use_group = use_group
+
+--- Buffer tabs: see neovim_gpui/tabs.lua. (Loaded on first use.)
+M.tabs = setmetatable({}, {
+  __index = function(_, k)
+    return require("neovim_gpui.tabs")[k]
+  end,
+})
+
+--- From the GUI: a tab was clicked, closed or dragged.
+function M._tab(...)
+  require("neovim_gpui.tabs")._action(...)
+end
+
 function M._setup(channel, method)
   chan, ui_method = channel, method
   vim.api.nvim_create_autocmd("ColorScheme", {
@@ -728,6 +742,7 @@ function M._setup(channel, method)
       end
     end,
   })
+  require("neovim_gpui.tabs")._setup()
 end
 
 return M
