@@ -592,11 +592,19 @@ render = function()
       }),
       gui.section({
         title = "Changes",
-        actions = {
-          count_badge(state.n_changes),
+        -- No "0" badge beside "No changes", and nothing to stage.
+        actions = vim.tbl_filter(function(a)
+          return a ~= false
+        end, {
+          state.n_changes > 0 and count_badge(state.n_changes),
           gui.button({ icon = "refresh-cw", tooltip = "Refresh", on_click = M.refresh }),
-          gui.button({ icon = "plus", tooltip = "Stage all", on_click = actions.stage_all }),
-        },
+          gui.button({
+            icon = "plus",
+            tooltip = "Stage all",
+            disabled = state.n_changes == 0,
+            on_click = actions.stage_all,
+          }),
+        }),
         state.n_changes == 0 and gui.text("  No changes", "gui.muted") or change_list(changes, "changes"),
       }),
     }),

@@ -227,6 +227,14 @@ the frame (`renderer/floats.rs`):
   right above it. Clicks, the cursor and scrolling use the smaller cells
   (`renderer/hover.rs`'s `GridBox`); anything mapping pixels to a grid's
   cells must go through it.
+- The completion docs float (the selected item's `info`, with `popup` in
+  'completeopt') is prose too and gets the same smaller font. Neovim only
+  places that float beside a menu it draws itself, so the GUI tells it where
+  the native menu is (`nvim_ui_pum_set_bounds`, in global-grid cells rounded
+  outward, so the float can't overlap the menu) and `neovim_gpui.pum` opens
+  the float: on the menu's right, or its left when there's more room there,
+  level with the menu's top (its bottom when the menu opens above the
+  cursor), as markdown. It never takes the keyboard; the wheel scrolls it.
 - `vim.g.neovim_gpui = { floats = false }` turns all of this off.
 
 ## Components
@@ -314,7 +322,16 @@ the frame (`renderer/floats.rs`):
   the editor keeps the last frame until Neovim has laid out again, so no
   frame is drawn without room for a strip. The active tab is on
   `editor_bg` and joins the buffer; unsaved shows a dot that turns into a
-  close button on hover. The strips sit between the windows and everything
+  close button on hover. Every split gets its strip, tabs or not: a
+  window whose buffer gets no tab (the quickfix or location list, a
+  prompt) shows a title in its place ("Quickfix list", then the command
+  that filled it in `muted`), drawn like an active tab with the accent
+  while it's the current split, but with no close button and no drag; a
+  click only moves the cursor there. A plugin's stand-in (diffview's empty
+  side) gets an empty strip. Don't drop the band for tab-less windows: the
+  GUI learns which windows have tabs from Lua only after Neovim has laid
+  them out, so leaving room depending on it would lay the grid out twice
+  (and shift the splits' heights) every time such a window opens. The strips sit between the windows and everything
   that floats: the editor paints its windows, the strips go over them, and
   the floating layer (floats and their cards, messages, the command
   palette, the completion menu, the cursor) is painted after the strips
@@ -327,11 +344,24 @@ the frame (`renderer/floats.rs`):
   item shows the accent spinner in its icon's place (the icon's width, so
   the text doesn't move).
 - **Command palette:** a raised panel at least 560px wide near the top, a
-  label chip ("Command", "Search", the prompt), the typed text in mono with a
-  bar cursor in the accent. Its completions sit directly under it, with file
-  and folder icons for paths.
+  label chip ("Command", "Search", a short prompt), the typed text in mono
+  with a bar cursor in the accent. Its completions sit directly under it,
+  with file and folder icons for paths. It must not hide what the command
+  is about: the spot to keep clear is the current match (Neovim highlights
+  it with `IncSearch` while searching and while `:s///c` asks about it), or
+  else the cursor's cell. When the palette, with its completions, would
+  cover that spot, it moves to the bottom of the editor (completions then
+  above it), and back to the top only when the bottom covers the spot and
+  the top doesn't. It never moves while it covers nothing, so it doesn't
+  jump as you type; each command line starts at the top. A prompt longer
+  than the chip goes on its own line above the input (the chip then says
+  "Input"). A prompt that asks for one key (`confirm()`, `:s///c`) shows its
+  question above the input, a "Confirm" chip, and its choices as a footer
+  of key hints: the key in a `badge_bg` chip, its name in `muted` (the
+  default choice in `panel_fg`).
 - **Completion menu:** raised, kind icons in a coloured column, the word in
-  mono, the kind or source right-aligned in `muted`.
+  mono, the kind or source right-aligned in `muted`. The selected item's
+  docs sit in a float beside it (see "Floating windows").
 - **Picker (`vim.ui.select`/`input`):** like the palette, with a footer of key
   hints ("↑↓ move", "⏎ pick", "Esc cancel") and a count.
 - **Messages:** toasts at the bottom right, raised, with a severity icon,

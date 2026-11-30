@@ -84,6 +84,13 @@ Key notes:
   Cmd+Q quit. On Linux, Ctrl+Shift+C/V copy and paste. See `:map <D-s>` for
   what they run, and below for turning them off.
 - Zoom with Cmd+= / Cmd+- / Cmd+0 (Ctrl on Linux), or from the View menu.
+- On macOS, Cmd+B, Cmd+Option+B and Cmd+J toggle the left, right and bottom
+  panels. Option counts as Meta whenever Cmd or Ctrl is held, so Cmd+Option+B
+  is `<D-M-b>`.
+- Shortcuts work wherever the keyboard is. Cmd chords (Super on Linux, and
+  Ctrl+Shift chords there) pressed in a panel, its text field or a palette run
+  Neovim's mapping for the key, if it has one in the current mode; the panel's
+  own keys come first. Plain Ctrl and Alt chords stay with the panel.
 - On macOS, the menu bar has Save, Close, Undo/Redo, Cut/Copy/Paste, Select All
   and zoom.
 - The clipboard uses Neovim's own providers (`pbcopy` on macOS, `wl-copy` or
@@ -129,7 +136,10 @@ vim.g.neovim_gpui = { default_mappings = false }
 ```
 
 Hover floats (anything opened with `vim.lsp.util.open_floating_preview`) use
-85% of the editor's font size. To change that, or to draw them at full size:
+85% of the editor's font size, and so does the selected completion item's
+documentation, which shows beside the completion menu when `'completeopt'`
+contains `popup` (Neovim leaves that to the GUI when the GUI draws the
+menu). To change that, or to draw them at full size:
 
 ```lua
 vim.g.neovim_gpui = { hover = { font_scale = 0.75 } }

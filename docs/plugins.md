@@ -657,7 +657,10 @@ tooltip: fugitive's and diffview's views of a file in git show the file's
 name and the revision (`menu.rs  index`, `menu.rs  37fa250`), and
 fugitive's status is `Git`. The quickfix list, prompts and plugins'
 placeholder buffers (an empty, unnamed, unlisted scratch buffer, or
-`diffview://null`) get no tab.
+`diffview://null`) get no tab. Their split keeps its strip, so it lines up
+with its neighbours: the quickfix and location lists show a title there
+("Quickfix list" and the list's title, such as `:vimgrep /x/ *.rs`), and
+prompts their buffer's name; a click on it moves the cursor there.
 
 The lists are kept in Lua, so keymaps can drive them:
 

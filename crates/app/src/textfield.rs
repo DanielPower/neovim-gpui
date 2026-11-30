@@ -357,9 +357,10 @@ impl TextField {
                 self.insert(None, "", cx);
                 true
             }
-            // Typed text comes through the input handler; other shortcuts
-            // stop here so they don't reach the dock's widget keys.
-            _ => m.control || m.platform,
+            // Typed text comes through the input handler. App shortcuts
+            // (Cmd+B) go on to the workspace, which hands them to Neovim;
+            // other chords stop here.
+            _ => (m.control || m.platform) && !crate::input::is_shortcut(k),
         };
         if handled {
             self.goal_x = None;

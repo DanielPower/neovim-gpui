@@ -24,16 +24,12 @@ use nvim_ui::{
     decode_scrolled, decode_view,
 };
 
-use crate::input::{escape_text, keystroke_to_nvim, mouse_modifiers};
+use crate::input::{ALT_IS_META, escape_text, keystroke_to_nvim, mouse_modifiers};
 use crate::menu;
 use crate::renderer::{
     FontSettings, Fonts, Frame, GridBox, Layout, Metrics, Strips, TabHit, box_at, build_frame,
     build_grid_frame, hover_metrics, tabline_height,
 };
-
-/// Whether Alt/Option sends Meta (`<M-x>`) rather than typing a character. On
-/// macOS Option is how people type é, ß and friends, so it types there.
-const ALT_IS_META: bool = !cfg!(target_os = "macos");
 
 /// The smallest font zooming out goes to, in points.
 const MIN_FONT_SIZE: f32 = 6.0;
@@ -120,6 +116,10 @@ pub struct Editor {
     scroll_remainder: Point<f32>,
     /// From the last frame: where the IME popup goes, and clickable tabs.
     ime_cursor: Option<Bounds<Pixels>>,
+    /// The command-line palette was at the bottom of the editor last frame.
+    cmdline_below: bool,
+    /// The completion menu's bounds last sent to Neovim.
+    pum_bounds: Option<nvim_ui::PumBounds>,
     tab_hits: Vec<(Bounds<Pixels>, TabHit)>,
     /// The tabline part under the mouse, so hover effects redraw.
     tab_hover: Option<TabHit>,
@@ -261,6 +261,8 @@ impl Editor {
             drag: None,
             scroll_remainder: Point::default(),
             ime_cursor: None,
+            cmdline_below: false,
+            pum_bounds: None,
             tab_hits: Vec::new(),
             tab_hover: None,
             message_hits: Vec::new(),
@@ -1039,6 +1041,7 @@ impl Editor {
             float_frames: !self.ui_settings.plain_floats,
             strips: Strips::none(),
             messages_inset: px(0.),
+            cmdline_below: false,
         };
         let frame = build_grid_frame(&self.ui, &self.metrics, grid, &layout, window)?;
         Some((grid, frame))
@@ -1140,6 +1143,18 @@ impl Editor {
         let mods = mouse_modifiers(&event.modifiers);
         let (row, col) = (r.max(0) as u64, c.max(0) as u64);
         self.send(|nvim| nvim.send_mouse(drag.button, "release", &mods, drag.grid, row, col));
+    }
+
+    /// Tell Neovim where the completion menu is when that changes, so it
+    /// can put the selected item's docs beside it.
+    fn sync_pum_bounds(&mut self, bounds: Option<nvim_ui::PumBounds>) {
+        if bounds == self.pum_bounds {
+            return;
+        }
+        self.pum_bounds = bounds;
+        if let Some(bounds) = bounds {
+            self.send(|nvim| nvim.pum_set_bounds(bounds));
+        }
     }
 
     /// Ask Neovim to match the window size, if it changed.
@@ -1416,6 +1431,7 @@ impl Render for Editor {
             float_frames: !self.ui_settings.plain_floats,
             strips,
             messages_inset: self.messages_inset.get(),
+            cmdline_below: self.cmdline_below,
         };
         hover_metrics(&self.ui, &self.metrics, &mut self.hover_metrics, window);
         let fonts = Fonts {
@@ -1424,6 +1440,8 @@ impl Render for Editor {
         };
         let mut frame = build_frame(&self.ui, &fonts, &layout, self.preedit.as_deref(), window);
         self.ime_cursor = frame.ime_cursor;
+        self.cmdline_below = frame.cmdline_below;
+        self.sync_pum_bounds(frame.pum_bounds);
         self.tab_hits = std::mem::take(&mut frame.tab_hits);
         self.message_hits = std::mem::take(&mut frame.message_hits);
         // The workspace draws the buffer tab strips from these boxes, and it

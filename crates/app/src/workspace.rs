@@ -1053,6 +1053,23 @@ impl Render for Workspace {
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| this.end_resize(cx)),
             )
+            // App shortcuts (Cmd+B) pressed in a dock, a text field or a
+            // palette: they reach here when nothing there took them, and run
+            // Neovim's mapping for them, as they do in the editor. The
+            // editor sends its own keys to Neovim and stops them before here.
+            .on_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, window, cx| {
+                let editor = this.editor.read(cx);
+                if editor.focus_handle().is_focused(window)
+                    || !crate::input::is_shortcut(&e.keystroke)
+                {
+                    return;
+                }
+                let lhs = crate::input::keystroke_to_nvim(&e.keystroke, crate::input::ALT_IS_META);
+                if let Some(lhs) = lhs {
+                    editor.call_runtime("_shortcut", vec![lhs.into()]);
+                    cx.stop_propagation();
+                }
+            }))
             .on_action(
                 cx.listener(|this, _: &menu::ToggleLeftDock, _, cx| {
                     this.toggle_dock(Side::Left, cx)

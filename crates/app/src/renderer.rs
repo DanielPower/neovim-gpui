@@ -375,6 +375,9 @@ pub struct Frame {
     /// Where text input is going: the grid cursor or the command line cursor.
     /// The IME candidate window is placed here.
     pub ime_cursor: Option<Bounds<Pixels>>,
+    /// Where the completion menu was drawn, in the global grid's cells, for
+    /// `nvim_ui_pum_set_bounds`.
+    pub pum_bounds: Option<nvim_ui::PumBounds>,
     /// Where each grid was drawn, bottom to top, for mouse hits.
     pub grid_boxes: Vec<GridBox>,
     /// Where the floating layer starts in `items`: floats and their cards,
@@ -385,6 +388,9 @@ pub struct Frame {
     /// The parts of the tab strips the floating layer covers, where the
     /// strips mustn't take the mouse.
     pub strip_covers: Vec<Bounds<Pixels>>,
+    /// The command-line palette is at the bottom of the editor; the next
+    /// frame keeps it there unless it must move (see `Layout::cmdline_below`).
+    pub cmdline_below: bool,
 }
 
 enum Item {
@@ -741,6 +747,9 @@ pub struct Layout {
     /// Room the plugins' notifications take at the bottom right, above
     /// which Neovim's messages stack.
     pub messages_inset: Pixels,
+    /// Whether the last frame put the command-line palette at the bottom of
+    /// the editor, where it stays while it doesn't cover the cursor.
+    pub cmdline_below: bool,
 }
 
 /// Build the frame for the current UI state.
@@ -773,9 +782,11 @@ pub fn build_frame(
             tab_hits: Vec::new(),
             message_hits: Vec::new(),
             ime_cursor: None,
+            pum_bounds: None,
             grid_boxes: Vec::new(),
             above: 0,
             strip_covers: Vec::new(),
+            cmdline_below: false,
         },
         offset,
         cols: cols as usize,
@@ -831,7 +842,7 @@ pub fn build_frame(
     }
     b.frame.above = above.unwrap_or(b.frame.items.len());
     b.messages();
-    let cmdline_anchor = b.cmdline();
+    let cmdline_anchor = b.cmdline(layout.cmdline_below);
     b.popupmenu(cmdline_anchor);
     b.message_history();
 
@@ -887,9 +898,11 @@ pub fn build_grid_frame(
             tab_hits: Vec::new(),
             message_hits: Vec::new(),
             ime_cursor: None,
+            pum_bounds: None,
             grid_boxes: Vec::new(),
             above: 0,
             strip_covers: Vec::new(),
+            cmdline_below: false,
         },
         offset: point(px(0.), px(0.)),
         cols: grid.width,

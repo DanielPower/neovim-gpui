@@ -11,6 +11,10 @@
 
 use gpui::{Keystroke, Modifiers};
 
+/// Whether Alt/Option sends Meta (`<M-x>`) rather than typing a character. On
+/// macOS Option is how people type é, ß and friends, so it types there.
+pub const ALT_IS_META: bool = !cfg!(target_os = "macos");
+
 /// Neovim's name for a special key, from GPUI's key name.
 fn special_key_name(key: &str) -> Option<String> {
     let name = match key {
@@ -87,7 +91,10 @@ fn modifier_prefix(m: &Modifiers, alt: bool, shift: bool) -> String {
 /// where Option types characters (ß, é, ...).
 pub fn keystroke_to_nvim(k: &Keystroke, alt_is_meta: bool) -> Option<String> {
     let m = &k.modifiers;
-    let alt = m.alt && alt_is_meta;
+    // With Cmd or Ctrl down, Option can't type a character (macOS reports
+    // the plain key, `b` for Cmd+Option+B), so it's Meta there too.
+    // Dropping it would turn `<D-M-b>` into `<D-b>`.
+    let alt = m.alt && (alt_is_meta || m.platform || m.control);
 
     if let Some(name) = special_key_name(&k.key) {
         // A plain space is text, like any other character.
@@ -122,6 +129,17 @@ pub fn keystroke_to_nvim(k: &Keystroke, alt_is_meta: bool) -> Option<String> {
         None => c.to_string(),
     };
     Some(format!("<{prefix}{key}>"))
+}
+
+/// Whether a key press is an app shortcut, which works wherever the
+/// keyboard is: Cmd (Super on Linux) chords, and Ctrl+Shift chords outside
+/// macOS, where GUI apps put theirs. The dock, text fields and palettes
+/// leave these alone and the workspace hands them to Neovim's mappings.
+/// Plain Ctrl and Alt chords stay where the keyboard is: they're line
+/// editing and list keys there (Ctrl+N, Ctrl+W), and Neovim's own keys.
+pub fn is_shortcut(k: &Keystroke) -> bool {
+    let m = &k.modifiers;
+    m.platform || (!cfg!(target_os = "macos") && m.control && m.shift)
 }
 
 /// Modifier string for `nvim_input_mouse`, e.g. `"CS"`.
@@ -203,6 +221,25 @@ mod tests {
             keystroke_to_nvim(&key("left", "a"), false).as_deref(),
             Some("<M-Left>")
         );
+        // Option can't type with Cmd or Ctrl down, so it's Meta there.
+        assert_eq!(
+            keystroke_to_nvim(&key("b", "ad"), false).as_deref(),
+            Some("<M-D-b>")
+        );
+        assert_eq!(
+            keystroke_to_nvim(&key("x", "ac"), false).as_deref(),
+            Some("<C-M-x>")
+        );
+    }
+
+    #[test]
+    fn shortcuts() {
+        assert!(is_shortcut(&key("b", "d")));
+        assert!(is_shortcut(&key("b", "ad")));
+        assert!(!is_shortcut(&key("n", "c")));
+        assert!(!is_shortcut(&key("x", "a")));
+        assert!(!is_shortcut(&key("j", "")));
+        assert_eq!(is_shortcut(&key("n", "cs")), !cfg!(target_os = "macos"));
     }
 
     #[test]
