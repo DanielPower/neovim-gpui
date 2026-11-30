@@ -150,6 +150,8 @@ pub struct UiSettings {
     pub size: Option<f32>,
     /// `density = "compact"`.
     pub compact: bool,
+    /// `floats = false`: draw floating windows as Neovim does, without cards.
+    pub plain_floats: bool,
 }
 
 impl UiSettings {
@@ -165,6 +167,7 @@ impl UiSettings {
                 .map(|v| v as f32)
                 .filter(|v| *v >= 6.),
             compact: get("density").and_then(rmpv::Value::as_str) == Some("compact"),
+            plain_floats: get("floats").and_then(rmpv::Value::as_bool) == Some(false),
         }
     }
 

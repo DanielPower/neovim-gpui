@@ -239,7 +239,7 @@ impl Builder<'_> {
     }
 
     /// Shape `text` in the UI font. Returns the line and its width.
-    fn ui_line(
+    pub(super) fn ui_line(
         &self,
         text: &str,
         fg: Hsla,
@@ -300,7 +300,7 @@ impl Builder<'_> {
     /// UI text, vertically centred in a box `height` tall at `top`. Returns
     /// its width.
     #[allow(clippy::too_many_arguments)]
-    fn ui_text(
+    pub(super) fn ui_text(
         &mut self,
         text: &str,
         fg: Hsla,

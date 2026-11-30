@@ -187,6 +187,28 @@ The keyboard's location must always be visible.
   unless they carry state, and sit 6 to 8px from their label.
 - An icon-only button needs a `tooltip`.
 
+## Floating windows
+
+A float's text is Neovim's cells and stays as Neovim draws it. The GUI owns
+the frame (`renderer/floats.rs`):
+
+- Every float sits on a raised card: `RADIUS_POPOVER`, a hairline mixed from
+  the float's own background, and the popover shadow. A float without a
+  border gets 4px of padding in its background colour.
+- A border drawn in box characters, inside the float or as a separate
+  window behind it (plenary, Telescope), is hidden. The card's edge runs
+  through the middle of the border cells, and a title in the top edge moves
+  into a header in the UI font (`ui.small`, semibold). A title with its own
+  background becomes a badge in its colours; otherwise its colour is made
+  readable on the card.
+- Floats of the same z-index that touch share one card, with hairlines
+  between the parts, so a picker reads as one thing.
+- The keyboard's float shows it: the card's edge is the accent (or, in a
+  shared card, the part's title is), and a shared card dims the editor
+  behind it.
+- Floats narrower than 4 cells (scrollbars, markers) get no card.
+- `vim.g.neovim_gpui = { floats = false }` turns all of this off.
+
 ## Components
 
 - **Dock tab bar:** `tab_bar` tall, icon and label in medium weight, `muted`

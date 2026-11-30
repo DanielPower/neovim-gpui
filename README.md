@@ -126,6 +126,7 @@ vim.g.neovim_gpui = {
   ui_font = "IBM Plex Sans", -- default: the bundled Inter
   ui_font_size = 14,         -- pixels, default 13
   density = "compact",       -- shorter rows and bars; default "comfortable"
+  floats = false,            -- draw floating windows as Neovim does, without cards
 }
 ```
 

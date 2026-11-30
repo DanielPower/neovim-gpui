@@ -25,6 +25,7 @@ use crate::theme::{Chrome, UiMetrics};
 
 mod boxdraw;
 mod chrome;
+mod floats;
 pub use chrome::tabline_height;
 
 /// Font family and size, from Neovim's `guifont` option or our defaults.
@@ -492,6 +493,25 @@ fn paint_items(
 }
 
 /// A cell holding one character that [`boxdraw`] draws.
+/// A mid-scroll row's prefix and text without the border cells at each
+/// end (when `inset`), and the column the prefix then starts at.
+fn inset_parts<'r>(
+    row: &'r nvim_ui::scroll::DrawnRow<'_>,
+    inset: bool,
+) -> (&'r [Cell], &'r [Cell], f32) {
+    let (mut prefix, mut text, mut lead) = (row.prefix, &row.text[..], 0.);
+    if inset {
+        if !prefix.is_empty() {
+            prefix = &prefix[1..];
+            lead = 1.;
+        } else if !text.is_empty() {
+            text = &text[1..];
+        }
+        text = &text[..text.len().saturating_sub(1)];
+    }
+    (prefix, text, lead)
+}
+
 fn is_box_cell(cell: &Cell) -> bool {
     let mut chars = cell.text.chars();
     chars.next().is_some_and(boxdraw::is_drawn) && chars.next().is_none()
@@ -537,6 +557,8 @@ pub struct Layout {
     /// The UI font and sizes, for the command line, menus and messages.
     pub ui_font: Font,
     pub ui_metrics: UiMetrics,
+    /// Draw floats as cards (`floats = false` turns it off).
+    pub float_frames: bool,
 }
 
 /// Build the frame for the current UI state.
@@ -574,10 +596,29 @@ pub fn build_frame(
     if layout.tabline_height > px(0.) {
         b.tabline(layout.tabline_height, layout.mouse);
     }
+    let cell = size(metrics.cell_width, metrics.cell_height);
+    let frames = if layout.float_frames {
+        let offset = b.offset;
+        let list = floats::floats(ui, |r, c| offset + metrics.cell_origin(r, c), cell);
+        floats::plan(&list, cell, ui.cursor.as_ref().map(|c| c.grid))
+    } else {
+        floats::Frames::default()
+    };
+    let mut drawn_cards = vec![false; frames.cards.len()];
     for (grid_id, (row, col)) in ui.draw_order() {
         let grid = &ui.grids[&grid_id];
         let origin = b.at(row, col);
-        b.grid(grid_id, grid, origin);
+        if let Some(&card) = frames.card_of.get(&grid_id)
+            && !drawn_cards[card]
+        {
+            drawn_cards[card] = true;
+            b.card(&frames.cards[card]);
+        }
+        match frames.rings.get(&grid_id) {
+            Some(ring) if ring.blank => continue,
+            Some(_) => b.grid_framed(grid_id, grid, origin, true),
+            None => b.grid(grid_id, grid, origin),
+        }
         if let Some(&alpha) = layout.scrollbars.get(&grid_id) {
             b.scrollbar(grid_id, grid, origin, alpha);
         }
@@ -661,14 +702,27 @@ impl Builder<'_> {
     }
 
     fn grid(&mut self, grid_id: GridId, grid: &Grid, origin: Point<Pixels>) {
+        self.grid_framed(grid_id, grid, origin, false)
+    }
+
+    /// Draw a grid; with `inset`, all but its outermost cells (a border the
+    /// GUI replaces with a card, see [`floats`]).
+    fn grid_framed(&mut self, grid_id: GridId, grid: &Grid, origin: Point<Pixels>, inset: bool) {
         let m = self.m;
+        let (w, h) = (grid.width, grid.height);
+        // Cells to leave out at each edge, and where the rest starts.
+        let skip = inset as usize;
+        let inner = origin + point(m.cell_width * skip as f32, m.cell_height * skip as f32);
+        let cols = |row: &[Cell]| -> std::ops::Range<usize> {
+            skip.min(row.len())..row.len().saturating_sub(skip).max(skip.min(row.len()))
+        };
         // Windows and floats are opaque: cover whatever is beneath them.
         if grid_id != GLOBAL_GRID {
             let bounds = Bounds::new(
-                origin,
+                inner,
                 size(
-                    m.cell_width * grid.width as f32,
-                    m.cell_height * grid.height as f32,
+                    m.cell_width * w.saturating_sub(2 * skip) as f32,
+                    m.cell_height * h.saturating_sub(2 * skip) as f32,
                 ),
             );
             self.frame.rect(bounds, color(self.ui.default_colors.bg));
@@ -702,18 +756,37 @@ impl Builder<'_> {
             );
             let at = |y: f32, x: f32| row_origin(y) + point(m.cell_width * x, px(0.));
             let outer = std::mem::take(&mut self.frame.items);
+            // With a border, its left cell leads the prefix (or the text,
+            // without one) and its right cell ends the text.
+            let parts = |row| inset_parts(row, inset);
             for row in &rows.moving {
-                self.row_backgrounds(row.prefix, row_origin(row.y));
+                let (prefix, _, lead) = parts(row);
+                self.row_backgrounds(prefix, at(row.y, lead));
             }
             for row in &rows.moving {
-                self.row_text(row.prefix, row_origin(row.y));
+                let (prefix, _, lead) = parts(row);
+                self.row_text(prefix, at(row.y, lead));
             }
             let prefixes = std::mem::take(&mut self.frame.items);
             for row in &rows.moving {
-                self.row_backgrounds(&row.text, at(row.y, row.x));
+                let (_, text, _) = parts(row);
+                let x = row.x
+                    + if inset && row.prefix.is_empty() {
+                        1.
+                    } else {
+                        0.
+                    };
+                self.row_backgrounds(text, at(row.y, x));
             }
             for row in &rows.moving {
-                self.row_text(&row.text, at(row.y, row.x));
+                let (_, text, _) = parts(row);
+                let x = row.x
+                    + if inset && row.prefix.is_empty() {
+                        1.
+                    } else {
+                        0.
+                    };
+                self.row_text(text, at(row.y, x));
             }
             let text = std::mem::replace(&mut self.frame.items, outer);
             self.frame.items.push(Item::Clip(region, prefixes));
@@ -722,11 +795,18 @@ impl Builder<'_> {
 
         // All backgrounds first, so one row's background can't clip the descenders
         // or underlines of the row above.
-        for &(r, row) in &rows.fixed {
-            self.row_backgrounds(row, row_origin(r as f32));
+        let shift = point(m.cell_width * skip as f32, px(0.));
+        let fixed: Vec<(usize, &[Cell])> = rows
+            .fixed
+            .iter()
+            .filter(|(r, _)| !inset || (*r >= skip && *r + skip < h))
+            .map(|&(r, row)| (r, &row[cols(row)]))
+            .collect();
+        for &(r, row) in &fixed {
+            self.row_backgrounds(row, row_origin(r as f32) + shift);
         }
-        for &(r, row) in &rows.fixed {
-            self.row_text(row, row_origin(r as f32));
+        for &(r, row) in &fixed {
+            self.row_text(row, row_origin(r as f32) + shift);
         }
     }
 

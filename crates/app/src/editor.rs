@@ -999,6 +999,7 @@ impl Editor {
             scrollbars: self.scrollbars.clone(),
             ui_font: self.ui_font(),
             ui_metrics: self.ui_metrics(),
+            float_frames: !self.ui_settings.plain_floats,
         };
         let frame = build_grid_frame(&self.ui, &self.metrics, grid, &layout, window)?;
         Some((grid, frame))
@@ -1321,6 +1322,7 @@ impl Render for Editor {
             scrollbars,
             ui_font: self.ui_font(),
             ui_metrics: self.ui_metrics(),
+            float_frames: !self.ui_settings.plain_floats,
         };
         let mut frame = build_frame(
             &self.ui,
