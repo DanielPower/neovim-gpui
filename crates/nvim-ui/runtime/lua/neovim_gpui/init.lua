@@ -1505,6 +1505,26 @@ function M._key(widget_id, lhs)
   end
 end
 
+-- The mapping mode for each of nvim_get_mode()'s modes, by first letter.
+local map_modes = {
+  n = "n", v = "x", V = "x", ["\22"] = "x", s = "s", S = "s", ["\19"] = "s",
+  i = "i", R = "i", c = "c", t = "t",
+}
+
+--- A shortcut pressed while the keyboard was outside Neovim (a dock, a text
+--- field, a palette). It runs only if a mapping for it exists in the current
+--- mode, so an unmapped `<D-x>` isn't typed into the buffer. Returns whether
+--- it ran.
+function M._shortcut(lhs)
+  local mode = vim.api.nvim_get_mode().mode
+  local map_mode = mode:sub(1, 2) == "no" and "o" or map_modes[mode:sub(1, 1)]
+  if not map_mode or vim.tbl_isempty(vim.fn.maparg(lhs, map_mode, false, true)) then
+    return false
+  end
+  vim.api.nvim_input(lhs)
+  return true
+end
+
 --- A tree node was expanded and its children are needed.
 function M._load(model_id, key)
   local m = models[model_id]

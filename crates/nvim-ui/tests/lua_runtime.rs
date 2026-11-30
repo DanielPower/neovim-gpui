@@ -2102,3 +2102,44 @@ fn layouts_are_named_after_the_file_they_show() {
         ]
     );
 }
+
+#[test]
+fn shortcuts_from_outside_the_editor_run_only_mapped_keys() {
+    let Some(gui) = start() else { return };
+    gui.lua(
+        "vim.g.hits = {} \
+         vim.keymap.set({'n', 'i'}, '<D-M-b>', function() local h = vim.g.hits \
+           table.insert(h, 'right') vim.g.hits = h end) \
+         vim.keymap.set('n', '<C-S-j>', function() local h = vim.g.hits \
+           table.insert(h, 'bottom') vim.g.hits = h end)",
+    );
+    let shortcut = |lhs: &str| {
+        gui.call_lua(
+            "return require('neovim_gpui')._shortcut(...)",
+            vec![lhs.into()],
+        )
+    };
+    // The GUI sends Meta before Cmd; Neovim treats both orders as one key.
+    assert_eq!(shortcut("<M-D-b>"), Value::Boolean(true));
+    assert_eq!(shortcut("<C-S-j>"), Value::Boolean(true));
+    // Unmapped: nothing is typed, even in Insert mode.
+    gui.lua("vim.cmd.startinsert()");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while gui.lua("return vim.api.nvim_get_mode().mode") != Value::from("i") {
+        assert!(Instant::now() < deadline, "not in insert mode");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(shortcut("<D-x>"), Value::Boolean(false));
+    assert_eq!(shortcut("<C-S-j>"), Value::Boolean(false));
+    assert_eq!(shortcut("<D-M-b>"), Value::Boolean(true));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let hits = gui.lua("return table.concat(vim.g.hits, ',')");
+        if hits == Value::from("right,bottom,right") {
+            break;
+        }
+        assert!(Instant::now() < deadline, "hits: {hits}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(gui.lua("return vim.fn.getline(1)"), Value::from(""));
+}

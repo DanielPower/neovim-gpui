@@ -84,6 +84,13 @@ Key notes:
   Cmd+Q quit. On Linux, Ctrl+Shift+C/V copy and paste. See `:map <D-s>` for
   what they run, and below for turning them off.
 - Zoom with Cmd+= / Cmd+- / Cmd+0 (Ctrl on Linux), or from the View menu.
+- On macOS, Cmd+B, Cmd+Option+B and Cmd+J toggle the left, right and bottom
+  panels. Option counts as Meta whenever Cmd or Ctrl is held, so Cmd+Option+B
+  is `<D-M-b>`.
+- Shortcuts work wherever the keyboard is. Cmd chords (Super on Linux, and
+  Ctrl+Shift chords there) pressed in a panel, its text field or a palette run
+  Neovim's mapping for the key, if it has one in the current mode; the panel's
+  own keys come first. Plain Ctrl and Alt chords stay with the panel.
 - On macOS, the menu bar has Save, Close, Undo/Redo, Cut/Copy/Paste, Select All
   and zoom.
 - The clipboard uses Neovim's own providers (`pbcopy` on macOS, `wl-copy` or

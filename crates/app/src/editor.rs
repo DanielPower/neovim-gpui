@@ -24,16 +24,12 @@ use nvim_ui::{
     decode_scrolled, decode_view,
 };
 
-use crate::input::{escape_text, keystroke_to_nvim, mouse_modifiers};
+use crate::input::{ALT_IS_META, escape_text, keystroke_to_nvim, mouse_modifiers};
 use crate::menu;
 use crate::renderer::{
     FontSettings, Fonts, Frame, GridBox, Layout, Metrics, Strips, TabHit, box_at, build_frame,
     build_grid_frame, hover_metrics, tabline_height,
 };
-
-/// Whether Alt/Option sends Meta (`<M-x>`) rather than typing a character. On
-/// macOS Option is how people type é, ß and friends, so it types there.
-const ALT_IS_META: bool = !cfg!(target_os = "macos");
 
 /// The smallest font zooming out goes to, in points.
 const MIN_FONT_SIZE: f32 = 6.0;

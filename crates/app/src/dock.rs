@@ -1234,6 +1234,12 @@ impl DockView {
             cx.emit(DockEvent::FocusEditor);
             return;
         }
+        // An app shortcut (Cmd+B) the widget didn't take: on to the
+        // workspace, which hands it to Neovim's mappings.
+        if crate::input::is_shortcut(k) {
+            cx.propagate();
+            return;
+        }
         self.list_key(&lhs, cx);
     }
 
