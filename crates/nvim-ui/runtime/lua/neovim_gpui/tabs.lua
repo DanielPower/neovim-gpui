@@ -213,7 +213,7 @@ end
 -- names, whether the hint always shows). Fugitive's are
 -- `fugitive://<gitdir>//<rev>/<path>`, diffview's
 -- `diffview://<gitdir>/<rev>/<path>` with rev an 11-digit hash, `:N:` or
--- `[custom]`. Anything else is named after the last part of its path, or
+-- `[custom]`, the Git panel's `git://<rev>/<path>`. Anything else is named after the last part of its path, or
 -- failing that its filetype; a raw URL is never a hint.
 local function url_title(buf, scheme, rest)
   if scheme == "fugitive" then
@@ -225,6 +225,12 @@ local function url_title(buf, scheme, rest)
       elseif path == "" then
         return rev_label(rev), nil, "", false
       end
+      return base(path), rev_label(rev), path, true
+    end
+  elseif scheme == "git" then
+    -- The Git panel's revisions: `git://<rev>/<path>`, rev `index` or a hash.
+    local rev, path = rest:match("^([^/]+)/(.+)$")
+    if rev then
       return base(path), rev_label(rev), path, true
     end
   elseif scheme == "diffview" then
@@ -343,10 +349,18 @@ local function page_names()
     pages[#pages + 1] = { tab = tp, name = name, dir = dir }
     count[name] = (count[name] or 0) + 1
   end
+  -- Folders only tell same-named pages apart when they differ.
+  local dirs = {}
+  for _, p in ipairs(pages) do
+    if count[p.name] > 1 then
+      dirs[p.name] = dirs[p.name] or {}
+      dirs[p.name][p.dir or ""] = true
+    end
+  end
   local out = {}
   for _, p in ipairs(pages) do
     local name = p.name
-    if p.dir and count[name] > 1 then
+    if p.dir and count[name] > 1 and vim.tbl_count(dirs[name]) > 1 then
       name = base(p.dir) .. "/" .. name
     end
     out[#out + 1] = { tab = p.tab, label = name }
