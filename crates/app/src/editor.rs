@@ -1426,6 +1426,13 @@ impl Render for Editor {
         self.ime_cursor = frame.ime_cursor;
         self.tab_hits = std::mem::take(&mut frame.tab_hits);
         self.message_hits = std::mem::take(&mut frame.message_hits);
+        // The workspace draws the buffer tab strips from these boxes, and it
+        // renders before this view does: when they move (a tab page closed,
+        // say, bringing back windows it hid), draw once more so the strips
+        // follow, rather than waiting for the next redraw from Neovim.
+        if self.grid_boxes != frame.grid_boxes {
+            cx.on_next_frame(window, |_, _, cx| cx.notify());
+        }
         self.grid_boxes = std::mem::take(&mut frame.grid_boxes);
         let frame = Rc::new(frame);
         self.last_frame = Some(frame.clone());

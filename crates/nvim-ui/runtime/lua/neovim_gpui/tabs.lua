@@ -38,15 +38,32 @@ local function is_split(win)
   return c.relative == "" and not c.external
 end
 
+-- A plugin's stand-in for "no file here" (diffview's `diffview://null` in
+-- a diff pane with nothing on one side, or an empty unnamed scratch buffer
+-- it hasn't filled yet): it never gets a tab.
+local function is_stand_in(buf)
+  local name = api.nvim_buf_get_name(buf)
+  if name:match("^%a[%w+.-]*://null$") then
+    return true
+  end
+  local bt = vim.bo[buf].buftype
+  return name == ""
+    and (bt == "nofile" or bt == "nowrite")
+    and not vim.bo[buf].buflisted
+    and not vim.bo[buf].modified
+    and api.nvim_buf_line_count(buf) == 1
+    and api.nvim_buf_get_lines(buf, 0, 1, false)[1] == ""
+end
+
 -- Buffers that get a tab: anything shown in a split except the quickfix
--- list and prompts, and except the empty buffer left when the last tab of
--- the last window closes.
+-- list, prompts and plugins' stand-ins, and except the empty buffer left
+-- when the last tab of the last window closes.
 local function eligible(buf)
   if not api.nvim_buf_is_valid(buf) then
     return false
   end
   local bt = vim.bo[buf].buftype
-  if bt == "quickfix" or bt == "prompt" then
+  if bt == "quickfix" or bt == "prompt" or is_stand_in(buf) then
     return false
   end
   if vim.b[buf].neovim_gpui_placeholder then
@@ -98,8 +115,21 @@ local function listed_elsewhere(buf, win)
   return false
 end
 
+-- An empty, unnamed, unchanged buffer: what a new window starts with.
+local function is_blank(buf)
+  return api.nvim_buf_is_valid(buf)
+    and api.nvim_buf_get_name(buf) == ""
+    and vim.bo[buf].buftype == ""
+    and not vim.bo[buf].modified
+    and api.nvim_buf_line_count(buf) == 1
+    and api.nvim_buf_get_lines(buf, 0, 1, false)[1] == ""
+end
+
 -- Add the window's current buffer to its list, after the tab that was
--- showing before (like VS Code opens a file next to the active one).
+-- showing before (like VS Code opens a file next to the active one). A new
+-- window's empty buffer (`:tabnew`, `:vnew`) makes way for the first file
+-- opened in it, so `:tabnew` then `:edit` reads as "open it in a new
+-- layout"; picking another tab that was already there keeps it.
 local function add_current(win)
   if not is_split(win) then
     return
@@ -109,6 +139,22 @@ local function add_current(win)
   if eligible(buf) and not index_of(l, buf) then
     local prev = mru[win] and mru[win][#mru[win]]
     local at = prev and index_of(l, prev)
+    if at and prev ~= buf and is_blank(prev) then
+      table.remove(l, at)
+      table.remove(mru[win])
+      at = at - 1
+      vim.schedule(function()
+        if api.nvim_buf_is_valid(prev) and is_blank(prev) and #vim.fn.win_findbuf(prev) == 0 then
+          local listed = false
+          for _, w in ipairs(api.nvim_list_wins()) do
+            listed = listed or (is_split(w) and index_of(M.list(w), prev) ~= nil)
+          end
+          if not listed and config().tabs_close ~= "hide" then
+            pcall(vim.cmd, ("silent %dbdelete"):format(prev))
+          end
+        end
+      end)
+    end
     table.insert(l, at and at + 1 or #l + 1, buf)
     set_list(win, l)
   end
@@ -133,27 +179,97 @@ end
 ---------------------------------------------------------------------------
 
 local devicons_ok, devicons
-local function icon_for(name)
+local function icon_for(name, filetype)
   if devicons_ok == nil then
     devicons_ok, devicons = pcall(require, "nvim-web-devicons")
   end
-  if devicons_ok and name ~= "" then
+  if not devicons_ok then
+    return
+  end
+  if name ~= "" then
     return devicons.get_icon(vim.fs.basename(name), vim.fn.fnamemodify(name, ":e"), { default = true })
+  elseif filetype and filetype ~= "" and devicons.get_icon_by_filetype then
+    return devicons.get_icon_by_filetype(filetype)
   end
 end
 
+-- The last part of a path, ignoring trailing slashes.
+local function base(path)
+  return vim.fs.basename((path:gsub("/+$", "")))
+end
+
+-- What a git revision is called on a tab: an index stage or a short hash.
+local STAGES = { ["0"] = "index", ["1"] = "base", ["2"] = "ours", ["3"] = "theirs" }
+local function rev_label(rev)
+  if STAGES[rev] then
+    return STAGES[rev]
+  elseif rev:match("^%x+$") and #rev >= 7 then
+    return rev:sub(1, 7)
+  end
+  return rev
+end
+
+-- Names for buffers of `scheme://...` URLs: (title, hint, file the title
+-- names, whether the hint always shows). Fugitive's are
+-- `fugitive://<gitdir>//<rev>/<path>`, diffview's
+-- `diffview://<gitdir>/<rev>/<path>` with rev an 11-digit hash, `:N:` or
+-- `[custom]`. Anything else is named after the last part of its path, or
+-- failing that its filetype; a raw URL is never a hint.
+local function url_title(buf, scheme, rest)
+  if scheme == "fugitive" then
+    local at = rest:find("//", 1, true)
+    if at then
+      local rev, path = rest:sub(at + 2):match("^([^/]*)/?(.*)$")
+      if rev == "" then
+        return "Git", nil, "", false
+      elseif path == "" then
+        return rev_label(rev), nil, "", false
+      end
+      return base(path), rev_label(rev), path, true
+    end
+  elseif scheme == "diffview" then
+    local parts = vim.split(rest, "/", { trimempty = true })
+    local from
+    for i, p in ipairs(parts) do
+      if p == ".git" then
+        from = parts[i + 1] == "worktrees" and i + 3 or i + 1
+      end
+    end
+    local rev = from and parts[from]
+    if rev and from < #parts and (rev:match("^%x+$") or rev:match("^:%d:$") or rev == "[custom]") then
+      local path = table.concat(parts, "/", from + 1)
+      local stage = rev:match("^:(%d):$")
+      return base(path), stage and STAGES[stage] or rev_label(rev), path, true
+    end
+  end
+  local name = base(rest)
+  if name ~= "" then
+    return name, nil, name, false
+  end
+  local ft = vim.bo[buf].filetype
+  return ft ~= "" and ft or ("[" .. scheme .. "]"), nil, "", false
+end
+
+-- A tab's title, a hint that tells it from others with the same title (a
+-- folder or a revision), the file its icon is for, and whether the hint
+-- shows even when no other tab has the title.
 local function title(buf)
   local name = api.nvim_buf_get_name(buf)
   local bt = vim.bo[buf].buftype
   if bt == "terminal" then
     local t = vim.b[buf].term_title
-    return (t and t ~= "") and t or "Terminal", ""
+    return (t and t ~= "") and t or "Terminal", nil, "", false
   elseif name == "" then
-    return "[No Name]", ""
+    return "[No Name]", nil, "", false
   elseif bt == "help" then
-    return vim.fn.fnamemodify(name, ":t:r") .. " (help)", ""
+    return vim.fn.fnamemodify(name, ":t:r") .. " (help)", nil, name, false
   end
-  return vim.fs.basename(name), vim.fn.fnamemodify(name, ":~:.:h")
+  local scheme, rest = name:match("^(%a[%w+.-]*)://(.*)$")
+  if scheme then
+    return url_title(buf, scheme, rest)
+  end
+  local dir = vim.fn.fnamemodify(name, ":~:.:h")
+  return vim.fs.basename(name), dir ~= "." and dir or nil, name, false
 end
 
 -- Folders whose files get a label on their tabs when the tab page works in
@@ -185,6 +301,52 @@ end
 --- Send the tabs again (after changing `t:neovim_gpui_label`, say).
 function M.refresh()
   schedule_sync()
+end
+
+-- The buffer a tab page is named after in the status bar's layouts: its
+-- current window's, unless that's a side panel (a nofile buffer such as
+-- diffview's file list or a tree), then the first window showing a file,
+-- in layout order.
+local function page_buf(tp)
+  local function content(b)
+    local bt = vim.bo[b].buftype
+    return bt ~= "nofile" and bt ~= "quickfix" and bt ~= "prompt" and not is_stand_in(b)
+  end
+  local cur = api.nvim_tabpage_get_win(tp)
+  local b = api.nvim_win_get_buf(cur)
+  if is_split(cur) and content(b) then
+    return b
+  end
+  for _, win in ipairs(api.nvim_tabpage_list_wins(tp)) do
+    if is_split(win) and content(api.nvim_win_get_buf(win)) then
+      return api.nvim_win_get_buf(win)
+    end
+  end
+  return b
+end
+
+-- Names for the layouts (tab pages): the title of the buffer each shows,
+-- with its revision (`menu.rs (index)`), and its folder where two would
+-- read the same (`src/main.rs`).
+local function page_names()
+  local pages = {}
+  local count = {}
+  for _, tp in ipairs(api.nvim_list_tabpages()) do
+    local t, hint, file, always = title(page_buf(tp))
+    local name = (always and hint) and ("%s (%s)"):format(t, hint) or t
+    local dir = not always and hint or (file:find("/", 1, true) and vim.fs.dirname(file)) or nil
+    pages[#pages + 1] = { tab = tp, name = name, dir = dir }
+    count[name] = (count[name] or 0) + 1
+  end
+  local out = {}
+  for _, p in ipairs(pages) do
+    local name = p.name
+    if p.dir and count[name] > 1 then
+      name = base(p.dir) .. "/" .. name
+    end
+    out[#out + 1] = { tab = p.tab, label = name }
+  end
+  return out
 end
 
 sync = function()
@@ -223,9 +385,9 @@ sync = function()
   for _, w in ipairs(wins) do
     local tabs = {}
     for _, b in ipairs(w.bufs) do
-      local t, dir = title(b)
-      local icon, icon_hl = icon_for(api.nvim_buf_get_name(b))
-      local desc = count[t] > 1 and dir ~= "." and dir or nil
+      local t, hint, file, always = title(b)
+      local icon, icon_hl = icon_for(file, vim.bo[b].filetype)
+      local desc = (always or count[t] > 1) and hint or nil
       if #roots > 0 and vim.bo[b].buftype == "" then
         local r = root_of(vim.fs.normalize(api.nvim_buf_get_name(b)))
         if r and r ~= here then
@@ -254,7 +416,7 @@ sync = function()
       labels[#labels + 1] = { tab = tp, label = label }
     end
   end
-  gui._send({ op = "tabs", current = cur, wins = out, labels = labels })
+  gui._send({ op = "tabs", current = cur, wins = out, labels = labels, names = page_names() })
 end
 
 ---------------------------------------------------------------------------
@@ -524,16 +686,6 @@ function M._release(buf)
   end
   pcall(vim.cmd, ("silent bwipeout! %d"):format(buf))
   schedule_sync()
-end
-
--- An empty, unnamed, unchanged buffer: what a new window starts with.
-local function is_blank(buf)
-  return api.nvim_buf_is_valid(buf)
-    and api.nvim_buf_get_name(buf) == ""
-    and vim.bo[buf].buftype == ""
-    and not vim.bo[buf].modified
-    and api.nvim_buf_line_count(buf) == 1
-    and api.nvim_buf_get_lines(buf, 0, 1, false)[1] == ""
 end
 
 --- Take over a buffer another window exported (see _export). `action` is

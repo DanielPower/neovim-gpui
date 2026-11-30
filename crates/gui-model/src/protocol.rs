@@ -22,6 +22,17 @@ fn get_str(value: &Value, key: &str) -> Option<String> {
     get(value, key).and_then(Value::as_str).map(str::to_string)
 }
 
+/// `[{ tab = handle, label = text }, ...]` as a map.
+fn tab_labels(v: Option<&Value>) -> HashMap<i64, String> {
+    match v {
+        Some(Value::Array(l)) => l
+            .iter()
+            .filter_map(|e| Some((get(e, "tab")?.as_i64()?, get_str(e, "label")?)))
+            .collect(),
+        _ => HashMap::new(),
+    }
+}
+
 fn get_bool(value: &Value, key: &str) -> bool {
     get(value, key).and_then(Value::as_bool).unwrap_or(false)
 }
@@ -691,6 +702,9 @@ pub enum Op {
         /// Names for tab pages (by handle) that set one, for the layouts in
         /// the status bar.
         labels: HashMap<i64, String>,
+        /// What the layouts are called otherwise: the title of the buffer
+        /// each tab page shows (by handle).
+        names: HashMap<i64, String>,
     },
     /// Ask the user to pick from a list or type something.
     Picker(PickerSpec),
@@ -786,13 +800,8 @@ impl Op {
                     Some(Value::Array(w)) => w.iter().filter_map(WinTabs::decode).collect(),
                     _ => Vec::new(),
                 },
-                labels: match get(v, "labels") {
-                    Some(Value::Array(l)) => l
-                        .iter()
-                        .filter_map(|e| Some((get(e, "tab")?.as_i64()?, get_str(e, "label")?)))
-                        .collect(),
-                    _ => HashMap::new(),
-                },
+                labels: tab_labels(get(v, "labels")),
+                names: tab_labels(get(v, "names")),
             },
             "picker" => Op::Picker(PickerSpec {
                 id: get(v, "id").and_then(Value::as_u64)?,
