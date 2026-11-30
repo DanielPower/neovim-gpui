@@ -69,7 +69,10 @@ directory; in other Neovim frontends they do nothing.
   the terminal, or hides the panel when the terminal has focus (so does
   `:q` in it). `:Terminal` focuses it (starting one if needed),
   `:Terminal new [cmd]` starts another, and `:Terminal close|next|prev`.
-  A terminal's tab closes when its process exits.
+  A terminal's tab closes when its process exits. A plain click in a
+  terminal keeps typing going to the shell; dragging or double-clicking
+  selects in Normal mode (`click_keeps_terminal_mode = false` for Neovim's
+  usual behaviour).
 - **branch-picker**: the current Git branch in the status bar, with how far
   it is ahead of or behind its upstream. Click it to switch branches or make a
   new one.

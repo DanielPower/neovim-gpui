@@ -22,6 +22,10 @@ local config = {
   -- Go to Terminal mode (typing goes to the shell) when the cursor enters
   -- the terminal.
   start_insert = true,
+  -- A plain click in the terminal keeps typing going to the shell, rather
+  -- than dropping to Normal mode as Neovim does; dragging or double-clicking
+  -- still selects text in Normal mode.
+  click_keeps_terminal_mode = true,
   -- Close a terminal's tab when its process exits.
   close_on_exit = true,
   -- With tabs on the right once the panel is this wide (pixels); narrower,
@@ -144,6 +148,37 @@ local function watch_titles(on)
   end))
 end
 
+-- Neovim leaves Terminal mode on a click. Note when a click starts there,
+-- and go back once the button is up if it didn't become a selection (a drag
+-- or double-click goes to Visual mode). The note lasts one click, so a
+-- missed release can't send a later click in Normal mode back.
+local function keep_terminal_mode_on_click(buf)
+  local clicked_at
+  vim.keymap.set("t", "<LeftMouse>", function()
+    clicked_at = vim.uv.now()
+    -- A program taking mouse events gets the click (and its release)
+    -- itself, and Terminal mode carries on.
+    vim.schedule(function()
+      if api.nvim_get_mode().mode == "t" then
+        clicked_at = nil
+      end
+    end)
+    return "<LeftMouse>"
+  end, { buffer = buf, expr = true, desc = "Click (stays in Terminal mode)" })
+  vim.keymap.set({ "n", "x" }, "<LeftRelease>", function()
+    local recent = clicked_at and vim.uv.now() - clicked_at < 1500
+    clicked_at = nil
+    if recent then
+      vim.schedule(function()
+        if api.nvim_get_current_buf() == buf and api.nvim_get_mode().mode == "nt" then
+          vim.cmd.startinsert()
+        end
+      end)
+    end
+    return "<LeftRelease>"
+  end, { buffer = buf, expr = true, desc = "Back to Terminal mode after a click" })
+end
+
 local function shell_cmd(cmd)
   cmd = cmd or config.shell or vim.o.shell
   if type(cmd) == "table" and #cmd == 0 then
@@ -178,6 +213,9 @@ function M.new(opts)
     return
   end
   vim.bo[buf].buflisted = false
+  if config.click_keeps_terminal_mode then
+    keep_terminal_mode_on_click(buf)
+  end
   local first = type(cmd) == "table" and cmd[1] or vim.split(cmd, " ", { trimempty = true })[1]
   terms[#terms + 1] = {
     buf = buf,
