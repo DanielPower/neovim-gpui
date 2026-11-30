@@ -9,7 +9,7 @@
 
 use gpui::{Bounds, FontWeight, Hsla, Pixels, Point, SharedString, TextRun, point, px, size};
 use nvim_ui::redraw::{HlId, StyledChunk, styled_plain};
-use nvim_ui::ui::{Cell, PopupmenuAnchor, UiState};
+use nvim_ui::ui::{Cell, GLOBAL_GRID, PopupmenuAnchor, UiState};
 
 use super::{Builder, Item, TabHit, color, is_wide_char};
 use crate::theme::{RADIUS_PALETTE, RADIUS_POPOVER, RADIUS_ROW, RADIUS_SM, UiMetrics, alpha, mix};
@@ -956,6 +956,32 @@ impl Builder<'_> {
         }
     }
 
+    /// Note where the menu is for Neovim: the cells of the global grid it
+    /// covers, rounded outward (the menu's rows and fonts don't follow the
+    /// cell grid), so the docs float Neovim is told to put beside it doesn't
+    /// overlap it.
+    fn report_pum(&mut self, bounds: Bounds<Pixels>) {
+        let Some(gb) = self.grid_box(GLOBAL_GRID) else {
+            return;
+        };
+        let (rows, cols) = (gb.rows as i64, gb.cols as i64);
+        if rows == 0 || cols == 0 {
+            return;
+        }
+        let (r0, c0) = gb.cell_at(bounds.origin);
+        // The cell holding the menu's last pixel.
+        let last = bounds.bottom_right() - point(px(0.5), px(0.5));
+        let (r1, c1) = gb.cell_at(last);
+        let (r0, c0) = (r0.clamp(0, rows - 1), c0.clamp(0, cols - 1));
+        let (r1, c1) = (r1.clamp(r0, rows - 1), c1.clamp(c0, cols - 1));
+        self.frame.pum_bounds = Some(nvim_ui::PumBounds {
+            width: (c1 - c0 + 1) as u32,
+            height: (r1 - r0 + 1) as u32,
+            row: r0 as u32,
+            col: c0 as u32,
+        });
+    }
+
     /// Visible rows of the menu and the first one, keeping the selection in
     /// view.
     fn pum_window(&self, room: usize) -> (usize, usize) {
@@ -1052,6 +1078,7 @@ impl Builder<'_> {
         let height = row_h * visible as f32 + px(8.);
         let bounds = Bounds::new(point(x, top), size(width, height));
         self.raised(bounds, RADIUS_POPOVER);
+        self.report_pum(bounds);
         let words: Vec<&str> = pum.items.iter().map(|i| i.word.as_str()).collect();
         let paths = looks_like_paths(&words);
         for (i, item) in pum.items.iter().enumerate().skip(first).take(visible) {
@@ -1158,10 +1185,9 @@ impl Builder<'_> {
         } else {
             anchor.y - height - px(2.)
         };
-        self.raised(
-            Bounds::new(point(x, y), size(width, height)),
-            RADIUS_POPOVER,
-        );
+        let bounds = Bounds::new(point(x, y), size(width, height));
+        self.raised(bounds, RADIUS_POPOVER);
+        self.report_pum(bounds);
         for (i, item) in pum.items.iter().enumerate().skip(first).take(visible) {
             let selected = pum.selected == Some(i);
             let ry = y + px(4.) + row_h * (i - first) as f32;
