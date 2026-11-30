@@ -336,9 +336,21 @@ the frame (`renderer/floats.rs`):
   item shows the accent spinner in its icon's place (the icon's width, so
   the text doesn't move).
 - **Command palette:** a raised panel at least 560px wide near the top, a
-  label chip ("Command", "Search", the prompt), the typed text in mono with a
-  bar cursor in the accent. Its completions sit directly under it, with file
-  and folder icons for paths.
+  label chip ("Command", "Search", a short prompt), the typed text in mono
+  with a bar cursor in the accent. Its completions sit directly under it,
+  with file and folder icons for paths. It must not hide what the command
+  is about: the spot to keep clear is the current match (Neovim highlights
+  it with `IncSearch` while searching and while `:s///c` asks about it), or
+  else the cursor's cell. When the palette, with its completions, would
+  cover that spot, it moves to the bottom of the editor (completions then
+  above it), and back to the top only when the bottom covers the spot and
+  the top doesn't. It never moves while it covers nothing, so it doesn't
+  jump as you type; each command line starts at the top. A prompt longer
+  than the chip goes on its own line above the input (the chip then says
+  "Input"). A prompt that asks for one key (`confirm()`, `:s///c`) shows its
+  question above the input, a "Confirm" chip, and its choices as a footer
+  of key hints: the key in a `badge_bg` chip, its name in `muted` (the
+  default choice in `panel_fg`).
 - **Completion menu:** raised, kind icons in a coloured column, the word in
   mono, the kind or source right-aligned in `muted`.
 - **Picker (`vim.ui.select`/`input`):** like the palette, with a footer of key

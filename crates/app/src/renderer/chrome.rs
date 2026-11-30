@@ -50,12 +50,19 @@ pub fn tabline_height(ui: &UiState, cell_height: Pixels, uim: UiMetrics) -> Pixe
     }
 }
 
+/// Prompts longer than this go above the input line rather than in its
+/// label chip.
+const CHIP_MAX: usize = 28;
+
 /// What the command line's label says for `firstc` (and an `input()`
-/// prompt).
+/// prompt that fits in the chip).
 fn cmdline_label(firstc: &str, prompt: &str) -> String {
     let prompt = prompt.trim().trim_end_matches(':').trim();
     if !prompt.is_empty() {
-        return prompt.chars().take(48).collect();
+        if prompt.chars().count() > CHIP_MAX {
+            return "Input".to_string();
+        }
+        return prompt.to_string();
     }
     match firstc {
         ":" => "Command",
@@ -67,6 +74,89 @@ fn cmdline_label(firstc: &str, prompt: &str) -> String {
         _ => "",
     }
     .to_string()
+}
+
+/// A prompt that asks for one key, split into its question and choices:
+/// `replace with X? (y)es/(n)o/...` from `:s///c`, or `[Y]es, (N)o: ` from
+/// `confirm()`. Returns the question (maybe empty) and each choice's key and
+/// name; None for any other prompt.
+fn prompt_choices(prompt: &str) -> Option<(String, Vec<Choice>)> {
+    let prompt = prompt.trim();
+    let (question, tail) = match prompt.rfind("? ") {
+        Some(i) => (prompt[..=i].trim(), &prompt[i + 2..]),
+        None => ("", prompt),
+    };
+    let tail = tail.trim().trim_end_matches(':').trim_end();
+    let tokens: Vec<&str> = if tail.contains('/') {
+        tail.split('/').collect()
+    } else {
+        tail.split(", ").collect()
+    };
+    let choices: Option<Vec<Choice>> = tokens.iter().map(|t| choice(t)).collect();
+    // One choice is a prompt only as `confirm()`'s default (`[O]k: `).
+    let choices = choices.filter(|c| c.len() >= 2 || c.first().is_some_and(|c| c.default))?;
+    Some((question.to_string(), choices))
+}
+
+/// One choice of a prompt: `(y)es`, `[Y]es` (the default), `scroll up(^E)`.
+#[derive(Debug, Clone, PartialEq)]
+struct Choice {
+    key: String,
+    name: String,
+    default: bool,
+}
+
+fn choice(token: &str) -> Option<Choice> {
+    let token = token.trim();
+    let (open, close, default) = if let Some(i) = token.find('[') {
+        (i, token[i..].find(']')? + i, true)
+    } else {
+        let i = token.find('(')?;
+        (i, token[i..].find(')')? + i, false)
+    };
+    let key = &token[open + 1..close];
+    if key.is_empty() || key.chars().count() > 2 {
+        return None;
+    }
+    let (before, after) = (&token[..open], &token[close + 1..]);
+    // `(y)es` names the choice with its key; `up(^E)` doesn't.
+    let name = if key.chars().all(char::is_alphanumeric) {
+        format!("{before}{key}{after}")
+    } else {
+        format!("{before}{after}")
+    };
+    let name = name.trim().to_string();
+    if name.is_empty() || name.contains(['(', ')', '[', ']', '?']) {
+        return None;
+    }
+    Some(Choice {
+        key: key.to_string(),
+        name,
+        default,
+    })
+}
+
+/// Whether the palette goes at the bottom of the editor this frame, given
+/// where it was (`was_below`), how much each place would cover, and the
+/// spot to keep clear. It moves only when it would cover the spot where it
+/// is and not at the other end, so it doesn't jump back and forth.
+fn palette_below(
+    was_below: bool,
+    top: Bounds<Pixels>,
+    bottom: Bounds<Pixels>,
+    spot: Option<Bounds<Pixels>>,
+) -> bool {
+    let covers = |b: Bounds<Pixels>| spot.is_some_and(|s| b.intersects(&s));
+    let (here, there) = if was_below {
+        (bottom, top)
+    } else {
+        (top, bottom)
+    };
+    if covers(here) && !covers(there) {
+        !was_below
+    } else {
+        was_below
+    }
 }
 
 /// An icon for an LSP completion kind, and the highlight group its colour
@@ -546,18 +636,34 @@ impl Builder<'_> {
         self.frame.tab_hits.push((new_bounds, TabHit::New));
     }
 
-    /// The command line, as a palette near the top of the window: a label
-    /// for what it's for (`Command`, `Search`, an `input()` prompt), then
-    /// what's typed, in the editor's font. Returns the palette's bounds and
-    /// where its text starts, for the completion menu.
-    pub(super) fn cmdline(&mut self) -> Option<CmdlineAnchor> {
+    /// The command line, as a palette near the top of the editor (or at its
+    /// bottom, when the top would cover the cursor or the current match): a
+    /// label for what it's for (`Command`, `Search`, an `input()` prompt),
+    /// then what's typed, in the editor's font. A long prompt or a
+    /// question goes above that line, and a prompt's choices are key hints
+    /// under it. Returns the palette's bounds, for the completion menu.
+    pub(super) fn cmdline(&mut self, was_below: bool) -> Option<CmdlineAnchor> {
         let cmdline = self.ui.active_cmdline()?.clone();
         let c = self.chrome;
         let base = 0;
 
+        // What the prompt asks, shown above the input line, and its choices.
+        let choices = prompt_choices(&cmdline.prompt);
+        let (question, choices) = match choices {
+            Some((q, ch)) => (q, ch),
+            None if cmdline.prompt.trim().chars().count() > CHIP_MAX => {
+                (cmdline.prompt.trim().to_string(), Vec::new())
+            }
+            None => (String::new(), Vec::new()),
+        };
+        let label = if choices.is_empty() {
+            cmdline_label(&cmdline.firstc, &cmdline.prompt)
+        } else {
+            "Confirm".to_string()
+        };
+
         let mut chunks: Vec<StyledChunk> = Vec::new();
         let indent = " ".repeat(cmdline.indent);
-        let label = cmdline_label(&cmdline.firstc, &cmdline.prompt);
         // A firstc we have no name for stays in the text, as Neovim shows it.
         let prefix = if label.is_empty() {
             format!("{}{indent}", cmdline.firstc)
@@ -605,7 +711,18 @@ impl Builder<'_> {
             .max()
             .unwrap_or(0)
             + 1;
+        let question_line = (!question.is_empty()).then(|| {
+            let max = max_w - PAD_X * 2.;
+            self.ui_line_fitting(&question, c.panel_fg, self.uim.text, max)
+        });
+        let hints = self.choice_hints(&choices);
         let width = (text_x0 + self.m.cell_width * content_cols as f32 + PAD_X)
+            .max(
+                question_line
+                    .as_ref()
+                    .map_or(px(0.), |(_, w)| *w + PAD_X * 2.),
+            )
+            .max(hints.as_ref().map_or(px(0.), |h| h.width + PAD_X * 2.))
             .max(px(560.))
             .min(max_w);
         let ch = self.m.cell_height;
@@ -615,20 +732,50 @@ impl Builder<'_> {
         } else {
             ch * block.len() as f32 + PAD_Y * 2.
         };
-        let height = block_h + input_h;
+        let question_h = if question_line.is_some() {
+            self.uim.popup_row + PAD_Y / 2.
+        } else {
+            px(0.)
+        };
+        let hints_h = if hints.is_some() { px(28.) } else { px(0.) };
+        let height = block_h + question_h + input_h + hints_h;
         let x = ((self.area_right() - width) / 2.).max(MARGIN);
-        let y = self.offset.y + px(40.).min(self.m.cell_height * 3.);
+
+        // At the top, or at the bottom when the top would cover the cursor
+        // (or the current match) and the bottom wouldn't.
+        let gap = px(40.).min(self.m.cell_height * 3.);
+        let top_y = self.offset.y + gap;
+        let bottom_y = (self.area_bottom() - gap - height).max(top_y);
+        let list_h = |b: &Self, y: Pixels, below: bool| b.wildmenu_size(y, height, below).1;
+        let top_extent = Bounds::new(
+            point(x, top_y),
+            size(width, height + list_h(self, top_y, false)),
+        );
+        let bottom_list = list_h(self, bottom_y, true);
+        let bottom_extent = Bounds::new(
+            point(x, bottom_y - bottom_list),
+            size(width, height + bottom_list),
+        );
+        let below = palette_below(was_below, top_extent, bottom_extent, self.cmdline_spot());
+        let y = if below { bottom_y } else { top_y };
         let bounds = Bounds::new(point(x, y), size(width, height));
         self.raised(bounds, RADIUS_PALETTE);
 
+        let mut row_y = y;
         if !block.is_empty() {
-            self.cells(&block, point(x + PAD_X, y + PAD_Y));
-            self.frame.rect(
-                Bounds::new(point(x, y + block_h), size(width, px(1.))),
-                c.border,
-            );
+            self.cells(&block, point(x + PAD_X, row_y + PAD_Y));
+            row_y += block_h;
+            self.frame
+                .rect(Bounds::new(point(x, row_y), size(width, px(1.))), c.border);
         }
-        let input_top = y + block_h;
+        if let Some((line, _)) = question_line {
+            let ty = row_y + PAD_Y + (self.uim.popup_row - self.m.cell_height) / 2.;
+            self.frame
+                .items
+                .push(Item::Text(point(x + PAD_X, ty), Box::new(line)));
+            row_y += question_h;
+        }
+        let input_top = row_y;
         if let Some(line) = label_line {
             let chip_h = px(22.).min(input_h - px(8.));
             let chip = Bounds::new(
@@ -649,6 +796,12 @@ impl Builder<'_> {
             input_top + (input_h - ch * lines.len() as f32) / 2.,
         );
         self.cells(&lines, text_origin);
+        if let Some(hints) = hints {
+            let top = input_top + input_h;
+            self.frame
+                .rect(Bounds::new(point(x, top), size(width, px(1.))), c.border);
+            self.draw_choice_hints(hints, point(x + PAD_X, top), hints_h);
+        }
 
         // A thin bar cursor, like in insert mode.
         let (cr, cc) = cursor.unwrap_or((0, 0));
@@ -659,7 +812,119 @@ impl Builder<'_> {
             cursor_origin,
             gpui::size(self.m.cell_width, ch),
         ));
-        Some(CmdlineAnchor { bounds })
+        self.frame.cmdline_below = below;
+        Some(CmdlineAnchor { bounds, below })
+    }
+
+    /// What the command-line palette mustn't cover: the current match while
+    /// searching (or asking about a `:s///c` substitution), which Neovim
+    /// highlights with `IncSearch`, or else the cursor's cell.
+    fn cmdline_spot(&self) -> Option<Bounds<Pixels>> {
+        let inc = self.ui.group_hl("IncSearch");
+        let mut spot: Option<Bounds<Pixels>> = None;
+        if inc != 0 {
+            let want = self.ui.colors(inc);
+            let is_match = |hl: HlId| {
+                hl == inc
+                    || (hl != 0 && want.bg != self.ui.default_colors.bg && {
+                        let got = self.ui.colors(hl);
+                        got.bg == want.bg && got.fg == want.fg
+                    })
+            };
+            for gb in &self.boxes {
+                let Some(grid) = self.ui.grids.get(&gb.grid) else {
+                    continue;
+                };
+                for (r, row) in grid.rows().enumerate() {
+                    for (col, cell) in row.iter().enumerate() {
+                        if !is_match(cell.hl) {
+                            continue;
+                        }
+                        let vr = self.ui.visual_row(gb.grid, r);
+                        let vc = self.ui.visual_col(gb.grid, r, col);
+                        let cell = Bounds::new(gb.at(vr, vc), size(gb.cell_width, gb.cell_height));
+                        spot = Some(spot.map_or(cell, |s| s.union(&cell)));
+                    }
+                }
+            }
+        }
+        spot.or_else(|| {
+            let (gb, origin) = self.cursor_box()?;
+            Some(Bounds::new(origin, size(gb.cell_width, gb.cell_height)))
+        })
+    }
+
+    /// Shape a line of UI text, cut short with an ellipsis to fit `max`.
+    fn ui_line_fitting(
+        &self,
+        text: &str,
+        fg: Hsla,
+        size: Pixels,
+        max: Pixels,
+    ) -> (gpui::ShapedLine, Pixels) {
+        let (line, w) = self.ui_line(text, fg, size, FontWeight::NORMAL);
+        if w <= max {
+            return (line, w);
+        }
+        let chars: Vec<char> = text.chars().collect();
+        let mut n = chars.len();
+        while n > 1 {
+            n -= 1;
+            let cut: String = chars[..n].iter().collect::<String>() + "\u{2026}";
+            let (line, w) = self.ui_line(&cut, fg, size, FontWeight::NORMAL);
+            if w <= max {
+                return (line, w);
+            }
+        }
+        (line, w)
+    }
+
+    /// Key hints for a prompt's choices: each key in a chip, then its name.
+    fn choice_hints(&self, choices: &[Choice]) -> Option<ChoiceHints> {
+        if choices.is_empty() {
+            return None;
+        }
+        let c = self.chrome;
+        let small = self.uim.small;
+        let mut items = Vec::new();
+        let mut width = px(0.);
+        for (i, choice) in choices.iter().enumerate() {
+            let (key, kw) = self.ui_line(&choice.key, c.panel_fg, small, FontWeight::SEMIBOLD);
+            let fg = if choice.default { c.panel_fg } else { c.muted };
+            let (name, nw) = self.ui_line(&choice.name, fg, small, FontWeight::NORMAL);
+            let chip_w = kw.max(px(8.)) + px(10.);
+            if i > 0 {
+                width += px(14.);
+            }
+            width += chip_w + px(6.) + nw;
+            items.push((key, kw, chip_w, name, nw));
+        }
+        Some(ChoiceHints { items, width })
+    }
+
+    fn draw_choice_hints(&mut self, hints: ChoiceHints, origin: Point<Pixels>, height: Pixels) {
+        let c = self.chrome;
+        let chip_h = px(18.);
+        let text_y = origin.y + (height - self.m.cell_height) / 2.;
+        let mut x = origin.x;
+        for (key, kw, chip_w, name, nw) in hints.items {
+            let chip = Bounds::new(
+                point(x, origin.y + (height - chip_h) / 2.),
+                size(chip_w, chip_h),
+            );
+            self.frame
+                .items
+                .push(Item::Rounded(chip, RADIUS_SM, c.badge_bg));
+            self.frame.items.push(Item::Text(
+                point(x + (chip_w - kw) / 2., text_y),
+                Box::new(key),
+            ));
+            x += chip_w + px(6.);
+            self.frame
+                .items
+                .push(Item::Text(point(x, text_y), Box::new(name)));
+            x += nw + px(14.);
+        }
     }
 
     /// The completion menu. For the command line, a list under its palette;
@@ -730,16 +995,58 @@ impl Builder<'_> {
             .push(Item::Pill(bounds, alpha(self.chrome.panel_fg, 0.3)));
     }
 
+    fn wild_row_h(&self) -> Pixels {
+        self.uim.popup_row.max(self.m.cell_height + px(6.))
+    }
+
+    /// How many completion rows fit beside a palette at `y`, `height` tall:
+    /// under it, or above it when it's at the bottom.
+    fn wild_room(&self, y: Pixels, height: Pixels, below: bool) -> usize {
+        let space = if below {
+            y - px(4.) - self.offset.y - MARGIN
+        } else {
+            self.area_bottom() - (y + height + px(4.)) - MARGIN
+        };
+        ((space / self.wild_row_h()).floor() as usize).saturating_sub(1)
+    }
+
+    /// Where the command-line completion list goes beside a palette at `y`,
+    /// `height` tall, and how much room it takes with its gap (zero when
+    /// there's no list).
+    fn wildmenu_size(&self, y: Pixels, height: Pixels, below: bool) -> (Pixels, Pixels) {
+        let shown = self.ui.popupmenu.as_ref().is_some_and(|p| {
+            !p.items.is_empty() && matches!(p.anchor, PopupmenuAnchor::Cmdline { .. })
+        });
+        if !shown {
+            return (y + height, px(0.));
+        }
+        let (visible, _) = self.pum_window(self.wild_room(y, height, below));
+        let list_h = self.wild_row_h() * visible as f32 + px(8.);
+        let top = if below {
+            y - px(4.) - list_h
+        } else {
+            y + height + px(4.)
+        };
+        (top, list_h + px(4.))
+    }
+
     /// Command-line completion: rows under the palette, its width.
     fn wildmenu(&mut self, anchor: CmdlineAnchor) {
         let Some(pum) = self.ui.popupmenu.clone() else {
             return;
         };
         let c = self.chrome;
-        let row_h = self.uim.popup_row.max(self.m.cell_height + px(6.));
-        let top = anchor.bounds.origin.y + anchor.bounds.size.height + px(4.);
-        let room = ((self.area_bottom() - top - MARGIN) / row_h).floor() as usize;
-        let (visible, first) = self.pum_window(room.saturating_sub(1));
+        let row_h = self.wild_row_h();
+        let (top, _) = self.wildmenu_size(
+            anchor.bounds.origin.y,
+            anchor.bounds.size.height,
+            anchor.below,
+        );
+        let (visible, first) = self.pum_window(self.wild_room(
+            anchor.bounds.origin.y,
+            anchor.bounds.size.height,
+            anchor.below,
+        ));
         let x = anchor.bounds.origin.x;
         let width = anchor.bounds.size.width;
         let height = row_h * visible as f32 + px(8.);
@@ -1106,6 +1413,15 @@ impl Builder<'_> {
 #[derive(Debug, Clone, Copy)]
 pub(super) struct CmdlineAnchor {
     pub bounds: Bounds<Pixels>,
+    /// At the bottom of the editor, so the menu goes above it.
+    pub below: bool,
+}
+
+/// Shaped key hints for a prompt's choices: key, its width, its chip's
+/// width, name, its width. `width` is the whole row's.
+struct ChoiceHints {
+    items: Vec<(gpui::ShapedLine, Pixels, Pixels, gpui::ShapedLine, Pixels)>,
+    width: Pixels,
 }
 
 /// Show a pending special character (after `<C-v>` etc.) at byte `pos`.
@@ -1122,6 +1438,90 @@ fn insert_special(content: &mut Vec<StyledChunk>, pos: usize, c: &str, shift: bo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn keys(choices: &[Choice]) -> Vec<(&str, &str, bool)> {
+        choices
+            .iter()
+            .map(|c| (c.key.as_str(), c.name.as_str(), c.default))
+            .collect()
+    }
+
+    #[test]
+    fn substitute_prompt_splits_into_question_and_keys() {
+        let (q, choices) = prompt_choices(
+            "replace with CRATES? (y)es/(n)o/(a)ll/(q)uit/(l)ast/scroll up(^E)/down(^Y)",
+        )
+        .unwrap();
+        assert_eq!(q, "replace with CRATES?");
+        assert_eq!(
+            keys(&choices),
+            [
+                ("y", "yes", false),
+                ("n", "no", false),
+                ("a", "all", false),
+                ("q", "quit", false),
+                ("l", "last", false),
+                ("^E", "scroll up", false),
+                ("^Y", "down", false),
+            ]
+        );
+    }
+
+    #[test]
+    fn confirm_prompt_keeps_its_default() {
+        let (q, choices) = prompt_choices("[Y]es, (N)o, (C)ancel: ").unwrap();
+        assert_eq!(q, "");
+        assert_eq!(
+            keys(&choices),
+            [
+                ("Y", "Yes", true),
+                ("N", "No", false),
+                ("C", "Cancel", false)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_lone_ok_is_a_choice() {
+        let (_, choices) = prompt_choices("[O]k: ").unwrap();
+        assert_eq!(keys(&choices), [("O", "Ok", true)]);
+    }
+
+    #[test]
+    fn other_prompts_are_not_choices() {
+        assert!(prompt_choices("A rather long prompt that goes on and on: ").is_none());
+        assert!(prompt_choices("Name: ").is_none());
+        assert!(prompt_choices("Delete (y)es: ").is_none());
+        assert!(prompt_choices("Rename (old)/new: ").is_none());
+    }
+
+    #[test]
+    fn long_prompts_leave_the_chip() {
+        assert_eq!(cmdline_label("", "Name: "), "Name");
+        assert_eq!(
+            cmdline_label("", "A rather long prompt that goes on and on: "),
+            "Input"
+        );
+        assert_eq!(cmdline_label("/", ""), "Search");
+    }
+
+    #[test]
+    fn palette_moves_only_to_uncover_the_spot() {
+        let b = |y: f32| Bounds::new(point(px(100.), px(y)), size(px(500.), px(50.)));
+        let (top, bottom) = (b(40.), b(600.));
+        let spot = |y: f32| Some(Bounds::new(point(px(300.), px(y)), size(px(8.), px(17.))));
+        // Clear: stays where it was.
+        assert!(!palette_below(false, top, bottom, spot(300.)));
+        assert!(palette_below(true, top, bottom, spot(300.)));
+        assert!(!palette_below(false, top, bottom, None));
+        // Covered: moves to the other end, and back only when covered there.
+        assert!(palette_below(false, top, bottom, spot(60.)));
+        assert!(palette_below(true, top, bottom, spot(60.)));
+        assert!(!palette_below(true, top, bottom, spot(620.)));
+        // Covered at both ends (a short window): stays.
+        let tall = Bounds::new(point(px(300.), px(50.)), size(px(8.), px(600.)));
+        assert!(!palette_below(false, top, bottom, Some(tall)));
+    }
 
     fn chunk(text: &str) -> StyledChunk {
         StyledChunk {

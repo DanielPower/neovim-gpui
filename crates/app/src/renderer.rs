@@ -385,6 +385,9 @@ pub struct Frame {
     /// The parts of the tab strips the floating layer covers, where the
     /// strips mustn't take the mouse.
     pub strip_covers: Vec<Bounds<Pixels>>,
+    /// The command-line palette is at the bottom of the editor; the next
+    /// frame keeps it there unless it must move (see `Layout::cmdline_below`).
+    pub cmdline_below: bool,
 }
 
 enum Item {
@@ -741,6 +744,9 @@ pub struct Layout {
     /// Room the plugins' notifications take at the bottom right, above
     /// which Neovim's messages stack.
     pub messages_inset: Pixels,
+    /// Whether the last frame put the command-line palette at the bottom of
+    /// the editor, where it stays while it doesn't cover the cursor.
+    pub cmdline_below: bool,
 }
 
 /// Build the frame for the current UI state.
@@ -776,6 +782,7 @@ pub fn build_frame(
             grid_boxes: Vec::new(),
             above: 0,
             strip_covers: Vec::new(),
+            cmdline_below: false,
         },
         offset,
         cols: cols as usize,
@@ -831,7 +838,7 @@ pub fn build_frame(
     }
     b.frame.above = above.unwrap_or(b.frame.items.len());
     b.messages();
-    let cmdline_anchor = b.cmdline();
+    let cmdline_anchor = b.cmdline(layout.cmdline_below);
     b.popupmenu(cmdline_anchor);
     b.message_history();
 
@@ -890,6 +897,7 @@ pub fn build_grid_frame(
             grid_boxes: Vec::new(),
             above: 0,
             strip_covers: Vec::new(),
+            cmdline_below: false,
         },
         offset: point(px(0.), px(0.)),
         cols: grid.width,

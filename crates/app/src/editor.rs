@@ -120,6 +120,8 @@ pub struct Editor {
     scroll_remainder: Point<f32>,
     /// From the last frame: where the IME popup goes, and clickable tabs.
     ime_cursor: Option<Bounds<Pixels>>,
+    /// The command-line palette was at the bottom of the editor last frame.
+    cmdline_below: bool,
     tab_hits: Vec<(Bounds<Pixels>, TabHit)>,
     /// The tabline part under the mouse, so hover effects redraw.
     tab_hover: Option<TabHit>,
@@ -261,6 +263,7 @@ impl Editor {
             drag: None,
             scroll_remainder: Point::default(),
             ime_cursor: None,
+            cmdline_below: false,
             tab_hits: Vec::new(),
             tab_hover: None,
             message_hits: Vec::new(),
@@ -1039,6 +1042,7 @@ impl Editor {
             float_frames: !self.ui_settings.plain_floats,
             strips: Strips::none(),
             messages_inset: px(0.),
+            cmdline_below: false,
         };
         let frame = build_grid_frame(&self.ui, &self.metrics, grid, &layout, window)?;
         Some((grid, frame))
@@ -1416,6 +1420,7 @@ impl Render for Editor {
             float_frames: !self.ui_settings.plain_floats,
             strips,
             messages_inset: self.messages_inset.get(),
+            cmdline_below: self.cmdline_below,
         };
         hover_metrics(&self.ui, &self.metrics, &mut self.hover_metrics, window);
         let fonts = Fonts {
@@ -1424,6 +1429,7 @@ impl Render for Editor {
         };
         let mut frame = build_frame(&self.ui, &fonts, &layout, self.preedit.as_deref(), window);
         self.ime_cursor = frame.ime_cursor;
+        self.cmdline_below = frame.cmdline_below;
         self.tab_hits = std::mem::take(&mut frame.tab_hits);
         self.message_hits = std::mem::take(&mut frame.message_hits);
         // The workspace draws the buffer tab strips from these boxes, and it
