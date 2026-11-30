@@ -920,7 +920,7 @@ impl Builder<'_> {
         let max_w = (self.area_right() * 0.6).clamp(px(240.), px(720.));
         let max_cols =
             ((max_w / self.m.cell_width).floor() as usize).min(self.cols.saturating_sub(8).max(10));
-        let mut y = self.area_bottom() - MARGIN;
+        let mut y = self.area_bottom() - MARGIN - self.messages_inset;
         let in_cmdline = ui.active_cmdline().is_some();
         let hint_text = "Press Enter to continue";
 

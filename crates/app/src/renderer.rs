@@ -653,6 +653,8 @@ struct Builder<'a> {
     rows: usize,
     /// Width of the whole window, for bars that span it.
     full_width: Pixels,
+    /// See [`Layout::messages_inset`].
+    messages_inset: Pixels,
 }
 
 /// How the editor is laid out this frame.
@@ -676,6 +678,9 @@ pub struct Layout {
     pub float_frames: bool,
     /// Room for the buffer tab strips above the windows.
     pub strips: Strips,
+    /// Room the plugins' notifications take at the bottom right, above
+    /// which Neovim's messages stack.
+    pub messages_inset: Pixels,
 }
 
 /// Build the frame for the current UI state.
@@ -714,6 +719,7 @@ pub fn build_frame(
         cols: cols as usize,
         rows: rows as usize,
         full_width: layout.area.width,
+        messages_inset: layout.messages_inset,
     };
     if layout.tabline_height > px(0.) {
         b.tabline(layout.tabline_height, layout.mouse);
@@ -815,6 +821,7 @@ pub fn build_grid_frame(
         cols: grid.width,
         rows: grid.height,
         full_width: layout.area.width,
+        messages_inset: layout.messages_inset,
     };
     let origin = point(px(0.), px(0.));
     b.grid(grid_id, grid, origin);

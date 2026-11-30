@@ -19,6 +19,9 @@ use crate::status;
 use crate::theme::{Chrome, UiMetrics};
 
 /// The context menu a list's `menu` function made, for the dock that asked.
+/// How long a notification without buttons stays, in milliseconds.
+const NOTICE_TIMEOUT_MS: u64 = 6000;
+
 pub struct MenuReply {
     pub widget: String,
     pub key: String,
@@ -76,6 +79,12 @@ pub struct Host {
     /// The colorscheme's terminal colours (`g:terminal_color_0` to 15),
     /// for ANSI colours in logs.
     pub terminal_colors: Vec<Option<u32>>,
+    /// Plugins' notifications (`gui.notify`), oldest first.
+    pub notices: Vec<gui_model::protocol::Notice>,
+    /// Bumped on every notification shown, so a timer only closes the one
+    /// it was set for (not one that replaced it).
+    notice_seq: u64,
+    notice_shown: HashMap<u64, u64>,
     /// The last menu a `menu` function answered with.
     pub menu_reply: Option<MenuReply>,
     editor: WeakEntity<Editor>,
@@ -109,6 +118,9 @@ impl Host {
             selection: HashMap::new(),
             collapsed: HashMap::new(),
             menu_reply: None,
+            notices: Vec::new(),
+            notice_seq: 0,
+            notice_shown: HashMap::new(),
             terminal_colors: Vec::new(),
             tabs: Vec::new(),
             current_win: 0,
@@ -257,6 +269,8 @@ impl Host {
                         self.selection.insert(model, key);
                     }
                 }
+                Op::Notify(notice) => self.notify(notice, cx),
+                Op::Unnotify(id) => self.close_notice(id, cx),
                 Op::Menu { widget, key, items } => {
                     self.menu_reply = Some(MenuReply { widget, key, items });
                 }
@@ -266,6 +280,50 @@ impl Host {
         if layout_changed {
             self.layout_changed(cx);
         } else {
+            cx.notify();
+        }
+    }
+
+    /// Show a plugin's notification. One without buttons goes after a few
+    /// seconds; one with buttons stays until it's answered or closed, unless
+    /// it gave a timeout.
+    fn notify(&mut self, notice: gui_model::protocol::Notice, cx: &mut Context<Self>) {
+        let id = notice.id;
+        let timeout = notice
+            .timeout
+            .or_else(|| notice.actions.is_empty().then_some(NOTICE_TIMEOUT_MS));
+        match self.notices.iter_mut().find(|n| n.id == id) {
+            Some(old) => *old = notice,
+            None => self.notices.push(notice),
+        }
+        self.notice_seq += 1;
+        let seq = self.notice_seq;
+        self.notice_shown.insert(id, seq);
+        if let Some(ms) = timeout.filter(|&ms| ms > 0) {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(ms))
+                    .await;
+                this.update(cx, |h, cx| {
+                    if h.notice_shown.get(&id) == Some(&seq) {
+                        h.close_notice(id, cx)
+                    }
+                })
+                .ok();
+            })
+            .detach();
+        }
+        cx.notify();
+    }
+
+    /// Take a notification down, and tell Lua so it can let go of its
+    /// handlers.
+    pub fn close_notice(&mut self, id: u64, cx: &mut Context<Self>) {
+        let before = self.notices.len();
+        self.notices.retain(|n| n.id != id);
+        self.notice_shown.remove(&id);
+        if self.notices.len() != before {
+            self.call("_unnotify", vec![id.into()], cx);
             cx.notify();
         }
     }

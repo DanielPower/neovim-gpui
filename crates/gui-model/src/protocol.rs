@@ -53,6 +53,8 @@ pub struct Span {
     pub icon: Option<String>,
     /// A filled dot instead of text.
     pub dot: bool,
+    /// Shown on hovering an icon or dot.
+    pub tooltip: Option<String>,
 }
 
 impl Span {
@@ -97,6 +99,7 @@ pub fn decode_spans(value: Option<&Value>) -> Vec<Span> {
                     hl: get_str(c, "hl"),
                     icon,
                     dot,
+                    tooltip: get(c, "tooltip").map(|t| spans_text(&decode_spans(Some(t)))),
                 });
             }
             let parts = c.as_array()?;
@@ -189,6 +192,8 @@ pub struct Container {
 /// An entry in a context menu.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MenuItem {
+    /// Names a row action, for items that list theirs (`Item::actions`).
+    pub id: Option<String>,
     pub label: Vec<Span>,
     pub icon: Option<String>,
     pub on_click: Option<HandlerId>,
@@ -223,6 +228,7 @@ pub enum Element {
     Icon {
         glyph: String,
         hl: Option<String>,
+        tooltip: Option<String>,
     },
     Button {
         label: Vec<Span>,
@@ -285,6 +291,8 @@ pub enum Element {
         /// A Lua function that makes the menu for the item right-clicked;
         /// it answers with [`Op::Menu`].
         menu_fn: Option<HandlerId>,
+        /// Icon buttons at the right of the hovered and selected rows.
+        row_actions: Vec<MenuItem>,
         empty: Vec<Span>,
         grow: bool,
     },
@@ -375,6 +383,7 @@ fn decode_menu(v: &Value, key: &str) -> Vec<MenuItem> {
         Some(Value::Array(items)) => items
             .iter()
             .map(|item| MenuItem {
+                id: get_key(item, "id"),
                 label: decode_spans(get(item, "label")),
                 icon: get_str(item, "icon"),
                 on_click: get_handler(item, "on_click"),
@@ -411,6 +420,7 @@ impl Element {
             "icon" => Element::Icon {
                 glyph: get_str(v, "glyph").unwrap_or_default(),
                 hl: get_str(v, "hl"),
+                tooltip: get(v, "tooltip").map(|t| spans_text(&decode_spans(Some(t)))),
             },
             "button" => Element::Button {
                 label: decode_spans(get(v, "label")),
@@ -484,6 +494,7 @@ impl Element {
                 on_near_end: get_handler(v, "on_near_end"),
                 menu: decode_menu(v, "menu"),
                 menu_fn: get_handler(v, "menu"),
+                row_actions: decode_menu(v, "row_actions"),
                 empty: decode_spans(get(v, "empty")),
                 grow: get(v, "grow").and_then(Value::as_bool).unwrap_or(true),
             },
@@ -619,6 +630,19 @@ impl WinTabs {
     }
 }
 
+/// A notification from `gui.notify`, shown with the messages.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Notice {
+    pub id: u64,
+    pub text: String,
+    /// A `vim.log.levels` value.
+    pub level: i64,
+    pub actions: Vec<MenuItem>,
+    /// Milliseconds before it goes, or `None` for the default (it stays
+    /// while it has actions).
+    pub timeout: Option<u64>,
+}
+
 /// A status bar item.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StatusSpec {
@@ -676,6 +700,10 @@ pub enum Op {
     },
     /// Changes to a list, tree or text model.
     Model(crate::model::ModelOp),
+    /// A notification, maybe with buttons (`gui.notify`).
+    Notify(Notice),
+    /// Close a notification.
+    Unnotify(u64),
     /// The context menu a list's `menu` function made for an item.
     Menu {
         widget: String,
@@ -783,6 +811,14 @@ impl Op {
                 cwd: get_str(v, "cwd"),
             },
             "model" => Op::Model(crate::model::ModelOp::decode(v)?),
+            "notify" => Op::Notify(Notice {
+                id: get(v, "id").and_then(Value::as_u64)?,
+                text: get_str(v, "text").unwrap_or_default(),
+                level: get_i64(v, "level").unwrap_or(2),
+                actions: decode_menu(v, "actions"),
+                timeout: get(v, "timeout").and_then(Value::as_u64),
+            }),
+            "unnotify" => Op::Unnotify(get(v, "id").and_then(Value::as_u64)?),
             "menu" => Op::Menu {
                 widget: get_str(v, "widget")?,
                 key: get_key(v, "key")?,
@@ -1044,6 +1080,60 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn decodes_row_actions_notices_and_chunk_tooltips() {
+        let list = map(vec![
+            ("t", "tree".into()),
+            ("model", 1.into()),
+            (
+                "row_actions",
+                Value::Array(vec![map(vec![
+                    ("id", "test".into()),
+                    ("icon", "play".into()),
+                    ("label", chunks(&[("Test", None)])),
+                    ("key", "t".into()),
+                    ("on_click", handler(5)),
+                ])]),
+            ),
+        ]);
+        let Element::List { row_actions, .. } = Element::decode(&list) else {
+            panic!()
+        };
+        assert_eq!(row_actions[0].id.as_deref(), Some("test"));
+        assert_eq!(row_actions[0].on_click, Some(5));
+        assert_eq!(row_actions[0].key.as_deref(), Some("t"));
+
+        let op = map(vec![
+            ("op", "notify".into()),
+            ("id", 7.into()),
+            ("text", "Part 1 passed".into()),
+            (
+                "actions",
+                Value::Array(vec![map(vec![
+                    ("label", chunks(&[("Scaffold", None)])),
+                    ("on_click", handler(2)),
+                ])]),
+            ),
+        ]);
+        let Some(Op::Notify(n)) = Op::decode(&op) else {
+            panic!()
+        };
+        assert_eq!((n.id, n.level, n.timeout), (7, 2, None));
+        assert_eq!(n.text, "Part 1 passed");
+        assert_eq!(n.actions[0].on_click, Some(2));
+        let op = map(vec![("op", "unnotify".into()), ("id", 7.into())]);
+        assert!(matches!(Op::decode(&op), Some(Op::Unnotify(7))));
+
+        let badge = Value::Array(vec![map(vec![
+            ("dot", true.into()),
+            ("hl", "gui.ok".into()),
+            ("tooltip", "Part 1: passed".into()),
+        ])]);
+        let spans = decode_spans(Some(&badge));
+        assert!(spans[0].dot);
+        assert_eq!(spans[0].tooltip.as_deref(), Some("Part 1: passed"));
     }
 
     #[test]

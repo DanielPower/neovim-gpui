@@ -104,10 +104,12 @@ fn fg_of(host: &Host, hl: Option<&str>, fallback: Hsla) -> Hsla {
 
 /// Spans that may hold icons and status dots (badges): text runs, icons
 /// and dots in a row, each in its group's colour.
-pub fn rich(host: &Host, spans: &[Span], fallback: Hsla) -> AnyElement {
+/// `id` names it uniquely in the window, for the symbols' tooltips.
+pub fn rich(host: &Host, spans: &[Span], fallback: Hsla, id: &str) -> AnyElement {
     if !spans.iter().any(Span::is_symbol) {
         return div().child(styled(host, spans)).into_any_element();
     }
+    let mut symbols = 0;
     let size = host.ui.small + px(2.);
     let mut row = div().flex().flex_row().items_center().gap(px(3.));
     let mut run: Vec<Span> = Vec::new();
@@ -120,7 +122,7 @@ pub fn rich(host: &Host, spans: &[Span], fallback: Hsla) -> AnyElement {
             row = row.child(styled(host, &std::mem::take(&mut run)));
         }
         let fg = fg_of(host, span.hl.as_deref(), fallback);
-        row = row.child(match &span.icon {
+        let symbol = match &span.icon {
             Some(name) => icon_sized(host, name, size, fg),
             None => div()
                 .flex_none()
@@ -129,6 +131,18 @@ pub fn rich(host: &Host, spans: &[Span], fallback: Hsla) -> AnyElement {
                 .rounded_full()
                 .bg(fg)
                 .into_any_element(),
+        };
+        row = row.child(match &span.tooltip {
+            Some(tip) => {
+                symbols += 1;
+                div()
+                    .id(SharedString::from(format!("{id}:{symbols}")))
+                    .flex_none()
+                    .child(symbol)
+                    .tooltip(tooltip(tip.clone(), host.chrome))
+                    .into_any_element()
+            }
+            None => symbol,
         });
     }
     if !run.is_empty() {
@@ -414,7 +428,22 @@ pub fn element(el: &Element, ctx: &Ctx, path: &str) -> AnyElement {
                 };
                 if *grow { d.flex_1() } else { d }.into_any_element()
             }
-            Element::Icon { glyph, hl } => icon(ctx.host, glyph, hl.as_deref(), chrome.panel_fg),
+            Element::Icon {
+                glyph,
+                hl,
+                tooltip: tip,
+            } => {
+                let el = icon(ctx.host, glyph, hl.as_deref(), chrome.panel_fg);
+                match tip {
+                    Some(tip) => div()
+                        .id(SharedString::from(format!("{}:{path}", ctx.widget)))
+                        .flex_none()
+                        .child(el)
+                        .tooltip(tooltip(tip.clone(), chrome))
+                        .into_any_element(),
+                    None => el,
+                }
+            }
             Element::Button {
                 label,
                 icon: glyph,
@@ -524,7 +553,7 @@ pub fn element(el: &Element, ctx: &Ctx, path: &str) -> AnyElement {
                         })
                         .on_click(move |_, _, cx| {
                             cx.stop_propagation();
-                            host.update(cx, |h, cx| h.fire(handler, Value::Nil, cx));
+                            host.update(cx, |h, cx| h.fire(handler, crate::dock::via("mouse"), cx));
                         });
                 }
                 b.into_any_element()
@@ -564,7 +593,7 @@ pub fn element(el: &Element, ctx: &Ctx, path: &str) -> AnyElement {
                     .text_color(fg)
                     .text_size(ctx.host.ui.small)
                     .font_weight(FontWeight::MEDIUM)
-                    .child(rich(ctx.host, text, fg))
+                    .child(rich(ctx.host, text, fg, &format!("{}:{path}", ctx.widget)))
                     .into_any_element()
             }
             Element::Select {
@@ -972,15 +1001,112 @@ fn ansi_color(host: &Host, c: AnsiColor) -> Hsla {
     }
 }
 
-/// One line of a log, its colours kept readable on the log's background.
-fn log_line(host: &Host, line: &LogLine) -> StyledText {
+/// A selection in a log, by line (counting the lines dropped from the top,
+/// so it stays put as they go) and byte in the line.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LogSelection {
+    pub anchor: (u64, usize),
+    pub head: (u64, usize),
+    /// The mouse is down and selecting.
+    pub dragging: bool,
+    /// It moved since the mouse went down (so it wasn't a click).
+    pub moved: bool,
+    /// The log's `clears` when it was made: a cleared log drops it.
+    pub clears: u64,
+}
+
+impl LogSelection {
+    fn at(pos: (u64, usize), clears: u64) -> Self {
+        LogSelection {
+            anchor: pos,
+            head: pos,
+            dragging: true,
+            moved: false,
+            clears,
+        }
+    }
+
+    /// Start and end, in order.
+    pub fn ordered(&self) -> ((u64, usize), (u64, usize)) {
+        if self.anchor <= self.head {
+            (self.anchor, self.head)
+        } else {
+            (self.head, self.anchor)
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.anchor == self.head
+    }
+
+    /// The bytes of line `line` (of `len` bytes) it covers.
+    fn on_line(&self, line: u64, len: usize) -> Option<std::ops::Range<usize>> {
+        let ((l0, c0), (l1, c1)) = self.ordered();
+        if self.is_empty() || line < l0 || line > l1 {
+            return None;
+        }
+        let from = if line == l0 { c0.min(len) } else { 0 };
+        // A whole line selected through its end takes a space's width, so
+        // empty lines show as selected.
+        let to = if line == l1 { c1.min(len) } else { len.max(1) };
+        (from < to).then_some(from..to)
+    }
+
+    /// The selected text, lines joined with newlines.
+    pub fn text(&self, log: &gui_model::log::LogModel) -> String {
+        let ((l0, c0), (l1, c1)) = self.ordered();
+        let mut out = String::new();
+        for line in l0..=l1 {
+            let Some(text) = line
+                .checked_sub(log.dropped)
+                .and_then(|ix| log.line(ix as usize))
+                .map(LogLine::text)
+            else {
+                continue;
+            };
+            let from = if line == l0 { floor_char(&text, c0) } else { 0 };
+            let to = if line == l1 {
+                floor_char(&text, c1)
+            } else {
+                text.len()
+            };
+            if from < to {
+                out.push_str(&text[from..to]);
+            }
+            if line != l1 {
+                out.push('\n');
+            }
+        }
+        out
+    }
+}
+
+/// `ix`, or the start of the character it falls in, within `s`.
+fn floor_char(s: &str, ix: usize) -> usize {
+    let mut ix = ix.min(s.len());
+    while !s.is_char_boundary(ix) {
+        ix -= 1;
+    }
+    ix
+}
+
+/// One line of a log, its colours kept readable on the log's background,
+/// with the selected part and the hovered link marked.
+fn log_line(
+    host: &Host,
+    line: &LogLine,
+    selected: Option<(std::ops::Range<usize>, Hsla)>,
+    hovered: Option<std::ops::Range<usize>>,
+) -> StyledText {
     let bg = host.chrome.editor_bg;
     let mut text = String::new();
     let mut highlights = Vec::new();
-    for span in &line.spans {
-        let start = text.len();
-        text.push_str(&span.text);
-        let st = span.style;
+    let cuts: Vec<usize> = selected
+        .iter()
+        .flat_map(|(r, _)| [r.start, r.end])
+        .chain(hovered.iter().flat_map(|r| [r.start, r.end]))
+        .collect();
+    let mut style_piece = |range: std::ops::Range<usize>, st: gui_model::log::LogStyle| {
         let mut fg = st.fg.map(|c| ansi_color(host, c));
         let mut back = st.bg.map(|c| ansi_color(host, c));
         if st.inverse {
@@ -988,7 +1114,18 @@ fn log_line(host: &Host, line: &LogLine) -> StyledText {
             fg = Some(back.unwrap_or(bg));
             back = Some(f);
         }
+        let in_selection = selected
+            .as_ref()
+            .filter(|(r, _)| r.start <= range.start && range.end <= r.end)
+            .map(|(_, c)| *c);
+        if let Some(sel) = in_selection {
+            back = Some(sel);
+        }
         let surface = back.unwrap_or(bg);
+        let fg = match (fg, in_selection) {
+            (None, Some(_)) => Some(host.chrome.editor_fg),
+            (fg, _) => fg,
+        };
         let fg = fg.map(|c| crate::theme::readable(c, surface, 4.5));
         let fg = if st.dim {
             Some(crate::theme::mix(
@@ -999,17 +1136,20 @@ fn log_line(host: &Host, line: &LogLine) -> StyledText {
         } else {
             fg
         };
-        if fg.is_none() && back.is_none() && st == Default::default() {
-            continue;
+        let link = hovered
+            .as_ref()
+            .is_some_and(|r| r.start <= range.start && range.end <= r.end);
+        if fg.is_none() && back.is_none() && !link && st == Default::default() {
+            return;
         }
         highlights.push((
-            start..text.len(),
+            range,
             HighlightStyle {
                 color: fg,
                 background_color: back,
                 font_weight: st.bold.then_some(FontWeight::BOLD),
                 font_style: st.italic.then_some(FontStyle::Italic),
-                underline: st.underline.then(|| UnderlineStyle {
+                underline: (st.underline || link).then(|| UnderlineStyle {
                     thickness: px(1.),
                     color: None,
                     wavy: false,
@@ -1021,16 +1161,39 @@ fn log_line(host: &Host, line: &LogLine) -> StyledText {
                 ..Default::default()
             },
         ));
+    };
+    for span in &line.spans {
+        let start = text.len();
+        text.push_str(&span.text);
+        let end = text.len();
+        let mut at = start;
+        let mut inner: Vec<usize> = cuts
+            .iter()
+            .copied()
+            .filter(|&c| c > start && c < end && text.is_char_boundary(c))
+            .collect();
+        inner.sort_unstable();
+        inner.dedup();
+        for cut in inner.into_iter().chain([end]) {
+            style_piece(at..cut, span.style);
+            at = cut;
+        }
     }
-    if text.is_empty() {
-        // An empty line still takes its row.
+    if text.is_empty() || selected.as_ref().is_some_and(|(r, _)| r.end > text.len()) {
+        // An empty line still takes its row, and shows when it's selected.
+        let at = text.len();
         text.push(' ');
+        if selected.as_ref().is_some_and(|(r, _)| r.end > at) {
+            style_piece(at..at + 1, Default::default());
+        }
     }
     StyledText::new(SharedString::from(text)).with_highlights(highlights)
 }
 
 /// A log: a process's output in the editor's font on the sunken surface,
 /// drawing only the lines in view, staying at the end while it's there.
+/// Dragging selects (copied with `y` or Ctrl/Cmd+C), and clicking a source
+/// location (`src/main.rs:12:5`) opens it.
 fn log_view(
     ctx: &Ctx,
     path: &str,
@@ -1054,6 +1217,17 @@ fn log_view(
         .rounded(px(6.))
         .when(grow, |d| d.flex_1().min_h_0());
     let count = ctx.host.models.logs.get(&model).map_or(0, |m| m.len());
+    {
+        let mut state = ctx.state.borrow_mut();
+        let clears = ctx.host.models.logs.get(&model).map(|m| m.clears);
+        if state
+            .log_sel
+            .get(&model)
+            .is_some_and(|s| Some(s.clears) != clears || count == 0)
+        {
+            state.log_sel.remove(&model);
+        }
+    }
     let Some(m) = ctx.host.models.logs.get(&model).filter(|_| count > 0) else {
         return well
             .text_color(chrome.muted)
@@ -1063,6 +1237,7 @@ fn log_view(
     let row_h = px((f32::from(ui.small) * 1.5).round());
     let (handle, dropped_before) = {
         let mut state = ctx.state.borrow_mut();
+        state.logs_drawn.push(model);
         let entry = state
             .logs
             .entry(model)
@@ -1072,7 +1247,13 @@ fn log_view(
         (entry.0.clone(), before)
     };
     let at_end = handle.is_scrolled_to_end().unwrap_or(true);
-    if follow && at_end {
+    let selecting = ctx
+        .state
+        .borrow()
+        .log_sel
+        .get(&model)
+        .is_some_and(|s| s.dragging);
+    if follow && at_end && !selecting {
         handle.scroll_to_bottom();
     } else if m.dropped > dropped_before {
         // Lines went from the top: keep the ones in view still.
@@ -1083,22 +1264,52 @@ fn log_view(
         base.set_offset(offset);
     }
     let host = ctx.entity.clone();
+    let state = ctx.state.clone();
+    let dock = ctx.dock.clone();
     let list = gpui::uniform_list(
         SharedString::from(format!("{}:{path}:log", ctx.widget)),
         count,
         move |range: std::ops::Range<usize>, _, cx: &mut App| {
-            let host = host.read(cx);
-            let Some(m) = host.models.logs.get(&model) else {
+            let h = host.read(cx);
+            let Some(m) = h.models.logs.get(&model) else {
                 return Vec::new();
             };
+            let (sel, hover, focused) = {
+                let st = state.borrow();
+                (st.log_sel.get(&model).copied(), st.log_hover, st.focused)
+            };
+            let sel_bg = if focused {
+                h.chrome.selection_bg
+            } else {
+                h.chrome.selection_inactive_bg
+            };
             range
-                .map(|ix| {
-                    let line = m.line(ix).map(|l| log_line(host, l));
-                    div()
-                        .h(row_h)
-                        .whitespace_nowrap()
-                        .children(line)
-                        .into_any_element()
+                .filter_map(|ix| {
+                    let line = m.line(ix)?;
+                    let abs = m.dropped + ix as u64;
+                    let text = line.text();
+                    let links = gui_model::log::links(&text);
+                    let hovered = hover
+                        .filter(|&(mo, l, _)| mo == model && l == abs)
+                        .and_then(|(_, _, i)| links.get(i))
+                        .map(|l| l.range.clone());
+                    let selected = sel
+                        .and_then(|s| s.on_line(abs, text.len()))
+                        .map(|r| (r, sel_bg));
+                    let on_link = hovered.is_some();
+                    let styled = log_line(h, line, selected, hovered);
+                    Some(log_row(
+                        styled,
+                        (abs, m.clears),
+                        model,
+                        Rc::new(links),
+                        text.len(),
+                        on_link,
+                        &host,
+                        &state,
+                        &dock,
+                        row_h,
+                    ))
                 })
                 .collect()
         },
@@ -1114,6 +1325,181 @@ fn log_view(
         list.h(row_h * count.min(12) as f32)
     };
     well.child(list).into_any_element()
+}
+
+/// A line of a log, with the mouse handling for selecting and links.
+#[allow(clippy::too_many_arguments)]
+fn log_row(
+    text: StyledText,
+    (abs, clears): (u64, u64),
+    model: u64,
+    links: Rc<Vec<gui_model::log::LogLink>>,
+    len: usize,
+    on_link: bool,
+    host: &Entity<Host>,
+    state: &Rc<RefCell<DockState>>,
+    dock: &WeakEntity<DockView>,
+    row_h: gpui::Pixels,
+) -> AnyElement {
+    let layout = text.layout().clone();
+    let col_at = {
+        let layout = layout.clone();
+        move |p: gpui::Point<gpui::Pixels>| -> usize {
+            let ix = match layout.index_for_position(p) {
+                Ok(ix) | Err(ix) => ix,
+            };
+            // Past the end of the line: its end.
+            if layout.bounds().size.width > px(0.) && p.x > layout.bounds().right() {
+                return len;
+            }
+            ix.min(len)
+        }
+    };
+    let link_at = {
+        let layout = layout.clone();
+        let links = links.clone();
+        move |p: gpui::Point<gpui::Pixels>| -> Option<usize> {
+            let ix = layout.index_for_position(p).ok()?;
+            links.iter().position(|l| l.range.contains(&ix))
+        }
+    };
+    let redraw = {
+        let dock = dock.clone();
+        move |cx: &mut App| {
+            if let Some(dock) = dock.upgrade() {
+                dock.update(cx, |_, cx| cx.notify());
+            }
+        }
+    };
+    let down = {
+        let state = state.clone();
+        let col_at = col_at.clone();
+        let redraw = redraw.clone();
+        move |e: &gpui::MouseDownEvent, _: &mut Window, cx: &mut App| {
+            let col = col_at(e.position);
+            {
+                let mut st = state.borrow_mut();
+                let sel = st
+                    .log_sel
+                    .entry(model)
+                    .or_insert(LogSelection::at((abs, col), clears));
+                if e.click_count >= 2 {
+                    // A double click takes the line.
+                    *sel = LogSelection {
+                        anchor: (abs, 0),
+                        head: (abs, len),
+                        dragging: false,
+                        moved: true,
+                        clears,
+                    };
+                } else if e.modifiers.shift {
+                    sel.head = (abs, col);
+                    sel.dragging = true;
+                    sel.moved = true;
+                } else {
+                    *sel = LogSelection::at((abs, col), clears);
+                }
+                // Selecting one log clears the others.
+                st.log_sel.retain(|&m, _| m == model);
+            }
+            redraw(cx);
+        }
+    };
+    let moved = {
+        let state = state.clone();
+        let redraw = redraw.clone();
+        let link_at = link_at.clone();
+        move |e: &gpui::MouseMoveEvent, _: &mut Window, cx: &mut App| {
+            let mut changed = false;
+            {
+                let mut st = state.borrow_mut();
+                if let Some(sel) = st.log_sel.get_mut(&model).filter(|s| s.dragging) {
+                    if e.pressed_button == Some(gpui::MouseButton::Left) {
+                        let head = (abs, col_at(e.position));
+                        if sel.head != head {
+                            sel.head = head;
+                            sel.moved = true;
+                            changed = true;
+                        }
+                    } else {
+                        sel.dragging = false;
+                    }
+                }
+                let hover = link_at(e.position).map(|i| (model, abs, i));
+                if st.log_hover != hover {
+                    st.log_hover = hover;
+                    changed = true;
+                }
+            }
+            if changed {
+                redraw(cx);
+            }
+        }
+    };
+    let up = {
+        let state = state.clone();
+        let host = host.clone();
+        let redraw = redraw.clone();
+        move |e: &gpui::MouseUpEvent, _: &mut Window, cx: &mut App| {
+            let clicked = {
+                let mut st = state.borrow_mut();
+                match st.log_sel.get_mut(&model) {
+                    Some(sel) => {
+                        let click = sel.dragging && !sel.moved;
+                        sel.dragging = false;
+                        click
+                    }
+                    None => false,
+                }
+            };
+            if clicked
+                && !e.modifiers.shift
+                && let Some(link) = link_at(e.position).and_then(|i| links.get(i))
+            {
+                let mut args = vec![
+                    ("path".into(), link.path.clone().into()),
+                    ("line".into(), link.line.into()),
+                ];
+                if let Some(col) = link.col {
+                    args.push(("col".into(), col.into()));
+                }
+                let args = Value::Map(args);
+                host.update(cx, |h, cx| h.call("_link", vec![model.into(), args], cx));
+            }
+            redraw(cx);
+        }
+    };
+    let left = {
+        let state = state.clone();
+        move |hovered: &bool, _: &mut Window, cx: &mut App| {
+            if !hovered {
+                let mut st = state.borrow_mut();
+                if st.log_hover.is_some_and(|(m, l, _)| m == model && l == abs) {
+                    st.log_hover = None;
+                    drop(st);
+                    redraw(cx);
+                }
+            }
+        }
+    };
+    div()
+        .id(SharedString::from(format!("log-{model}-{abs}")))
+        .h(row_h)
+        .min_w_full()
+        .whitespace_nowrap()
+        .map(|d| {
+            if on_link {
+                d.cursor_pointer()
+            } else {
+                d.cursor_text()
+            }
+        })
+        .on_mouse_down(gpui::MouseButton::Left, down)
+        .on_mouse_move(moved)
+        .on_mouse_up(gpui::MouseButton::Left, up)
+        .on_hover(left)
+        .child(text)
+        .into_any_element()
 }
 
 /// A small pulsing dot, for work in progress.

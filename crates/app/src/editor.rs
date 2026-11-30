@@ -64,6 +64,9 @@ impl StartError {
 }
 
 pub struct Editor {
+    /// Room the plugins' notifications take at the bottom right (set by
+    /// the workspace as it lays them out), above which messages stack.
+    pub messages_inset: Rc<Cell<Pixels>>,
     ui: UiState,
     config: SpawnConfig,
     error: Option<StartError>,
@@ -267,6 +270,7 @@ impl Editor {
             scroll_seen: HashMap::new(),
             scroller: Scroller::default(),
             bounds: Rc::new(Cell::new(None)),
+            messages_inset: Rc::new(Cell::new(px(0.))),
             initial_area: viewport,
             _io_task: None,
             _subscriptions: subscriptions,
@@ -1027,6 +1031,7 @@ impl Editor {
             ui_metrics: self.ui_metrics(),
             float_frames: !self.ui_settings.plain_floats,
             strips: Strips::none(),
+            messages_inset: px(0.),
         };
         let frame = build_grid_frame(&self.ui, &self.metrics, grid, &layout, window)?;
         Some((grid, frame))
@@ -1403,6 +1408,7 @@ impl Render for Editor {
             ui_metrics: self.ui_metrics(),
             float_frames: !self.ui_settings.plain_floats,
             strips,
+            messages_inset: self.messages_inset.get(),
         };
         hover_metrics(&self.ui, &self.metrics, &mut self.hover_metrics, window);
         let fonts = Fonts {

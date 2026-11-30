@@ -33,6 +33,11 @@ pub struct Item {
     pub expanded: bool,
     /// Children given up front, for small trees.
     pub children: Option<Vec<Item>>,
+    /// Being worked on: a spinner shows in place of the icon.
+    pub busy: bool,
+    /// The ids of the list's `row_actions` that apply to this item, or
+    /// `None` for all of them.
+    pub actions: Option<Vec<String>>,
 }
 
 fn key_of(v: &Value) -> Option<String> {
@@ -64,6 +69,11 @@ impl Item {
                 .unwrap_or(children.as_ref().is_some_and(|c| !c.is_empty())),
             expanded: get(v, "expanded").and_then(Value::as_bool).unwrap_or(false),
             children,
+            busy: get(v, "busy").and_then(Value::as_bool).unwrap_or(false),
+            actions: match get(v, "actions") {
+                Some(Value::Array(a)) => Some(a.iter().filter_map(key_of).collect()),
+                _ => None,
+            },
         })
     }
 }

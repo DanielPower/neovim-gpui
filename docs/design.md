@@ -230,7 +230,12 @@ the frame (`renderer/floats.rs`):
   `icon`.
 - **List and tree rows:** `row` tall, rounded selection inset 4px from the
   edges, indent guides as hairlines, Lucide chevrons, `desc` in
-  `muted`, badges at the right in `ui.small`.
+  `muted`, badges at the right in `ui.small`. A `busy` row shows the
+  accent spinner in place of its icon. Row actions are `row - 4` square
+  icon buttons (14px icons) before the badge, `muted` (`selection_fg` on a
+  focused selection) with `hover_bg`. They show on the hovered and the
+  selected row only, and keep their space while hidden so the text doesn't
+  move under the pointer. Each has a tooltip with its key.
 - **Section headers:** `row + 4` tall, semibold, a chevron, actions on the
   right shown as icon buttons.
 - **Buttons:** icon-only buttons are a `row`-sized square, `muted`, with
@@ -264,7 +269,10 @@ the frame (`renderer/floats.rs`):
   the colorscheme's terminal colours, or `muted`, `error`, `ok`, `warn`,
   `info` and mixes of them where it has none, always passed through
   `readable(…, editor_bg, 4.5)`. Bold is bold; dim mixes toward the
-  background.
+  background. Source locations underline under the pointer, which turns
+  into a hand; elsewhere it's a text cursor. A selection is on
+  `selection_bg` (`selection_inactive_bg` while the dock doesn't have
+  focus), with its text passed through `readable` against that.
 - **Buffer tabs:** a `tab_bar`-tall strip above each split, `ui.small` text,
   on `tabbar_bg`. The GUI makes the room by moving windows down
   (`renderer/strips.rs`); Neovim's winbar is left to the user. Splits that
@@ -291,6 +299,12 @@ the frame (`renderer/floats.rs`):
 - **Messages:** toasts at the bottom right, raised, with a severity icon,
   `×N` for repeats, and a note when lines are cut off. `:messages` is a raised
   panel titled "Messages".
+- **Notifications (`gui.notify`):** 380px cards at the bottom right, under
+  Neovim's messages (which move up to make room), raised with
+  `border_strong` and the popover shadow: a severity icon for warnings and
+  errors, the text, a `muted` × to close, and the buttons right-aligned
+  below. The first button is filled with the accent and the others are
+  raised text buttons, so there's one obvious choice.
 - **Markdown:** UI font for prose, semibold headings at most 1.3× the text
   size, code blocks in mono on `editor_bg` with a hairline.
 

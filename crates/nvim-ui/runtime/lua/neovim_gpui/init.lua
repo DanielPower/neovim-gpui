@@ -121,7 +121,8 @@ end
 
 -- Text: a string, or a list of { text, hl_group } chunks. In badges a
 -- chunk can also be an icon or a dot: { icon = "star", hl = "gui.warn" },
--- gui.icon("star", "gui.warn") or gui.dot("gui.ok").
+-- gui.icon("star", "gui.warn") or gui.dot("gui.ok"), each with an optional
+-- tooltip.
 local function spans(text, hl)
   if text == nil then
     return nil
@@ -136,12 +137,17 @@ local function spans(text, hl)
       chunk = { chunk, hl }
     end
     if type(chunk) == "table" and chunk.t == "icon" then
-      chunk = { icon = chunk.glyph, hl = chunk.hl }
+      chunk = { icon = chunk.glyph, hl = chunk.hl, tooltip = chunk.tooltip }
     end
     if type(chunk) == "table" and (chunk.icon or chunk.dot) then
       local group = chunk.hl or hl
       use_group(group)
-      out[#out + 1] = { icon = chunk.icon, dot = chunk.dot and true or nil, hl = group }
+      out[#out + 1] = {
+        icon = chunk.icon,
+        dot = chunk.dot and true or nil,
+        hl = group,
+        tooltip = chunk.tooltip and tostring(chunk.tooltip) or nil,
+      }
     else
       local group = chunk[2] or hl
       use_group(group)
@@ -266,6 +272,22 @@ local function with_items(owner, el)
   end
   copy.on_open = wrap(el.on_open)
   copy.on_select = wrap(el.on_select)
+  if type(el.row_actions) == "table" then
+    local actions = {}
+    for i = 1, table.maxn(el.row_actions) do
+      local entry = el.row_actions[i]
+      if entry then
+        local e = {}
+        for k, v in pairs(entry) do
+          e[k] = v
+        end
+        e.id = e.id ~= nil and tostring(e.id) or nil
+        e.on_click = wrap(entry.on_click)
+        actions[#actions + 1] = e
+      end
+    end
+    copy.row_actions = actions
+  end
   if type(el.menu) == "table" then
     local menu = {}
     for i = 1, table.maxn(el.menu) do
@@ -378,7 +400,7 @@ serialize = function(owner, el)
     elseif k == "hl" or k:match("_hl$") then
       use_group(v)
       out[k] = v
-    elseif k == "actions" or k == "items" or k == "menu" then
+    elseif k == "actions" or k == "items" or k == "menu" or k == "row_actions" then
       local list = {}
       for i = 1, table.maxn(v) do
         list[#list + 1] = v[i] and serialize(owner, v[i]) or nil
@@ -511,14 +533,15 @@ end
 
 --- One glyph (a Nerd Font icon works without installing a Nerd Font).
 --- Also works as a badge chunk.
-function M.icon(glyph, hl)
-  return { t = "icon", glyph = glyph, hl = hl }
+--- opts.tooltip is shown on hovering it.
+function M.icon(glyph, hl, opts)
+  return { t = "icon", glyph = glyph, hl = hl, tooltip = opts and opts.tooltip }
 end
 
 --- A status dot in a highlight group's colour, for a badge:
---- badge = { gui.dot("gui.ok"), gui.dot("gui.error") }.
-function M.dot(hl)
-  return { dot = true, hl = hl }
+--- badge = { gui.dot("gui.ok"), gui.dot("gui.error", { tooltip = "Part 2 failed" }) }.
+function M.dot(hl, opts)
+  return { dot = true, hl = hl, tooltip = opts and opts.tooltip }
 end
 
 ---------------------------------------------------------------------------
@@ -682,6 +705,38 @@ function M.focus_editor()
   M._send({ op = "focus_editor" })
 end
 
+--- Open a file in the editor at a line (and column, from 1), in the
+--- window last used for editing, and give the editor the keyboard.
+function M.open_location(path, line, col)
+  local function is_split(win)
+    return vim.api.nvim_win_is_valid(win)
+      and vim.api.nvim_win_get_config(win).relative == ""
+      and not vim.api.nvim_win_get_config(win).external
+  end
+  local win = vim.api.nvim_get_current_win()
+  if not is_split(win) then
+    win = nil
+    for _, w in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+      if is_split(w) then
+        win = w
+        break
+      end
+    end
+  end
+  if not win then
+    return
+  end
+  vim.api.nvim_set_current_win(win)
+  vim.cmd.edit(vim.fn.fnameescape(path))
+  if line then
+    local last = vim.api.nvim_buf_line_count(0)
+    line = math.max(1, math.min(line, last))
+    pcall(vim.api.nvim_win_set_cursor, win, { line, math.max(0, (col or 1) - 1) })
+    vim.cmd("normal! zz")
+  end
+  M.focus_editor()
+end
+
 --- The ids of all widgets, sorted.
 function M.widget_ids()
   local ids = vim.tbl_keys(widgets)
@@ -759,6 +814,68 @@ function M.dock(action, side)
 end
 
 ---------------------------------------------------------------------------
+-- Notifications with buttons (gui.notify)
+---------------------------------------------------------------------------
+
+local notices = {} -- [id] = the owner of its handlers
+local next_notice = 1
+
+local Notice = {}
+Notice.__index = Notice
+
+--- A notification at the bottom right of the editor, like vim.notify's
+--- but with buttons: gui.notify("Part 1 passed", vim.log.levels.INFO,
+--- { actions = { { label = "Scaffold part 2", icon = "plus", on_click =
+--- function() ... end } } }). Clicking a button runs it and closes the
+--- notification. It stays while it has actions; otherwise it goes after a
+--- few seconds. opts.timeout (ms) sets when it goes either way. Returns a
+--- handle with :close(), and opts.replace = handle replaces one in place.
+function M.notify(msg, level, opts)
+  opts = opts or {}
+  local id
+  if type(opts.replace) == "table" and notices[opts.replace.id] then
+    id = opts.replace.id
+    release(notices[id])
+  else
+    id = next_notice
+    next_notice = next_notice + 1
+    notices[id] = {}
+    owner_handlers[notices[id]] = {}
+  end
+  local owner = notices[id]
+  owner_handlers[owner] = owner_handlers[owner] or {}
+  local actions = {}
+  for i = 1, table.maxn(opts.actions or {}) do
+    local a = opts.actions[i]
+    if a then
+      actions[#actions + 1] = serialize(owner, a)
+    end
+  end
+  M._send({
+    op = "notify",
+    id = id,
+    text = tostring(msg),
+    level = level or vim.log.levels.INFO,
+    actions = actions,
+    timeout = opts.timeout,
+  })
+  return setmetatable({ id = id }, Notice)
+end
+
+--- Close the notification, if it's still up.
+function Notice:close()
+  if notices[self.id] then
+    M._send({ op = "unnotify", id = self.id })
+    M._unnotify(self.id)
+  end
+end
+
+--- Whether it's still up.
+function Notice:is_open()
+  return notices[self.id] ~= nil
+end
+
+---------------------------------------------------------------------------
 -- Models: the data behind lists, trees and Markdown views
 ---------------------------------------------------------------------------
 
@@ -793,7 +910,15 @@ local function norm_item(item)
     tooltip = item.tooltip,
     has_children = item.has_children,
     expanded = item.expanded,
+    busy = item.busy or nil,
   }
+  if item.actions then
+    local ids = {}
+    for i, id in ipairs(item.actions) do
+      ids[i] = tostring(id)
+    end
+    out.actions = ids
+  end
   use_group(item.icon_hl)
   if item.children then
     local children = {}
@@ -931,9 +1056,15 @@ end
 
 --- A process's output for gui.log{}: :append(text) as it streams (ANSI
 --- colours and carriage returns work), :clear(). opts.max_lines (10000 by
---- default, 0 for no limit) drops lines from the top.
+--- default, 0 for no limit) drops lines from the top. Source locations in
+--- it (src/main.rs:12:5) open on click: relative paths resolve against
+--- opts.cwd (default: Neovim's), and opts.on_link(args) replaces opening
+--- them (args.path as written, args.abs resolved if the file exists,
+--- args.line, args.col). Both can be changed later (log.cwd = root).
 function M.log_model(opts)
   local m = new_model("log")
+  m.cwd = (opts or {}).cwd
+  m.on_link = (opts or {}).on_link
   local max = (opts or {}).max_lines
   if max then
     m.max_lines = max
@@ -1248,6 +1379,49 @@ function M._expanded(model_id, key, expanded, via)
     xpcall(m.on_expand, function(e)
       report(debug.traceback(e, 2))
     end, { key = key, expanded = expanded, via = via or "user", item = m:get(key) })
+  end
+end
+
+-- A path from a log, as an existing file: absolute, or under cwd.
+local function resolve(path, cwd)
+  path = vim.fn.expand(path)
+  local is_abs = path:sub(1, 1) == "/" or path:match("^%a:[/\\]")
+  local full = is_abs and path or vim.fs.joinpath(cwd or vim.fn.getcwd(), path)
+  local stat = vim.uv.fs_stat(full)
+  if stat and stat.type == "file" then
+    return vim.fs.normalize(full)
+  end
+end
+
+--- A source location in a log was clicked.
+function M._link(model_id, link)
+  local m = models[model_id]
+  if not m then
+    return
+  end
+  local cwd = m.cwd
+  if type(cwd) == "function" then
+    cwd = cwd()
+  end
+  link.abs = resolve(link.path, cwd)
+  if m.on_link then
+    xpcall(m.on_link, function(e)
+      report(debug.traceback(e, 2))
+    end, link)
+  elseif link.abs then
+    M.open_location(link.abs, link.line, link.col)
+  else
+    vim.notify("No file " .. link.path, vim.log.levels.WARN)
+  end
+end
+
+--- A notification closed (its button, its close button, or it timed out).
+function M._unnotify(id)
+  local owner = notices[id]
+  if owner then
+    release(owner)
+    owner_handlers[owner] = nil
+    notices[id] = nil
   end
 end
 

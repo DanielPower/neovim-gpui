@@ -77,6 +77,10 @@ function M.start()
     menus = {}, -- the menus `menu` functions answered with
     pickers = {}, -- vim.ui.select / input calls waiting for an answer
     order = {}, -- widget ids in the order they were added
+    notified = {}, -- open notifications (gui.notify), oldest first
+    logs = {}, -- model id -> everything appended to the log since a clear
+    selection = {}, -- model id -> the selected key
+    reveals = {}, -- reveals the window hasn't finished
   }, T)
   gui._setup(nil, nil, {
     transport = function(ops)
@@ -107,6 +111,77 @@ function T:_take(op)
     self.menus[#self.menus + 1] = op
   elseif op.op == "picker" then
     self.pickers[#self.pickers + 1] = op
+  elseif op.op == "notify" then
+    for i, n in ipairs(self.notified) do
+      if n.id == op.id then
+        self.notified[i] = op
+        return
+      end
+    end
+    self.notified[#self.notified + 1] = op
+  elseif op.op == "unnotify" then
+    self:_drop_notice(op.id)
+  elseif op.op == "model" then
+    for _, c in ipairs(op.changes or {}) do
+      if c.k == "log" then
+        self.logs[op.id] = (self.logs[op.id] or "") .. c.text
+      elseif c.k == "log_clear" then
+        self.logs[op.id] = ""
+      elseif c.k == "reveal" then
+        self.reveals[#self.reveals + 1] = { model = op.id, key = c.key, path = c.path or {} }
+      end
+    end
+  end
+end
+
+function T:_drop_notice(id)
+  for i, n in ipairs(self.notified) do
+    if n.id == id then
+      table.remove(self.notified, i)
+      return
+    end
+  end
+end
+
+-- Play out reveals as the window would: open each closed ancestor (loading
+-- its children through `load` if they aren't there, and calling on_expand
+-- with via = "reveal"), then select the node once it's there. A reveal
+-- waiting on a slow `load` stays until a later flush finds the node.
+function T:_reveal()
+  local progress = true
+  while progress and #self.reveals > 0 do
+    progress = false
+    for i = #self.reveals, 1, -1 do
+      local r = self.reveals[i]
+      local model = self.gui._model(r.model)
+      if not model then
+        table.remove(self.reveals, i)
+      else
+        local waiting = false
+        for _, key in ipairs(r.path) do
+          if not model._nodes[key] then
+            waiting = true -- the ancestor itself hasn't loaded yet
+            break
+          end
+          if not model:_loaded(key) then
+            self.gui._load(r.model, key)
+          end
+          if not model:is_expanded(key) then
+            self.gui._expanded(r.model, key, true, "reveal")
+          end
+          if not model:_loaded(key) then
+            waiting = true
+            break
+          end
+        end
+        if not waiting and model._nodes[r.key] then
+          self.selection[r.model] = r.key
+          table.remove(self.reveals, i)
+          progress = true
+        end
+      end
+    end
+    self.gui._flush()
   end
 end
 
@@ -114,6 +189,9 @@ end
 --- event loop turn. Every other method flushes first.
 function T:flush()
   self.gui._flush()
+  if #self.reveals > 0 then
+    self:_reveal()
+  end
   return self
 end
 
@@ -157,6 +235,7 @@ function T:find(widget, want)
 end
 
 local function fire(self, handler, args)
+  self:flush()
   assert(type(handler) == "table" and handler["$fn"], "no handler")
   self.gui._event(handler["$fn"], args)
   self:flush()
@@ -184,7 +263,35 @@ function T:click(widget, want)
   end
   local el = the(self, widget, want, "element")
   assert(not el.disabled, "it's disabled")
-  fire(self, el.on_click)
+  fire(self, el.on_click, el.t == "button" and { via = "mouse" } or nil)
+end
+
+-- The tab view in the widget with a tab `key`.
+local function tab_view(self, widget, key)
+  return the(self, widget, function(el)
+    if el.t ~= "tab_view" then
+      return false
+    end
+    for _, item in ipairs(el.items or {}) do
+      if tostring(item.key) == tostring(key) then
+        return true
+      end
+    end
+    return false
+  end, "tab view with tab " .. tostring(key))
+end
+
+--- Pick a tab in a gui.tab_view, as a click would (on_select).
+function T:tab(widget, key)
+  local el = tab_view(self, widget, key)
+  fire(self, el.on_select, { key = tostring(key) })
+end
+
+--- Close a tab in a gui.tab_view, as its close button would (on_close).
+function T:close_tab(widget, key)
+  local el = tab_view(self, widget, key)
+  assert(el.on_close, "the tabs can't be closed")
+  fire(self, el.on_close, { key = tostring(key) })
 end
 
 --- Pick a value in a gui.select that matches `want`.
@@ -219,7 +326,7 @@ function T:key(widget, lhs)
   end
   for _, el in ipairs(self:find_all(widget, { key = lhs })) do
     if el.t == "button" and el.on_click and not el.disabled then
-      fire(self, el.on_click)
+      fire(self, el.on_click, { via = "key" })
       return true
     elseif el.t == "select" and el.on_change and not el.disabled and #(el.items or {}) > 0 then
       local next_ix = 1
@@ -280,6 +387,7 @@ end
 --- Select an item, as a click or j/k would (on_select).
 function T:select(model, key)
   local el = list_of(self, model)
+  self.selection[model.id] = tostring(key)
   if el.on_select then
     fire(self, el.on_select, { key = tostring(key) })
   end
@@ -323,6 +431,114 @@ function T:outline(model)
     out[i] = string.rep("  ", row.depth) .. row.key
   end
   return out
+end
+
+--- The selected item's key in a list or tree (by the user or a reveal),
+--- or nil.
+function T:selected(model)
+  self:flush()
+  local key = self.selection[model.id]
+  if key and model._nodes[key] then
+    return key
+  end
+end
+
+-- The row actions that apply to an item, as serialized.
+local function actions_of(self, model, key)
+  local el = list_of(self, model)
+  local item = model._nodes[tostring(key)]
+  assert(item, "no item " .. tostring(key))
+  local ids = item.item.actions
+  local out = {}
+  for _, a in ipairs(el.row_actions or {}) do
+    if ids == nil or vim.tbl_contains(ids, a.id) then
+      out[#out + 1] = a
+    end
+  end
+  return out
+end
+
+--- The row actions shown on an item: { { id, label, disabled, ... } } with
+--- labels as plain text.
+function T:actions(model, key)
+  local out = {}
+  for i, a in ipairs(actions_of(self, model, key)) do
+    out[i] = vim.tbl_extend("force", a, { label = plain(a.label) })
+  end
+  return out
+end
+
+--- Click a row action (by id, or label) on an item.
+function T:action(model, key, which)
+  for _, a in ipairs(actions_of(self, model, key)) do
+    if a.id == which or plain(a.label) == which then
+      assert(not a.disabled, "it's disabled")
+      fire(self, a.on_click, { key = tostring(key) })
+      return
+    end
+  end
+  error(("no row action %q on %s"):format(which, key), 2)
+end
+
+--- A log's text so far, as lines, without its colours (and with carriage
+--- returns played out).
+function T:log(model)
+  self:flush()
+  local text = (self.logs[model.id] or "")
+    :gsub("\27%][^\7\27]*\7", "")
+    :gsub("\27%][^\7\27]*\27\\", "")
+    :gsub("\27%[[0-9;:?]*[ -/]*[@-~]", "")
+  local lines = vim.split(text, "\n", { plain = true })
+  if lines[#lines] == "" then
+    lines[#lines] = nil
+  end
+  for i, line in ipairs(lines) do
+    local parts = vim.split((line:gsub("\r$", "")), "\r", { plain = true })
+    lines[i] = parts[#parts]
+  end
+  return lines
+end
+
+--- Click a source location in a log, as the window would for text it
+--- found there (src/main.rs:12:5): path as written, line, col.
+function T:link(model, path, line, col)
+  self:flush()
+  self.gui._link(model.id, { path = path, line = line, col = col })
+  self:flush()
+end
+
+--- The notifications showing (gui.notify), oldest first: { id, text,
+--- level, actions = { { label, ... } } } with labels as plain text.
+function T:notices()
+  self:flush()
+  local out = {}
+  for i, n in ipairs(self.notified) do
+    local actions = {}
+    for j, a in ipairs(n.actions or {}) do
+      actions[j] = vim.tbl_extend("force", a, { label = plain(a.label) })
+    end
+    out[i] = { id = n.id, text = n.text, level = n.level, actions = actions }
+  end
+  return out
+end
+
+--- Click a notification's button (by label; the newest notification with
+--- one), which then closes, as in the window.
+function T:notice_click(label)
+  self:flush()
+  for i = #self.notified, 1, -1 do
+    local n = self.notified[i]
+    for _, a in ipairs(n.actions or {}) do
+      if plain(a.label) == label then
+        assert(not a.disabled, "it's disabled")
+        fire(self, a.on_click, { id = n.id })
+        self:_drop_notice(n.id)
+        self.gui._unnotify(n.id)
+        return
+      end
+    end
+  end
+  error(("no notification with a %q button"):format(label), 2)
 end
 
 --- The context menu for an item: { { label, disabled, ... } } with the

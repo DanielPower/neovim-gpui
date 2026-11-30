@@ -7,6 +7,7 @@ mod icons;
 mod input;
 mod markdown;
 mod menu;
+mod notices;
 mod panes;
 mod picker;
 mod renderer;

@@ -935,7 +935,12 @@ impl Render for Workspace {
                 .w_full()
                 .overflow_hidden()
                 .child(self.editor.clone())
-                .child(tabs),
+                .child(tabs)
+                .children(crate::notices::overlay(
+                    &self.host,
+                    self.editor.read(cx).messages_inset.clone(),
+                    cx,
+                )),
         );
         if bottom {
             middle = middle

@@ -76,17 +76,25 @@ test("reveal works out the path, or takes one for nodes not loaded yet", functio
     return gui.tree({ model = tree })
   end })
   tree:set({ { key = "r", has_children = true } })
+  local function last_reveal()
+    local found
+    for _, op in ipairs(t:ops("model")) do
+      for _, c in ipairs(op.changes or {}) do
+        if c.k == "reveal" then
+          found = c
+        end
+      end
+    end
+    return found
+  end
   tree:reveal("r/x/y", { path = { "r", "r/x" } })
-  local reveal = t:ops("model")
-  local last = reveal[#reveal].changes
-  eq(last[#last], { k = "reveal", key = "r/x/y", path = { "r", "r/x" } })
-  -- The GUI then loads r and r/x; once Lua has them, the path is known.
-  t:expand(tree, "r")
-  t:expand(tree, "r/x")
+  eq(last_reveal(), { k = "reveal", key = "r/x/y", path = { "r", "r/x" } })
+  -- The harness plays it out as the window would: r and r/x load and open.
+  eq(t:outline(tree), { "r", "  r/x", "    r/x/x", "    r/x/y", "  r/y" })
+  eq(t:selected(tree), "r/x/y")
+  -- Once Lua has them, the path is known.
   tree:reveal("r/x/y")
-  reveal = t:ops("model")
-  last = reveal[#reveal].changes
-  eq(last[#last].path, { "r", "r/x" })
+  eq(last_reveal().path, { "r", "r/x" })
 end)
 
 test("handlers get the item, and menus can be made per item", function()
@@ -180,6 +188,161 @@ test("badge chunks: icons and dots", function()
     { icon = "star", hl = "gui.warn" },
     { dot = true, hl = "gui.ok" },
   })
+end)
+
+test("reveals wait for a slow load, and call on_expand with via reveal", function()
+  local pending, seen = {}, {}
+  local tree = gui.tree_model({
+    load = function(key, done)
+      pending[#pending + 1] = function()
+        done({ { key = key .. "/1" } })
+      end
+    end,
+    on_expand = function(a)
+      seen[#seen + 1] = a.key .. " " .. a.via
+    end,
+  })
+  gui.widget({ id = "spec.slow", render = function()
+    return gui.tree({ model = tree })
+  end })
+  tree:set({ { key = "a", has_children = true } })
+  tree:reveal("a/1", { path = { "a" } })
+  eq(t:selected(tree), nil)
+  pending[1]()
+  eq(t:selected(tree), "a/1")
+  eq(seen, { "a reveal" })
+  -- A user selection is kept too, until the item goes.
+  t:select(tree, "a")
+  eq(t:selected(tree), "a")
+  tree:set({ { key = "b" } })
+  eq(t:selected(tree), nil)
+end)
+
+test("row actions: per item, with keys, and busy rows", function()
+  local tree = gui.tree_model()
+  local got = {}
+  tree:set({
+    { key = "2025", children = { { key = "d3", text = "Day 3", busy = true, actions = { "test" } } } },
+  })
+  gui.widget({ id = "spec.actions", render = function()
+    return gui.tree({
+      model = tree,
+      row_actions = {
+        { id = "test", icon = "flask-conical", label = "Test", key = "t", on_click = function(a)
+          got[#got + 1] = "test " .. a.key .. " " .. a.item.text
+        end },
+        { id = "run", icon = "play", label = "Run", on_click = function() end },
+      },
+    })
+  end })
+  local el = t:find("spec.actions", { t = "tree" })
+  eq(el.row_actions[1].id, "test")
+  eq(el.row_actions[1].label, { { "Test" } })
+  eq(#t:actions(tree, "2025"), 2)
+  eq(vim.tbl_map(function(a)
+    return a.label
+  end, t:actions(tree, "d3")), { "Test" })
+  t:action(tree, "d3", "test")
+  t:action(tree, "d3", "Test")
+  eq(got, { "test d3 Day 3", "test d3 Day 3" })
+  assert(not pcall(t.action, t, tree, "d3", "run"))
+  local sent = t:ops("model")
+  local items = sent[#sent].changes[1].items
+  eq(items[1].children[1].busy, true)
+  eq(items[1].children[1].actions, { "test" })
+end)
+
+test("badge chunk tooltips and button via", function()
+  local w = gui.widget({ id = "spec.tips" })
+  local via = {}
+  w:set(gui.row({
+    gui.badge({ text = { gui.dot("gui.error", { tooltip = "Part 2: wrong" }), { icon = "star", tooltip = "Gold" } } }),
+    gui.button({ label = "Go", key = "g", on_click = function(a)
+      via[#via + 1] = a.via
+    end }),
+  }))
+  eq(t:find("spec.tips", { t = "badge" }).text, {
+    { dot = true, hl = "gui.error", tooltip = "Part 2: wrong" },
+    { icon = "star", tooltip = "Gold" },
+  })
+  t:click("spec.tips", "Go")
+  t:key("spec.tips", "g")
+  eq(via, { "mouse", "key" })
+end)
+
+test("notifications with buttons", function()
+  local got = {}
+  local n = gui.notify("Part 1 passed", vim.log.levels.INFO, {
+    actions = { { label = "Scaffold part 2", icon = "plus", on_click = function(a)
+      got[#got + 1] = a.id
+    end } },
+  })
+  local shown = t:notices()
+  eq(#shown, 1)
+  eq({ shown[1].text, shown[1].level, shown[1].actions[1].label }, { "Part 1 passed", 2, "Scaffold part 2" })
+  -- Replacing keeps its place and id.
+  gui.notify("Part 1 passed again", nil, { replace = n, actions = { { label = "Scaffold part 2", on_click = function(a)
+    got[#got + 1] = "again " .. a.id
+  end } } })
+  eq(#t:notices(), 1)
+  t:notice_click("Scaffold part 2")
+  eq(got, { "again " .. n.id })
+  eq(#t:notices(), 0)
+  assert(not n:is_open())
+  local m = gui.notify("plain")
+  eq(t:notices()[1].text, "plain")
+  m:close()
+  eq(#t:notices(), 0)
+  eq(t:ops("unnotify")[1].id, m.id)
+end)
+
+test("log links resolve against cwd, and the text reads back plain", function()
+  local dir = vim.fn.tempname()
+  vim.fn.mkdir(dir .. "/src", "p")
+  vim.fn.writefile({ "one", "two", "three" }, dir .. "/src/main.rs")
+  local got
+  local log = gui.log_model({ cwd = dir })
+  gui.widget({ id = "spec.log", render = function()
+    return gui.log({ model = log })
+  end })
+  log:append("\27[1;31merror\27[0m: bad\n  --> src/main.rs:2:3\nBuilding [=  ]\rBuilding [==]\n")
+  eq(t:log(log), { "error: bad", "  --> src/main.rs:2:3", "Building [==]" })
+  t:link(log, "src/main.rs", 2, 3)
+  eq(vim.api.nvim_buf_get_name(0), vim.fs.normalize(dir .. "/src/main.rs"))
+  eq(vim.api.nvim_win_get_cursor(0), { 2, 2 })
+  eq(t:ops("focus_editor")[1] ~= nil, true)
+  log.on_link = function(a)
+    got = a
+  end
+  t:link(log, "src/main.rs", 3)
+  eq({ got.abs, got.line, got.col }, { vim.fs.normalize(dir .. "/src/main.rs"), 3, nil })
+  t:link(log, "nope.rs", 1)
+  eq(got.abs, nil)
+end)
+
+test("tab views", function()
+  local active, closed = "a", {}
+  local w
+  w = gui.widget({ id = "spec.tabs", render = function()
+    return gui.tab_view({
+      items = { { key = "a", label = "A" }, { key = 2, label = "B" } },
+      active = active,
+      on_select = function(a)
+        active = a.key
+        w:render()
+      end,
+      on_close = function(a)
+        closed[#closed + 1] = a.key
+      end,
+      gui.text(active),
+    })
+  end })
+  t:show("spec.tabs")
+  t:tab("spec.tabs", 2)
+  eq(active, "2")
+  eq(t:find("spec.tabs", { t = "text" }).text, { { "2" } })
+  t:close_tab("spec.tabs", "a")
+  eq(closed, { "a" })
 end)
 
 if failures > 0 then

@@ -114,6 +114,12 @@ pub struct DockState {
     /// Log views: their scroll handles, and how many lines were dropped from
     /// the top when last drawn (to keep the view still as lines go).
     pub logs: HashMap<u64, (UniformListScrollHandle, u64)>,
+    /// Selections in logs, by model.
+    pub log_sel: HashMap<u64, crate::elements::LogSelection>,
+    /// The link under the mouse in a log: model, line, link.
+    pub log_hover: Option<(u64, u64, usize)>,
+    /// Logs drawn this frame.
+    pub logs_drawn: Vec<u64>,
     /// Parsed Markdown per text model, and the model version parsed.
     pub markdown: HashMap<u64, (u64, Rc<Vec<crate::markdown::Block>>)>,
     /// Text fields by widget and key, kept across renders.
@@ -148,6 +154,11 @@ pub struct DockView {
     field_subscriptions: HashMap<String, gpui::Subscription>,
     /// The text field that takes focus when the dock gets it.
     autofocus: Option<Entity<TextField>>,
+}
+
+/// `{ via = how }`, what a button's on_click gets: `"mouse"` or `"key"`.
+pub fn via(how: &str) -> Value {
+    Value::Map(vec![("via".into(), how.into())])
 }
 
 /// `{ key = key }`, the argument list and tree handlers get.
@@ -245,6 +256,7 @@ pub fn list(el: &Element, ctx: &Ctx, path: &str) -> AnyElement {
         on_near_end,
         menu,
         menu_fn,
+        row_actions,
         empty,
         grow,
     } = el
@@ -290,6 +302,7 @@ pub fn list(el: &Element, ctx: &Ctx, path: &str) -> AnyElement {
     let menu = Menu {
         items: menu.clone(),
         function: *menu_fn,
+        row_actions: row_actions.clone(),
     };
     let on_near_end = *on_near_end;
     let row_height = ctx.host.ui.row;
@@ -323,11 +336,13 @@ pub fn list(el: &Element, ctx: &Ctx, path: &str) -> AnyElement {
     }
 }
 
-/// A list's context menu: fixed entries, or a Lua function that makes them.
+/// A list's context menu (fixed entries, or a Lua function that makes
+/// them) and its row actions.
 #[derive(Clone)]
 struct Menu {
     items: Vec<MenuItem>,
     function: Option<HandlerId>,
+    row_actions: Vec<MenuItem>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -422,7 +437,19 @@ fn row(
                 }),
         );
     }
-    if let Some(glyph) = &item.icon {
+    if item.busy {
+        el = el.child(
+            div()
+                .w(host.ui.icon)
+                .flex_none()
+                .flex()
+                .justify_center()
+                .child(crate::elements::spinner(
+                    format!("row-busy-{model}-{key}"),
+                    chrome.accent,
+                )),
+        );
+    } else if let Some(glyph) = &item.icon {
         el = el.child(icon(host, glyph, item.icon_hl.as_deref(), chrome.panel_fg));
     }
     el = el.child(
@@ -446,6 +473,59 @@ fn row(
                 .child(styled(host, &item.desc)),
         )
     };
+    // Row actions: icon buttons on the hovered and the selected row.
+    let actions: Vec<&MenuItem> = menu
+        .row_actions
+        .iter()
+        .filter(|a| action_applies(a, item))
+        .collect();
+    if !actions.is_empty() {
+        let group = SharedString::from(format!("row-{model}-{key}"));
+        let mut bar = div()
+            .flex()
+            .flex_row()
+            .flex_none()
+            .gap(px(2.))
+            .when(!selected, |d| {
+                d.invisible().group_hover(group.clone(), |s| s.visible())
+            });
+        for (i, action) in actions.into_iter().enumerate() {
+            let glyph = action.icon.clone().unwrap_or_else(|| "circle".into());
+            let fg = if selected && focused {
+                chrome.selection_fg
+            } else {
+                chrome.muted
+            };
+            let tip = spans_text(&action.label);
+            let mut b = div()
+                .id(SharedString::from(format!("row-{model}-{key}-action{i}")))
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(row_height - px(4.))
+                .rounded(crate::theme::RADIUS_SM)
+                .child(crate::elements::icon_sized(host, &glyph, px(14.), fg))
+                .tooltip(crate::elements::tooltip_with_key(
+                    tip,
+                    action.key.as_deref(),
+                    chrome,
+                ));
+            if action.disabled {
+                b = b.opacity(0.45);
+            } else if let Some(handler) = action.on_click {
+                let (host, key) = (host_entity.clone(), key.clone());
+                b = b
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(chrome.hover_bg))
+                    .on_click(move |_, _, cx| {
+                        cx.stop_propagation();
+                        host.update(cx, |h, cx| h.fire(handler, args_key(&key), cx));
+                    });
+            }
+            bar = bar.child(b);
+        }
+        el = el.group(group).child(bar);
+    }
     if !item.badge.is_empty() {
         // Badges are short codes (git status letters, counts): monospace.
         // They can hold icons and status dots too.
@@ -455,7 +535,12 @@ fn row(
                 .when_some(host.mono.clone(), |d, f| d.font(f))
                 .text_size(host.ui.small)
                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                .child(crate::elements::rich(host, &item.badge, chrome.panel_fg)),
+                .child(crate::elements::rich(
+                    host,
+                    &item.badge,
+                    chrome.panel_fg,
+                    &format!("row-{model}-{key}-badge"),
+                )),
         );
     }
     if let Some(tip) = &item.tooltip {
@@ -848,9 +933,13 @@ impl DockView {
             .active(self.side)
             .and_then(|w| host.widgets.get(w))
             .and_then(|w| w.tree.as_ref())
-            .and_then(|tree| element_key(tree, &lhs))
+            .and_then(|tree| element_key(tree, &lhs, host))
         {
             self.host.update(cx, |h, cx| h.fire(handler, args, cx));
+            return;
+        }
+        // Then copying from a log, or letting go of its selection.
+        if self.log_key(&lhs, cx) {
             return;
         }
         if lhs == "<Esc>" {
@@ -858,6 +947,36 @@ impl DockView {
             return;
         }
         self.list_key(&lhs, cx);
+    }
+
+    /// `y` or Ctrl/Cmd+C copies the selection in a log drawn now; Escape
+    /// clears it. Returns whether the key was the log's.
+    fn log_key(&mut self, lhs: &str, cx: &mut Context<Self>) -> bool {
+        let sel = {
+            let state = self.state.borrow();
+            state
+                .log_sel
+                .iter()
+                .find(|(m, s)| !s.is_empty() && state.logs_drawn.contains(m))
+                .map(|(m, s)| (*m, *s))
+        };
+        let Some((model, sel)) = sel else {
+            return false;
+        };
+        match lhs {
+            "y" | "<C-c>" | "<D-c>" => {
+                if let Some(log) = self.host.read(cx).models.logs.get(&model) {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(sel.text(log)));
+                }
+                true
+            }
+            "<Esc>" => {
+                self.state.borrow_mut().log_sel.remove(&model);
+                cx.notify();
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Keys while a menu is open: move, pick, close. Returns whether the key
@@ -1131,9 +1250,19 @@ impl DockView {
     }
 }
 
+/// Whether a list's row action is shown for an item: the item names the
+/// actions it has, or has them all.
+fn action_applies(action: &MenuItem, item: &gui_model::model::Item) -> bool {
+    match (&item.actions, &action.id) {
+        (None, _) => true,
+        (Some(ids), Some(id)) => ids.contains(id),
+        (Some(_), None) => false,
+    }
+}
+
 /// The handler (and its argument) for a key a widget's button or select
-/// declared with `key`.
-fn element_key(tree: &Element, lhs: &str) -> Option<(HandlerId, Value)> {
+/// declared with `key`, or a list's row action on its selected row.
+fn element_key(tree: &Element, lhs: &str, host: &Host) -> Option<(HandlerId, Value)> {
     let mut found = None;
     tree.visit(&mut |el| {
         if found.is_some() {
@@ -1145,7 +1274,24 @@ fn element_key(tree: &Element, lhs: &str) -> Option<(HandlerId, Value)> {
                 on_click: Some(h),
                 disabled: false,
                 ..
-            } if k == lhs => found = Some((*h, Value::Nil)),
+            } if k == lhs => found = Some((*h, via("key"))),
+            Element::List {
+                model, row_actions, ..
+            } if !row_actions.is_empty() => {
+                let Some(selected) = host.selection.get(model) else {
+                    return;
+                };
+                let Some(item) = host.models.trees.get(model).and_then(|m| m.item(selected)) else {
+                    return;
+                };
+                found = row_actions
+                    .iter()
+                    .find(|a| {
+                        a.key.as_deref() == Some(lhs) && !a.disabled && action_applies(a, item)
+                    })
+                    .and_then(|a| a.on_click)
+                    .map(|h| (h, args_key(selected)));
+            }
             Element::Select {
                 key: Some(k),
                 on_change: Some(h),
@@ -1171,6 +1317,7 @@ impl Render for DockView {
         {
             let mut state = self.state.borrow_mut();
             state.lists.clear();
+            state.logs_drawn.clear();
             state.has_view = false;
         }
         let focused_field = self.state.borrow().inputs.iter().find_map(|(name, f)| {

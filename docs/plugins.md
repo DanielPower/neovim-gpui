@@ -74,8 +74,8 @@ Containers take their children in the list part of the table. A `nil` or
 | --- | --- |
 | `gui.col{...}`, `gui.row{...}` | `surface` (`"raised"`: a card, `"outline"`: a bordered box, `"sunken"`: a well for output or code), `gap`, `pad`, `align` (`"center"` or `"end"`; by default a column stretches its children across and a row centres them), `justify` (rows, also `"between"`), `grow` (fill the space left), `scroll` (columns), `follow` (with `scroll`: stay at the bottom as content is added, unless the user scrolled up), `wrap` (rows: see below) |
 | `gui.text(text, hl, opts)` | `text` is a string or chunks `{ { "M ", "gui.changed" }, { "main.rs" } }`; opts `wrap = false` truncates instead of wrapping, `mono = true` sets it in the editor's font (paths, code, hashes), `size = "small"` for secondary text, `grow` |
-| `gui.icon(icon, hl)` | an icon in a highlight group's colour. Put icons here or in an `icon` prop rather than inside text, so they're drawn right on every platform |
-| `gui.button{...}` | `label`, `icon`, `tooltip`, `on_click`, `disabled`, `hl` (`"gui.primary"` for the one main action), `pressed` (a toggle that's on), `key` (see below) |
+| `gui.icon(icon, hl, opts)` | an icon in a highlight group's colour, with `opts.tooltip`. Put icons here or in an `icon` prop rather than inside text, so they're drawn right on every platform |
+| `gui.button{...}` | `label`, `icon`, `tooltip`, `on_click(args)` (`args.via` is `"mouse"` or `"key"`), `disabled`, `hl` (`"gui.primary"` for the one main action), `pressed` (a toggle that's on), `key` (see below) |
 | `gui.select{...}` | a choice of one value: `items` (`{ value, label, icon, tooltip }`; `label` defaults to the value), `value`, `on_change(value)` (the value as given, number or string), `placeholder`, `tooltip`, `disabled`, `key` (moves to the next choice), `segmented = true` for a row of segments instead of a dropdown, for two to four short choices |
 | `gui.section{...}` | a collapsible header like VS Code's side bar views: `title`, `collapsed`, `actions` (buttons in the header), `on_toggle(collapsed)`, `grow`, `id` (keeps it collapsed or open when the title changes) |
 | `gui.badge{...}` | `text`, `hl`: a small label such as a count. `text` can hold icons and dots (see below) |
@@ -93,10 +93,16 @@ also what the GUI gets, and what `neovim_gpui.testing` shows you. In a
 badge (`gui.badge{ text }` or an item's `badge`), a chunk can be an icon,
 `{ icon = "circle-check", hl = "gui.ok" }` (or `gui.icon("circle-check",
 "gui.ok")`), or a status dot, `gui.dot("gui.error")`, which line up at any
-size where a `●` character wouldn't:
+size where a `●` character wouldn't. Icons and dots can have their own
+`tooltip`, shown when the pointer is on them (the item's `tooltip` shows on
+the rest of the row):
 
 ```lua
-badge = { gui.dot(part1_ok and "gui.ok" or "gui.muted"), gui.dot(part2_ok and "gui.ok" or "gui.muted") }
+badge = {
+  gui.dot(p1.ok and "gui.ok" or "gui.muted", { tooltip = "Part 1: " .. p1.status }),
+  gui.dot(p2.ok and "gui.ok" or "gui.muted", { tooltip = "Part 2: " .. p2.status }),
+}
+-- or { dot = true, hl = "gui.ok", tooltip = "..." }, { icon = "star", tooltip = "..." }
 ```
 
 **Rows** don't wrap or shrink their buttons: what doesn't fit is cut off at
@@ -109,7 +115,10 @@ more lines.
 tooltip; you don't also list it in the widget's `keys`. A widget's own
 `keys` win over its buttons', and both over list movement (`j`, `k`, ...),
 so don't take those for a widget with a list. Toggle buttons say they're on
-with `pressed = true`, not with a colour.
+with `pressed = true`, not with a colour. A button's `on_click` gets
+`{ via = "mouse" }` or `{ via = "key" }`, so a button that opens a file can
+give the editor the keyboard (`gui.focus_editor()`) only when it was
+pressed from the keyboard, as list handlers do.
 
 Wherever an element takes an `icon`, give it the name of one of the bundled
 [Lucide](https://lucide.dev) icons (`"folder"`, `"git-branch"`, `"refresh-cw"`)
@@ -204,7 +213,10 @@ w:set(gui.list({
 
 An item has a `key` (unique in the model) and `text`, and optionally `icon`,
 `icon_hl`, `desc` (dimmed text after it), `badge` (text, icons or dots at the
-right), `tooltip`, `has_children`, `expanded` and `children`.
+right), `tooltip`, `busy` (a spinner in place of its icon while work on it
+runs), `actions` (which row actions it shows, see below), `has_children`,
+`expanded` and `children`. Other fields are yours: they come back in
+`args.item`.
 
 ### What handlers get
 
@@ -213,6 +225,7 @@ right), `tooltip`, `has_children`, `expanded` and `children`.
 | `on_open(args)` | double-click (or click on a leaf), Enter, `o`, `l` | `key`, `item`, `via` (`"mouse"` or `"key"`: from the keyboard you usually move focus too) |
 | `on_select(args)` | the user selects a row: a click, `j`/`k`, ... (not `model:reveal()`, which you called yourself) | `key`, `item` |
 | a menu entry's `on_click(args)` | its entry is picked | `key`, `item` |
+| a row action's `on_click(args)` | its button is clicked, or its `key` pressed on the selected row | `key`, `item` |
 | `menu(args)` | an item is right-clicked (see below) | `key`, `item` |
 | `on_near_end()` | the list is scrolled near its end | none |
 | the tree model's `on_expand(args)` | the user (or a reveal) opens or closes a node | `key`, `item`, `expanded`, `via` (`"user"` or `"reveal"`) |
@@ -312,6 +325,37 @@ end
 Menus have the keyboard while they're open: `j`/`k` or the arrows move,
 Enter picks, Escape closes.
 
+### Row actions
+
+The one or two things you do to an item most often, such as "test this
+day" or "stage this file", can be buttons on its row, like the ▶ on a
+test in VS Code. They show on the hovered row and the selected one, before
+the badge. They go on the element, in the same shape as menu entries, and
+each item names the ones it shows by `id` (an item without `actions` shows
+them all):
+
+```lua
+gui.tree({
+  model = tree,
+  row_actions = {
+    { id = "test", icon = "flask-conical", label = "Test", key = "t", on_click = function(a) test(a.key) end },
+    { id = "run", icon = "play", label = "Run", key = "r", on_click = function(a) run(a.key) end },
+  },
+})
+-- items: { key = "2025/3", text = "Day 3", actions = { "test", "run" } }, { key = "2025", actions = {} }
+```
+
+A row action is an icon button: give it an `icon`, and a `label`, which is
+its tooltip. Its `key` acts on the selected row while the widget has focus
+(and shows in the tooltip), after the widget's own `keys`. Keep row actions
+to two or three, and put the rest in the menu. Because the actions are on
+the element and items only name them, items stay plain data, and showing a
+run in progress is a `busy` field:
+
+```lua
+tree:update({ key = "2025/3", text = "Day 3", busy = true, actions = {} })
+```
+
 ### Keys
 
 Lists and trees have Vim keys when focused: `j`/`k`, `gg`/`G`, `<C-d>`/`<C-u>`,
@@ -347,6 +391,52 @@ doesn't set them, kept readable on the log's background. Props: `model`,
 its lines, up to twelve) and `empty`. The log only shows the output: to act
 on it (to update a badge when a test fails), read it yourself where you
 append it.
+
+**Links.** Source locations in the output are links: `src/main.rs:42:17`,
+`--> day07/src/lib.rs:12:5`, `/abs/path.js:10`, and Python's
+`File "x.py", line 3`. They underline under the pointer, and a click opens
+the file at that line in the editor. Relative paths resolve against the
+model's `cwd` (Neovim's by default), so a plugin that runs commands
+elsewhere says where:
+
+```lua
+local log = gui.log_model({ cwd = root })   -- or later: log.cwd = root
+```
+
+To do something else with a link (a remote path, a path inside a
+container), give `on_link(args)`: it replaces opening the file, and gets
+`path` (as written), `abs` (resolved against `cwd`, if that file exists),
+`line` and `col`. `gui.open_location(path, line, col)` opens a file the way
+links do. To send the locations to the quickfix list instead, keep the text
+and use `vim.fn.setqflist({}, " ", { lines = lines, efm = ... })`.
+
+**Selecting.** Dragging selects text (a double-click takes a line, and
+Shift+click extends), and `y`, Ctrl+C or Cmd+C copies it while the dock has
+focus; Escape lets go of it.
+
+## Notifications
+
+`vim.notify()` works as usual. When a message has an obvious next step,
+`gui.notify(msg, level, opts)` shows it with buttons, at the bottom right
+of the editor:
+
+```lua
+gui.notify("Day 3 part 1 passed", vim.log.levels.INFO, {
+  actions = {
+    { label = "Scaffold part 2", icon = "plus", on_click = function() scaffold(3, 2) end },
+    { label = "Submit", on_click = function() submit(3, 1) end },
+  },
+})
+```
+
+The first action is drawn as the main one. Clicking a button runs it and
+closes the notification. A notification with buttons stays until it's
+answered or closed; one without goes after a few seconds, as do both when
+you give `opts.timeout` (milliseconds). `level` is a `vim.log.levels` value
+(`WARN` and `ERROR` show an icon). It returns a handle: `n:close()`,
+`n:is_open()`, and `gui.notify(msg, level, { replace = n, ... })` updates it
+in place. Keep the buttons to one or two: a notification is a shortcut, so
+whatever it offers should also be in your panel or commands.
 
 ## Status bar items
 
@@ -430,6 +520,26 @@ To keep Neovim's own prompts, or a plugin's such as telescope's, set
 `vim.g.neovim_gpui = { picker = false }`; a plugin that replaces
 `vim.ui.select` after startup wins anyway.
 
+## Remembering things between sessions
+
+There's no state store in the API: a plugin keeps what it wants to remember
+(nodes the user opened, the last target, a toggle) in a file of its own
+under `stdpath("state")`. Write it when it changes, not on exit, since more
+than one Neovim may be running:
+
+```lua
+local file = vim.fs.joinpath(vim.fn.stdpath("state"), "aoc_panel.json")
+local function load()
+  local ok, state = pcall(function()
+    return vim.json.decode(table.concat(vim.fn.readfile(file), "\n"))
+  end)
+  return ok and state or {}
+end
+local function save(state)
+  vim.fn.writefile({ vim.json.encode(state) }, file)
+end
+```
+
 ## Docks
 
 `gui.dock(action, side)` with `"toggle"`, `"open"` or `"close"` and `"left"`,
@@ -479,7 +589,7 @@ assert(t:find("my-plugin.panel", { t = "text", text = "Day 1" }))
 | `t:show(id, visible)` | the widget's tab is shown (or hidden, with `false`) |
 | `t:tree(id)` | the widget's element tree as the GUI got it: text props are chunks, functions `{ ["$fn"] = id }` |
 | `t:find(id, want)`, `t:find_all(id, want)` | elements whose props match `want` (text props as plain text), or for which `want(el)` is true |
-| `t:click(id, want)` | click the element that matches (a string matches a `label`) |
+| `t:click(id, want)` | click the element that matches (a string matches a `label`); a button gets `via = "mouse"` |
 | `t:choose(id, want, value)` | pick a value in a `gui.select` |
 | `t:type(id, key, text, submit)` | type in a `gui.input` (by its `key`): `on_change`, and `on_submit` if `submit` |
 | `t:key(id, lhs)` | press a key in the widget; returns whether anything took it |
@@ -487,11 +597,20 @@ assert(t:find("my-plugin.panel", { t = "text", text = "Day 1" }))
 | `t:expand(model, key, expanded)` | open (or close, with `false`) a tree node as the user would |
 | `t:rows(model)`, `t:outline(model)` | the visible rows (`{ key, depth, item }`), or their keys indented two spaces a level |
 | `t:menu(model, key)`, `t:menu_click(model, key, label)` | an item's context menu (fixed or from a function), and picking from it |
+| `t:selected(model)` | the selected item's key (from `t:select`, `t:open` or a reveal), or `nil` |
+| `t:actions(model, key)`, `t:action(model, key, which)` | the row actions an item shows, and clicking one (by `id` or label) |
+| `t:tab(id, key)`, `t:close_tab(id, key)` | pick or close a tab in a `gui.tab_view` (`on_select`, `on_close`) |
+| `t:log(model)` | a log's text as lines, without its colours, carriage returns played out |
+| `t:link(model, path, line, col)` | click a source location in a log, as if it were in the text |
+| `t:notices()`, `t:notice_click(label)` | the `gui.notify` notifications showing (`{ id, text, level, actions }`), and clicking a button on one |
 | `t:answer(answer)` | answer the oldest `vim.ui.select` (an index) or `vim.ui.input` (text) waiting, or cancel it with `nil` |
 | `t:models(id)` | the models of the widget's lists, trees and logs, in order, for a plugin that keeps them to itself |
 | `t:wait(cond, ms)` | run the event loop until `cond()` is true, for async work (fails after `ms`, 5000 by default) |
 | `t:ops(kind)` | every op sent so far (of one kind: `"widget"`, `"tree"`, `"model"`, `"status"`) |
 | `t:flush()` | send what's queued now (the others do this first) |
 
-Status items are in `t.status[id]`. [`plugins/git-explorer/test`](../plugins/git-explorer/test)
+A `model:reveal()` plays out as in the window: its parents open (loading
+through `load`, calling `on_expand` with `via = "reveal"`) and the node is
+selected once it's there, so `t:outline()` and `t:selected()` show it.
+With a slow `load`, use `t:wait`. Status items are in `t.status[id]`. [`plugins/git-explorer/test`](../plugins/git-explorer/test)
 tests a plugin this way.
