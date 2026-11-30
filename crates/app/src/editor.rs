@@ -814,7 +814,14 @@ impl Editor {
             ),
         };
 
-        let Some(win) = self.ui.scroll.get(&grid).and_then(|s| s.win) else {
+        // A terminal taking keys gets the wheel as Neovim's own TUI gives it:
+        // to the program in it if that wants the mouse, else Neovim leaves
+        // Terminal mode and scrolls. Scrolling the window ourselves does
+        // nothing there, as Terminal mode keeps the end in view.
+        let terminal_input =
+            self.ui.mode == "terminal" && self.ui.cursor.is_some_and(|c| c.grid == grid);
+        let win = self.ui.scroll.get(&grid).and_then(|s| s.win);
+        let Some(win) = win.filter(|_| !terminal_input) else {
             // Not a window (or Neovim hasn't described it yet): plain wheel
             // events, in whole notches; the remainder carries over so trackpad
             // scrolling adds up over many small events.
