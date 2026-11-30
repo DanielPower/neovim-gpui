@@ -260,6 +260,11 @@ local function title(buf)
     local t = vim.b[buf].term_title
     return (t and t ~= "") and t or "Terminal", nil, "", false
   elseif name == "" then
+    -- The command-line window (q:, q/): only one, and it has the keyboard.
+    local cmdwin = vim.fn.getcmdwintype()
+    if cmdwin ~= "" and buf == api.nvim_get_current_buf() then
+      return cmdwin == ":" and "Command history" or "Search history", nil, "", false
+    end
     return "[No Name]", nil, "", false
   elseif bt == "help" then
     return vim.fn.fnamemodify(name, ":t:r") .. " (help)", nil, name, false
