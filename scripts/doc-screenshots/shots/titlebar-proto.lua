@@ -1,5 +1,10 @@
 -- shot: crop=window docks=left,bottom file=crates/app/src/editor.rs
 -- The README's screenshot: some of the example plugins, and two splits.
+vim.g.neovim_gpui = { layout = { titlebar = {
+  left = { "project", "branch-picker", "layouts" },
+  center = { "title" },
+  right = { "problems", "docks" },
+} } }
 local plugins = vim.fs.joinpath(vim.fn.getcwd(), "plugins")
 for _, name in ipairs({ "file-tree", "git-explorer", "terminal-panel", "branch-picker", "problems-panel" }) do
   vim.opt.rtp:append(vim.fs.joinpath(plugins, name))

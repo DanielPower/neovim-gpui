@@ -1055,12 +1055,37 @@ end
 
 local StatusItem = {}
 StatusItem.__index = StatusItem
+local project_item
 
---- Add an item to the status bar. Status items can be reordered (and moved
---- between the bar's left and right halves) but not into a dock.
+--- The `project` item: the folder Neovim is in, at the left of the title
+--- bar. Click it to open another folder.
+project_item = function()
+  local item = M.status_item({ id = "project", bar = "top", align = "left", priority = 0 })
+  local function update()
+    local cwd = vim.fn.getcwd()
+    item:set({
+      icon = "folder",
+      text = { { vim.fn.fnamemodify(cwd, ":t"), "gui.fg" } },
+      tooltip = vim.fn.fnamemodify(cwd, ":~") .. " (click to open a folder)",
+      on_click = function()
+        M.open_folder()
+      end,
+    })
+  end
+  update()
+  vim.api.nvim_create_autocmd("DirChanged", {
+    group = vim.api.nvim_create_augroup("neovim_gpui_project", { clear = true }),
+    callback = update,
+  })
+end
+
+--- Add an item to the status bar (or the title bar). Status items can be
+--- reordered and moved between the bars' zones, but not into a dock.
 ---
---- spec: id, align ("left"|"right", default "left"), priority (lower sits
---- further out; default 100).
+--- spec: id, bar ("bottom"|"top", default "bottom": the status bar or the
+--- title bar), align ("left"|"center"|"right", default "left"), priority
+--- (lower sits further out; default 100). Users can place items in their
+--- config (layout.status and layout.titlebar), which wins over these.
 ---
 --- Returns an item with :set{ icon, text, hl, icon_hl, tooltip, on_click,
 --- busy } (busy: a spinner in place of the icon; text: chunks, icons and
@@ -1073,6 +1098,7 @@ function M.status_item(spec)
   end
   local item = setmetatable({
     id = spec.id,
+    bar = spec.bar,
     align = spec.align or "left",
     priority = spec.priority or 100,
   }, StatusItem)
@@ -1090,6 +1116,7 @@ function StatusItem:set(content)
   M._send({
     op = "status",
     id = self.id,
+    bar = self.bar,
     align = self.align,
     priority = self.priority,
     icon = content.icon,
@@ -2088,6 +2115,7 @@ function M._setup(channel, method, opts)
     end,
   })
   require("neovim_gpui.tabs")._setup()
+  project_item()
 end
 
 return M

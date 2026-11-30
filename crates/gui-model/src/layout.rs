@@ -57,21 +57,83 @@ impl Side {
     }
 }
 
-/// Which half of the status bar an item sits in.
+/// Which bar a status item goes in: the status bar along the bottom, or
+/// the title bar along the top.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+pub enum Bar {
+    Bottom,
+    Top,
+}
+
+impl Bar {
+    pub fn parse(s: &str) -> Option<Bar> {
+        match s {
+            "bottom" | "status" => Some(Bar::Bottom),
+            "top" | "title" => Some(Bar::Top),
+            _ => None,
+        }
+    }
+}
+
+/// Where a status item sits: one of the three zones (left, centre, right)
+/// of one of the two bars.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Align {
     Left,
+    Center,
     Right,
+    TopLeft,
+    TopCenter,
+    TopRight,
 }
 
 impl Align {
+    pub const ALL: [Align; 6] = [
+        Align::Left,
+        Align::Center,
+        Align::Right,
+        Align::TopLeft,
+        Align::TopCenter,
+        Align::TopRight,
+    ];
+
+    /// A zone by name (`left`, `center`, `right`) in `bar`.
+    pub fn parse_in(s: &str, bar: Bar) -> Option<Align> {
+        let zone = match s {
+            "left" => 0,
+            "center" | "centre" => 1,
+            "right" => 2,
+            _ => return None,
+        };
+        Some(Align::ALL[zone + if bar == Bar::Top { 3 } else { 0 }])
+    }
+
+    /// A zone of the status bar by name.
     pub fn parse(s: &str) -> Option<Align> {
-        match s {
-            "left" => Some(Align::Left),
-            "right" => Some(Align::Right),
-            _ => None,
+        Align::parse_in(s, Bar::Bottom)
+    }
+
+    /// The zones of one bar, left to right.
+    pub fn of(bar: Bar) -> [Align; 3] {
+        match bar {
+            Bar::Bottom => [Align::Left, Align::Center, Align::Right],
+            Bar::Top => [Align::TopLeft, Align::TopCenter, Align::TopRight],
         }
+    }
+
+    pub fn bar(self) -> Bar {
+        match self {
+            Align::Left | Align::Center | Align::Right => Bar::Bottom,
+            _ => Bar::Top,
+        }
+    }
+
+    /// Whether items in this zone are ordered from its right edge (lower
+    /// priority further right), as on the right of a bar.
+    fn orders_from_right(self) -> bool {
+        matches!(self, Align::Right | Align::TopRight)
     }
 }
 
@@ -114,21 +176,33 @@ impl Default for DockState {
 #[serde(default)]
 pub struct StatusOrder {
     pub left: Vec<String>,
+    pub center: Vec<String>,
     pub right: Vec<String>,
+    pub top_left: Vec<String>,
+    pub top_center: Vec<String>,
+    pub top_right: Vec<String>,
 }
 
 impl StatusOrder {
     fn list(&self, align: Align) -> &Vec<String> {
         match align {
             Align::Left => &self.left,
+            Align::Center => &self.center,
             Align::Right => &self.right,
+            Align::TopLeft => &self.top_left,
+            Align::TopCenter => &self.top_center,
+            Align::TopRight => &self.top_right,
         }
     }
 
     fn list_mut(&mut self, align: Align) -> &mut Vec<String> {
         match align {
             Align::Left => &mut self.left,
+            Align::Center => &mut self.center,
             Align::Right => &mut self.right,
+            Align::TopLeft => &mut self.top_left,
+            Align::TopCenter => &mut self.top_center,
+            Align::TopRight => &mut self.top_right,
         }
     }
 }
@@ -197,7 +271,8 @@ pub struct ConfigLayout {
 
 impl ConfigLayout {
     /// Read `g:neovim_gpui.layout`, e.g.
-    /// `{ left = { "files" }, status = { right = { "ruler" } } }`.
+    /// `{ left = { "files" }, status = { right = { "ruler" } },
+    /// titlebar = { left = { "layouts" } } }`.
     pub fn from_value(value: &rmpv::Value) -> Self {
         let mut out = ConfigLayout::default();
         let strings = |v: &rmpv::Value| -> Vec<String> {
@@ -214,9 +289,14 @@ impl ConfigLayout {
         };
         for (k, v) in map {
             match k.as_str() {
-                Some("status") => {
+                Some(name @ ("status" | "titlebar")) => {
+                    let bar = if name == "status" {
+                        Bar::Bottom
+                    } else {
+                        Bar::Top
+                    };
                     for (k, v) in v.as_map().into_iter().flatten() {
-                        if let Some(align) = k.as_str().and_then(Align::parse) {
+                        if let Some(align) = k.as_str().and_then(|k| Align::parse_in(k, bar)) {
                             out.status.insert(align, strings(v));
                         }
                     }
@@ -413,15 +493,14 @@ impl Layout {
         let list = self.saved.status.list(defaults.align);
         // Lower priority sits further out: leftmost on the left, rightmost on
         // the right. Lists run left to right.
-        let pos = match defaults.align {
-            Align::Left => list
-                .iter()
-                .position(|w| items.get(w).is_some_and(|d| d.priority > priority))
-                .unwrap_or(list.len()),
-            Align::Right => list
-                .iter()
+        let pos = if defaults.align.orders_from_right() {
+            list.iter()
                 .position(|w| items.get(w).is_some_and(|d| d.priority < priority))
-                .unwrap_or(list.len()),
+                .unwrap_or(list.len())
+        } else {
+            list.iter()
+                .position(|w| items.get(w).is_some_and(|d| d.priority > priority))
+                .unwrap_or(list.len())
         };
         self.saved
             .status
@@ -434,12 +513,12 @@ impl Layout {
     }
 
     fn status_align_of(&self, id: &str) -> Option<Align> {
-        [Align::Left, Align::Right]
+        Align::ALL
             .into_iter()
             .find(|&a| self.saved.status.list(a).iter().any(|w| w == id))
     }
 
-    /// Loaded status items in one half of the bar, left to right.
+    /// Loaded status items in one zone of a bar, left to right.
     pub fn status(&self, align: Align) -> Vec<&str> {
         if let Some(pinned) = self.config.status.get(&align) {
             let mut out: Vec<&str> = pinned
@@ -474,8 +553,9 @@ impl Layout {
             return;
         }
         let target = self.status(align).get(index).map(|s| s.to_string());
-        self.saved.status.left.retain(|w| w != id);
-        self.saved.status.right.retain(|w| w != id);
+        for a in Align::ALL {
+            self.saved.status.list_mut(a).retain(|w| w != id);
+        }
         // Dragging overrides a config pin for this session.
         for list in self.config.status.values_mut() {
             list.retain(|w| w != id);
@@ -506,7 +586,7 @@ impl Layout {
     }
 
     fn config_align(&self, id: &str) -> Option<Align> {
-        [Align::Left, Align::Right].into_iter().find(|a| {
+        Align::ALL.into_iter().find(|a| {
             self.config
                 .status
                 .get(a)
@@ -741,6 +821,57 @@ mod tests {
         let c = ConfigLayout::from_value(&v);
         assert_eq!(c.docks[&Side::Left], ["files", "git"]);
         assert_eq!(c.status[&Align::Right], ["ruler"]);
+    }
+
+    #[test]
+    fn config_places_items_in_the_title_bar() {
+        use rmpv::Value;
+        let zone = |k: &str, ids: &[&str]| {
+            (
+                Value::from(k),
+                Value::Array(ids.iter().map(|&i| i.into()).collect()),
+            )
+        };
+        let v = Value::Map(vec![
+            (
+                "status".into(),
+                Value::Map(vec![zone("center", &["branch"])]),
+            ),
+            (
+                "titlebar".into(),
+                Value::Map(vec![zone("left", &["layouts"]), zone("right", &["ruler"])]),
+            ),
+        ]);
+        let c = ConfigLayout::from_value(&v);
+        assert_eq!(c.status[&Align::Center], ["branch"]);
+        assert_eq!(c.status[&Align::TopLeft], ["layouts"]);
+        let mut l = Layout::default();
+        let s = |align, priority| StatusDefaults { align, priority };
+        l.register_status("branch", s(Align::Left, 1));
+        l.register_status("layouts", s(Align::Left, 2));
+        l.register_status("ruler", s(Align::Right, 1));
+        l.apply_config(c);
+        assert_eq!(l.status(Align::Center), ["branch"]);
+        assert_eq!(l.status(Align::TopLeft), ["layouts"]);
+        assert_eq!(l.status(Align::TopRight), ["ruler"]);
+        assert!(l.status(Align::Left).is_empty());
+        assert!(l.status(Align::Right).is_empty());
+        // Dragging still works across bars.
+        l.move_status("ruler", Align::Right, 0);
+        assert_eq!(l.status(Align::Right), ["ruler"]);
+        assert!(l.status(Align::TopRight).is_empty());
+    }
+
+    #[test]
+    fn title_bar_right_zone_orders_from_its_edge() {
+        let mut l = Layout::default();
+        let s = |align, priority| StatusDefaults { align, priority };
+        l.register_status("a", s(Align::TopRight, 10));
+        l.register_status("b", s(Align::TopRight, 20));
+        l.register_status("c", s(Align::TopCenter, 20));
+        l.register_status("d", s(Align::TopCenter, 10));
+        assert_eq!(l.status(Align::TopRight), ["b", "a"]);
+        assert_eq!(l.status(Align::TopCenter), ["d", "c"]);
     }
 
     #[test]

@@ -1,4 +1,4 @@
-# Status bar and notifications
+# Status bar, title bar and notifications
 
 ## Status bar items
 
@@ -37,9 +37,19 @@ item:set({ icon = "hammer", text = "Building", busy = true })
 item:set({ icon = "circle-check", icon_hl = "gui.ok", text = "Built" })
 ```
 
-`align` is the half of the bar it starts in and `priority` its place there:
-lower sits nearer the bar's edge. Users can drag items to reorder them, but status
+Items go in one of two bars: the status bar along the bottom of the window
+(`bar = "bottom"`, the default) or the title bar along the top
+(`bar = "top"`). Each bar has three zones, `align = "left"`, `"center"` or
+`"right"`, and `priority` is an item's place in its zone: lower sits nearer
+the bar's edge (in the centre, further left). These are only where an item
+starts: users choose the bar and zone for each item in their config (see
+[Widgets](widgets.md#docks)) and can drag items between zones, but status
 items never move into a dock.
+
+```lua
+-- Something to glance at while working, not to act on: the title bar.
+gui.status_item({ id = "my-plugin.agent", bar = "top", align = "right", priority = 20 })
+```
 
 ## Notifications
 

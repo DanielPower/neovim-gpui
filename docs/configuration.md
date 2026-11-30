@@ -31,7 +31,7 @@ end
 | `ui_font` | the bundled Inter | the proportional font for the chrome (docks, tabs, status bar, popups) |
 | `ui_font_size` | `13` | in pixels |
 | `density` | `"comfortable"` | `"compact"` for shorter rows and bars |
-| `layout` | | widgets and status items pinned in place: see [Widgets](api/widgets.md#docks) |
+| `layout` | | widgets, and status items in the status bar or the title bar, pinned in place: see [Widgets](api/widgets.md#docks) |
 
 `hover` is read each time a hover opens, so it can change at any time.
 

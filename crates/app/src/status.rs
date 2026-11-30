@@ -7,10 +7,15 @@ use nvim_ui::ui::UiState;
 
 /// Built-in items as `(id, align, priority)`. They can be moved and reordered
 /// like any plugin's item.
-pub const BUILTIN: [(&str, gui_model::layout::Align, i64); 5] = [
+pub const BUILTIN: [(&str, gui_model::layout::Align, i64); 7] = [
     ("mode", gui_model::layout::Align::Left, 0),
     // Neovim's tab pages, when there's more than one (see `Workspace`).
-    ("layouts", gui_model::layout::Align::Left, 10),
+    ("layouts", gui_model::layout::Align::TopLeft, 10),
+    // The window's title (the current file), which the system title bar
+    // would show.
+    ("title", gui_model::layout::Align::TopCenter, 0),
+    // Buttons that show and hide the docks.
+    ("docks", gui_model::layout::Align::TopRight, 0),
     ("showcmd", gui_model::layout::Align::Right, 30),
     ("search", gui_model::layout::Align::Right, 20),
     ("ruler", gui_model::layout::Align::Right, 10),

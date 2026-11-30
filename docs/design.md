@@ -56,13 +56,33 @@ zoom, and has two densities. Comfortable is the default;
 | --- | --- | --- | --- |
 | `row` | 24 | 22 | list and tree rows, icon buttons |
 | `tab_bar` | 36 | 30 | dock tab bars, buffer tab strips, the tabline |
-| `status` | 26 | 24 | the status bar |
+| `status` | 26 | 24 | the status bar, and status items in either bar |
+| `tab_bar - 4` | 32 | 26 | the title bar |
 | `popup_row` | 28 | 24 | palette, picker and menu rows |
 
 Spacing is a 4px scale: `SPACE_1` 4, `SPACE_2` 8, `SPACE_3` 12, `SPACE_4` 16.
 Inside a row, 6 or 8 between icon and label. Around a panel body, 4. Between
 blocks in a feed (the agent panel), 10. Avoid other values unless you're
 lining something up with the cell grid.
+
+## Title bar
+
+The window draws its own title bar: on macOS under the traffic lights (the
+system bar is made transparent), on Linux with client-side decorations,
+where we also draw minimize, maximize and close, the resize edges and the
+shadow (`titlebar.rs`). Where the window manager draws its own frame
+anyway, the bar is a toolbar under it.
+
+- It is a second status bar: the same status items, in `left`, `center`
+  and `right` zones, placed by the user's `layout.titlebar` config. Don't
+  give it controls that exist nowhere else; an item there is a shortcut.
+- It uses the status bar's colours (`status_bg`, `status_fg`) and a 1px
+  `border` hairline below.
+- The free space beside the centre zone drags the window, and a double
+  click maximizes it (on macOS, does what the system setting says). Items
+  are not drag areas; keep that space free rather than filling the bar.
+- The window controls go through Neovim (`confirm qall`), never close the
+  window directly.
 
 ## Radii
 
@@ -162,7 +182,7 @@ The keyboard's location must always be visible.
   has a `border_strong` underline and an `selection_inactive_bg` row.
 - **Current split:** its active buffer tab has a 2px `accent` top edge.
 - **Current tab page:** with buffer tabs on, Neovim's tab pages are
-  "layouts" in the status bar (shown only when there are two or more), the
+  "layouts" in the title bar (shown only when there are two or more), the
   current one on `selection_bg`; there is never a row of tabs above the
   buffer tabs. With `tabs = false`, the tabline is back and the current tab
   page has the accent top edge.
