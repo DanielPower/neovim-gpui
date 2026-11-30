@@ -111,6 +111,14 @@ vim.g.neovim_gpui = {
 `ext_cmdline` and `ext_popupmenu` can be turned off the same way. Turning off
 `ext_messages` brings back Neovim's own message line (`cmdheight` 1).
 
+With buffer tabs on (the default) Neovim's tab pages have no tab bar of
+their own; the status bar lists them when there are several. `tabs = false`
+turns buffer tabs off and brings the tabline back:
+
+```lua
+vim.g.neovim_gpui = { tabs = false }
+```
+
 The default mappings above are only added for keys you haven't mapped. To turn
 them all off:
 

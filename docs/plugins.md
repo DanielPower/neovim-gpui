@@ -223,6 +223,17 @@ what the drags do. A buffer whose last tab closes is deleted, unless
 `vim.g.neovim_gpui = { tabs_close = "hide" }`. Turn the tabs off with
 `vim.g.neovim_gpui = { tabs = false }`.
 
+### Tab pages
+
+With buffer tabs on, there's no tab bar above them for Neovim's tab pages.
+Tab pages still work (`:tabnew`, `gt`, `:tabclose`, and plugins such as
+diffview that open their own), and when there are two or more the status
+bar lists them as layouts: click one to switch to it, middle-click to close
+it, or drop a buffer tab on one to move the tab there
+(`tabs.to_tabpage(buf, from_win, tabnr)` does the same). If you'd rather
+`gt` moved between buffer tabs, map it to `tabs.next`. With
+`tabs = false`, the tabline shows the tab pages as before.
+
 ### Other windows
 
 Every window of the app runs its own Neovim. `gui.new_window()` (or
@@ -263,4 +274,4 @@ vim.g.neovim_gpui = {
 
 Widgets named in the config lead their dock and stay there; others follow
 where the user last put them. The built-in status items are `mode`,
-`showcmd`, `search` and `ruler`.
+`layouts`, `showcmd`, `search` and `ruler`.

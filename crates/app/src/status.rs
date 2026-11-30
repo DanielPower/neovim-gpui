@@ -7,8 +7,10 @@ use nvim_ui::ui::UiState;
 
 /// Built-in items as `(id, align, priority)`. They can be moved and reordered
 /// like any plugin's item.
-pub const BUILTIN: [(&str, gui_model::layout::Align, i64); 4] = [
+pub const BUILTIN: [(&str, gui_model::layout::Align, i64); 5] = [
     ("mode", gui_model::layout::Align::Left, 0),
+    // Neovim's tab pages, when there's more than one (see `Workspace`).
+    ("layouts", gui_model::layout::Align::Left, 10),
     ("showcmd", gui_model::layout::Align::Right, 30),
     ("search", gui_model::layout::Align::Right, 20),
     ("ruler", gui_model::layout::Align::Right, 10),

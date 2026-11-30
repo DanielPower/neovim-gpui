@@ -611,6 +611,9 @@ impl Workspace {
                 *on_click,
                 tooltip.clone(),
             )
+        } else if id == "layouts" {
+            let row = self.layouts(editor, host, chrome)?;
+            (row, String::from("Layouts"), None, None)
         } else if id == "mode" {
             let (label, rest) = status::mode_label(ui);
             if label.is_empty() && rest.is_empty() {
@@ -717,6 +720,88 @@ impl Workspace {
             item = item.tooltip(crate::elements::tooltip(tip, chrome));
         }
         Some(item.into_any_element())
+    }
+
+    /// Neovim's tab pages, as layouts in the status bar: one pill each,
+    /// shown only when there's more than one and buffer tabs are on (with
+    /// them off, the tabline shows the tab pages). Click one to switch to
+    /// it, middle-click to close it, drop a buffer tab on one to move the
+    /// tab there.
+    fn layouts(&self, editor: &Editor, host: &Host, chrome: Chrome) -> Option<AnyElement> {
+        let tabline = editor.ui().tabline.as_ref()?;
+        if !editor.buffer_tabs() || tabline.tabs.len() < 2 {
+            return None;
+        }
+        let metrics = editor.ui_metrics();
+        let names = crate::renderer::tab_names(tabline.tabs.iter().map(|t| t.name.as_str()));
+        let mut row =
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(2.))
+                .child(div().mr(px(3.)).child(crate::elements::icon_sized(
+                    host,
+                    "panels-top-left",
+                    metrics.icon * 0.85,
+                    chrome.muted,
+                )));
+        for (i, (tab, name)) in tabline.tabs.iter().zip(names).enumerate() {
+            let n = i + 1;
+            let current = tab.tab == tabline.current_tab;
+            let (select, close, drop) =
+                (self.editor.clone(), self.editor.clone(), self.host.clone());
+            let label: String = name.chars().take(24).collect();
+            let pill = div()
+                .id(SharedString::from(format!("layout-{n}")))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(5.))
+                .h(metrics.status - px(8.))
+                .px(px(6.))
+                .rounded(crate::theme::RADIUS_SM)
+                .cursor_pointer()
+                .when(current, |d| {
+                    d.bg(chrome.selection_bg).text_color(chrome.selection_fg)
+                })
+                .when(!current, |d| {
+                    d.text_color(chrome.muted)
+                        .hover(move |s| s.bg(chrome.hover_bg).text_color(chrome.panel_fg))
+                })
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(SharedString::from(n.to_string())),
+                )
+                .child(SharedString::from(label))
+                .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    select.update(cx, |e, _| e.menu_command(&format!("<Cmd>tabnext {n}<CR>")));
+                })
+                .on_mouse_up(MouseButton::Middle, move |_, _, cx| {
+                    close.update(cx, |e, _| e.menu_command(&format!("<Cmd>tabclose {n}<CR>")));
+                })
+                .drag_over::<DraggedBufTab>(move |s, _, _, _| {
+                    s.bg(chrome.hover_bg).border_1().border_color(chrome.accent)
+                })
+                .on_drop(move |d: &DraggedBufTab, _, cx| {
+                    cx.stop_propagation();
+                    let args = vec![
+                        "to_layout".into(),
+                        d.buf.into(),
+                        d.win.into(),
+                        (n as u64).into(),
+                    ];
+                    drop.update(cx, |h, cx| h.call("_tab", args, cx));
+                })
+                .tooltip(crate::elements::tooltip(
+                    format!("Layout {n} (Neovim tab page). Drop a tab here to move it."),
+                    chrome,
+                ));
+            row = row.child(pill);
+        }
+        Some(row.into_any_element())
     }
 
     fn status_bar(&self, chrome: Chrome, editor: &Editor, height: Pixels, cx: &App) -> AnyElement {

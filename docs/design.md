@@ -55,7 +55,7 @@ zoom, and has two densities. Comfortable is the default;
 | Metric | Comfortable | Compact | Used for |
 | --- | --- | --- | --- |
 | `row` | 24 | 22 | list and tree rows, icon buttons |
-| `tab_bar` | 36 | 30 | dock tab bars, the tabline |
+| `tab_bar` | 36 | 30 | dock tab bars, buffer tab strips, the tabline |
 | `status` | 26 | 24 | the status bar |
 | `popup_row` | 28 | 24 | palette, picker and menu rows |
 
@@ -157,7 +157,11 @@ The keyboard's location must always be visible.
   selected row is `selection_bg` with an `accent_line` edge. An unfocused dock
   has a `border_strong` underline and an `selection_inactive_bg` row.
 - **Current split:** its active buffer tab has a 2px `accent` top edge.
-- **Current tab page:** the same accent top edge in the tabline.
+- **Current tab page:** with buffer tabs on, Neovim's tab pages are
+  "layouts" in the status bar (shown only when there are two or more), the
+  current one on `selection_bg`; there is never a row of tabs above the
+  buffer tabs. With `tabs = false`, the tabline is back and the current tab
+  page has the accent top edge.
 - **Text fields:** `border_strong` hairline, `accent` when focused.
 - **Hover:** `hover_bg`, never a change of text colour alone.
 - **Disabled:** `muted` text, no hover.

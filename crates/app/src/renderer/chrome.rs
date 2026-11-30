@@ -110,7 +110,7 @@ fn looks_like_paths(words: &[&str]) -> bool {
 
 /// Names for tabs: the file name, with its parent folder added where two tabs
 /// would otherwise look the same.
-fn tab_names<'a>(paths: impl Iterator<Item = &'a str>) -> Vec<String> {
+pub fn tab_names<'a>(paths: impl Iterator<Item = &'a str>) -> Vec<String> {
     let paths: Vec<&str> = paths.collect();
     let base = |p: &str| -> String {
         match p.rsplit(['/', '\\']).next() {

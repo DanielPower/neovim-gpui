@@ -28,7 +28,7 @@ mod chrome;
 mod floats;
 mod hover;
 mod strips;
-pub use chrome::tabline_height;
+pub use chrome::{tab_names, tabline_height};
 pub use hover::{Fonts, GridBox, box_at, grid_boxes, hover_metrics};
 pub use strips::Strips;
 

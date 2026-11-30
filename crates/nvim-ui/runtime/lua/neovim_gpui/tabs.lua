@@ -389,6 +389,20 @@ function M.move(buf, from, to, index)
   schedule_sync()
 end
 
+--- Move the tab of `buf` from window `from` to the current window of tab
+--- page number `tabnr` (as `:tabnext` counts them), and go there.
+function M.to_tabpage(buf, from, tabnr)
+  local page = api.nvim_list_tabpages()[tabnr]
+  if not page or not api.nvim_buf_is_valid(buf) then
+    return
+  end
+  local to = api.nvim_tabpage_get_win(page)
+  if to == from then
+    return
+  end
+  M.move(buf, from, to, #M.list(to) + 1)
+end
+
 --- Open `buf` in a new split beside window `target`: dir is "left",
 --- "right", "above" or "below". The tab moves there from window `from`,
 --- unless it's the only tab of the window being split.
@@ -575,6 +589,8 @@ function M._action(action, buf, win, a, b)
     M.move(buf, win, a, b)
   elseif action == "split" then
     M.split(buf, win, a, b)
+  elseif action == "to_layout" then
+    M.to_tabpage(buf, win, a)
   end
 end
 

@@ -438,7 +438,8 @@ impl Editor {
         }
     }
 
-    fn menu_command(&mut self, keys: &str) {
+    /// Send keys as typed (a `<Cmd>...<CR>` mapping, say).
+    pub fn menu_command(&mut self, keys: &str) {
         self.send(|nvim| nvim.send_input(keys));
     }
 
@@ -586,6 +587,11 @@ impl Editor {
     /// The room made for buffer tab strips in the last frame.
     pub fn strips(&self) -> Strips {
         self.strips
+    }
+
+    /// Whether buffer tabs are on (`tabs = false` turns them off).
+    pub fn buffer_tabs(&self) -> bool {
+        !self.ui_settings.no_tabs
     }
 
     /// A window position relative to the editor's top-left.
@@ -1331,7 +1337,13 @@ impl Render for Editor {
         if self.attached {
             self.sync_title(window);
         }
-        self.tabline_height = tabline_height(&self.ui, self.metrics.cell_height, self.ui_metrics());
+        // With buffer tabs, Neovim's tab pages aren't another row of tabs
+        // above them: the status bar lists them (see `Workspace`).
+        self.tabline_height = if self.ui_settings.no_tabs {
+            tabline_height(&self.ui, self.metrics.cell_height, self.ui_metrics())
+        } else {
+            px(0.)
+        };
         let mut area = self.bounds.get().map_or(self.initial_area, |b| b.size);
         area.height = (area.height - self.tabline_height).max(px(0.));
         // Each row that windows start on gets a band for the buffer tab
