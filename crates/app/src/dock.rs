@@ -121,10 +121,11 @@ pub struct DockState {
     /// Logs drawn this frame.
     pub logs_drawn: Vec<u64>,
     /// Parsed Markdown per text model, and the model version parsed.
-    pub markdown: HashMap<u64, (u64, Rc<Vec<crate::markdown::Block>>)>,
+    pub markdown: HashMap<u64, (u64, Rc<Vec<crate::markdown::Node>>)>,
     /// Text fields by widget and key, kept across renders.
     pub inputs: HashMap<String, Entity<TextField>>,
-    /// Scroll positions of columns that follow their end.
+    /// Scroll positions of scrolling columns (and Markdown that scrolls),
+    /// by element.
     pub follow: HashMap<String, gpui::ScrollHandle>,
     /// Whether this frame draws a Neovim window, which then redraws with
     /// the editor.
@@ -133,6 +134,9 @@ pub struct DockState {
     pub widths: HashMap<String, gpui::Pixels>,
     /// The split whose divider is being dragged (its ratio's key).
     pub split_drag: Option<String>,
+    /// Markdown scrolled to a source line: by element, the line and text
+    /// version last scrolled for, and where its blocks were drawn.
+    pub md_scroll: HashMap<String, crate::markdown::ScrollState>,
 }
 
 impl DockState {
@@ -1466,6 +1470,7 @@ impl Render for DockView {
                     state: self.state.clone(),
                     widget: id,
                     chrome,
+                    scroller: None,
                 };
                 element(tree, &ctx, "root")
             }

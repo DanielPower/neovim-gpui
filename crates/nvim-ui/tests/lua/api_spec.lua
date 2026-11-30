@@ -394,6 +394,29 @@ test("status items can be busy", function()
   item:remove()
 end)
 
+test("markdown scrolls to a line and finds images from a base folder", function()
+  local doc = gui.text_model()
+  doc:set("# A\n\n| x | y |\n|---|--:|\n| 1 | 2 |\n\n- [ ] task\n")
+  local line = 3
+  local w
+  w = gui.widget({ id = "spec.md", render = function()
+    return gui.markdown({ model = doc, scroll = true, scroll_to_line = line, base = "~/notes" })
+  end })
+  t:show("spec.md")
+  local md = t:find("spec.md", { t = "markdown" })
+  eq({ md.scroll, md.scroll_to_line, md.model }, { true, 3, doc.id })
+  eq(md.base, vim.fn.fnamemodify(vim.fn.expand("~/notes"), ":p"))
+  line = 7
+  w:render()
+  eq(t:find("spec.md", { t = "markdown" }).scroll_to_line, 7)
+  -- Without a base, images are found from Neovim's current directory.
+  gui.widget({ id = "spec.md2", render = function()
+    return gui.markdown({ model = doc })
+  end })
+  t:show("spec.md2")
+  eq(t:find("spec.md2", { t = "markdown" }).base, vim.fn.getcwd())
+end)
+
 if failures > 0 then
   os.exit(1)
 end

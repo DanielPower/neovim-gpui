@@ -82,7 +82,7 @@ Containers take their children in the list part of the table. A `nil` or
 | `gui.spacer()`, `gui.divider()`, `gui.spinner()` | |
 | `gui.list{...}`, `gui.tree{...}` | see below |
 | `gui.log{...}` | a process's output from a `gui.log_model()`, see below |
-| `gui.markdown{...}` | `model` (a `gui.text_model()`), `grow`: headings, emphasis, code, lists, quotes and links |
+| `gui.markdown{...}` | `model` (a `gui.text_model()`), `grow`, `scroll`, `scroll_to_line`, `base`: see [Markdown](#markdown) |
 | `gui.split{...}` | two panes with a divider the user drags: `id`, `first`, `second`, `ratio`, `min_width`, `vertical`, `min_size`; see [Splits](#splits) |
 | `gui.tab_view{...}` | tabs over its children: `items` (`{ key, label, icon, icon_hl, tooltip }`), `active` (a key), `on_select(args)` and `on_close(args)` (`args.key`), `actions` (buttons beside the tabs). The tabs go down the right side when the element is at least `min_width` pixels wide (560 by default) and along the top when it's narrower; `vertical = true` or `false` fixes it |
 | `gui.buffer{...}` | a Neovim window, see below |
@@ -160,6 +160,8 @@ theme.
 
 See [design.md](design.md) for when to use which.
 
+## Markdown
+
 A text model holds Markdown that can be streamed in, which only sends what
 was added:
 
@@ -169,6 +171,48 @@ w:set(gui.col{ scroll = true, follow = true, grow = true, gui.markdown{ model = 
 answer:set("# Result\n\n")
 answer:append("some **streamed** text")
 ```
+
+`gui.markdown{ model }` draws headings, emphasis, inline code, code blocks,
+lists, quotes, rules and links, and GitHub's additions:
+
+- **Tables**, with the header row, column alignment (`|:--|--:|:-:|`) and
+  inline styles in cells. A table wider than the panel scrolls sideways.
+- **Task items** (`- [ ] todo`, `- [x] done`) get a checkbox in place of
+  the bullet. It's only drawn: clicking it doesn't change the text.
+- **Images** from local files: `![alt](path)`, with a relative path (to
+  `base`), an absolute one or a `file://` URL. They're drawn at their own
+  size, or the panel's width if that's less. One that can't be read shows
+  its alt text and path; images on the web stay links.
+
+| Prop | |
+| --- | --- |
+| `model` | the `gui.text_model()` |
+| `grow` | fill the space left (in a column that scrolls) |
+| `scroll` | fill the space left and scroll by itself, with a little padding |
+| `scroll_to_line` | scroll so the block from this line of the text (1-based) is at the top. It's applied when the value changes, when the text does, and when the panel's width does; in between, the user scrolls freely. It scrolls the markdown itself (with `scroll = true`) or the scrolling column it's in |
+| `base` | the folder relative image paths are in (`~` works); Neovim's current directory by default |
+
+A preview that follows the cursor sets `scroll_to_line` from the source
+window and renders again when the cursor moves:
+
+```lua
+local doc = gui.text_model()
+local line = 1
+local w = gui.widget({ id = "my-plugin.preview", title = "Preview", icon = "book-open",
+  render = function()
+    return gui.markdown({ model = doc, scroll = true, scroll_to_line = line,
+                          base = vim.fs.dirname(vim.api.nvim_buf_get_name(buf)) })
+  end })
+vim.api.nvim_create_autocmd({ "CursorMoved", "TextChanged" }, { buffer = buf, callback = function()
+  doc:set(table.concat(vim.api.nvim_buf_get_lines(buf, 0, -1, false), "\n"))
+  line = vim.fn.line(".")
+  w:render()
+end })
+```
+
+A line inside a block (a long code block, a table) scrolls to the start of
+that block; list items, quotes and their paragraphs are blocks of their
+own.
 
 ## Neovim windows
 

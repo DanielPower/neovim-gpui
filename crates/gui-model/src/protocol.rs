@@ -306,6 +306,14 @@ pub enum Element {
     Markdown {
         model: u64,
         grow: bool,
+        /// Fill the space left and scroll by itself.
+        scroll: bool,
+        /// Scroll (this element, or the scrolling column it's in) so the
+        /// block from this source line (1-based) is at the top. Applied
+        /// when it changes, and again when the text does.
+        scroll_to_line: Option<u64>,
+        /// The folder relative image paths are found in.
+        base: Option<String>,
     },
     /// Two panes with a divider the user drags: side by side when the
     /// element is wide enough, stacked when it isn't.
@@ -526,6 +534,9 @@ impl Element {
             "markdown" => Element::Markdown {
                 model: get(v, "model").and_then(Value::as_u64).unwrap_or(0),
                 grow: get_bool(v, "grow"),
+                scroll: get_bool(v, "scroll"),
+                scroll_to_line: get_f32(v, "scroll_to_line").map(|n| n.max(1.) as u64),
+                base: get_str(v, "base"),
             },
             "split" => Element::Split {
                 id: get_key(v, "id").unwrap_or_default(),
@@ -1257,7 +1268,24 @@ mod tests {
     }
 
     #[test]
-    fn decodes_busy_status_items() {
+    fn decodes_markdown_scrolling_and_busy_status_items() {
+        let md = map(vec![
+            ("t", "markdown".into()),
+            ("model", 2.into()),
+            ("scroll", true.into()),
+            ("scroll_to_line", 12.into()),
+            ("base", "/notes/".into()),
+        ]);
+        assert_eq!(
+            Element::decode(&md),
+            Element::Markdown {
+                model: 2,
+                grow: false,
+                scroll: true,
+                scroll_to_line: Some(12),
+                base: Some("/notes/".into()),
+            }
+        );
         let op = map(vec![
             ("op", "status".into()),
             ("id", "build".into()),

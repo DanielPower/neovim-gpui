@@ -408,9 +408,14 @@ serialize = function(owner, el)
       out[k] = list
     elseif k == "model" and type(v) == "table" then
       out[k] = v.id
+    elseif k == "base" and el.t == "markdown" then
+      out[k] = vim.fn.fnamemodify(vim.fn.expand(v), ":p")
     else
       out[k] = v
     end
+  end
+  if el.t == "markdown" and out.base == nil then
+    out.base = vim.fn.getcwd()
   end
   if n > 0 then
     local c = {}
@@ -489,8 +494,16 @@ M.list = element("list")
 --- A tree showing a tree_model. Same props as gui.list; clicking a node
 --- with children expands it, double-clicking opens it.
 M.tree = element("tree")
---- Rendered Markdown from a text_model. Props: model, grow.
-M.markdown = element("markdown")
+--- Rendered Markdown from a text_model. Props: model, grow, scroll (fill
+--- the space left and scroll by itself), scroll_to_line (scroll so the
+--- block from that line of the text, 1-based, is at the top: applied when
+--- it changes and when the text does), base (the folder relative image
+--- paths are in; Neovim's current directory by default).
+function M.markdown(props)
+  props = props or {}
+  props.t = "markdown"
+  return props
+end
 
 --- Two panes with a divider the user can drag: side by side when the
 --- element is at least min_width pixels wide (560 by default), stacked

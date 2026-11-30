@@ -318,6 +318,16 @@ the frame (`renderer/floats.rs`):
   raised text buttons, so there's one obvious choice.
 - **Markdown:** UI font for prose, semibold headings at most 1.3× the text
   size, code blocks in mono on `editor_bg` with a hairline.
+  - Tables: UI font, a `border` hairline round the table (6px radius) and
+    between rows and columns, cells padded 8 by 4, the header row `muted`
+    in medium weight (no fill). Cells don't wrap: a wide table scrolls
+    sideways.
+  - Task items: a `square` icon (`muted`) or `square-check` (`ok`), `ui.icon`
+    big, in the bullet's place.
+  - Images at their own size, never wider than the text; one that can't be
+    read is a `muted` file icon with its alt text and path.
+  - A markdown that scrolls by itself (`scroll = true`) has `SPACE_2` of
+    padding, and `scroll_to_line` puts its block `SPACE_2` below the top.
 
 ## Writing
 
