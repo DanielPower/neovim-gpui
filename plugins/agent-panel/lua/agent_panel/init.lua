@@ -641,14 +641,14 @@ end
 ---------------------------------------------------------------------------
 
 local tool_icons = {
-  read = "\u{f02d}",
-  edit = "\u{f040}",
-  delete = "\u{f1f8}",
-  move = "\u{f0ec}",
-  search = "\u{f002}",
-  execute = "\u{f120}",
-  think = "\u{f0eb}",
-  fetch = "\u{f0ac}",
+  read = "book-open",
+  edit = "pencil",
+  delete = "trash-2",
+  move = "arrow-right-left",
+  search = "search",
+  execute = "terminal",
+  think = "lightbulb",
+  fetch = "globe",
 }
 
 local status_hl = {
@@ -694,7 +694,7 @@ local function tool_view(e)
   local rows = {
     gui.row({
       gap = 6,
-      gui.icon(tool_icons[e.tool_kind] or "\u{f0ad}", status_hl[e.status] or "gui.muted"),
+      gui.icon(tool_icons[e.tool_kind] or "wrench", status_hl[e.status] or "gui.muted"),
       gui.text(e.title or "Tool", nil, { wrap = true, grow = true }),
       gui.text((e.status or "pending"):gsub("_", " "), status_hl[e.status] or "gui.muted", { size = "small", wrap = false }),
     }),
@@ -704,7 +704,7 @@ local function tool_view(e)
     if c.type == "diff" and c.path then
       table.insert(actions, gui.button({
         label = "Diff " .. vim.fn.fnamemodify(c.path, ":t"),
-        icon = "\u{f440}",
+        icon = "file-diff",
         on_click = function()
           show_diff(c)
         end,
@@ -729,7 +729,7 @@ local function tool_view(e)
     if loc.path then
       table.insert(actions, gui.button({
         label = vim.fn.fnamemodify(loc.path, ":t") .. (loc.line and (":" .. loc.line) or ""),
-        icon = "\u{f15b}",
+        icon = "file",
         tooltip = loc.path,
         on_click = function()
           open_location(loc)
@@ -775,7 +775,11 @@ local function entry_view(e, i)
     return gui.col(rows)
   elseif e.kind == "permission" then
     if not e.reply then
-      return gui.text({ { "\u{f023} ", "gui.muted" }, { e.title .. ": " }, { e.answer or "", "gui.muted" } })
+      return gui.row({
+        gap = 6,
+        gui.icon("lock", "gui.muted"),
+        gui.text({ { e.title .. ": " }, { e.answer or "", "gui.muted" } }, nil, { grow = true }),
+      })
     end
     local buttons = { gap = 4 }
     for _, option in ipairs(e.options) do
@@ -792,7 +796,11 @@ local function entry_view(e, i)
       gap = 6,
       pad = 8,
       surface = "outline",
-      gui.text({ { "\u{f023} Allow ", "gui.warn" }, { e.title }, { "?", "gui.warn" } }),
+      gui.row({
+        gap = 6,
+        gui.icon("lock", "gui.warn"),
+        gui.text({ { "Allow ", "gui.warn" }, { e.title }, { "?", "gui.warn" } }, nil, { grow = true }),
+      }),
       gui.row(buttons),
     })
   elseif e.kind == "note" then
@@ -831,7 +839,7 @@ local function registry_view()
             or gui.button({ label = "Use", on_click = function()
               M.use_agent(have.name)
             end }),
-          gui.button({ icon = "\u{f1f8}", tooltip = "Remove", on_click = function()
+          gui.button({ icon = "trash-2", tooltip = "Remove", on_click = function()
             M.uninstall(a.id)
           end }),
         })
@@ -842,7 +850,7 @@ local function registry_view()
       elseif how then
         action = gui.button({
           label = "Install",
-          icon = "\u{f019}",
+          icon = "download",
           hl = "gui.primary",
           tooltip = how.kind == "binary" and "Downloads it" or ("Runs it with " .. how.kind),
           on_click = function()
@@ -870,12 +878,12 @@ local function registry_view()
     grow = true,
     gui.row({
       gap = 6,
-      gui.button({ icon = "\u{f060}", tooltip = "Back to the chat", on_click = function()
+      gui.button({ icon = "arrow-left", tooltip = "Back to the chat", on_click = function()
         state.view = "chat"
         render()
       end }),
       gui.text("Agent Registry", "gui.fg", { grow = true }),
-      gui.button({ icon = "\u{f021}", tooltip = "Refresh", on_click = load_registry }),
+      gui.button({ icon = "refresh-cw", tooltip = "Refresh", on_click = load_registry }),
     }),
     gui.input({
       key = "registry-filter",
@@ -901,22 +909,22 @@ local function view()
     gap = 6,
     gui.button({
       label = name,
-      icon = "\u{f0e6}",
+      icon = "message-square",
       tooltip = "Switch agent",
       on_click = M.pick_agent,
     }),
     busy and gui.spinner() or nil,
     busy and gui.text(state.status == "starting" and "Starting…" or "Working…", "gui.muted", { wrap = false }) or nil,
     gui.spacer(),
-    state.status == "running" and gui.button({ icon = "\u{f04d}", tooltip = "Stop", on_click = M.stop }) or nil,
-    config.registry and gui.button({ icon = "\u{f019}", tooltip = "Get more agents", on_click = M.browse }) or nil,
-    gui.button({ icon = "\u{f067}", tooltip = "New session", on_click = M.new_session }),
+    state.status == "running" and gui.button({ icon = "square", tooltip = "Stop", on_click = M.stop }) or nil,
+    config.registry and gui.button({ icon = "download", tooltip = "Get more agents", on_click = M.browse }) or nil,
+    gui.button({ icon = "plus", tooltip = "New session", on_click = M.new_session }),
   })
   local body = { gap = 10, scroll = true, follow = true, grow = true, pad = 2 }
   if #entries == 0 and not pick_agent() then
     table.insert(body, gui.text("No agent yet. Pick one from the ACP Registry to get started.", "gui.muted"))
     if config.registry then
-      table.insert(body, gui.row({ gui.button({ label = "Browse agents", icon = "\u{f019}", on_click = M.browse }) }))
+      table.insert(body, gui.row({ gui.button({ label = "Browse agents", icon = "download", on_click = M.browse }) }))
     end
   elseif #entries == 0 then
     table.insert(body, gui.text(
@@ -1032,7 +1040,7 @@ function M.setup(opts)
   widget = gui.widget({
     id = "agent-panel",
     title = "Agent",
-    icon = "\u{f0e6}",
+    icon = "message-square",
     location = config.location,
     order = config.order,
     render = view,

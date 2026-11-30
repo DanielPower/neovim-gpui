@@ -78,13 +78,13 @@ local function file_icon(name)
   if known then
     return known[1], known[2]
   end
-  return "\u{f15b}", nil
+  return "file", nil
 end
 
 local function item_for(dir, name, is_dir)
   local path = join(dir, name)
   if is_dir then
-    return { key = path, text = name, icon = "\u{f07b}", icon_hl = "Directory", has_children = true }
+    return { key = path, text = name, icon = "folder", icon_hl = "Directory", has_children = true }
   end
   local icon, hl = file_icon(name)
   return { key = path, text = name, icon = icon, icon_hl = hl }
@@ -501,9 +501,9 @@ local function render()
       title = basename(root) ~= "" and basename(root) or root,
       grow = true,
       actions = {
-        gui.button({ icon = "\u{f15b}", tooltip = "New file", on_click = function() actions.new_file() end }),
-        gui.button({ icon = "\u{f021}", tooltip = "Refresh", on_click = actions.refresh }),
-        gui.button({ icon = "\u{f066}", tooltip = "Collapse folders", on_click = actions.collapse_all }),
+        gui.button({ icon = "file-plus", tooltip = "New file", on_click = function() actions.new_file() end }),
+        gui.button({ icon = "refresh-cw", tooltip = "Refresh", on_click = actions.refresh }),
+        gui.button({ icon = "chevrons-down-up", tooltip = "Collapse folders", on_click = actions.collapse_all }),
       },
       gui.tree({
         model = tree,
@@ -587,7 +587,7 @@ function M.setup(opts)
   widget = gui.widget({
     id = "file-tree",
     title = "Explorer",
-    icon = "\u{f413}",
+    icon = "folder-tree",
     location = config.location,
     order = config.order,
     keys = {

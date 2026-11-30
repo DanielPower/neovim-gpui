@@ -59,13 +59,13 @@ local letter_hl = {
 }
 
 local icon_for = {
-  M = "\u{f040}",
-  A = "\u{f067}",
-  D = "\u{f068}",
-  R = "\u{f061}",
-  C = "\u{f0c5}",
-  U = "\u{f071}",
-  ["?"] = "\u{f067}",
+  M = "pencil",
+  A = "plus",
+  D = "minus",
+  R = "arrow-right",
+  C = "copy",
+  U = "triangle-alert",
+  ["?"] = "plus",
 }
 
 local function item_for(kind, path, letter, orig)
@@ -76,7 +76,7 @@ local function item_for(kind, path, letter, orig)
   return {
     key = key,
     text = { { name, letter == "D" and "gui.muted" or nil } },
-    icon = icon_for[letter] or "\u{f15b}",
+    icon = icon_for[letter] or "file",
     icon_hl = letter_hl[letter],
     desc = (dir ~= "." and dir or "") .. (orig and ("  \u{2190} " .. orig) or ""),
     badge = { { letter == "?" and "U" or letter, letter_hl[letter] } },
@@ -249,7 +249,7 @@ local function load_history_page()
       items[#items + 1] = {
         key = sha,
         text = subject,
-        icon = "\u{f417}",
+        icon = "git-commit-horizontal",
         icon_hl = "Comment",
         desc = author .. ", " .. when,
         badge = { { short, "gui.muted" } },
@@ -552,11 +552,11 @@ render = function()
     gui.row({
       pad = 4,
       gap = 6,
-      gui.icon("\u{e725}", "Comment"),
+      gui.icon("git-branch", "Comment"),
       gui.text(state.branch or "", nil, { wrap = false, grow = true }),
       gui.button({
         label = "Commit",
-        icon = "\u{f00c}",
+        icon = "check",
         disabled = state.n_staged == 0,
         tooltip = "Commit the staged changes",
         on_click = actions.commit,
@@ -570,7 +570,7 @@ render = function()
         title = "Staged Changes",
         actions = {
           count_badge(state.n_staged),
-          gui.button({ icon = "\u{f068}", tooltip = "Unstage all", on_click = actions.unstage_all }),
+          gui.button({ icon = "minus", tooltip = "Unstage all", on_click = actions.unstage_all }),
         },
         change_list(staged, "staged"),
       }),
@@ -578,8 +578,8 @@ render = function()
         title = "Changes",
         actions = {
           count_badge(state.n_changes),
-          gui.button({ icon = "\u{f021}", tooltip = "Refresh", on_click = M.refresh }),
-          gui.button({ icon = "\u{f067}", tooltip = "Stage all", on_click = actions.stage_all }),
+          gui.button({ icon = "refresh-cw", tooltip = "Refresh", on_click = M.refresh }),
+          gui.button({ icon = "plus", tooltip = "Stage all", on_click = actions.stage_all }),
         },
         state.n_changes == 0 and gui.text("  No changes", "gui.muted") or change_list(changes, "changes"),
       }),
@@ -626,7 +626,7 @@ function M.setup(opts)
   widget = gui.widget({
     id = "git-explorer",
     title = "Source Control",
-    icon = "\u{e702}",
+    icon = "git-branch",
     location = config.location,
     order = config.order,
     on_show = function()

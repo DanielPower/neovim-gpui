@@ -66,7 +66,7 @@ local function render()
     items[#items + 1] = {
       key = tostring(t.buf),
       label = t.shown_title,
-      icon = "\u{ea85}",
+      icon = "square-terminal",
       tooltip = t.cmd_text,
     }
   end
@@ -112,10 +112,10 @@ local function render()
       M.close(tonumber(args.key))
     end,
     actions = {
-      gui.button({ icon = "\u{ea60}", tooltip = "New terminal", on_click = function()
+      gui.button({ icon = "plus", tooltip = "New terminal", on_click = function()
         M.new()
       end }),
-      gui.button({ icon = "\u{ea81}", tooltip = "Kill terminal", on_click = function()
+      gui.button({ icon = "trash-2", tooltip = "Kill terminal", on_click = function()
         M.close()
       end }),
     },
@@ -319,7 +319,7 @@ function M.setup(opts)
   widget = gui.widget({
     id = "terminal",
     title = "Terminal",
-    icon = "\u{ea85}",
+    icon = "square-terminal",
     location = config.location,
     order = config.order,
     on_show = function()

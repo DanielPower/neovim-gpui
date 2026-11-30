@@ -10,7 +10,7 @@ local config = {
   -- Where the item goes in the status bar and how it sorts there.
   align = "left",
   priority = 50,
-  icon = "\u{e725}",
+  icon = "git-branch",
   -- Show how far the branch is ahead of / behind its upstream.
   show_ahead_behind = true,
 }
