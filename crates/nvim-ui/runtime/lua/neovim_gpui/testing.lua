@@ -1,6 +1,6 @@
 -- Testing plugins without the GUI: stands in for the window, records what
 -- the runtime sends it, and acts as the user would (clicks, keys, opening
--- and expanding items). See "Testing" in docs/plugins.md.
+-- and expanding items). See docs/api/testing.md.
 --
 --   vim.opt.rtp:prepend("path/to/neovim-gpui/crates/nvim-ui/runtime")
 --   local t = require("neovim_gpui.testing").start()

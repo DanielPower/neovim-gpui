@@ -1,0 +1,92 @@
+# Buffer tabs, windows and prompts
+
+## Buffer tabs
+
+Each split has a strip of tabs for the buffers opened in it, drawn above
+the window in room the GUI makes for it (the winbar stays free for your own
+use). Opening a file adds a tab after the active one; closing
+the last tab of a split closes the split. Drag a tab to reorder it, onto
+another split's strip or middle to move it there, or onto a split's edge to
+split it. Opening a file in a new window (`:tabnew`, `:vnew`, then
+`:edit`) replaces the empty buffer the window started with, rather than
+leaving an empty tab beside it.
+
+A tab is named after its file, with the folder added where two tabs would
+read the same. Buffers of `scheme://` URLs are named after the last part of
+their path (or their filetype), never the raw URL, which stays in the
+tooltip: fugitive's and diffview's views of a file in git show the file's
+name and the revision (`menu.rs  index`, `menu.rs  37fa250`), and
+fugitive's status is `Git`. The quickfix list, prompts and plugins'
+placeholder buffers (an empty, unnamed, unlisted scratch buffer, or
+`diffview://null`) get no tab. Their split keeps its strip, so it lines up
+with its neighbours: the quickfix and location lists show a title there
+("Quickfix list" and the list's title, such as `:vimgrep /x/ *.rs`), and
+prompts their buffer's name; a click on it moves the cursor there.
+
+The lists are kept in Lua, so keymaps can drive them:
+
+```lua
+local tabs = require("neovim_gpui").tabs
+vim.keymap.set("n", "]b", tabs.next)
+vim.keymap.set("n", "[b", tabs.prev)
+vim.keymap.set("n", "<leader>x", function() tabs.close() end)
+```
+
+When the same folder holds several checkouts (git worktrees, say),
+`tabs.set_roots({ [path] = label, ... })` names them: a file's tab shows
+its folder's label when the tab page works in another one (`main.rs
+agent/fix-x`). `tabs.refresh()` sends the tabs again.
+
+`tabs.list(win)` gives a window's buffers in order, also in
+`w:neovim_gpui_tabs`. `tabs.close(buf, win)` asks before dropping unsaved
+changes; `tabs.move(buf, from_win, to_win, index)` and
+`tabs.split(buf, from_win, target_win, "left"|"right"|"above"|"below")` do
+what the drags do. A buffer whose last tab closes is deleted, unless
+`vim.g.neovim_gpui = { tabs_close = "hide" }`. Turn the tabs off with
+`vim.g.neovim_gpui = { tabs = false }`.
+
+## Tab pages
+
+With buffer tabs on, there's no tab bar above them for Neovim's tab pages.
+Tab pages still work (`:tabnew`, `gt`, `:tabclose`, and plugins such as
+diffview that open their own), and when there are two or more the status
+bar lists them as layouts: click one to switch to it, middle-click to close
+it, or drop a buffer tab on one to move the tab there
+(`tabs.to_tabpage(buf, from_win, tabnr)` does the same). A layout is
+named after the file it shows, as its tab is (`menu.rs (37fa250)` for a
+revision), with the folder where two layouts would read the same: the
+file in its current window, or if that's a side panel (a `nofile` buffer,
+such as diffview's file list), the first file in it. A tab page that sets
+`t:neovim_gpui_label` is called that instead (then call `tabs.refresh()`). If you'd rather
+`gt` moved between buffer tabs, map it to `tabs.next`. With
+`tabs = false`, the tabline shows the tab pages as before.
+
+## Other windows
+
+Every window of the app runs its own Neovim. `gui.new_window()` (or
+`:Gpui window`) opens one in the current folder, started with the app's
+options (`-u`, `--cmd`, ...) but not its files. `gui.open_folder(dir)` (or
+`:Gpui folder {dir}`) opens one in `dir`; with no `dir` it asks with the
+system's folder picker (File > Open Folder…, Cmd+O on macOS, Ctrl+Shift+O
+elsewhere). On Linux the picker needs an xdg-desktop-portal file chooser;
+without one, the path is asked for in the quick pick instead. A tab dragged to another
+window, or out of all of them into a new one, moves its buffer there: the
+first Neovim writes its undo history and any unsaved text to temporary
+files and wipes the buffer, freeing the swap file, and the other loads them.
+Only file buffers move; a help or terminal tab stays put. If you open a file
+already open in another window of the app, it opens read-only instead of
+stopping at the swap file prompt.
+
+
+## Prompts
+
+<img src="../images/prompt.png" alt="vim.ui.select shown as a quick pick" width="600">
+
+`vim.ui.select()` and `vim.ui.input()` show as a quick pick at the top of
+the window, like VS Code's, instead of on the command line: type to filter
+(fuzzy), Up/Down or Ctrl+N/Ctrl+P to move, Enter to pick, Escape to cancel.
+Plugins that use them (and the buffer tabs' save prompt) get this for free.
+To keep Neovim's own prompts, or a plugin's such as telescope's, set
+`vim.g.neovim_gpui = { picker = false }`; a plugin that replaces
+`vim.ui.select` after startup wins anyway.
+

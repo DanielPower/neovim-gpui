@@ -1,0 +1,97 @@
+# Configuration
+
+neovim-gpui is configured from your Neovim config. It sets
+`vim.g.neovim_gpui_running` before your config runs, so you can check for
+it, and reads `vim.g.neovim_gpui` after startup:
+
+```lua
+if vim.g.neovim_gpui_running then
+  vim.o.guifont = "JetBrains Mono:h14"
+  vim.g.neovim_gpui = {
+    density = "compact",
+    hover = { font_scale = 0.8 },
+  }
+end
+```
+
+## Options
+
+| Option | Default | |
+| --- | --- | --- |
+| `ext_cmdline` | `true` | the command line as a panel at the top of the window |
+| `ext_popupmenu` | `true` | the native completion menu |
+| `ext_messages` | `true` | messages in the bottom right. Turn it off for noice.nvim; Neovim's message line (`cmdheight` 1) comes back |
+| `ext_tabline` | `true` | the native tabline, for when buffer tabs are off. Turn it off for bufferline.nvim or your own `'tabline'` |
+| `tabs` | `true` | a strip of buffer tabs above each split. `false` brings back the tabline for tab pages |
+| `tabs_close` | | a buffer whose last tab closes is deleted; `"hide"` keeps it loaded instead |
+| `picker` | `true` | `vim.ui.select()` and `vim.ui.input()` as a quick pick at the top of the window |
+| `hover` | `{ font_scale = 0.85 }` | the font size of hover docs, signature help and completion docs; `false` for full size |
+| `floats` | `true` | draw floating windows on cards; `false` draws them as Neovim does |
+| `default_mappings` | `true` | the Cmd shortcuts below, added only for keys you haven't mapped |
+| `ui_font` | the bundled Inter | the proportional font for the chrome (docks, tabs, status bar, popups) |
+| `ui_font_size` | `13` | in pixels |
+| `density` | `"comfortable"` | `"compact"` for shorter rows and bars |
+| `layout` | | widgets and status items pinned in place: see [Widgets](api/widgets.md#docks) |
+
+`hover` is read each time a hover opens, so it can change at any time.
+
+## Fonts
+
+The editor's font comes from `'guifont'` (`set guifont=JetBrains\ Mono:h14`),
+with the platform's usual monospace font as the fallback. `:b` and `:i` pick
+bold and italic, `'linespace'` adds room between lines, and a font that
+isn't installed gets a warning.
+
+Nerd Font and Powerline icons work without installing anything, since the
+app bundles Nerd Fonts' symbols. If your `guifont` includes a patched Nerd
+Font, its icons are used instead. Box-drawing and block characters are drawn
+as shapes, so borders and statuslines join up even with `'linespace'`.
+
+## Keys
+
+- Cmd sends `<D-…>`. Unless you've mapped them yourself, the usual Mac
+  shortcuts work: Cmd+S save, Cmd+C/X/V copy, cut and paste (system
+  clipboard), Cmd+Z and Cmd+Shift+Z undo and redo, Cmd+A select all, Cmd+W
+  close the window, Cmd+Q quit. On Linux, Ctrl+Shift+C and Ctrl+Shift+V copy
+  and paste. `:map <D-s>` shows what they run.
+- Alt sends `<M-…>` on Linux. On macOS, Option types characters (é, ß),
+  except on special keys like arrows, where it's `<M-…>`. Option counts as
+  Meta whenever Cmd or Ctrl is held, so Cmd+Option+B is `<D-M-b>`.
+- Cmd+B, Cmd+Option+B and Cmd+J toggle the left, right and bottom docks on
+  macOS (`:Gpui toggle left|right|bottom` everywhere).
+- Cmd+= / Cmd+- / Cmd+0 zoom (Ctrl on Linux).
+- Cmd+N opens another window (Ctrl+Shift+N on Linux), Cmd+O opens a folder
+  in a new window (Ctrl+Shift+O).
+- Shortcuts work wherever the keyboard is: a Cmd chord pressed in a panel
+  runs Neovim's mapping for it, unless the panel takes the key itself.
+
+The clipboard uses Neovim's own providers (`pbcopy` on macOS, `wl-copy` or
+`xclip` on Linux).
+
+## Commands
+
+| Command | |
+| --- | --- |
+| `:Gpui toggle left\|right\|bottom` | show or hide a dock |
+| `:Gpui window` | open another window, with its own Neovim, in the same folder |
+| `:Gpui folder [{dir}]` | open a window in another folder; with no `{dir}`, pick one |
+
+## Statuslines
+
+The app's status bar shows the mode, pending keys (`'showcmd'`), the search
+count and the ruler, which a statusline plugin repeats. If you'd rather not
+see both, set `laststatus=0` (or `3` for one global line).
+
+## Environment
+
+| Variable | |
+| --- | --- |
+| `NVIM_GPUI_NVIM` | the `nvim` to run, if it isn't on `PATH` |
+| `RUST_LOG` | `debug` logs RPC traffic and which font drew each icon, `trace` unhandled UI events |
+
+Started from the Dock, Finder or a desktop launcher, the app runs Neovim in
+your login shell's environment, so it finds the same `PATH` and language
+servers as your terminal. It also looks in the usual install folders
+(Homebrew, Nix, `~/.local/bin`, bob).
+
+The dock layout is saved in `~/.local/state/neovim-gpui/layout.json`.

@@ -35,7 +35,7 @@ ICONS = [
     "palette",
     # LSP symbol kinds (gui.symbol_icon), with the completion kinds above
     "hammer", "list-minus", "quote", "brackets", "circle-slash", "ruler",
-    # For plugins (and listed in docs/plugins.md; a test checks it)
+    # For plugins (and listed in docs/api/colours-and-icons.md; a test checks it)
     "arrow-left", "arrow-right", "arrow-right-left", "at-sign", "book-open",
     "bot", "copy", "download", "eye", "file-diff", "file-plus", "folder-tree",
     "git-branch", "git-commit-horizontal", "globe", "history", "lightbulb",

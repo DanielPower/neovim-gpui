@@ -146,7 +146,7 @@ the scheme to those tests if you change the derivation.
 | `added`, `changed`, `removed` | version control |
 
 Lua widgets name these as `gui.*` highlight "groups" (see
-[plugins.md](plugins.md#elements)): `gui.fg`, `gui.muted`, `gui.accent`,
+[Colours and icons](api/colours-and-icons.md)): `gui.fg`, `gui.muted`, `gui.accent`,
 `gui.ok`, `gui.warn`, `gui.error`, `gui.info`, `gui.added`, `gui.changed`,
 `gui.removed`, `gui.primary` for the main button, and `gui.match` for the
 matched part of a text (a fill, not a colour). Use real highlight
