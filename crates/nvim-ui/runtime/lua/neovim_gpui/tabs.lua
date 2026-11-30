@@ -156,6 +156,37 @@ local function title(buf)
   return vim.fs.basename(name), vim.fn.fnamemodify(name, ":~:.:h")
 end
 
+-- Folders whose files get a label on their tabs when the tab page works in
+-- another one (git worktrees of one repo, say), longest first.
+local roots = {}
+
+local function root_of(path)
+  for _, r in ipairs(roots) do
+    if path == r.path or vim.startswith(path, r.path .. "/") then
+      return r
+    end
+  end
+end
+
+--- Label the tabs of files under these folders (`{ [path] = label }`)
+--- when the tab page's working directory is in another of them, so that
+--- `main.rs` from two checkouts can be told apart.
+function M.set_roots(map)
+  roots = {}
+  for path, label in pairs(map or {}) do
+    roots[#roots + 1] = { path = vim.fs.normalize(path), label = label }
+  end
+  table.sort(roots, function(a, b)
+    return #a.path > #b.path
+  end)
+  schedule_sync()
+end
+
+--- Send the tabs again (after changing `t:neovim_gpui_label`, say).
+function M.refresh()
+  schedule_sync()
+end
+
 sync = function()
   if not M.enabled() then
     return
@@ -187,16 +218,24 @@ sync = function()
       count[t] = (count[t] or 0) + 1
     end
   end
+  local here = #roots > 0 and root_of(vim.fs.normalize(vim.fn.getcwd())) or nil
   local out = {}
   for _, w in ipairs(wins) do
     local tabs = {}
     for _, b in ipairs(w.bufs) do
       local t, dir = title(b)
       local icon, icon_hl = icon_for(api.nvim_buf_get_name(b))
+      local desc = count[t] > 1 and dir ~= "." and dir or nil
+      if #roots > 0 and vim.bo[b].buftype == "" then
+        local r = root_of(vim.fs.normalize(api.nvim_buf_get_name(b)))
+        if r and r ~= here then
+          desc = r.label
+        end
+      end
       tabs[#tabs + 1] = {
         buf = b,
         name = t,
-        desc = count[t] > 1 and dir ~= "." and dir or nil,
+        desc = desc,
         tooltip = vim.fn.fnamemodify(api.nvim_buf_get_name(b), ":~:."),
         modified = vim.bo[b].modified,
         icon = icon,
@@ -208,7 +247,14 @@ sync = function()
     end
     out[#out + 1] = { win = w.win, active = api.nvim_win_get_buf(w.win), tabs = tabs }
   end
-  gui._send({ op = "tabs", current = cur, wins = out })
+  local labels = {}
+  for _, tp in ipairs(api.nvim_list_tabpages()) do
+    local label = vim.t[tp].neovim_gpui_label
+    if type(label) == "string" and label ~= "" then
+      labels[#labels + 1] = { tab = tp, label = label }
+    end
+  end
+  gui._send({ op = "tabs", current = cur, wins = out, labels = labels })
 end
 
 ---------------------------------------------------------------------------

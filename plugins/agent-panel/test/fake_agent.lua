@@ -6,6 +6,35 @@
 local next_id = 1000
 local mcp_servers = {}
 
+-- Sessions are kept in a file (FAKE_AGENT_STORE) so another run can list
+-- and reload them. FAKE_AGENT_CAPS picks what it can do: "load" (session/load
+-- with replay, the default), "resume" (session/resume only) or "none".
+local store_path = os.getenv("FAKE_AGENT_STORE")
+local caps_mode = os.getenv("FAKE_AGENT_CAPS") or "load"
+local sessions = {}
+
+local function load_store()
+  local f = store_path and io.open(store_path, "r")
+  if f then
+    local ok, data = pcall(vim.json.decode, f:read("*a"))
+    f:close()
+    if ok and type(data) == "table" then
+      sessions = data
+    end
+  end
+end
+
+local function save_store()
+  if not store_path then
+    return
+  end
+  local f = io.open(store_path, "w")
+  f:write(vim.json.encode(next(sessions) and sessions or vim.empty_dict()))
+  f:close()
+end
+
+load_store()
+
 local function send(msg)
   msg.jsonrpc = "2.0"
   io.stdout:write(vim.json.encode(msg) .. "\n")
@@ -97,14 +126,78 @@ while true do
   local msg = read()
   local p = msg.params or {}
   if msg.method == "initialize" then
+    local sc = { list = vim.empty_dict(), close = vim.empty_dict(), delete = vim.empty_dict(), title = vim.empty_dict() }
+    if caps_mode == "resume" then
+      sc.resume = vim.empty_dict()
+    elseif caps_mode == "none" then
+      sc = vim.empty_dict()
+    end
     send({ id = msg.id, result = { protocolVersion = 1, agentCapabilities = {
       promptCapabilities = { embeddedContext = true },
+      loadSession = caps_mode == "load",
+      sessionCapabilities = sc,
     }, authMethods = {} } })
   elseif msg.method == "session/new" then
     mcp_servers = p.mcpServers or {}
-    send({ id = msg.id, result = { sessionId = "fake-1" } })
+    load_store()
+    local id = ("fake-%d-%d"):format(vim.uv.os_getpid(), vim.tbl_count(sessions) + 1)
+    sessions[id] = { cwd = p.cwd, history = {}, mcp = mcp_servers }
+    save_store()
+    send({ id = msg.id, result = { sessionId = id } })
+  elseif msg.method == "session/list" then
+    load_store()
+    local list = {}
+    for id, ss in pairs(sessions) do
+      if not p.cwd or ss.cwd == p.cwd then
+        table.insert(list, { sessionId = id, cwd = ss.cwd, title = ss.title, updatedAt = "2026-11-30T00:00:00Z" })
+      end
+    end
+    send({ id = msg.id, result = { sessions = list } })
+  elseif msg.method == "session/load" or msg.method == "session/resume" then
+    load_store()
+    local ss = sessions[p.sessionId]
+    if not ss or ss.cwd ~= p.cwd then
+      send({ id = msg.id, error = { code = -32002, message = ss and "cwd doesn't match" or "no such session" } })
+    else
+      mcp_servers = p.mcpServers or {}
+      ss.mcp = mcp_servers
+      save_store()
+      if msg.method == "session/load" then
+        for _, h in ipairs(ss.history) do
+          update(p.sessionId, { sessionUpdate = h.role == "user" and "user_message_chunk" or "agent_message_chunk",
+            content = { type = "text", text = h.text } })
+        end
+      end
+      send({ id = msg.id, result = vim.empty_dict() })
+    end
+  elseif msg.method == "session/close" then
+    send({ id = msg.id, result = vim.empty_dict() })
+  elseif msg.method == "session/delete" then
+    load_store()
+    sessions[p.sessionId] = nil
+    save_store()
+    send({ id = msg.id, result = vim.empty_dict() })
+  elseif msg.method == "session/set_title" then
+    load_store()
+    if sessions[p.sessionId] then
+      sessions[p.sessionId].title = p.title
+      save_store()
+    end
+    send({ id = msg.id, result = vim.empty_dict() })
   elseif msg.method == "session/prompt" then
     local s = p.sessionId
+    load_store()
+    local ss = sessions[s]
+    if ss then
+      -- What the user typed, the way a real agent keeps it.
+      table.insert(ss.history, { role = "user", text = (p.prompt[1] or {}).text or "" })
+      if not ss.title then
+        ss.title = ((p.prompt[1] or {}).text or ""):sub(1, 30)
+        update(s, { sessionUpdate = "session_info_update", title = "Fake: " .. ss.title })
+      end
+      table.insert(ss.history, { role = "agent", text = "Answer to " .. ((p.prompt[1] or {}).text or "") })
+      save_store()
+    end
     local text, file, extra = "", nil, {}
     for i, block in ipairs(p.prompt or {}) do
       if block.type == "text" and i == 1 then

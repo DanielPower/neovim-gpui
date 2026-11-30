@@ -733,7 +733,14 @@ impl Workspace {
             return None;
         }
         let metrics = editor.ui_metrics();
+        // A tab page's own label (a worktree's branch, say) wins over the
+        // name of the buffer it shows.
         let names = crate::renderer::tab_names(tabline.tabs.iter().map(|t| t.name.as_str()));
+        let names = tabline
+            .tabs
+            .iter()
+            .zip(names)
+            .map(|(t, name)| host.tab_labels.get(&t.tab.0).cloned().unwrap_or(name));
         let mut row =
             div()
                 .flex()

@@ -91,12 +91,19 @@ local function err(msg)
   error({ tool_error = msg }, 0)
 end
 
+-- The thread's working directory, for relative paths (a worktree thread's
+-- isn't necessarily the editor's), set for the length of a call.
+local base
+
 local function abs(path)
   if type(path) ~= "string" or path == "" then
     err("path is required")
   end
   if vim.startswith(path, "file://") then
     path = vim.uri_to_fname(path)
+  end
+  if base and not vim.startswith(path, "/") and not path:match("^~") then
+    path = base .. "/" .. path
   end
   return vim.fs.normalize(vim.fn.fnamemodify(path, ":p"))
 end
@@ -428,10 +435,12 @@ function M.list()
   return vim.json.encode({ tools = defs })
 end
 
---- Run a tool; the MCP result as JSON.
-function M.call(name, args)
+--- Run a tool; the MCP result as JSON. `cwd`: the thread's directory,
+--- which relative paths are taken from.
+function M.call(name, args, cwd)
   local fn = impl[name]
   local result
+  base = type(cwd) == "string" and cwd ~= "" and cwd or nil
   if not fn then
     result = { content = { { type = "text", text = "Unknown tool: " .. tostring(name) } }, isError = true }
   else
@@ -443,6 +452,7 @@ function M.call(name, args)
       result = { content = { { type = "text", text = msg } }, isError = true }
     end
   end
+  base = nil
   return vim.json.encode(result)
 end
 

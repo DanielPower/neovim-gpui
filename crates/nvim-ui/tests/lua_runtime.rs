@@ -1452,3 +1452,466 @@ fn whole_trees_keep_expansion_and_reveal_paths_load_through_the_gui() {
         Value::Array(vec![true.into(), true.into(), true.into()])
     );
 }
+
+/// Set up the agent panel against the fake agent, keeping its threads and
+/// the fake agent's sessions in `dir`. Two agents: "Fake" reloads sessions
+/// with replay, "Plain" can't reload them at all.
+fn agent_panel_in(gui: &Gui, dir: &std::path::Path, cwd: &std::path::Path, extra: &str) {
+    let plugin = concat!(env!("CARGO_MANIFEST_DIR"), "/../../plugins/agent-panel");
+    let fake = format!("{plugin}/test/fake_agent.lua");
+    let sessions = dir.join("fake-sessions.json");
+    gui.lua(&format!(
+        r#"vim.opt.rtp:append({plugin:?}); vim.cmd.cd({cwd:?})
+        local fake = {{ vim.v.progpath, '-l', {fake:?} }}
+        require('agent_panel').setup({{
+          agents = {{
+            Fake = {{ cmd = fake, env = {{ FAKE_AGENT_STORE = {sessions:?} }} }},
+            Plain = {{ cmd = fake, env = {{ FAKE_AGENT_STORE = {sessions:?}, FAKE_AGENT_CAPS = 'none' }} }},
+          }},
+          agent = 'Fake',
+          store = {store:?},
+          {extra}
+        }})"#,
+        cwd = cwd.to_str().unwrap(),
+        sessions = sessions.to_str().unwrap(),
+        store = dir.join("threads").to_str().unwrap(),
+    ));
+}
+
+fn lua_str(gui: &Gui, code: &str) -> String {
+    match gui.lua(code) {
+        Value::String(s) => s.into_str().unwrap_or_default(),
+        other => panic!("{code}: not a string: {other:?}"),
+    }
+}
+
+#[test]
+fn agent_threads_run_side_by_side_and_come_back() {
+    let Some(gui) = start() else { return };
+    let dir = std::env::temp_dir().join(format!("gpui-threads-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("notes.txt"), "first line\n").unwrap();
+    agent_panel_in(&gui, &dir, &dir, "");
+    let state = "require('agent_panel')._state()";
+    let ap = "require('agent_panel')";
+
+    // A first thread; the agent names it.
+    ask_agent(&gui, "hello");
+    wait_lua(&gui, &format!("{state}.title == 'Fake: hello'"));
+    let first = lua_str(&gui, &format!("return {state}.thread"));
+
+    // A second thread runs while the first is shown: its permission
+    // request waits in the background, and says so.
+    gui.lua(&format!("{ap}.new_thread()"));
+    let second = lua_str(&gui, &format!("return {state}.thread"));
+    assert_ne!(first, second);
+    gui.lua("vim.cmd.edit('notes.txt')");
+    gui.lua(&format!("{ap}.send('please edit')"));
+    gui.lua(&format!("{ap}.open({first:?})"));
+    wait_lua(&gui, &format!("{state}.threads[{second:?}].waiting"));
+    assert_eq!(lua_str(&gui, &format!("return {state}.thread")), first);
+    assert_eq!(
+        gui.lua("return vim.tbl_contains(vim.tbl_map(function(e) return e.kind end, require('agent_panel')._state().entries), 'permission')"),
+        Value::Boolean(false),
+        "the first thread shows none of the second's"
+    );
+    gui.lua(&format!("{ap}._answer('yes', {second:?})"));
+    wait_lua(
+        &gui,
+        &format!(
+            "{state}.threads[{second:?}].status == 'idle' and not {state}.threads[{second:?}].waiting"
+        ),
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("notes.txt")).unwrap(),
+        "edited by agent\n"
+    );
+    assert_eq!(
+        gui.lua(&format!("return {state}.threads[{second:?}].unread")),
+        Value::Boolean(true)
+    );
+
+    // Both are in the store, and come back after a restart: the agent
+    // replays the conversation.
+    gui.lua(&format!("{ap}._forget_all()"));
+    assert_eq!(
+        gui.lua(&format!(
+            "return {state}.threads[{first:?}] == nil and {state}.threads[{second:?}] == nil"
+        )),
+        Value::Boolean(true)
+    );
+    let rows = format!("{ap}._thread_rows(false)");
+    assert_eq!(gui.lua(&format!("return #{rows}")), Value::from(2));
+    gui.lua(&format!("{ap}.open({first:?})"));
+    wait_lua(
+        &gui,
+        &format!("{state}.status == 'idle' and #{state}.entries >= 2"),
+    );
+    assert_eq!(
+        gui.lua(&format!(
+            "local e = {state}.entries; return {{ e[1].kind, e[1].text, e[2].kind, e[2].text, e[1].replayed }}"
+        )),
+        Value::Array(vec![
+            "user".into(),
+            "hello".into(),
+            "agent".into(),
+            "Answer to hello".into(),
+            true.into(),
+        ])
+    );
+    // ...and goes on in the same session.
+    let session = lua_str(&gui, &format!("return {state}.session"));
+    ask_agent(&gui, "again");
+    assert_eq!(lua_str(&gui, &format!("return {state}.session")), session);
+
+    // A session started outside the panel (in the agent's own CLI) shows in
+    // the history once the agent lists it.
+    let sessions_file = dir.join("fake-sessions.json");
+    let mut sessions: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&sessions_file).unwrap()).unwrap();
+    sessions["cli-1"] = serde_json::json!({ "cwd": dir.to_str().unwrap(), "title": "From the CLI", "history": [
+        { "role": "user", "text": "cli prompt" }, { "role": "agent", "text": "cli answer" }
+    ] });
+    std::fs::write(&sessions_file, sessions.to_string()).unwrap();
+    gui.lua(&format!("{ap}.history()"));
+    wait_lua(
+        &gui,
+        &format!("#vim.tbl_filter(function(r) return r.listed end, {rows}) == 1"),
+    );
+    gui.lua(&format!("{ap}.open('cli-1')"));
+    wait_lua(
+        &gui,
+        &format!("{state}.status == 'idle' and #{state}.entries >= 2"),
+    );
+    assert_eq!(
+        lua_str(&gui, &format!("return {state}.entries[2].text")),
+        "cli answer"
+    );
+    assert_eq!(
+        lua_str(&gui, &format!("return {state}.title")),
+        "From the CLI"
+    );
+
+    // An agent that can't reload a conversation: the thread is still there,
+    // to read (from the panel's own copy) or delete.
+    gui.lua(&format!("{ap}.new_thread({{ agent = 'Plain' }})"));
+    let plain = lua_str(&gui, &format!("return {state}.thread"));
+    ask_agent(&gui, "plain question");
+    gui.lua(&format!("{ap}._forget_all()"));
+    gui.lua(&format!("{ap}.open({plain:?})"));
+    wait_lua(&gui, &format!("{state}.readonly ~= nil"));
+    let readonly = lua_str(&gui, &format!("return {state}.readonly"));
+    assert!(readonly.contains("can't reopen"), "{readonly}");
+    assert_eq!(
+        lua_str(&gui, &format!("return {state}.entries[1].text")),
+        "plain question"
+    );
+    assert_eq!(
+        gui.lua(&format!(
+            "return vim.tbl_filter(function(r) return r.id == {plain:?} end, {rows})[1].reload"
+        )),
+        Value::from("none")
+    );
+
+    // Continuing it in a new thread carries the old conversation along.
+    gui.lua(&format!(
+        "{ap}.new_thread({{ agent = 'Fake', seed = 'User: plain question' }})"
+    ));
+    let seeded = ask_agent(&gui, "context seeded");
+    assert!(seeded.contains("<earlier-thread>"), "{seeded}");
+    assert!(seeded.contains("User: plain question"), "{seeded}");
+    assert!(!ask_agent(&gui, "context again").contains("<earlier-thread>"));
+
+    // A thread open in another window (another live Neovim) isn't opened
+    // twice.
+    gui.lua(&format!("{ap}._forget_all()"));
+    gui.lua(&format!("require('agent_panel.store').put({second:?}, {{ owner = vim.fn.jobpid(vim.fn.jobstart({{ 'sleep', '30' }})) }})"));
+    assert_eq!(
+        gui.lua(&format!("return {ap}.open({second:?}) == nil")),
+        Value::Boolean(true)
+    );
+    assert_eq!(
+        gui.lua(&format!("return {state}.threads[{second:?}] == nil")),
+        Value::Boolean(true)
+    );
+
+    // Rename and delete.
+    gui.lua(&format!("{ap}.rename({first:?}, 'Renamed')"));
+    assert_eq!(
+        gui.lua(&format!(
+            "return require('agent_panel.store').get({first:?}).title"
+        )),
+        Value::from("Renamed")
+    );
+    gui.lua(&format!("{ap}.delete({plain:?}, true)"));
+    assert_eq!(
+        gui.lua(&format!(
+            "return require('agent_panel.store').get({plain:?}) == nil"
+        )),
+        Value::Boolean(true)
+    );
+    assert_eq!(
+        gui.lua(&format!("return {state}.thread ~= {plain:?}")),
+        Value::Boolean(true)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn git(dir: &std::path::Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .expect("git");
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+#[test]
+fn a_worktree_thread_works_in_its_own_checkout_and_tab_page() {
+    let Some(gui) = start() else { return };
+    let dir = std::env::temp_dir().join(format!("gpui-worktree-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let repo = dir.join("repo");
+    std::fs::create_dir_all(repo.join("sub")).unwrap();
+    std::fs::write(repo.join("file.txt"), "original\n").unwrap();
+    std::fs::write(repo.join("sub/inner.txt"), "inner\n").unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(
+        &repo,
+        &["-c", "user.email=t@t", "-c", "user.name=t", "add", "."],
+    );
+    git(
+        &repo,
+        &[
+            "-c",
+            "user.email=t@t",
+            "-c",
+            "user.name=t",
+            "commit",
+            "-qm",
+            "init",
+        ],
+    );
+    git(&repo, &["config", "user.email", "t@t"]);
+    git(&repo, &["config", "user.name", "t"]);
+    // Untracked, so only the setup's copy brings it; and a change the
+    // thread carries over.
+    std::fs::write(repo.join(".env"), "SECRET=1\n").unwrap();
+    std::fs::write(repo.join("file.txt"), "typed in main\n").unwrap();
+    agent_panel_in(
+        &gui,
+        &dir,
+        &repo.join("sub"),
+        "worktree = { setup = { copy = { '.env' }, run = 'echo ran > setup.txt' } },",
+    );
+    let state = "require('agent_panel')._state()";
+    let ap = "require('agent_panel')";
+    let plain = {
+        ask_agent(&gui, "plain hello");
+        lua_str(&gui, &format!("return {state}.thread"))
+    };
+
+    gui.lua(&format!(
+        "{ap}.new_worktree_thread({{ branch = 'agent/test', carry = true }})"
+    ));
+    let wt = repo.join(".worktrees/agent-test");
+    let id = lua_str(&gui, &format!("return {state}.thread"));
+    assert!(wt.is_dir());
+    // The thread works in the same subfolder of its checkout, in a tab page
+    // of its own named after the branch.
+    assert_eq!(
+        lua_str(&gui, &format!("return {state}.cwd")),
+        wt.join("sub").to_str().unwrap()
+    );
+    assert_eq!(
+        gui.lua("return #vim.api.nvim_list_tabpages()"),
+        Value::from(2)
+    );
+    assert_eq!(
+        lua_str(&gui, "return vim.fn.getcwd()"),
+        wt.join("sub").to_str().unwrap()
+    );
+    assert_eq!(
+        lua_str(&gui, "return vim.t.neovim_gpui_label"),
+        "agent/test"
+    );
+    assert_eq!(
+        std::fs::read_to_string(wt.join("file.txt")).unwrap(),
+        "typed in main\n"
+    );
+    // The main checkout doesn't see it.
+    assert_eq!(
+        git(&repo, &["status", "--porcelain"]),
+        "M file.txt\n?? .env".trim()
+    );
+    wait_lua(
+        &gui,
+        &format!(
+            "{state}.entries[1] and {state}.entries[1].kind == 'setup' and vim.uv.fs_stat({:?}) ~= nil",
+            wt.join("setup.txt").to_str().unwrap()
+        ),
+    );
+    assert_eq!(
+        std::fs::read_to_string(wt.join(".env")).unwrap(),
+        "SECRET=1\n"
+    );
+
+    // The agent's session runs in the worktree, and its edits land there.
+    let target = wt.join("file.txt");
+    let write = format!("write {} by the agent\n", target.to_str().unwrap());
+    // Let the setup's note be followed by the answer.
+    wait_lua(&gui, &format!("{state}.status == 'idle'"));
+    assert_eq!(ask_agent(&gui, &write), "written");
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "by the agent");
+    assert_eq!(
+        std::fs::read_to_string(repo.join("file.txt")).unwrap(),
+        "typed in main\n"
+    );
+    // The Neovim tools take relative paths from the thread's checkout.
+    let opened = ask_agent(&gui, r#"tool open_file {"path":"../file.txt"}"#);
+    assert!(
+        opened.ends_with(".worktrees/agent-test/file.txt"),
+        "{opened}"
+    );
+    assert_eq!(
+        lua_str(&gui, "return vim.fn.expand('%:p')"),
+        target.to_str().unwrap()
+    );
+    gui.lua(&format!("{ap}.commit(nil, 'agent work')"));
+    assert_eq!(
+        gui.lua(&format!(
+            "return {{ #{state}.changes.committed, #{state}.changes.uncommitted }}"
+        )),
+        Value::Array(vec![3.into(), 0.into()]), // file.txt, .env and setup.txt
+    );
+
+    // Tab pages and threads go together.
+    gui.lua("vim.cmd('tabnext 1')");
+    assert_eq!(lua_str(&gui, &format!("return {state}.thread")), plain);
+    assert_eq!(
+        lua_str(&gui, "return vim.fn.getcwd()"),
+        repo.join("sub").to_str().unwrap()
+    );
+    gui.lua(&format!("{ap}.open({id:?})"));
+    assert_eq!(gui.lua("return vim.fn.tabpagenr()"), Value::from(2));
+
+    // Merging waits for a clean main checkout, then brings the work over.
+    gui.lua(&format!("{ap}.merge(nil, true)"));
+    assert!(
+        lua_str(
+            &gui,
+            &format!("return {state}.entries[#{state}.entries].text")
+        )
+        .contains("uncommitted changes")
+    );
+    git(&repo, &["checkout", "file.txt"]);
+    std::fs::remove_file(repo.join(".env")).unwrap();
+    gui.lua(&format!("{ap}.merge(nil, true)"));
+    assert!(
+        lua_str(
+            &gui,
+            &format!("return {state}.entries[#{state}.entries].text")
+        )
+        .starts_with("Merged agent/test into main")
+    );
+    assert_eq!(
+        std::fs::read_to_string(repo.join("file.txt")).unwrap(),
+        "by the agent"
+    );
+
+    // Archiving takes the worktree off disk but keeps the branch;
+    // reopening puts it back, with its tab page and conversation.
+    std::fs::write(wt.join("scratch.txt"), "wip\n").unwrap();
+    gui.lua(&format!("{ap}.archive({id:?}, {{ dirty = 'commit' }})"));
+    assert!(!wt.exists());
+    assert_eq!(
+        gui.lua("return #vim.api.nvim_list_tabpages()"),
+        Value::from(1)
+    );
+    assert_eq!(lua_str(&gui, &format!("return {state}.thread")), plain);
+    git(&repo, &["rev-parse", "--verify", "agent/test"]);
+    gui.lua(&format!("{ap}.open({id:?})"));
+    wait_lua(
+        &gui,
+        &format!("{state}.status == 'idle' and #{state}.entries >= 2"),
+    );
+    assert!(wt.join("scratch.txt").is_file());
+    assert_eq!(
+        gui.lua("return #vim.api.nvim_list_tabpages()"),
+        Value::from(2)
+    );
+    assert_eq!(
+        lua_str(&gui, &format!("return {state}.entries[1].kind")),
+        "user"
+    );
+
+    // Deleting removes the worktree and the branch.
+    gui.lua(&format!("{ap}.delete({id:?}, true)"));
+    assert!(!wt.exists());
+    assert!(
+        std::process::Command::new("git")
+            .args(["rev-parse", "--verify", "--quiet", "agent/test"])
+            .current_dir(&repo)
+            .status()
+            .map(|s| !s.success())
+            .unwrap()
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn tab_pages_can_be_named_and_folders_label_their_tabs() {
+    let Some(gui) = start() else { return };
+    let dir = std::env::temp_dir().join(format!("nvim-gpui-roots-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("wt")).unwrap();
+    std::fs::write(dir.join("main.rs"), "a\n").unwrap();
+    std::fs::write(dir.join("wt/main.rs"), "b\n").unwrap();
+    let d = dir.to_str().unwrap();
+    gui.lua(&format!(
+        r#"vim.cmd.cd({d:?})
+        require('neovim_gpui').tabs.set_roots({{ [{d:?}] = 'main', [{d:?} .. '/wt'] = 'agent/x' }})
+        vim.cmd.edit('main.rs')
+        vim.cmd.edit('wt/main.rs')
+        vim.cmd('tabnew'); vim.t.neovim_gpui_label = 'agent/x'
+        vim.cmd.tcd('wt'); vim.cmd.edit({d:?} .. '/main.rs')
+        require('neovim_gpui').tabs.refresh()"#
+    ));
+    let mut last = None;
+    for op in gui.ops_for(300) {
+        if let Op::Tabs { wins, labels, .. } = op {
+            last = Some((wins, labels));
+        }
+    }
+    let (wins, labels) = last.expect("no tabs op");
+    let tab = gui
+        .lua("return vim.api.nvim_get_current_tabpage()")
+        .as_i64()
+        .unwrap();
+    assert_eq!(labels.get(&tab).map(String::as_str), Some("agent/x"));
+    // In the worktree's tab page, the main checkout's file says where it's from.
+    let main = wins[0].tabs.iter().find(|t| t.name == "main.rs").unwrap();
+    assert_eq!(main.desc.as_deref(), Some("main"));
+    gui.lua("vim.cmd('tabnext 1')");
+    let mut last = None;
+    for op in gui.ops_for(300) {
+        if let Op::Tabs { wins, .. } = op {
+            last = Some(wins);
+        }
+    }
+    let wins = last.expect("no tabs op");
+    let descs: Vec<_> = wins[0]
+        .tabs
+        .iter()
+        .filter(|t| t.name == "main.rs")
+        .map(|t| t.desc.clone())
+        .collect();
+    assert_eq!(descs, [None, Some("agent/x".to_string())]);
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -664,6 +664,9 @@ pub enum Op {
     Tabs {
         current: u64,
         wins: Vec<WinTabs>,
+        /// Names for tab pages (by handle) that set one, for the layouts in
+        /// the status bar.
+        labels: HashMap<i64, String>,
     },
     /// Ask the user to pick from a list or type something.
     Picker(PickerSpec),
@@ -754,6 +757,13 @@ impl Op {
                 wins: match get(v, "wins") {
                     Some(Value::Array(w)) => w.iter().filter_map(WinTabs::decode).collect(),
                     _ => Vec::new(),
+                },
+                labels: match get(v, "labels") {
+                    Some(Value::Array(l)) => l
+                        .iter()
+                        .filter_map(|e| Some((get(e, "tab")?.as_i64()?, get_str(e, "label")?)))
+                        .collect(),
+                    _ => HashMap::new(),
                 },
             },
             "picker" => Op::Picker(PickerSpec {

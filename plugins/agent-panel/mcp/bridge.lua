@@ -5,6 +5,8 @@
 -- lua/agent_panel/tools.lua).
 
 local address = arg[1]
+-- The thread's working directory, for tools given relative paths.
+local cwd = arg[2]
 local chan
 
 local function write(s)
@@ -63,7 +65,7 @@ handlers["tools/call"] = function(params)
   if type(args) ~= "table" or vim.tbl_isempty(args) then
     args = vim.empty_dict()
   end
-  return editor("return require('agent_panel.tools').call(...)", { params.name, args })
+  return editor("return require('agent_panel.tools').call(...)", { params.name, args, cwd or vim.NIL })
 end
 
 while true do

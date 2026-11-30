@@ -173,7 +173,16 @@ function M.kill_all()
   end
 end
 
---- Forget them all (a new session).
+--- Kill the commands of one session (Stop in its thread).
+function M.kill_session(session)
+  for _, term in pairs(terminals) do
+    if term.session == session then
+      kill(term)
+    end
+  end
+end
+
+--- Forget them all.
 function M.clear()
   M.kill_all()
   terminals = {}

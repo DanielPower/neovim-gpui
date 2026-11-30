@@ -382,6 +382,11 @@ vim.keymap.set("n", "[b", tabs.prev)
 vim.keymap.set("n", "<leader>x", function() tabs.close() end)
 ```
 
+When the same folder holds several checkouts (git worktrees, say),
+`tabs.set_roots({ [path] = label, ... })` names them: a file's tab shows
+its folder's label when the tab page works in another one (`main.rs
+agent/fix-x`). `tabs.refresh()` sends the tabs again.
+
 `tabs.list(win)` gives a window's buffers in order, also in
 `w:neovim_gpui_tabs`. `tabs.close(buf, win)` asks before dropping unsaved
 changes; `tabs.move(buf, from_win, to_win, index)` and
@@ -397,7 +402,9 @@ Tab pages still work (`:tabnew`, `gt`, `:tabclose`, and plugins such as
 diffview that open their own), and when there are two or more the status
 bar lists them as layouts: click one to switch to it, middle-click to close
 it, or drop a buffer tab on one to move the tab there
-(`tabs.to_tabpage(buf, from_win, tabnr)` does the same). If you'd rather
+(`tabs.to_tabpage(buf, from_win, tabnr)` does the same). A layout is
+named after the buffer it shows, unless its tab page sets
+`t:neovim_gpui_label` (then call `tabs.refresh()`). If you'd rather
 `gt` moved between buffer tabs, map it to `tabs.next`. With
 `tabs = false`, the tabline shows the tab pages as before.
 

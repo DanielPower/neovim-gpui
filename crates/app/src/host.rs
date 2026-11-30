@@ -69,6 +69,8 @@ pub struct Host {
     /// Buffer tabs of the windows on screen, and the current window.
     pub tabs: Vec<WinTabs>,
     pub current_win: u64,
+    /// Names tab pages were given (`t:neovim_gpui_label`), by handle.
+    pub tab_labels: HashMap<i64, String>,
     /// Sections the user collapsed or expanded, by widget and title.
     pub collapsed: HashMap<(String, String), bool>,
     /// The colorscheme's terminal colours (`g:terminal_color_0` to 15),
@@ -110,6 +112,7 @@ impl Host {
             terminal_colors: Vec::new(),
             tabs: Vec::new(),
             current_win: 0,
+            tab_labels: HashMap::new(),
             editor,
             visible: HashSet::new(),
         }
@@ -194,9 +197,14 @@ impl Host {
                     layout_changed = true;
                     cx.emit(HostEvent::Focus(id));
                 }
-                Op::Tabs { current, wins } => {
+                Op::Tabs {
+                    current,
+                    wins,
+                    labels,
+                } => {
                     self.current_win = current;
                     self.tabs = wins;
+                    self.tab_labels = labels;
                 }
                 Op::FocusEditor => cx.emit(HostEvent::FocusEditor),
                 Op::Picker(spec) => cx.emit(HostEvent::Picker(spec)),

@@ -23,7 +23,7 @@ directory; in other Neovim frontends they do nothing.
   when the window regains focus. `:GitExplorer` focuses it.
 - **agent-panel**: chat with a coding agent that speaks the
   [Agent Client Protocol](https://agentclientprotocol.com), such as Claude
-  Code (through `claude-code-acp`) or Gemini CLI (`gemini
+  Code (through `claude-agent-acp`) or Gemini CLI (`gemini
   --experimental-acp`). Answers stream in as Markdown; thinking, the agent's
   plan and its tool calls show inline, with buttons to open the files they
   touch or see an edit as a diff. The agent reads and writes files through
@@ -31,8 +31,7 @@ directory; in other Neovim frontends they do nothing.
   it asks before running tools. The current file is attached to each prompt
   (click the `@file` chip to leave it out). Enter sends, Shift+Enter adds a
   line, Escape goes back to the editor. `:AgentPanel` focuses it;
-  `:AgentPanel new`, `stop` and `agent` start over, stop the agent, or switch
-  agents. `:AgentPanel browse` (or the download button) lists the agents in
+  `:AgentPanel stop` and `agent` stop the agent or switch agents. `:AgentPanel browse` (or the download button) lists the agents in
   the [ACP Registry](https://agentclientprotocol.com/registry), the same
   list Zed and JetBrains offer: one click installs an agent and starts using
   it. Native agents are downloaded (and their checksum checked) into
@@ -60,6 +59,44 @@ directory; in other Neovim frontends they do nothing.
   goes through is one undo step. Give every agent your own MCP servers with
   `mcp_servers = { { name = "x", command = "x-mcp", args = {}, env = {} } }`
   (or `{ type = "http", name, url, headers }` for agents that take those).
+
+  Conversations are threads. The **+** button (`:AgentPanel new`) starts
+  one; the title at the top switches between them (`:AgentPanel switch`),
+  and the clock button (`:AgentPanel threads`) lists every thread of the
+  project, newest first, with a search field and a toggle for every
+  project's. Threads keep running when you look at another one; one that
+  asks permission in the background puts an item in the status bar that
+  takes you to it. Right-click a thread in the list to rename, archive or
+  delete it. Threads are kept between runs: the agent keeps the
+  conversation (ACP `session/list`, `session/load`, `session/resume`), and
+  the panel keeps which agent, folder and worktree each one belongs to, in
+  `stdpath("data")/neovim-gpui/agent-threads` (`store = ...` moves it).
+  Sessions you started in the agent's own CLI in this project show in the
+  list too. A thread whose agent can't reload conversations opens read-only
+  from the panel's own copy, with a button to continue it in a new thread
+  (seeded with the old one) or delete it. A thread open in another window
+  of the app can't be opened twice.
+
+  A thread can work in a git worktree of its own: the branch button under
+  the title (`:AgentPanel worktree [branch]`) asks for a branch name (and,
+  if you have uncommitted changes, whether to bring them along), makes the
+  worktree in `.worktrees/<branch>` in the repository (added to
+  `.git/info/exclude`, so it stays out of your searches and `git status`),
+  and opens it in a tab page of its own, named after the branch in the
+  status bar's layouts, with its working directory set there (`:tcd`), so
+  the file tree, git explorer and buffer tabs follow it. Switching to the
+  thread switches to its tab page and back. Files from the other checkout
+  get the branch they come from on their buffer tab. Set up new worktrees
+  with `worktree = { setup = { copy = { ".env" }, run = "npm install" } }`.
+  Under the conversation, the worktree's bar counts the changes against
+  the base branch, with Review (the diff), Commit and Merge (a plain
+  `git merge` into the base in your main checkout, which waits until both
+  sides are committed; conflicts are left for you, as git leaves them).
+  Archive closes the thread and takes the worktree off disk, keeping the
+  branch (it asks about uncommitted work first); reopening the thread puts
+  the worktree back. Delete removes the worktree and the branch too.
+  `:AgentPanel review`, `commit [message]`, `merge`, `rename [title]`,
+  `archive` and `delete` do the same from the command line.
 - **terminal-panel**: terminals in the bottom dock, like VS Code's terminal
   panel. Each is a Neovim `:terminal` buffer in a window in the dock, so
   Normal mode (`<C-\><C-n>`), search, yanking into registers and macros
