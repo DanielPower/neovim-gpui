@@ -55,6 +55,9 @@ pub struct TextField {
     /// editor's, for keys and code (`gui.input{ mono = true }`). The
     /// placeholder stays in the UI font.
     pub font: Option<gpui::Font>,
+    /// Empty the field when it's submitted (the default; `clear_on_submit
+    /// = false` keeps the text, for an editor that saves on Enter).
+    pub clear_on_submit: bool,
     selected: Range<usize>,
     reversed: bool,
     marked: Option<Range<usize>>,
@@ -78,6 +81,7 @@ impl TextField {
             bare: false,
             last_value: None,
             font: None,
+            clear_on_submit: true,
             selected: 0..0,
             reversed: false,
             marked: None,
@@ -203,6 +207,12 @@ impl TextField {
     }
 
     fn submit(&mut self, cx: &mut Context<Self>) {
+        if !self.clear_on_submit {
+            self.marked = None;
+            cx.emit(FieldEvent::Submitted(self.text.clone()));
+            cx.notify();
+            return;
+        }
         let text = std::mem::take(&mut self.text);
         self.selected = 0..0;
         self.reversed = false;

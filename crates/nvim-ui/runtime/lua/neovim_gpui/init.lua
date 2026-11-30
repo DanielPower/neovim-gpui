@@ -504,7 +504,8 @@ M.markdown = element("markdown")
 --- submits, Shift+Enter adds a line), on_change(text), on_submit(text) (the
 --- field clears), autofocus (takes the keyboard when the dock gets focus;
 --- Escape gives it back to the editor), grow, mono (the typed text is in
---- the editor's font: keys, code).
+--- the editor's font: keys, code), clear_on_submit (default true; false
+--- keeps the text after on_submit).
 M.input = element("input")
 
 --- Text: gui.text("plain"), gui.text("warn", "WarningMsg"), or chunks

@@ -325,6 +325,7 @@ test("rows and text: mono, matches, strikes, wrapping", function()
   gui.widget({ id = "spec.rows", render = function()
     return gui.col({
       gui.input({ key = "keys", mono = true, placeholder = "Type a key" }),
+      gui.input({ key = "macro", clear_on_submit = false }),
       gui.text({ { "fn " }, { "main", "gui.match", mono = true }, { "old", "gui.removed", strike = true } }),
       gui.list({ model = list }),
     })
@@ -335,7 +336,8 @@ test("rows and text: mono, matches, strikes, wrapping", function()
     { key = "d", text = "a long diagnostic message", wrap = true },
     { key = "p", text = "plain" },
   })
-  eq(t:find("spec.rows", { t = "input" }).mono, true)
+  eq(t:find("spec.rows", { t = "input", key = "keys" }).mono, true)
+  eq(t:find("spec.rows", { t = "input", key = "macro" }).clear_on_submit, false)
   local text = t:find("spec.rows", { t = "text" }).text
   eq(text, {
     { "fn " },

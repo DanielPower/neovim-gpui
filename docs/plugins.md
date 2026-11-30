@@ -85,7 +85,7 @@ Containers take their children in the list part of the table. A `nil` or
 | `gui.markdown{...}` | `model` (a `gui.text_model()`), `grow`: headings, emphasis, code, lists, quotes and links |
 | `gui.tab_view{...}` | tabs over its children: `items` (`{ key, label, icon, icon_hl, tooltip }`), `active` (a key), `on_select(args)` and `on_close(args)` (`args.key`), `actions` (buttons beside the tabs). The tabs go down the right side when the element is at least `min_width` pixels wide (560 by default) and along the top when it's narrower; `vertical = true` or `false` fixes it |
 | `gui.buffer{...}` | a Neovim window, see below |
-| `gui.input{...}` | a text field: `key` (keeps what's typed across re-renders), `value` (a new value replaces it), `placeholder`, `multiline` (wraps; Enter submits, Shift+Enter adds a line), `on_change(text)`, `on_submit(text)` (the field then clears), `autofocus` (takes the keyboard when the dock gets focus; Escape goes back to the editor), `grow`, `mono` (the typed text is in the editor's font: for keys and code; the placeholder stays in the UI font) |
+| `gui.input{...}` | a text field: `key` (keeps what's typed across re-renders), `value` (a new value replaces it), `placeholder`, `multiline` (wraps; Enter submits, Shift+Enter adds a line), `on_change(text)`, `on_submit(text)` (the field then clears, unless `clear_on_submit = false`), `autofocus` (takes the keyboard when the dock gets focus; Escape goes back to the editor), `grow`, `mono` (the typed text is in the editor's font: for keys and code; the placeholder stays in the UI font) |
 
 **Text** is a string, or a list of chunks: `{ { "text", "hl_group" }, ... }`,
 where a chunk can also be a plain string (in the element's `hl`). That's

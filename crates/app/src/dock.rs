@@ -759,11 +759,12 @@ fn row(
                 .when_some(host.mono.clone(), |d, f| d.font(f))
                 .text_size(host.ui.small)
                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                .child(crate::elements::rich(
+                .child(crate::elements::rich_on(
                     host,
                     &item.badge,
                     chrome.panel_fg,
                     &format!("row-{model}-{key}-badge"),
+                    fill,
                 ))
                 .into_any_element(),
         ));
@@ -900,6 +901,7 @@ impl DockView {
                     on_submit,
                     autofocus,
                     mono,
+                    clear_on_submit,
                     ..
                 } = el
                 {
@@ -913,7 +915,7 @@ impl DockView {
                             on_submit: *on_submit,
                         },
                         *autofocus,
-                        *mono,
+                        (*mono, *clear_on_submit),
                     ));
                 }
             });
@@ -936,7 +938,7 @@ impl DockView {
             self.field_handlers.borrow_mut().remove(&name);
         }
         let mono_font = host.mono.clone();
-        for (name, value, placeholder, multiline, handlers, autofocus, mono) in found {
+        for (name, value, placeholder, multiline, handlers, autofocus, (mono, clear)) in found {
             self.field_handlers
                 .borrow_mut()
                 .insert(name.clone(), handlers);
@@ -979,6 +981,7 @@ impl DockView {
                 f.multiline = multiline;
                 f.chrome = chrome;
                 f.font = mono.then(|| mono_font.clone()).flatten();
+                f.clear_on_submit = clear;
                 f.placeholder = placeholder.into();
                 if value != f.last_value {
                     if let Some(v) = &value {

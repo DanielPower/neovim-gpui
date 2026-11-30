@@ -336,6 +336,8 @@ pub enum Element {
         autofocus: bool,
         /// In the editor's monospace font: keys, code being typed.
         mono: bool,
+        /// Empty the field on submit (default true).
+        clear_on_submit: bool,
     },
     /// A Neovim window: an external window (`gui.buffer{}` opens one) drawn
     /// here and sized to fit. `None` while the widget is hidden.
@@ -536,6 +538,9 @@ impl Element {
                 grow: get_bool(v, "grow"),
                 autofocus: get_bool(v, "autofocus"),
                 mono: get_bool(v, "mono"),
+                clear_on_submit: get(v, "clear_on_submit")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true),
             },
             "buffer" => Element::Buffer {
                 win: get(v, "win").and_then(Value::as_u64),
@@ -925,7 +930,26 @@ mod tests {
             ("key", "k".into()),
             ("mono", true.into()),
         ]));
-        assert!(matches!(input, Element::Input { mono: true, .. }));
+        assert!(matches!(
+            input,
+            Element::Input {
+                mono: true,
+                clear_on_submit: true,
+                ..
+            }
+        ));
+        let keep = Element::decode(&map(vec![
+            ("t", "input".into()),
+            ("key", "k".into()),
+            ("clear_on_submit", false.into()),
+        ]));
+        assert!(matches!(
+            keep,
+            Element::Input {
+                clear_on_submit: false,
+                ..
+            }
+        ));
     }
 
     fn handler(id: u64) -> Value {

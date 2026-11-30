@@ -149,8 +149,20 @@ fn fg_of(host: &Host, hl: Option<&str>, fallback: Hsla) -> Hsla {
 /// and dots in a row, each in its group's colour.
 /// `id` names it uniquely in the window, for the symbols' tooltips.
 pub fn rich(host: &Host, spans: &[Span], fallback: Hsla, id: &str) -> AnyElement {
+    rich_on(host, spans, fallback, id, None)
+}
+
+/// [`rich`] on a fill other than the panel (a selected row): text is kept
+/// at 4.5:1 on `bg`, icons and dots at 3:1.
+pub fn rich_on(
+    host: &Host,
+    spans: &[Span],
+    fallback: Hsla,
+    id: &str,
+    bg: Option<Hsla>,
+) -> AnyElement {
     if !spans.iter().any(Span::is_symbol) {
-        return div().child(styled(host, spans)).into_any_element();
+        return div().child(styled_on(host, spans, bg)).into_any_element();
     }
     let mut symbols = 0;
     let size = host.ui.small + px(2.);
@@ -162,9 +174,13 @@ pub fn rich(host: &Host, spans: &[Span], fallback: Hsla, id: &str) -> AnyElement
             continue;
         }
         if !run.is_empty() {
-            row = row.child(styled(host, &std::mem::take(&mut run)));
+            row = row.child(styled_on(host, &std::mem::take(&mut run), bg));
         }
         let fg = fg_of(host, span.hl.as_deref(), fallback);
+        let fg = match bg {
+            Some(bg) => crate::theme::readable_either(fg, bg, 3.),
+            None => fg,
+        };
         let symbol = match &span.icon {
             Some(name) => icon_sized(host, name, size, fg),
             None => div()
@@ -189,7 +205,7 @@ pub fn rich(host: &Host, spans: &[Span], fallback: Hsla, id: &str) -> AnyElement
         });
     }
     if !run.is_empty() {
-        row = row.child(styled(host, &run));
+        row = row.child(styled_on(host, &run, bg));
     }
     row.into_any_element()
 }
