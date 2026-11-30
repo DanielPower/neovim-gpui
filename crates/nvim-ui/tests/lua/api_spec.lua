@@ -553,6 +553,67 @@ test("markdown scrolls to a line and finds images from a base folder", function(
   eq(t:find("spec.md2", { t = "markdown" }).base, vim.fn.getcwd())
 end)
 
+test("typing into a field that re-renders the widget loses nothing", function()
+  local typed, w = {}, nil
+  local clicks = 0
+  w = gui.widget({ id = "spec.typing", render = function()
+    return gui.col({
+      gui.input({ key = "filter", on_change = function(text)
+        typed[#typed + 1] = text
+        w:render()
+      end, on_submit = function(text)
+        typed[#typed + 1] = "submit " .. text
+      end }),
+      gui.button({ label = "Go", on_click = function()
+        clicks = clicks + 1
+      end }),
+    })
+  end })
+  -- The window still has the first tree's ids while Lua renders again
+  -- for every keystroke.
+  local first = t:find("spec.typing", { t = "input" })
+  local go = t:find("spec.typing", { t = "button" }).on_click["$fn"]
+  for i, text in ipairs({ "h", "hi", "hig", "high" }) do
+    gui._event(first.on_change["$fn"], text)
+    eq(#typed, i)
+  end
+  gui._event(first.on_submit["$fn"], "high")
+  eq(typed, { "h", "hi", "hig", "high", "submit high" })
+  -- A button from the tree before last still works (the window may not
+  -- have drawn the new one yet); from before that, it's gone.
+  w:render()
+  gui._event(go, { via = "mouse" })
+  eq(clicks, 0)
+  local now = t:find("spec.typing", { t = "button" }).on_click["$fn"]
+  w:render()
+  gui._event(now, { via = "mouse" })
+  eq(clicks, 1)
+end)
+
+test("a node filtered out and back keeps what the user did with it", function()
+  local tree = gui.tree_model()
+  local function give(filter)
+    local all = {
+      { key = "src", children = { { key = "src/a" } } },
+      { key = "lib", expanded = true, children = { { key = "lib/b" } } },
+      { key = "x" },
+    }
+    tree:set(vim.tbl_filter(function(i)
+      return not filter or i.key == "x"
+    end, all))
+  end
+  gui.widget({ id = "spec.filter", render = function()
+    return gui.tree({ model = tree })
+  end })
+  give()
+  t:expand(tree, "src")
+  t:expand(tree, "lib", false)
+  give(true)
+  eq(t:outline(tree), { "x" })
+  give()
+  eq(t:outline(tree), { "src", "  src/a", "lib", "x" })
+end)
+
 test("on_open says how an item was opened", function()
   local list = gui.list_model()
   list:set({ { key = "a" } })

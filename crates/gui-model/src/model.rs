@@ -252,6 +252,14 @@ struct Node {
     loading: bool,
 }
 
+impl Node {
+    /// Whether it has (or can load) children: only those have an expansion
+    /// worth remembering.
+    fn can_expand(&self) -> bool {
+        self.item.has_children || self.children.as_ref().is_some_and(|c| !c.is_empty())
+    }
+}
+
 /// A visible row: an item at a depth.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Row {
@@ -282,7 +290,15 @@ pub struct TreeModel {
     /// Whether any item wraps (since the last [`Change::Set`]), so rows
     /// can differ in height and the view has to measure them.
     pub wraps: bool,
+    /// Whether nodes that left the tree were open, by key, so a node that
+    /// comes back (a filter cleared) is as the user left it. The oldest go
+    /// first past [`REMEMBERED`].
+    remembered: HashMap<String, bool>,
+    remembered_order: std::collections::VecDeque<String>,
 }
+
+/// How many nodes that left a tree have their expansion remembered.
+const REMEMBERED: usize = 10_000;
 
 /// What the GUI should do after a change.
 #[derive(Debug, Default, PartialEq)]
@@ -350,6 +366,13 @@ impl TreeModel {
             self.remove_subtree(&key);
         }
         let mut item = keep_state(old, item);
+        if !old.contains_key(&key)
+            && let Some(&expanded) = self.remembered.get(&key)
+        {
+            let can_expand =
+                item.has_children || item.children.as_ref().is_some_and(|c| !c.is_empty());
+            item.expanded = expanded && can_expand;
+        }
         self.wraps |= item.wrap;
         let given = item.children.take();
         let mut node = Node {
@@ -409,8 +432,32 @@ impl TreeModel {
     /// Forget a node and everything under it, leaving its parent's list alone.
     fn drop_nodes(&mut self, key: &str) {
         if let Some(node) = self.nodes.remove(key) {
+            if node.can_expand() {
+                self.remember(key, node.expanded);
+            }
             for child in node.children.unwrap_or_default() {
                 self.drop_nodes(&child);
+            }
+        }
+    }
+
+    /// Note whether a node that left the tree was open.
+    fn remember(&mut self, key: &str, expanded: bool) {
+        if self.remembered.insert(key.to_string(), expanded).is_none() {
+            self.remembered_order.push_back(key.to_string());
+            while self.remembered_order.len() > REMEMBERED {
+                if let Some(k) = self.remembered_order.pop_front() {
+                    self.remembered.remove(&k);
+                }
+            }
+        }
+    }
+
+    /// Remember the nodes of `old` that didn't come back.
+    fn remember_gone(&mut self, old: &HashMap<String, Node>) {
+        for (key, node) in old {
+            if node.can_expand() && !self.nodes.contains_key(key) {
+                self.remember(key, node.expanded);
             }
         }
     }
@@ -439,6 +486,7 @@ impl TreeModel {
                     let k = self.insert(item, None, &old, &mut effects);
                     self.roots.push(k);
                 }
+                self.remember_gone(&old);
                 self.rows_dirty = true;
             }
             Change::Splice {
@@ -466,6 +514,7 @@ impl TreeModel {
                     let at = at.min(list.len());
                     list.splice(at..at, keys);
                 }
+                self.remember_gone(&old);
                 self.rows_dirty = true;
             }
             Change::Update(item) => {
@@ -505,6 +554,7 @@ impl TreeModel {
                     node.item.has_children = !keys.is_empty() || node.item.has_children;
                     node.children = Some(keys);
                 }
+                self.remember_gone(&old);
                 self.rows_dirty = true;
             }
             Change::Expand { key, expanded } => {
@@ -853,6 +903,40 @@ mod tests {
         // with Children if they changed.
         assert!(e.load.is_empty());
         assert_eq!(keys(&mut m), ["src", "  src/a", "y"]);
+    }
+
+    #[test]
+    fn nodes_that_leave_and_come_back_keep_their_expansion() {
+        // A filter takes "src" out and puts it back: it's open again, and
+        // "lib", which the user closed, stays closed though it starts open.
+        let lib = || Item {
+            expanded: true,
+            ..dir("lib")
+        };
+        let mut m = TreeModel::new();
+        m.apply(Change::Set(vec![dir("src"), lib(), item("x")]));
+        m.set_expanded("src", true);
+        m.set_expanded("lib", false);
+        m.apply(Change::Children {
+            parent: "src".into(),
+            items: vec![item("src/a")],
+        });
+        m.apply(Change::Set(vec![item("x")]));
+        assert_eq!(keys(&mut m), ["x"]);
+        let e = m.apply(Change::Set(vec![dir("src"), lib(), item("x")]));
+        // Open, so its children load again.
+        assert_eq!(e.load, ["src"]);
+        assert!(m.is_expanded("src") && !m.is_expanded("lib"));
+        // Removed one by one, too.
+        m.set_expanded("lib", true);
+        m.apply(Change::Remove("lib".into()));
+        m.apply(Change::Splice {
+            parent: None,
+            at: 0,
+            delete: 0,
+            items: vec![dir("lib")],
+        });
+        assert!(m.is_expanded("lib"));
     }
 
     #[test]

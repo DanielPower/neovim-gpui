@@ -379,7 +379,10 @@ end
 **Expansion.** `expanded` is where a node starts: it's only read when its
 key first appears. After that the user's choice is kept, whether or not the
 item brings its own `children`, so refreshing a tree never folds it up or
-opens what the user closed. `tree:expand(key, expanded)` opens or closes a
+opens what the user closed. That holds for a node that leaves the tree and
+comes back, as when a filter hides it and is cleared: whether it was open
+is remembered by key (for the last 10,000 nodes with children that left),
+though children it loaded are loaded again. `tree:expand(key, expanded)` opens or closes a
 node yourself, `tree:is_expanded(key)` tells you whether it's open, and
 `on_expand` on the model tells you when the user opens or closes one, say
 to save it for next time:

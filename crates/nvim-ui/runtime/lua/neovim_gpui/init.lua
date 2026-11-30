@@ -101,22 +101,77 @@ local function use_group(name)
 end
 
 local handler_owner = {}
+-- A widget's handlers from the render before the last, kept alive until
+-- the next one: until the GUI has drawn a new tree, a click or a key can
+-- still come with the old ids.
+local owner_prev = {}
+-- Handlers of elements that keep their identity across renders (a text
+-- field's on_change and on_submit, by the field's key): [id] = slot, and
+-- [owner][slot] = the newest id. An event for a retired id goes to the
+-- newest handler of its slot, so typing into a field whose on_change
+-- re-renders the widget loses no keystrokes, however far the GUI is
+-- behind. Old ids are forgotten once they're far behind. A slot names the
+-- widget too: "<widget id>\0input\0<key>\0on_change".
+local slot_of = {}
+local slot_latest = {}
 
-local function release(owner)
-  for _, id in ipairs(owner_handlers[owner] or {}) do
+local function drop(ids)
+  for _, id in ipairs(ids or {}) do
     handlers[id] = nil
     handler_owner[id] = nil
   end
+end
+
+local function release(owner)
+  drop(owner_handlers[owner])
+  drop(owner_prev[owner])
+  owner_prev[owner] = nil
   owner_handlers[owner] = {}
 end
 
-local function handler(owner, fn)
+--- Like release, for a widget setting a new tree: the last generation
+--- stays alive until the next set (see owner_prev).
+local function retire(owner)
+  drop(owner_prev[owner])
+  owner_prev[owner] = owner_handlers[owner]
+  owner_handlers[owner] = {}
+end
+
+local function handler(owner, fn, slot)
   local id = next_handler
   next_handler = next_handler + 1
   handlers[id] = fn
   handler_owner[id] = owner
   table.insert(owner_handlers[owner], id)
+  if slot then
+    slot_of[id] = slot
+    slot_latest[slot] = id
+  end
+  if id % 1000 == 0 then
+    for old in pairs(slot_of) do
+      if old < id - 20000 then
+        slot_of[old] = nil
+      end
+    end
+  end
   return { ["$fn"] = id }
+end
+
+-- The handler an event's id names: its own, or for a retired field
+-- handler, the newest in its slot.
+local function find_handler(id)
+  local fn = handlers[id]
+  if fn then
+    return fn, handler_owner[id]
+  end
+  local slot = slot_of[id]
+  if not slot then
+    return nil
+  end
+  local cur = slot_latest[slot]
+  if cur and handlers[cur] then
+    return handlers[cur], handler_owner[cur]
+  end
 end
 
 -- Text: a string, or a list of { text, hl_group } chunks. In badges a
@@ -415,7 +470,13 @@ serialize = function(owner, el)
       children[k] = v
       n = math.max(n, k)
     elseif type(v) == "function" then
-      out[k] = handler(owner, v)
+      -- A text field's handlers keep their slot across renders (see
+      -- slot_of), so typing that re-renders the widget loses nothing.
+      local slot = el.t == "input"
+        and el.key ~= nil
+        and type(owner.id) == "string"
+        and table.concat({ owner.id, "input", tostring(el.key), k }, "\0")
+      out[k] = handler(owner, v, slot or nil)
     elseif text_props[k] then
       out[k] = spans(v, el.hl)
     elseif k == "hl" or k:match("_hl$") then
@@ -760,7 +821,7 @@ end
 
 --- Replace the widget's content with an element tree.
 function Widget:set(tree)
-  release(self)
+  retire(self)
   self._tree = tree
   self._wanted = {}
   local out = serialize(self, tree)
@@ -1104,6 +1165,9 @@ local function new_model(kind, opts)
     _nodes = {},
     _kids = {},
     _expanded = {},
+    -- Whether nodes that left were open, by key (see forget).
+    _gone = {},
+    _gone_order = {},
   }, Model)
   next_model = next_model + 1
   models[m.id] = m
@@ -1113,11 +1177,32 @@ end
 local ROOT = {} -- the key of the top level in _kids
 
 -- Forget a node and everything under it (it left the window's tree).
+local REMEMBERED = 10000
+
 local function forget(m, key)
   for _, k in ipairs(m._kids[key] or {}) do
     if m._nodes[k] and m._nodes[k].parent == key then
       forget(m, k)
     end
+  end
+  -- Remember whether it was open, so it is again if it comes back (a
+  -- filter cleared), as the window does; the oldest go past REMEMBERED.
+  local node = m._nodes[key]
+  if node and (node.item.has_children or (node.item.children and #node.item.children > 0)) then
+    if m._gone[key] == nil then
+      m._gone_order[#m._gone_order + 1] = key
+      if #m._gone_order > REMEMBERED * 2 then
+        local keep = {}
+        for i = #m._gone_order - REMEMBERED + 1, #m._gone_order do
+          keep[#keep + 1] = m._gone_order[i]
+        end
+        for i = 1, #m._gone_order - REMEMBERED do
+          m._gone[m._gone_order[i]] = nil
+        end
+        m._gone_order = keep
+      end
+    end
+    m._gone[key] = m._expanded[key] == true
   end
   m._kids[key] = nil
   m._nodes[key] = nil
@@ -1143,14 +1228,18 @@ local function record(m, parent, items)
     keys[i] = key
     local old = m._nodes[key]
     if old and old.parent ~= parent then
-      -- Moved here from elsewhere: it starts again.
+      -- Moved here from elsewhere: it starts again (open if it was).
       forget(m, key)
       old = nil
     end
     m._nodes[key] = { item = item, parent = parent }
     local can_expand = item.has_children or (item.children and #item.children > 0)
     if not old then
-      m._expanded[key] = (item.expanded and can_expand) and true or nil
+      local start = item.expanded
+      if m._gone[key] ~= nil then
+        start = m._gone[key]
+      end
+      m._expanded[key] = (start and can_expand) and true or nil
     elseif not can_expand then
       m._expanded[key] = nil
     end
@@ -1496,9 +1585,9 @@ end
 
 --- A handler fired: a click, a submit. `args` depends on the element.
 function M._event(id, args)
-  local fn = handlers[id]
+  local fn, owner = find_handler(id)
   if fn then
-    leave_views(handler_owner[id])
+    leave_views(owner)
     xpcall(fn, function(e)
       report(debug.traceback(e, 2))
     end, args)
