@@ -227,6 +227,14 @@ the frame (`renderer/floats.rs`):
   right above it. Clicks, the cursor and scrolling use the smaller cells
   (`renderer/hover.rs`'s `GridBox`); anything mapping pixels to a grid's
   cells must go through it.
+- The completion docs float (the selected item's `info`, with `popup` in
+  'completeopt') is prose too and gets the same smaller font. Neovim only
+  places that float beside a menu it draws itself, so the GUI tells it where
+  the native menu is (`nvim_ui_pum_set_bounds`, in global-grid cells rounded
+  outward, so the float can't overlap the menu) and `neovim_gpui.pum` opens
+  the float: on the menu's right, or its left when there's more room there,
+  level with the menu's top (its bottom when the menu opens above the
+  cursor), as markdown. It never takes the keyboard; the wheel scrolls it.
 - `vim.g.neovim_gpui = { floats = false }` turns all of this off.
 
 ## Components
@@ -352,7 +360,8 @@ the frame (`renderer/floats.rs`):
   of key hints: the key in a `badge_bg` chip, its name in `muted` (the
   default choice in `panel_fg`).
 - **Completion menu:** raised, kind icons in a coloured column, the word in
-  mono, the kind or source right-aligned in `muted`.
+  mono, the kind or source right-aligned in `muted`. The selected item's
+  docs sit in a float beside it (see "Floating windows").
 - **Picker (`vim.ui.select`/`input`):** like the palette, with a footer of key
   hints ("↑↓ move", "⏎ pick", "Esc cancel") and a count.
 - **Messages:** toasts at the bottom right, raised, with a severity icon,

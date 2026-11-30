@@ -375,6 +375,9 @@ pub struct Frame {
     /// Where text input is going: the grid cursor or the command line cursor.
     /// The IME candidate window is placed here.
     pub ime_cursor: Option<Bounds<Pixels>>,
+    /// Where the completion menu was drawn, in the global grid's cells, for
+    /// `nvim_ui_pum_set_bounds`.
+    pub pum_bounds: Option<nvim_ui::PumBounds>,
     /// Where each grid was drawn, bottom to top, for mouse hits.
     pub grid_boxes: Vec<GridBox>,
     /// Where the floating layer starts in `items`: floats and their cards,
@@ -779,6 +782,7 @@ pub fn build_frame(
             tab_hits: Vec::new(),
             message_hits: Vec::new(),
             ime_cursor: None,
+            pum_bounds: None,
             grid_boxes: Vec::new(),
             above: 0,
             strip_covers: Vec::new(),
@@ -894,6 +898,7 @@ pub fn build_grid_frame(
             tab_hits: Vec::new(),
             message_hits: Vec::new(),
             ime_cursor: None,
+            pum_bounds: None,
             grid_boxes: Vec::new(),
             above: 0,
             strip_covers: Vec::new(),

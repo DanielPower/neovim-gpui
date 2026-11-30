@@ -778,3 +778,55 @@ fn hover_styling_follows_g_neovim_gpui() {
     );
     assert_eq!(border.as_str(), Some("┌"));
 }
+
+#[test]
+fn completion_docs_float_beside_the_reported_menu() {
+    let Some((nvim, rx)) = spawn_hooked("set completeopt=menuone,noselect,popup") else {
+        eprintln!("skipping: no nvim");
+        return;
+    };
+    let mut ui = nvim_ui::ui::UiState::new();
+    drain_hovers(&rx, &mut ui, 300);
+    lua(
+        &nvim,
+        "function _G.C() vim.fn.complete(vim.fn.col('.'), { \
+           {word = 'alpha', info = 'Alpha docs\\n\\nMore about `alpha`.'}, \
+           {word = 'beta'} }) return '' end \
+         vim.keymap.set('i', '<F5>', '<C-r>=v:lua.C()<CR>')",
+    );
+    block_on(nvim.input("i<F5><C-n>")).expect("input");
+    drain_hovers(&rx, &mut ui, 200);
+    assert!(ui.popupmenu.is_some(), "menu shown");
+    // Nothing until the GUI says where the menu is.
+    let docs = "local w for _, x in ipairs(vim.api.nvim_list_wins()) do \
+                  if vim.api.nvim_win_get_config(x).relative ~= '' then w = x end end \
+                if not w then return '' end \
+                local c = vim.api.nvim_win_get_config(w) \
+                return table.concat({c.anchor, c.row, c.col, c.width, \
+                  vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(w), 0, 1, false)[1]}, ' ')";
+    let menu = |width, height, row, col| nvim_ui::PumBounds {
+        width,
+        height,
+        row,
+        col,
+    };
+    nvim.pum_set_bounds(menu(20, 3, 1, 0)).expect("bounds");
+    let hovers = drain_hovers(&rx, &mut ui, 300);
+    assert_eq!(hovers.len(), 1, "docs float drawn like hover docs");
+    assert_eq!(lua(&nvim, docs).as_str(), Some("NW 1 20 19 Alpha docs"));
+    let pos = lua(&nvim, "return vim.inspect(vim.fn.pum_getpos())");
+    assert!(
+        pos.as_str().unwrap_or("").contains("width = 20"),
+        "pum_getpos reports the bounds: {pos}"
+    );
+
+    // No room on the right: it goes on the left, ending at the menu.
+    nvim.pum_set_bounds(menu(20, 3, 1, 60)).expect("bounds");
+    drain_hovers(&rx, &mut ui, 300);
+    assert_eq!(lua(&nvim, docs).as_str(), Some("NE 1 60 19 Alpha docs"));
+
+    // An item without docs hides it.
+    block_on(nvim.input("<C-n>")).expect("input");
+    drain_hovers(&rx, &mut ui, 300);
+    assert_eq!(lua(&nvim, docs).as_str(), Some(""));
+}

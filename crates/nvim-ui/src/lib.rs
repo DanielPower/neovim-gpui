@@ -249,11 +249,25 @@ pub const STATE_NOTIFICATION: &str = "neovim_gpui.state";
 /// maps, each with an `op` field.
 pub const UI_NOTIFICATION: &str = "neovim_gpui.ui";
 
+/// Where the GUI drew the completion menu, in whole cells of the global
+/// grid (rounded outward). See [`Neovim::pum_set_bounds`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PumBounds {
+    pub width: u32,
+    pub height: u32,
+    pub row: u32,
+    pub col: u32,
+}
+
 /// Lua modules the config hook makes available to `require`, by module name.
 pub const RUNTIME: &[(&str, &str)] = &[
     (
         "neovim_gpui",
         include_str!("../runtime/lua/neovim_gpui/init.lua"),
+    ),
+    (
+        "neovim_gpui.pum",
+        include_str!("../runtime/lua/neovim_gpui/pum.lua"),
     ),
     (
         "neovim_gpui.tabs",
@@ -328,6 +342,10 @@ for name, source in pairs(runtime) do
 end
 local gui = require("neovim_gpui")
 gui._setup(chan, ui_method)
+require("neovim_gpui.pum")._setup(function(win)
+  local scale = hover_scale()
+  if scale then vim.rpcnotify(chan, hover_method, win, scale) end
+end)
 local sides = { left = true, right = true, bottom = true }
 local usage = "usage: :Gpui toggle|open|close left|right|bottom, :Gpui focus {widget}, "
   .. ":Gpui move {widget} left|right|bottom, :Gpui window"
@@ -947,6 +965,32 @@ impl Neovim {
                 grid.into(),
                 row.into(),
                 col.into(),
+            ],
+        )
+    }
+
+    /// Tell Neovim where the GUI drew the completion menu, in cells of the
+    /// global grid (`nvim_ui_pum_set_bounds`), so `pum_getpos()` and
+    /// `CompleteChanged` report it, and show the selected item's
+    /// documentation beside it (see `neovim_gpui.pum`).
+    pub fn pum_set_bounds(&self, bounds: PumBounds) -> Result<(), RpcError> {
+        let PumBounds {
+            width,
+            height,
+            row,
+            col,
+        } = bounds;
+        let cells: Vec<Value> = [width, height, row, col]
+            .into_iter()
+            .map(|n| Value::from(n as f64))
+            .collect();
+        self.client
+            .notify("nvim_ui_pum_set_bounds", cells.clone())?;
+        self.client.notify(
+            "nvim_exec_lua",
+            vec![
+                "require('neovim_gpui.pum').bounds(...)".into(),
+                Value::Array(cells),
             ],
         )
     }

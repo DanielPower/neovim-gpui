@@ -242,6 +242,7 @@ fn strip(
         .flex()
         .flex_row()
         .overflow_x_scroll()
+        .when_some(host.tab_scroll.get(&win), |d, h| d.track_scroll(h))
         .bg(chrome.tabbar_bg)
         .text_color(chrome.tab_fg)
         .text_size(host.ui.small)

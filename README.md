@@ -136,7 +136,10 @@ vim.g.neovim_gpui = { default_mappings = false }
 ```
 
 Hover floats (anything opened with `vim.lsp.util.open_floating_preview`) use
-85% of the editor's font size. To change that, or to draw them at full size:
+85% of the editor's font size, and so does the selected completion item's
+documentation, which shows beside the completion menu when `'completeopt'`
+contains `popup` (Neovim leaves that to the GUI when the GUI draws the
+menu). To change that, or to draw them at full size:
 
 ```lua
 vim.g.neovim_gpui = { hover = { font_scale = 0.75 } }
