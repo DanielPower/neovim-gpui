@@ -669,26 +669,32 @@ impl DockView {
                     let tab = tab.id.clone();
                     drop_host.update(cx, |h, cx| h.move_widget(&tab, side, index, cx));
                 });
-            if let Some(glyph) = &w.spec.icon {
-                let fg = if selected {
-                    chrome.tab_active_fg
-                } else {
-                    chrome.tab_fg
-                };
-                tab = tab.child(match crate::icons::get(glyph) {
-                    Some(_) => gpui::svg()
-                        .path(crate::icons::path(glyph))
-                        .flex_none()
-                        .size(ui.icon)
-                        .text_color(fg)
-                        .group_hover(tab_group, |s| s.text_color(chrome.tab_active_fg))
-                        .into_any_element(),
-                    None => crate::elements::glyph(host, glyph.clone())
-                        .text_size(ui.icon)
-                        .into_any_element(),
-                });
-            }
-            bar = bar.child(tab.child(title));
+            // Icon-only, named in a tooltip, so more tabs fit. A widget
+            // without an icon shows its title instead.
+            let fg = if selected {
+                chrome.tab_active_fg
+            } else {
+                chrome.tab_fg
+            };
+            tab = match &w.spec.icon {
+                Some(glyph) => tab
+                    .px(px(8.))
+                    .tooltip(crate::elements::tooltip(title.clone(), chrome))
+                    .child(match crate::icons::get(glyph) {
+                        Some(_) => gpui::svg()
+                            .path(crate::icons::path(glyph))
+                            .flex_none()
+                            .size(ui.icon)
+                            .text_color(fg)
+                            .group_hover(tab_group, |s| s.text_color(chrome.tab_active_fg))
+                            .into_any_element(),
+                        None => crate::elements::glyph(host, glyph.clone())
+                            .text_size(ui.icon)
+                            .into_any_element(),
+                    }),
+                None => tab.child(title),
+            };
+            bar = bar.child(tab);
         }
         // The empty rest of the bar: drop to put a tab last.
         let drop_host = self.host.clone();

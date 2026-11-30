@@ -32,7 +32,7 @@ radius and spacing constants). Use them instead of literal colours and sizes.
 | Use | Font | Size | Weight |
 | --- | --- | --- | --- |
 | Labels, tabs, buttons, list rows, prose | UI font | `ui.text` (13px) | regular |
-| Dock tab labels, section headers, palette titles | UI font | `ui.text` | medium (tabs), semibold (headers) |
+| Section headers, palette titles, dock tabs without an icon | UI font | `ui.text` | medium (tabs), semibold (headers) |
 | Badges, key hints, sources, counts, status items | UI font, or mono for data | `ui.small` (about 11.5px) | regular or medium |
 | Code, paths being typed, command line, completion words, hashes, positions | editor's font (`mono_font()`) | the editor's size or `ui.small` | regular |
 
@@ -223,8 +223,11 @@ the frame (`renderer/floats.rs`):
 
 ## Components
 
-- **Dock tab bar:** `tab_bar` tall, icon and label in medium weight, `muted`
-  for inactive tabs, an underline for the active one (see Focus).
+- **Dock tab bar:** `tab_bar` tall, one icon per widget with its title in a
+  tooltip, so more tabs fit; a widget with no icon shows its title in
+  medium weight instead. Inactive tabs are `tab_fg`, the active one
+  `tab_active_fg` with an underline (see Focus). Give every widget an
+  `icon`.
 - **List and tree rows:** `row` tall, rounded selection inset 4px from the
   edges, indent guides as hairlines, Lucide chevrons, `desc` in
   `muted`, badges at the right in `ui.small`.

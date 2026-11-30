@@ -25,7 +25,7 @@ local w
 w = gui.widget({
   id = "my-plugin.counter",  -- stable: the saved layout refers to it
   title = "Counter",
-  icon = "info",              -- a bundled Lucide icon, or any Nerd Font glyph
+  icon = "info",              -- the dock tab (title in its tooltip): a bundled Lucide icon, or any Nerd Font glyph
   location = "right",         -- "left" (default), "right" or "bottom"
   keys = { r = function() clicks = 0; w:render() end },  -- while focused
   on_show = function() end,   -- the tab became visible
