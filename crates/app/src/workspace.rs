@@ -940,6 +940,8 @@ impl Render for Workspace {
                 .overflow_hidden()
                 .child(self.editor.clone())
                 .child(tabs)
+                // Floats go over the strips as they do over the windows.
+                .child(crate::editor::floating_layer(&self.editor))
                 .children(crate::notices::overlay(
                     &self.host,
                     self.editor.read(cx).messages_inset.clone(),
