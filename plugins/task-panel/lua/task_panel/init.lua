@@ -9,7 +9,7 @@
 local M = {}
 
 local api = vim.api
-local uv = vim.uv or vim.loop
+local uv = vim.uv
 local discover = require("task_panel.discover")
 local parse = require("task_panel.parse")
 local S = vim.diagnostic.severity

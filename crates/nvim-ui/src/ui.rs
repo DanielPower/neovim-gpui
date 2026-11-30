@@ -345,24 +345,13 @@ impl Message {
 
     /// Prompts wait for an answer, so they must stay up until Neovim clears them.
     pub fn is_prompt(&self) -> bool {
-        matches!(
-            self.kind.as_str(),
-            "confirm" | "confirm_sub" | "return_prompt"
-        )
+        matches!(self.kind.as_str(), "confirm" | "confirm_sub")
     }
 }
 
 /// Message kinds that are a command's output, sent a line at a time.
 fn is_output(kind: &str) -> bool {
     matches!(kind, "" | "list_cmd" | "lua_print" | "echomsg")
-}
-
-/// Whether a showmode message contradicts normal mode: anything like
-/// `-- INSERT --` or `-- VISUAL --`, but not `-- (insert) --` or `recording @q`.
-fn is_stale_in_normal_mode(showmode: &StyledText) -> bool {
-    let text = crate::redraw::styled_plain(showmode);
-    let text = text.trim_start();
-    text.starts_with("-- ") && !text.starts_with("-- (")
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -377,8 +366,6 @@ pub struct Tabline {
 pub struct UiState {
     pub grids: HashMap<GridId, Grid>,
     pub placements: HashMap<GridId, Placement>,
-    /// Counts floats as they're shown, for their stacking order.
-    float_seq: u64,
     pub highlights: HashMap<HlId, HlAttrs>,
     pub default_colors: DefaultColors,
     pub cursor: Option<CursorPos>,
@@ -405,9 +392,6 @@ pub struct UiState {
     /// `message_serial` at the last `flush`: messages after it arrived in the
     /// batch being received.
     serial_at_flush: u64,
-    /// Neovim is waiting at a "Press ENTER" prompt. It's shown as a hint
-    /// with the messages rather than as a message of its own.
-    pub return_prompt: bool,
     pub showmode: StyledText,
     pub showcmd: StyledText,
     pub ruler: StyledText,
@@ -535,36 +519,18 @@ impl UiState {
                 win,
                 anchor,
                 anchor_grid,
-                anchor_row,
-                anchor_col,
                 zindex,
                 compindex,
-                screen_pos,
+                screen_pos: (row, col),
                 ..
             } => {
-                // Neovim 0.12 says which float of equal z-index is on top.
-                // Before that, do what its compositor does: a float goes on
-                // top of its z-index when it's first shown, and stays there
-                // when it's only moved.
-                let compindex = match (compindex, self.placements.get(&grid)) {
-                    (Some(c), _) => c,
-                    (None, Some(Placement::Float { compindex, .. })) => *compindex,
-                    (None, _) => {
-                        self.float_seq += 1;
-                        self.float_seq
-                    }
-                };
-                let (row, col) = match screen_pos {
-                    Some((row, col)) => (row as f64, col as f64),
-                    None => self.float_origin(grid, &anchor, anchor_grid, anchor_row, anchor_col),
-                };
                 self.placements.insert(
                     grid,
                     Placement::Float {
                         win,
-                        row,
-                        col,
-                        zindex: zindex.unwrap_or(50),
+                        row: row as f64,
+                        col: col as f64,
+                        zindex,
                         compindex,
                         anchor_bottom: anchor.starts_with('S'),
                         anchor_right: anchor.ends_with('E'),
@@ -596,13 +562,6 @@ impl UiState {
                 self.modes = modes;
             }
             E::ModeChange { mode, mode_idx } => {
-                // Leaving insert mode from a completion, Neovim (0.11) sends
-                // `-- INSERT --` again right before switching to normal mode
-                // and never clears it. In normal mode only `recording @q` and
-                // `-- (insert) --` (after <C-o>) belong there.
-                if mode == "normal" && is_stale_in_normal_mode(&self.showmode) {
-                    self.showmode.clear();
-                }
                 self.mode = mode;
                 self.mode_idx = mode_idx as usize;
             }
@@ -745,15 +704,11 @@ impl UiState {
             } => {
                 self.show_message(kind, content, replace_last, append, id);
             }
-            E::MsgClear => {
-                self.messages.clear();
-                self.return_prompt = false;
-            }
+            E::MsgClear => self.messages.clear(),
             E::MsgShowmode { content } => self.showmode = content,
             E::MsgShowcmd { content } => self.showcmd = content,
             E::MsgRuler { content } => self.ruler = content,
             E::MsgHistoryShow { entries, .. } => self.message_history = Some(entries),
-            E::MsgHistoryClear => self.message_history = None,
 
             E::TablineUpdate {
                 current_tab,
@@ -785,10 +740,6 @@ impl UiState {
             // `:echo ""` clears the message area.
             "empty" => {
                 self.messages.clear();
-                return;
-            }
-            "return_prompt" => {
-                self.return_prompt = true;
                 return;
             }
             // The search the user just typed, echoed back: the command line
@@ -972,36 +923,6 @@ impl UiState {
     /// The highlight id for a built-in UI group, or the default.
     pub fn group_hl(&self, name: &str) -> HlId {
         self.hl_groups.get(name).copied().unwrap_or(0)
-    }
-
-    /// Top-left of a float in global-grid cells, from its anchor (Neovim < 0.11).
-    fn float_origin(
-        &self,
-        grid: GridId,
-        anchor: &str,
-        anchor_grid: GridId,
-        anchor_row: f64,
-        anchor_col: f64,
-    ) -> (f64, f64) {
-        let (base_row, base_col) = self
-            .placements
-            .get(&anchor_grid)
-            .map(Placement::origin)
-            .unwrap_or((0.0, 0.0));
-        let (w, h) = self
-            .grids
-            .get(&grid)
-            .map(|g| (g.width as f64, g.height as f64))
-            .unwrap_or_default();
-        let mut row = base_row + anchor_row;
-        let mut col = base_col + anchor_col;
-        if anchor.starts_with('S') {
-            row -= h;
-        }
-        if anchor.ends_with('E') {
-            col -= w;
-        }
-        (row.max(0.0), col.max(0.0))
     }
 
     /// The font scale to draw `grid` at, if it's a hover float.
@@ -1211,26 +1132,6 @@ mod tests {
         }
     }
 
-    fn showmode(text: &str) -> RedrawEvent {
-        RedrawEvent::MsgShowmode {
-            content: if text.is_empty() {
-                Vec::new()
-            } else {
-                vec![crate::redraw::StyledChunk {
-                    hl: 0,
-                    text: text.into(),
-                }]
-            },
-        }
-    }
-
-    fn mode(name: &str) -> RedrawEvent {
-        RedrawEvent::ModeChange {
-            mode: name.into(),
-            mode_idx: 0,
-        }
-    }
-
     #[test]
     fn cursor_blinks_after_the_wait() {
         use std::time::Duration;
@@ -1244,32 +1145,6 @@ mod tests {
         assert_eq!(blink.phase(ms(700)), (false, ms(250)));
         assert_eq!(blink.phase(ms(950)), (true, ms(400)));
         assert_eq!(blink.phase(ms(1350)), (false, ms(250)));
-    }
-
-    #[test]
-    fn stale_insert_mode_is_cleared_in_normal_mode() {
-        let mut ui = UiState::new();
-        // What Neovim 0.11.5 sends for `<C-n>` then `<Esc>` in insert mode.
-        for e in [
-            showmode("-- INSERT --"),
-            mode("insert"),
-            showmode("-- Keyword completion (^N^P) Pattern not found"),
-            showmode(""),
-            showmode("-- Keyword completion (^N^P) Pattern not found"),
-            showmode("-- INSERT --"),
-            mode("normal"),
-        ] {
-            ui.apply(e);
-        }
-        assert!(ui.showmode.is_empty());
-
-        // `<C-o>` from insert mode, and recording, keep their text.
-        ui.apply(showmode("-- (insert) --"));
-        ui.apply(mode("normal"));
-        assert!(!ui.showmode.is_empty());
-        ui.apply(showmode("recording @q"));
-        ui.apply(mode("normal"));
-        assert!(!ui.showmode.is_empty());
     }
 
     fn state_with_grid(width: u64, height: u64) -> UiState {
@@ -1416,81 +1291,13 @@ mod tests {
                 anchor_row: 0.0,
                 anchor_col: 0.0,
                 mouse_enabled: true,
-                zindex: Some(50),
-                compindex: Some(compindex),
-                screen_pos: Some((0, 0)),
+                zindex: 50,
+                compindex,
+                screen_pos: (0, 0),
             });
         }
         let order: Vec<_> = ui.draw_order().into_iter().map(|(g, _)| g).collect();
         assert_eq!(order, vec![1, 6, 5]);
-    }
-
-    #[test]
-    fn floats_shown_later_are_on_top_without_compindex() {
-        let mut ui = UiState::new();
-        for grid in [1, 7, 8] {
-            ui.apply(RedrawEvent::GridResize {
-                grid,
-                width: 10,
-                height: 3,
-            });
-        }
-        // Telescope's windows arrive highest grid first; Neovim's
-        // compositor stacks each new float on top, and moving one keeps it.
-        for grid in [8, 7, 8] {
-            ui.apply(RedrawEvent::WinFloatPos {
-                grid,
-                win: Handle(1000 + grid as i64),
-                anchor: "NW".into(),
-                anchor_grid: 1,
-                anchor_row: 0.0,
-                anchor_col: 0.0,
-                mouse_enabled: true,
-                zindex: Some(50),
-                compindex: None,
-                screen_pos: None,
-            });
-        }
-        let order: Vec<_> = ui.draw_order().into_iter().map(|(g, _)| g).collect();
-        assert_eq!(order, vec![1, 8, 7]);
-    }
-
-    #[test]
-    fn floats_resolve_anchor_when_screen_pos_missing() {
-        let mut ui = UiState::new();
-        ui.apply(RedrawEvent::GridResize {
-            grid: 2,
-            width: 80,
-            height: 20,
-        });
-        ui.apply(RedrawEvent::GridResize {
-            grid: 4,
-            width: 10,
-            height: 3,
-        });
-        ui.apply(RedrawEvent::WinPos {
-            grid: 2,
-            win: Handle(1000),
-            start_row: 1,
-            start_col: 5,
-            width: 80,
-            height: 20,
-        });
-        ui.apply(RedrawEvent::WinFloatPos {
-            grid: 4,
-            win: Handle(1001),
-            anchor: "SE".into(),
-            anchor_grid: 2,
-            anchor_row: 10.0,
-            anchor_col: 30.0,
-            mouse_enabled: true,
-            zindex: Some(50),
-            compindex: None,
-            screen_pos: None,
-        });
-        assert_eq!(ui.placements[&4].origin(), (8.0, 25.0));
-        let order: Vec<_> = ui.draw_order().into_iter().map(|(g, _)| g).collect();
-        assert_eq!(order, [2, 4]);
     }
 
     #[test]
@@ -1527,9 +1334,9 @@ mod tests {
             anchor_row: 5.0,
             anchor_col: 20.0,
             mouse_enabled: true,
-            zindex: Some(50),
-            compindex: None,
-            screen_pos: Some((5, 20)),
+            zindex: 50,
+            compindex: 1,
+            screen_pos: (5, 20),
         });
         assert_eq!(ui.grid_at(6.5, 21.2), Some((4, 1, 1)));
         assert_eq!(ui.grid_at(3.0, 4.0), Some((2, 3, 4)));
@@ -1594,9 +1401,8 @@ mod tests {
         // What `:version` sends: a blank line, then a message per line.
         for e in [
             show("", "\n"),
-            show("", "NVIM v0.11.5"),
+            show("", "NVIM v0.12.6"),
             show("", "Build type: Release"),
-            show("return_prompt", "Press ENTER or type command to continue"),
             RedrawEvent::Flush,
         ] {
             ui.apply(e);
@@ -1604,11 +1410,10 @@ mod tests {
         assert_eq!(ui.messages.len(), 1);
         assert_eq!(
             crate::redraw::styled_plain(&ui.messages[0].content),
-            "NVIM v0.11.5\nBuild type: Release"
+            "NVIM v0.12.6\nBuild type: Release"
         );
-        assert!(ui.return_prompt);
         ui.apply(RedrawEvent::MsgClear);
-        assert!(!ui.return_prompt && ui.messages.is_empty());
+        assert!(ui.messages.is_empty());
 
         // The same error in two batches is one message, counted twice.
         ui.apply(show("emsg", "E35: No previous regular expression"));

@@ -8,7 +8,7 @@
 
 local M = {}
 
-local uv = vim.uv or vim.loop
+local uv = vim.uv
 
 local function exists(path)
   return uv.fs_stat(path) ~= nil
@@ -321,7 +321,7 @@ local function vscode(root, out, skipped, ctx)
     return
   end
   local cur = ctx.file or ""
-  local rel = cur ~= "" and vim.fs.relpath and vim.fs.relpath(root, cur) or cur
+  local rel = cur ~= "" and vim.fs.relpath(root, cur) or cur
   local vars = {
     workspaceFolder = root,
     workspaceRoot = root,

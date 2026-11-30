@@ -174,8 +174,16 @@ fn a_widget_renders_and_its_button_calls_back() {
             .any(|op| matches!(op, Op::Theme(g) if g.contains_key("Comment"))),
         "no theme op in {ops:#?}"
     );
-    // Everything the plugin did in one go arrives as one notification.
-    assert_eq!(batches.len(), 1, "{batches:#?}");
+    // Everything the plugin did in one go arrives as one notification
+    // (startup's own ops, such as the tab list, may come before it).
+    let widget_batches = batches
+        .iter()
+        .filter(|b| {
+            b.iter()
+                .any(|op| matches!(op, Op::Widget(_) | Op::Tree { .. }))
+        })
+        .count();
+    assert_eq!(widget_batches, 1, "{batches:#?}");
 
     let (label, handler) = find_button(tree_of(&ops, "test").unwrap()).expect("button");
     assert_eq!(label, "Add");

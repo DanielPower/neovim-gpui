@@ -164,7 +164,7 @@ local function keep_terminal_mode_on_click(buf)
       end
     end)
     return "<LeftMouse>"
-  end, { buffer = buf, expr = true, desc = "Click (stays in Terminal mode)" })
+  end, { buf = buf, expr = true, desc = "Click (stays in Terminal mode)" })
   vim.keymap.set({ "n", "x" }, "<LeftRelease>", function()
     local recent = clicked_at and vim.uv.now() - clicked_at < 1500
     clicked_at = nil
@@ -176,7 +176,7 @@ local function keep_terminal_mode_on_click(buf)
       end)
     end
     return "<LeftRelease>"
-  end, { buffer = buf, expr = true, desc = "Back to Terminal mode after a click" })
+  end, { buf = buf, expr = true, desc = "Back to Terminal mode after a click" })
 end
 
 local function shell_cmd(cmd)
@@ -202,12 +202,7 @@ function M.new(opts)
   local cmd_text = type(cmd) == "table" and table.concat(cmd, " ") or cmd
   local buf = api.nvim_create_buf(false, true)
   local ok, err = pcall(api.nvim_buf_call, buf, function()
-    local job_opts = { cwd = opts.cwd or vim.fn.getcwd() }
-    if vim.fn.has("nvim-0.11") == 1 then
-      job_opts.term = true
-      return vim.fn.jobstart(cmd, job_opts)
-    end
-    return vim.fn.termopen(cmd, job_opts)
+    return vim.fn.jobstart(cmd, { cwd = opts.cwd or vim.fn.getcwd(), term = true })
   end)
   if not ok then
     pcall(api.nvim_buf_delete, buf, { force = true })

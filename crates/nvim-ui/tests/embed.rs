@@ -697,14 +697,7 @@ fn hover_floats_are_reported_and_lose_their_border() {
         ),
     );
     assert!(
-        matches!(border.as_str(), Some("nil") | Some(r#""none""#)) || {
-            // Neovim 0.10 reports "none" as eight empty strings.
-            border
-                .as_str()
-                .unwrap_or("")
-                .replace(['{', '}', ' ', '"', ','], "")
-                .is_empty()
-        },
+        matches!(border.as_str(), Some("nil") | Some(r#""none""#)),
         "border should be off, got {border}"
     );
     let grid = float_grid(&ui, hwin).expect("float placed");
@@ -829,4 +822,27 @@ fn completion_docs_float_beside_the_reported_menu() {
     block_on(nvim.input("<C-n>")).expect("input");
     drain_hovers(&rx, &mut ui, 300);
     assert_eq!(lua(&nvim, docs).as_str(), Some(""));
+}
+
+#[test]
+fn leaving_a_completion_clears_the_mode_message() {
+    let Some((nvim, rx)) = spawn() else { return };
+    block_on(nvim.ui_attach(60, 15, &UiOptions::default())).expect("ui_attach");
+    let mut ui = nvim_ui::ui::UiState::new();
+    let mut pending = Vec::new();
+    drain(&rx, &mut ui, &mut pending, 300);
+    // One completion that finds matches, one that finds none.
+    for keys in ["ialpha alpine al<C-n>", "o xyzq<C-n>"] {
+        nvim.send_input(keys).unwrap();
+        drain(&rx, &mut ui, &mut pending, 300);
+        assert!(!ui.showmode.is_empty(), "insert mode shows its mode");
+        nvim.send_input("<Esc>").unwrap();
+        drain(&rx, &mut ui, &mut pending, 300);
+        assert_eq!(ui.mode, "normal");
+        assert!(
+            ui.showmode.is_empty(),
+            "stale mode message: {:?}",
+            ui.showmode
+        );
+    }
 }

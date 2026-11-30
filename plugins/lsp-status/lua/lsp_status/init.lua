@@ -9,7 +9,7 @@
 local M = {}
 
 local api = vim.api
-local uv = vim.uv or vim.loop
+local uv = vim.uv
 
 local config = {
   location = "bottom",
@@ -23,7 +23,7 @@ local config = {
   -- The servers' share of the panel, beside the log when the dock is wide
   -- and above it when it's narrow (until you drag the divider).
   split_ratio = 0.4,
-  -- The log file to show, by default vim.lsp.get_log_path().
+  -- The log file to show, by default vim.lsp.log.get_filename().
   log_path = nil,
   -- Lines of the log kept in the panel, and how much of the file's end is
   -- read when the panel opens (bytes): the log can be huge.
@@ -483,7 +483,7 @@ local function colour(text)
 end
 
 local function log_path()
-  return config.log_path or vim.lsp.get_log_path()
+  return config.log_path or vim.lsp.log.get_filename()
 end
 
 -- Read bytes [from, to) of the log without blocking, then on_done(text).
@@ -715,7 +715,7 @@ local function level_select()
     tooltip = "What the LSP log records",
     key = "L",
     on_change = function(level)
-      vim.lsp.set_log_level(level)
+      vim.lsp.log.set_level(level)
       render()
     end,
   })

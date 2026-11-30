@@ -207,7 +207,7 @@ local function from_lsp(result, buf, encoding)
       name = one_line(s.name, 200) or "?",
       kind = kind_names[s.kind] or "Null",
       detail = one_line(s.detail),
-      deprecated = s.deprecated or (s.tags and vim.tbl_contains(s.tags, 1)) or nil,
+      deprecated = s.deprecated == true or (type(s.tags) == "table" and vim.tbl_contains(s.tags, 1)) or nil,
       range = rng,
       sel = { sel[1], sel[2] },
       children = {},
@@ -221,7 +221,7 @@ local function from_lsp(result, buf, encoding)
     local flat = {}
     for _, s in ipairs(result) do
       local uri = s.location and s.location.uri
-      if s.location and s.location.range and (not uri or uri == vim.uri_from_bufnr(buf)) then
+      if type(s.location) == "table" and s.location.range and (not uri or uri == vim.uri_from_bufnr(buf)) then
         local r = range(s.location.range)
         flat[#flat + 1] = node(s, r, r)
       end
@@ -246,10 +246,11 @@ local function from_lsp(result, buf, encoding)
   end
   local function walk(list)
     local out = {}
-    for _, s in ipairs(list or {}) do
+    -- JSON null arrives as vim.NIL, so check for a list rather than nil.
+    for _, s in ipairs(type(list) == "table" and list or {}) do
       if type(s) == "table" and s.range then
         local r = range(s.range)
-        local sel = s.selectionRange and range(s.selectionRange) or r
+        local sel = type(s.selectionRange) == "table" and range(s.selectionRange) or r
         local n = node(s, r, sel)
         n.children = walk(s.children)
         out[#out + 1] = n
@@ -1118,6 +1119,9 @@ function M.refresh(force)
     state.pending = nil
     if not api.nvim_buf_is_valid(buf) then
       return
+    end
+    if result == vim.NIL then
+      result = nil -- the server answered null
     end
     if (err or result == nil) and state.source == "lsp" and state.syms and buf == state.buf then
       -- A failed refresh ("content modified" while typing, say): keep what

@@ -389,7 +389,7 @@ end
 local stats_job = 0
 
 local function count(a, b)
-  local hunks = vim.diff(joined(a), joined(b), { result_type = "indices", algorithm = "histogram" })
+  local hunks = vim.text.diff(joined(a), joined(b), { result_type = "indices", algorithm = "histogram" })
   local add, del, snippet = 0, 0, nil
   for _, h in ipairs(hunks) do
     del = del + h[2]
@@ -506,7 +506,7 @@ local function diff_lines()
   if not (a and b) then
     return { "Couldn't read that state's text." }, nil
   end
-  local out = vim.diff(joined(a), joined(b), { result_type = "unified", ctxlen = config.context, algorithm = "histogram" })
+  local out = vim.text.diff(joined(a), joined(b), { result_type = "unified", ctxlen = config.context, algorithm = "histogram" })
   if out == "" then
     if state.diff == "change" then
       return { "This change left the text as it was." }, 0

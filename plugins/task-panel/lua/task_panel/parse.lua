@@ -11,7 +11,7 @@
 local M = {}
 
 local S = vim.diagnostic.severity
-local uv = vim.uv or vim.loop
+local uv = vim.uv
 
 local function strip_ansi(s)
   return (s:gsub("\27%[[%d;?]*[%a@`]", ""):gsub("\27%][^\7\27]*\7", ""):gsub("\27%][^\7\27]*\27\\", ""):gsub("\r$", ""))

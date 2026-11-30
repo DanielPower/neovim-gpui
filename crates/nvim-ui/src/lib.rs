@@ -23,12 +23,12 @@ use crate::redraw::Handle;
 
 pub use rpc::{Client, Notification, RpcError};
 
-/// The oldest Neovim we support. 0.10 is where the UI protocol settled into the
-/// shape we decode (e.g. `grid_line`'s `wrap` flag and `win_viewport`'s
-/// `scroll_delta`).
+/// The oldest Neovim we support. 0.12 is the first to say exactly where each
+/// float is and how floats stack (`win_float_pos`'s `compindex` and screen
+/// position), and to drop the "Press ENTER" prompt with `ext_messages`.
 pub const MIN_VERSION: Version = Version {
     major: 0,
-    minor: 10,
+    minor: 12,
     patch: 0,
 };
 

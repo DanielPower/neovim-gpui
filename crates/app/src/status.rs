@@ -30,12 +30,9 @@ pub fn builtin(ui: &UiState, id: &str) -> Vec<StyledChunk> {
     let chunks: &[StyledChunk] = match id {
         // 'showmode' (and "recording @q").
         "mode" => &ui.showmode,
-        // Pending keys mean nothing while the command line has the focus, and
-        // Neovim leaves the key that dismissed a hit-enter prompt in showcmd
-        // when that key brings up another prompt.
+        // Pending keys mean nothing while the command line has the focus.
         "showcmd" => {
-            let at_prompt = ui.messages.iter().any(|m| m.kind == "return_prompt");
-            if ui.active_cmdline().is_some() || at_prompt {
+            if ui.active_cmdline().is_some() {
                 &[]
             } else {
                 &ui.showcmd

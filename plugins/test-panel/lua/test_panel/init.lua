@@ -18,7 +18,7 @@
 local M = {}
 
 local api = vim.api
-local uv = vim.uv or vim.loop
+local uv = vim.uv
 local S = vim.diagnostic.severity
 
 local config = {

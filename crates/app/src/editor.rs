@@ -624,15 +624,13 @@ impl Editor {
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.focus_handle.focus(window, cx);
-        // Clicking a message answers a hit-enter prompt, or dismisses it.
+        // Clicking a message dismisses it.
         if let Some(&(_, serial)) = self
             .message_hits
             .iter()
             .find(|(bounds, _)| bounds.contains(&self.local(event.position)))
         {
-            if self.ui.return_prompt {
-                self.send(|nvim| nvim.send_input("<CR>"));
-            } else if let Some(serial) = serial
+            if let Some(serial) = serial
                 && self
                     .ui
                     .messages
@@ -1012,11 +1010,7 @@ impl Editor {
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(delay).await;
                 this.update(cx, |editor, cx| {
-                    if editor.ui.return_prompt {
-                        // Keep output up while Neovim waits for Enter; time
-                        // it again once the prompt is answered.
-                        editor.timed_messages.remove(&serial);
-                    } else if editor.ui.dismiss_message(serial) {
+                    if editor.ui.dismiss_message(serial) {
                         cx.notify();
                     }
                 })

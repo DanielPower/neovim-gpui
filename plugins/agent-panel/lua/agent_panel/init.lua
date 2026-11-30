@@ -453,7 +453,7 @@ local function apply_lines(buf, lines)
   if a == b then
     return
   end
-  local hunks = vim.diff(a, b, { result_type = "indices" }) or {}
+  local hunks = vim.text.diff(a, b, { result_type = "indices" }) or {}
   vim.api.nvim_buf_call(buf, function()
     -- Bottom up, so earlier hunks' line numbers stay right.
     for i = #hunks, 1, -1 do

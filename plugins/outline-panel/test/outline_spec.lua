@@ -160,7 +160,7 @@ local rows = t:outline(tree)
 check(vim.tbl_contains(rows, "  DEFAULTS:String/GLOBAL DEFAULTS:String"), "h2 under h1", rows)
 vim.fn.search("^GLOBAL DEFAULTS")
 vim.fn.cursor(vim.fn.line(".") + 2, 1)
-vim.api.nvim_exec_autocmds("CursorMoved", { buffer = 0 })
+vim.api.nvim_exec_autocmds("CursorMoved", { buf = 0 })
 settle(40)
 eq(t:current(tree), "DEFAULTS:String/GLOBAL DEFAULTS:String", "the section around the cursor")
 vim.cmd("helpclose")
@@ -269,7 +269,7 @@ eq(api.nvim_win_get_cursor(0), { 6, 17 }, "UTF-16 column 16 is byte 17")
 check(t:find(ID, { t = "button", tooltip = "Follow cursor", pressed = true }), "follow is on")
 local function move(row, col)
   api.nvim_win_set_cursor(0, { row, col })
-  vim.api.nvim_exec_autocmds("CursorMoved", { buffer = 0 })
+  vim.api.nvim_exec_autocmds("CursorMoved", { buf = 0 })
   settle(40)
 end
 t:select(tree, "mix:Function") -- the user's selection
@@ -438,7 +438,7 @@ local before = doc_symbol_requests()
 symbols[#symbols + 1] = { name = "added", kind = 12, range = rng(11, 0, 11, 10), selectionRange = rng(11, 0, 11, 5) }
 for i = 1, 5 do
   api.nvim_buf_set_lines(0, -1, -1, false, { "-- line " .. i })
-  vim.api.nvim_exec_autocmds("TextChanged", { buffer = 0 })
+  vim.api.nvim_exec_autocmds("TextChanged", { buf = 0 })
 end
 t:wait(function()
   return tree:get("added:Function") ~= nil
@@ -447,7 +447,7 @@ eq(doc_symbol_requests(), before + 1, "one request for a burst of edits")
 -- Keys stay, so the user's closed node stays closed across the refresh.
 t:expand(tree, "Source:Struct", false)
 api.nvim_buf_set_lines(0, -1, -1, false, { "-- more" })
-vim.api.nvim_exec_autocmds("TextChanged", { buffer = 0 })
+vim.api.nvim_exec_autocmds("TextChanged", { buf = 0 })
 settle(120)
 check(not tree:is_expanded("Source:Struct"), "refresh keeps closed nodes closed")
 t:expand(tree, "Source:Struct", true)
@@ -475,7 +475,7 @@ srv.delay["textDocument/documentSymbol"] = nil
 t:show(ID, false)
 before = doc_symbol_requests()
 api.nvim_buf_set_lines(0, -1, -1, false, { "-- hidden" })
-vim.api.nvim_exec_autocmds("TextChanged", { buffer = 0 })
+vim.api.nvim_exec_autocmds("TextChanged", { buf = 0 })
 move(1, 0)
 settle(150)
 eq(doc_symbol_requests(), before, "no requests while hidden")
@@ -543,6 +543,17 @@ eq(t:outline(tree), {
 }, "SymbolInformation nested by range, other files left out")
 t:open(tree, "Chrome:Class/derive:Method", "mouse")
 eq(api.nvim_win_get_cursor(0), { 5, 0 }, "jumps to the location's start")
+
+-- JSON nulls (vim.NIL since Neovim 0.12) where a server leaves fields out.
+symbols = {
+  { name = "nulls", kind = 12, detail = vim.NIL, tags = vim.NIL, deprecated = vim.NIL, children = vim.NIL,
+    range = rng(10, 0, 10, 28), selectionRange = rng(10, 15, 10, 18) },
+}
+outline.refresh(true)
+t:wait(function()
+  return state.pending == nil and tree:get("nulls:Function") ~= nil
+end)
+check(true, "null fields in symbols are ignored")
 
 -- An empty answer, an error.
 symbols = {}
@@ -614,7 +625,7 @@ opts.locals, opts.kinds = true, nil
 ----------------------------------------------------------------------------
 -- A server without documentSymbol: Treesitter.
 ----------------------------------------------------------------------------
-vim.lsp.stop_client(client_id, true)
+vim.lsp.get_client_by_id(client_id):stop(true)
 t:wait(function()
   return #vim.lsp.get_clients({ bufnr = 0 }) == 0
 end)
@@ -638,5 +649,7 @@ vim.cmd("bwipeout! " .. cbuf)
 settle(100)
 check(state.buf ~= cbuf, "a wiped buffer isn't shown")
 
-vim.lsp.stop_client(vim.lsp.get_clients(), true)
+for _, c in ipairs(vim.lsp.get_clients()) do
+  c:stop(true)
+end
 print(("outline_spec: %d checks passed"):format(passed))
