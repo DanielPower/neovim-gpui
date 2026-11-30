@@ -4,6 +4,7 @@
 //!
 //! Skipped (with a message) when no `nvim` binary is available.
 
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use futures::executor::block_on;
@@ -1914,4 +1915,140 @@ fn tab_pages_can_be_named_and_folders_label_their_tabs() {
         .collect();
     assert_eq!(descs, [None, Some("agent/x".to_string())]);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The latest tabs op: the strips, and the layouts' names by tab page.
+fn tabs_op(gui: &Gui) -> (Vec<gui_model::protocol::WinTabs>, HashMap<i64, String>) {
+    let mut last = None;
+    for op in gui.ops_for(200) {
+        if let Op::Tabs { wins, names, .. } = op {
+            last = Some((wins, names));
+        }
+    }
+    last.expect("no tabs op")
+}
+
+#[test]
+fn url_buffers_get_readable_tabs_and_stand_ins_get_none() {
+    let Some(gui) = start() else { return };
+    // Buffers named the way fugitive and diffview name theirs.
+    gui.lua(
+        r#"local function open(name, bt, ft)
+          vim.cmd.enew()
+          local b = vim.api.nvim_get_current_buf()
+          vim.bo[b].buftype = bt
+          vim.api.nvim_buf_set_name(b, name)
+          if ft then vim.bo[b].filetype = ft end
+          vim.api.nvim_buf_set_lines(b, 0, -1, false, { "x" })
+          vim.bo[b].modified = false
+        end
+        local git = "fugitive:///repo/.git"
+        open(git .. "//", "nowrite", "fugitive")
+        open(git .. "//0/src/menu.rs", "")
+        open(git .. "//c3e5a926a1bf9d5939118e929dafec3aad1aa3cc/src/menu.rs", "")
+        open(git .. "//c3e5a926a1bf9d5939118e929dafec3aad1aa3cc", "", "git")
+        open("diffview:///repo/.git/worktrees/wt2/409d5243624/src/lib.rs", "nowrite")
+        open("diffview:///repo/.git/:0:/src/lib.rs", "nowrite")
+        open("oil:///repo/src/", "acwrite")
+        open("scratch://", "nofile", "notes")
+        open("diffview://null", "nowrite")"#,
+    );
+    let (wins, _) = tabs_op(&gui);
+    let tabs: Vec<(String, Option<String>)> = wins[0]
+        .tabs
+        .iter()
+        .map(|t| (t.name.clone(), t.desc.clone()))
+        .collect();
+    let s = |n: &str, d: Option<&str>| (n.to_string(), d.map(str::to_string));
+    assert_eq!(
+        tabs,
+        [
+            s("Git", None),
+            s("menu.rs", Some("index")),
+            s("menu.rs", Some("c3e5a92")),
+            s("c3e5a92", None),
+            s("lib.rs", Some("409d524")),
+            s("lib.rs", Some("index")),
+            s("src", None),
+            s("notes", None),
+        ]
+    );
+    // The full name stays in the tooltip.
+    assert_eq!(
+        wins[0].tabs[1].tooltip.as_deref(),
+        Some("fugitive:///repo/.git//0/src/menu.rs")
+    );
+}
+
+#[test]
+fn a_new_windows_empty_buffer_makes_way_for_the_first_file() {
+    let Some(gui) = start() else { return };
+    let dir = std::env::temp_dir().join(format!("nvim-gpui-blank-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for f in ["a.txt", "b.txt"] {
+        std::fs::write(dir.join(f), "text\n").unwrap();
+    }
+    gui.lua(&format!(
+        "vim.cmd.cd({:?}); vim.cmd.edit('a.txt'); vim.cmd.edit('b.txt')",
+        dir.to_str().unwrap()
+    ));
+    tab_state(&gui);
+    // An already loaded file, opened in a new tab page: just that file.
+    gui.lua("vim.cmd('tabnew'); vim.cmd.edit('a.txt')");
+    let s = tab_state(&gui);
+    assert_eq!(s[0].2, ["a.txt"]);
+    // The empty buffer is deleted, not just hidden.
+    let blank = gui.lua(
+        "return #vim.tbl_filter(function(b) return vim.api.nvim_buf_get_name(b) == '' \
+         and vim.bo[b].buflisted end, vim.api.nvim_list_bufs())",
+    );
+    assert_eq!(blank, Value::from(0));
+    // But an empty tab the user goes back to isn't dropped by picking
+    // another tab that was already there.
+    gui.lua("vim.cmd.edit('b.txt'); vim.cmd.enew(); vim.cmd.buffer('a.txt')");
+    let s = tab_state(&gui);
+    assert_eq!(s[0].2, ["a.txt", "b.txt", "[No Name]"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn layouts_are_named_after_the_file_they_show() {
+    let Some(gui) = start() else { return };
+    gui.lua(
+        r#"vim.api.nvim_buf_set_name(0, "/repo/src/main.rs")
+        vim.cmd("tabnew")
+        vim.api.nvim_buf_set_name(0, "/repo/tests/main.rs")
+        vim.cmd("tabnew")
+        vim.api.nvim_buf_set_name(0, "fugitive:///repo/.git//")
+        vim.bo.buftype = "nowrite"
+        vim.cmd("tabnew")
+        vim.api.nvim_buf_set_name(0, "diffview:///repo/.git/409d5243624/src/lib.rs")
+        vim.bo.buftype = "nowrite"
+        -- A side panel to its left, focused: the layout keeps the file's name.
+        vim.cmd("topleft vnew")
+        vim.bo.buftype = "nofile"
+        vim.api.nvim_buf_set_name(0, "diffview:///panels/0/DiffviewFilePanel")
+        -- The same revision of another lib.rs: told apart by folder.
+        vim.cmd("tabnew")
+        vim.api.nvim_buf_set_name(0, "diffview:///repo/.git/409d5243624/other/lib.rs")"#,
+    );
+    let (_, names) = tabs_op(&gui);
+    let tabs = gui.lua("return vim.api.nvim_list_tabpages()");
+    let names: Vec<String> = tabs
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| names[&t.as_i64().unwrap()].clone())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "src/main.rs",
+            "tests/main.rs",
+            "Git",
+            "src/lib.rs (409d524)",
+            "other/lib.rs (409d524)"
+        ]
+    );
 }

@@ -377,6 +377,14 @@ pub struct Frame {
     pub ime_cursor: Option<Bounds<Pixels>>,
     /// Where each grid was drawn, bottom to top, for mouse hits.
     pub grid_boxes: Vec<GridBox>,
+    /// Where the floating layer starts in `items`: floats and their cards,
+    /// messages, the command line, the popup menu and the cursor. The
+    /// editor paints what's below it, the buffer tab strips go on top, and
+    /// this layer over them (see [`Frame::paint_above`]).
+    above: usize,
+    /// The parts of the tab strips the floating layer covers, where the
+    /// strips mustn't take the mouse.
+    pub strip_covers: Vec<Bounds<Pixels>>,
 }
 
 enum Item {
@@ -486,6 +494,58 @@ impl Frame {
     /// frames).
     pub fn paint(&self, origin: Point<Pixels>, window: &mut Window, cx: &mut App) {
         paint_items(&self.items, origin, self.line_height, window, cx);
+    }
+
+    /// Paint the windows (and the tabline): everything below the tab
+    /// strips.
+    pub fn paint_below(&self, origin: Point<Pixels>, window: &mut Window, cx: &mut App) {
+        let above = self.above.min(self.items.len());
+        paint_items(&self.items[..above], origin, self.line_height, window, cx);
+    }
+
+    /// Paint the floating layer, which goes over the tab strips as it goes
+    /// over the windows.
+    pub fn paint_above(&self, origin: Point<Pixels>, window: &mut Window, cx: &mut App) {
+        let above = self.above.min(self.items.len());
+        paint_items(&self.items[above..], origin, self.line_height, window, cx);
+    }
+
+    /// Where the floating layer covers the strips at `strips` (bounds
+    /// relative to the frame's origin).
+    fn covering(&self, strips: &[Bounds<Pixels>]) -> Vec<Bounds<Pixels>> {
+        let mut covers: Vec<Bounds<Pixels>> = Vec::new();
+        if strips.is_empty() {
+            return covers;
+        }
+        for item in &self.items[self.above.min(self.items.len())..] {
+            let bounds = match item {
+                // A picker's dimming of what's behind it doesn't hide the
+                // strips; they still work.
+                Item::Rect(_, c) if c.a < 0.5 => continue,
+                Item::Rect(b, _)
+                | Item::Rounded(b, _, _)
+                | Item::Pill(b, _)
+                | Item::Clip(b, _)
+                | Item::Icon(b, _, _) => *b,
+                Item::Panel { bounds, .. } => *bounds,
+                // Inside the backgrounds above.
+                Item::Text(..) | Item::CellText(..) | Item::Path(..) => continue,
+            };
+            for strip in strips {
+                let cover = bounds.intersect(strip);
+                if cover.size.width <= px(0.) || cover.size.height <= px(0.) {
+                    continue;
+                }
+                let inside = |c: &Bounds<Pixels>| {
+                    c.contains(&cover.origin)
+                        && c.contains(&(cover.bottom_right() - point(px(0.01), px(0.01))))
+                };
+                if !covers.iter().any(inside) {
+                    covers.push(cover);
+                }
+            }
+        }
+        covers
     }
 
     fn rect(&mut self, bounds: Bounds<Pixels>, color: Hsla) {
@@ -714,6 +774,8 @@ pub fn build_frame(
             message_hits: Vec::new(),
             ime_cursor: None,
             grid_boxes: Vec::new(),
+            above: 0,
+            strip_covers: Vec::new(),
         },
         offset,
         cols: cols as usize,
@@ -732,10 +794,18 @@ pub fn build_frame(
         floats::Frames::default()
     };
     let mut drawn_cards = vec![false; frames.cards.len()];
+    let mut above = None;
     for gb in b.boxes.clone() {
         let grid_id = gb.grid;
         let grid = &ui.grids[&grid_id];
         let origin = gb.origin;
+        // Windows come first; the rest float over them and the strips.
+        if above.is_none()
+            && grid_id != GLOBAL_GRID
+            && !matches!(ui.placements.get(&grid_id), Some(Placement::Window { .. }))
+        {
+            above = Some(b.frame.items.len());
+        }
         if let Some(&card) = frames.card_of.get(&grid_id)
             && !drawn_cards[card]
         {
@@ -759,6 +829,7 @@ pub fn build_frame(
         }
         b.m = metrics;
     }
+    b.frame.above = above.unwrap_or(b.frame.items.len());
     b.messages();
     let cmdline_anchor = b.cmdline();
     b.popupmenu(cmdline_anchor);
@@ -785,6 +856,7 @@ pub fn build_frame(
         }
         _ => {}
     }
+    b.frame.strip_covers = b.frame.covering(&b.strip_rects());
     b.frame.grid_boxes = std::mem::take(&mut b.boxes);
     b.frame
 }
@@ -816,6 +888,8 @@ pub fn build_grid_frame(
             message_hits: Vec::new(),
             ime_cursor: None,
             grid_boxes: Vec::new(),
+            above: 0,
+            strip_covers: Vec::new(),
         },
         offset: point(px(0.), px(0.)),
         cols: grid.width,
@@ -1093,8 +1167,29 @@ impl Builder<'_> {
         }
     }
 
-    /// Draw a box-drawing, block or Powerline cell as shapes. False if the
-    /// cell isn't one.
+    /// Where each window's tab strip goes: the band above it.
+    fn strip_rects(&self) -> Vec<Bounds<Pixels>> {
+        let height = self.strips.height;
+        if self.strips.count() == 0 {
+            return Vec::new();
+        }
+        self.boxes
+            .iter()
+            .filter(|gb| {
+                matches!(
+                    self.ui.placements.get(&gb.grid),
+                    Some(Placement::Window { .. })
+                )
+            })
+            .map(|gb| {
+                Bounds::new(
+                    point(gb.origin.x, gb.origin.y - height),
+                    size(gb.cell_width * gb.cols as f32, height),
+                )
+            })
+            .collect()
+    }
+
     /// The tab strips' backgrounds above each window (the tabs themselves
     /// are drawn over them, see [`crate::buftabs`]), and window separators
     /// carried up between strips side by side.
@@ -1105,28 +1200,12 @@ impl Builder<'_> {
         }
         let border = self.chrome.border;
         let bg = self.chrome.tabbar_bg;
-        let boxes: Vec<GridBox> = self
-            .boxes
-            .iter()
-            .filter(|gb| {
-                matches!(
-                    self.ui.placements.get(&gb.grid),
-                    Some(Placement::Window { .. })
-                )
-            })
-            .copied()
-            .collect();
-        for gb in &boxes {
-            let width = gb.cell_width * gb.cols as f32;
-            let top = gb.origin.y - height;
-            self.frame.rect(
-                Bounds::new(point(gb.origin.x, top), size(width, height)),
-                bg,
-            );
+        for strip in self.strip_rects() {
+            self.frame.rect(strip, bg);
             self.frame.rect(
                 Bounds::new(
-                    point(gb.origin.x, gb.origin.y - px(1.)),
-                    size(width, px(1.)),
+                    point(strip.origin.x, strip.bottom() - px(1.)),
+                    size(strip.size.width, px(1.)),
                 ),
                 border,
             );

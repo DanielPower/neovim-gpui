@@ -524,7 +524,20 @@ the window in room the GUI makes for it (the winbar stays free for your own
 use). Opening a file adds a tab after the active one; closing
 the last tab of a split closes the split. Drag a tab to reorder it, onto
 another split's strip or middle to move it there, or onto a split's edge to
-split it. The lists are kept in Lua, so keymaps can drive them:
+split it. Opening a file in a new window (`:tabnew`, `:vnew`, then
+`:edit`) replaces the empty buffer the window started with, rather than
+leaving an empty tab beside it.
+
+A tab is named after its file, with the folder added where two tabs would
+read the same. Buffers of `scheme://` URLs are named after the last part of
+their path (or their filetype), never the raw URL, which stays in the
+tooltip: fugitive's and diffview's views of a file in git show the file's
+name and the revision (`menu.rs  index`, `menu.rs  37fa250`), and
+fugitive's status is `Git`. The quickfix list, prompts and plugins'
+placeholder buffers (an empty, unnamed, unlisted scratch buffer, or
+`diffview://null`) get no tab.
+
+The lists are kept in Lua, so keymaps can drive them:
 
 ```lua
 local tabs = require("neovim_gpui").tabs
@@ -554,8 +567,11 @@ diffview that open their own), and when there are two or more the status
 bar lists them as layouts: click one to switch to it, middle-click to close
 it, or drop a buffer tab on one to move the tab there
 (`tabs.to_tabpage(buf, from_win, tabnr)` does the same). A layout is
-named after the buffer it shows, unless its tab page sets
-`t:neovim_gpui_label` (then call `tabs.refresh()`). If you'd rather
+named after the file it shows, as its tab is (`menu.rs (37fa250)` for a
+revision), with the folder where two layouts would read the same: the
+file in its current window, or if that's a side panel (a `nofile` buffer,
+such as diffview's file list), the first file in it. A tab page that sets
+`t:neovim_gpui_label` is called that instead (then call `tabs.refresh()`). If you'd rather
 `gt` moved between buffer tabs, map it to `tabs.next`. With
 `tabs = false`, the tabline shows the tab pages as before.
 

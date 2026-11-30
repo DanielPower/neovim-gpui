@@ -934,6 +934,11 @@ impl Builder<'_> {
             .collect();
         let ch = self.m.cell_height;
         if shown.is_empty() {
+            // Only the search count (shown in the status bar) and no prompt:
+            // nothing to draw here.
+            if !prompt {
+                return;
+            }
             // Only the prompt: a small toast of its own.
             let (line, w) = self.ui_line(hint_text, c.panel_fg, self.uim.text, FontWeight::NORMAL);
             let h = self.uim.popup_row + px(12.);
@@ -979,7 +984,17 @@ impl Builder<'_> {
             let extra_lines = note.is_some() as usize + hint as usize;
             let line_h = self.uim.small + px(8.);
             let cols = rows.iter().map(|r| row_width(r)).max().unwrap_or(1).max(1);
-            let text_w = self.m.cell_width * cols as f32;
+            let mut text_w = self.m.cell_width * cols as f32;
+            // The hint and the note are lines of their own: room for them too.
+            for extra in [hint.then_some(hint_text), note.as_deref()]
+                .into_iter()
+                .flatten()
+            {
+                let w = self
+                    .ui_line(extra, c.muted, self.uim.small, FontWeight::NORMAL)
+                    .1;
+                text_w = text_w.max(w);
+            }
             let width = (PAD_X * 2. + icon_w + text_w + count_w).max(px(160.));
             let height = PAD_Y * 2. + ch * rows.len() as f32 + line_h * extra_lines as f32 + px(2.);
             if y - height < self.offset.y {

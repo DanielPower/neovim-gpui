@@ -9,10 +9,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AsyncWindowContext, Bounds, Context, CursorStyle, ElementInputHandler, EntityInputHandler,
-    FocusHandle, HitboxBehavior, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, Point, ScrollDelta, ScrollEvent, TouchPhase, UTF16Selection, WeakEntity,
-    Window, canvas, div, prelude::*, px, rgb,
+    AsyncWindowContext, Bounds, Context, CursorStyle, DispatchPhase, ElementInputHandler, Entity,
+    EntityInputHandler, FocusHandle, Hitbox, HitboxBehavior, KeyDownEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollDelta, ScrollEvent,
+    TouchPhase, UTF16Selection, WeakEntity, Window, canvas, div, prelude::*, px, rgb,
 };
 use nvim_ui::gesture::{Axis, Phase, ScrollRequest, Scroller};
 use nvim_ui::redraw::{GridId, Handle, RedrawEvent, decode_redraw};
@@ -814,7 +814,14 @@ impl Editor {
             ),
         };
 
-        let Some(win) = self.ui.scroll.get(&grid).and_then(|s| s.win) else {
+        // A terminal taking keys gets the wheel as Neovim's own TUI gives it:
+        // to the program in it if that wants the mouse, else Neovim leaves
+        // Terminal mode and scrolls. Scrolling the window ourselves does
+        // nothing there, as Terminal mode keeps the end in view.
+        let terminal_input =
+            self.ui.mode == "terminal" && self.ui.cursor.is_some_and(|c| c.grid == grid);
+        let win = self.ui.scroll.get(&grid).and_then(|s| s.win);
+        let Some(win) = win.filter(|_| !terminal_input) else {
             // Not a window (or Neovim hasn't described it yet): plain wheel
             // events, in whole notches; the remainder carries over so trackpad
             // scrolling adds up over many small events.
@@ -1419,6 +1426,13 @@ impl Render for Editor {
         self.ime_cursor = frame.ime_cursor;
         self.tab_hits = std::mem::take(&mut frame.tab_hits);
         self.message_hits = std::mem::take(&mut frame.message_hits);
+        // The workspace draws the buffer tab strips from these boxes, and it
+        // renders before this view does: when they move (a tab page closed,
+        // say, bringing back windows it hid), draw once more so the strips
+        // follow, rather than waiting for the next redraw from Neovim.
+        if self.grid_boxes != frame.grid_boxes {
+            cx.on_next_frame(window, |_, _, cx| cx.notify());
+        }
         self.grid_boxes = std::mem::take(&mut frame.grid_boxes);
         let frame = Rc::new(frame);
         self.last_frame = Some(frame.clone());
@@ -1520,8 +1534,10 @@ impl Editor {
                         }
                         // Floats and panels near the edge stay off the docks.
                         let mask = gpui::ContentMask { bounds };
+                        // The floating layer goes over the tab strips, in
+                        // `floating_layer`.
                         window.with_content_mask(Some(mask), |window| {
-                            frame.paint(bounds.origin, window, cx)
+                            frame.paint_below(bounds.origin, window, cx)
                         })
                     },
                 )
@@ -1529,6 +1545,78 @@ impl Editor {
             )
             .into_any_element()
     }
+}
+
+/// The editor's floating layer (floats, messages, the command line, the
+/// popup menu and the cursor), painted over the buffer tab strips the
+/// workspace lays over the editor, as it is over the windows. Goes right
+/// after the strips, over the editor's bounds.
+///
+/// Where a float covers a strip, the strip mustn't take the mouse: the
+/// layer blocks it there and hands the mouse to the editor, as if the strip
+/// weren't there. (The editor's own handlers would see the editor as
+/// covered by the block too; a button let go there still reaches it as a
+/// mouse up outside.)
+pub fn floating_layer(editor: &Entity<Editor>) -> gpui::AnyElement {
+    let (state, events) = (editor.clone(), editor.downgrade());
+    canvas(
+        move |bounds, window, cx| {
+            let e = state.read(cx);
+            let frame = e.error.is_none().then(|| e.last_frame.clone()).flatten();
+            let covers: Vec<Hitbox> = frame
+                .iter()
+                .flat_map(|f| f.strip_covers.iter())
+                .map(|c| window.insert_hitbox(*c + bounds.origin, HitboxBehavior::BlockMouse))
+                .collect();
+            (frame, covers, e.pointer)
+        },
+        move |bounds, (frame, covers, pointer), window, cx| {
+            let Some(frame) = frame else {
+                return;
+            };
+            let mask = gpui::ContentMask { bounds };
+            window.with_content_mask(Some(mask), |window| {
+                frame.paint_above(bounds.origin, window, cx)
+            });
+            if covers.is_empty() {
+                return;
+            }
+            for cover in &covers {
+                window.set_cursor_style(pointer, cover);
+            }
+            let covers = Rc::new(covers);
+            let hovered =
+                |covers: &[Hitbox], window: &Window| covers.iter().any(|c| c.is_hovered(window));
+            let (c, e) = (covers.clone(), events.clone());
+            window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+                if phase == DispatchPhase::Bubble
+                    && !matches!(event.button, MouseButton::Navigate(_))
+                    && hovered(&c, window)
+                {
+                    e.update(cx, |e, cx| e.mouse_down(event, window, cx)).ok();
+                }
+            });
+            let (c, e) = (covers.clone(), events.clone());
+            window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                if phase == DispatchPhase::Bubble && hovered(&c, window) {
+                    e.update(cx, |e, cx| e.mouse_move(event, window, cx)).ok();
+                }
+            });
+            let (c, e) = (covers, events.clone());
+            window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+                if phase == DispatchPhase::Bubble
+                    && c.iter().any(|c| c.should_handle_scroll(window))
+                {
+                    e.update(cx, |e, cx| e.scroll(event, window, cx)).ok();
+                }
+            });
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+    .into_any_element()
 }
 
 impl Editor {
