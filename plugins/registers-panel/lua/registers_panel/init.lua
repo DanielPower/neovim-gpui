@@ -69,7 +69,6 @@ local state = {
   draft = nil, -- the editor's text, when it differs from the register's
   gen = 0, -- bumped to give the editor a fresh field (after a save, a revert)
   count = "", -- the Run count field
-  count_gen = 0,
   recording = "", -- reg_recording()
   recorded = {}, -- registers recorded into this session: macros for sure
 }
@@ -198,10 +197,11 @@ local function item_for(reg)
   end
   -- The register's name leads the row, as in :registers: a badge at the
   -- right is pushed out of a narrow dock by a long first line.
-  -- TODO(mono): the contents chunk gets mono = true once chunks have it.
+  -- Name and contents are typed text: the editor's font.
   local text = {
-    { '"' .. reg.name .. "  ", recording and "gui.error" or "gui.fg" },
-    reg.raw == "" and { "Recording…", "gui.muted" } or { row_text(reg), "gui.fg" },
+    { '"' .. reg.name, recording and "gui.error" or "gui.fg", mono = true },
+    { "  " },
+    reg.raw == "" and { "Recording…", "gui.muted" } or { row_text(reg), "gui.fg", mono = true },
   }
   return {
     key = reg.name,
@@ -251,9 +251,16 @@ function M.refresh()
     state.selected, state.draft, state.mode = nil, nil, nil
   elseif old and new and old.raw ~= new.raw then
     -- Changed under the editor: show the new contents, keep nothing typed.
+    -- After our own save the field stays (and keeps the keyboard); it's
+    -- only given the contents as Neovim normalised them.
     state.draft = nil
-    state.gen = state.gen + 1
+    if state.saved == state.selected then
+      state.refill = true
+    else
+      state.gen = state.gen + 1
+    end
   end
+  state.saved = nil
   list:set(items)
   render()
 end
@@ -373,7 +380,7 @@ function actions.save(r, text, mode)
     return
   end
   state.draft = nil
-  state.gen = state.gen + 1
+  state.saved = r
   M.refresh()
 end
 
@@ -447,7 +454,10 @@ local function editor()
   if state.field_gen ~= state.gen or state.field_key ~= r .. mode then
     state.field_gen, state.field_key = state.gen, r .. mode
     state.field_value = state.draft or value
+  elseif state.refill then
+    state.field_value = value
   end
+  state.refill = false
   local can_save = not read_only and not too_big and not recording and dirty
 
   local note
@@ -540,8 +550,9 @@ local function editor()
           end,
         }),
       }),
-      -- TODO(mono): mono = true once gui.input has it.
       gui.input({
+        mono = true,
+        clear_on_submit = false,
         key = ("reg:%s:%s:%d"):format(r, mode, state.gen),
         value = state.field_value,
         multiline = true,
@@ -554,11 +565,8 @@ local function editor()
           end
         end,
         on_submit = function(text)
-          -- Enter saves (the field empties itself on submit, so it's given
-          -- back its text either way).
+          -- Enter saves; the field keeps its text and the keyboard.
           if read_only or too_big or recording then
-            state.gen = state.gen + 1
-            render()
             return
           end
           actions.save(r, text, mode)
@@ -579,7 +587,9 @@ local function editor()
           end,
         }),
         gui.input({
-          key = "count:" .. state.count_gen,
+          key = "count",
+          mono = true,
+          clear_on_submit = false,
           value = state.count,
           placeholder = "Count",
           grow = true,
@@ -587,11 +597,9 @@ local function editor()
             state.count = text
           end,
           on_submit = function(text)
-            -- Enter runs it (and the field gets its count back).
+            -- Enter runs it; the count stays for the next run.
             state.count = text
-            state.count_gen = state.count_gen + 1
             actions.run(r, text)
-            render()
           end,
         }),
         gui.button({

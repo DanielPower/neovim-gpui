@@ -240,8 +240,6 @@ item_for = function(node)
   if node.curhead then
     desc[#desc + 1] = "next redo"
   end
-  -- TODO(set_current): model:set_current(key) will mark the current state;
-  -- the accent icon and badge stay until then.
   local badge = {}
   if node.save then
     badge[#badge + 1] = {
@@ -251,11 +249,9 @@ item_for = function(node)
     }
     badge[#badge + 1] = { " " }
   end
-  if current then
-    badge[#badge + 1] = { "current", "gui.accent" }
-  else
-    badge[#badge + 1] = { "#" .. node.seq, "gui.muted" }
-  end
+  -- The current state gets the model's current mark (set_items); the
+  -- filled dot says it in shape too, not only in colour.
+  badge[#badge + 1] = { "#" .. node.seq, "gui.muted", mono = true }
   local tip = ("State %d%s"):format(node.seq, node.time and (", " .. os.date("%Y-%m-%d %H:%M:%S", node.time)) or "")
   if node.branch then
     tip = tip .. ", on a branch"
@@ -265,7 +261,7 @@ item_for = function(node)
     text = text,
     desc = table.concat(desc, " · "),
     icon = current and "circle-dot" or (node.fork and "git-fork" or "circle"),
-    icon_hl = current and "gui.accent" or "gui.muted",
+    icon_hl = "gui.muted",
     badge = badge,
     tooltip = tip,
     actions = current and {} or { "restore" },
@@ -282,8 +278,8 @@ local function original_item()
     text = "Original",
     desc = opened and ("opened " .. time_label(opened)) or "before the first change",
     icon = current and "circle-dot" or "file",
-    icon_hl = current and "gui.accent" or "gui.muted",
-    badge = { current and { "current", "gui.accent" } or { "#0", "gui.muted" } },
+    icon_hl = "gui.muted",
+    badge = { { "#0", "gui.muted", mono = true } },
     tooltip = "The text before the oldest change Neovim remembers",
     actions = current and {} or { "restore" },
   }, state.nodes[0])
@@ -294,6 +290,7 @@ local render, update_preview, start_stats
 local function set_items()
   if not state.ut or #state.ut.entries == 0 then
     tree:set({})
+    tree:set_current(nil)
     return
   end
   local had = state.has_branches
@@ -305,6 +302,7 @@ local function set_items()
     items[#items + 1] = item_for(node)
   end
   tree:set(items)
+  tree:set_current(tostring(state.ut.seq_cur))
   for seq in pairs(state.has_branches) do
     if not had[seq] then
       tree:expand(tostring(seq), true)
@@ -617,10 +615,7 @@ render = function()
     return
   end
   local empty = not state.ut or #state.ut.entries == 0
-  widget:set(gui.col({
-    grow = true,
-    header(),
-    gui.tree({
+  local states = gui.tree({
       model = tree,
       empty = "No changes yet. Edits to this buffer show here",
       on_select = function(args)
@@ -672,8 +667,8 @@ render = function()
           },
         }
       end,
-    }),
-    (state.preview and not empty) and gui.section({
+    })
+  local diff = (state.preview and not empty) and gui.section({
       id = "diff",
       title = "Diff",
       grow = true,
@@ -699,7 +694,19 @@ render = function()
         buf = diff_buf,
         wo = { wrap = false, number = false, signcolumn = "no", foldcolumn = "0", cursorline = false, list = false },
       }),
-    }),
+    })
+  widget:set(gui.col({
+    grow = true,
+    header(),
+    -- The states and the diff share the panel: stacked in a side dock,
+    -- side by side in a wide one, and the user can drag the divider.
+    diff and gui.split({
+      id = "undo",
+      ratio = 0.45,
+      min_size = 80,
+      first = gui.col({ grow = true, states }),
+      second = diff,
+    }) or states,
   }))
 end
 

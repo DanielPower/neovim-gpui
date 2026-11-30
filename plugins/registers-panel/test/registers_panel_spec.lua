@@ -46,7 +46,7 @@ end
 -- A row's text is the register's name, then its contents.
 local function contents(key)
   local r = row(key)
-  return r and r.text[2][1]
+  return r and r.text[3][1]
 end
 local function editor_value()
   local el = t:find(ID, function(el)
@@ -59,9 +59,7 @@ local function has_button(label)
   return b ~= nil, b
 end
 local function count_key()
-  return t:find(ID, function(el)
-    return el.t == "input" and tostring(el.key):match("^count:")
-  end).key
+  return "count"
 end
 local function step(name)
   io.stdout:write("  " .. name .. "\n")
@@ -92,7 +90,7 @@ t:wait(function()
 end)
 assert(vim.fn.getreg("a") == "A!\27j")
 assert(contents("a") == "A!<Esc>j", vim.inspect(row("a").text))
-assert(row("a").text[1][1] == '"a  ')
+assert(row("a").text[1][1] == '"a' and row("a").text[1].mono and row("a").text[3].mono)
 assert(row("a").icon == "repeat")
 assert(vim.deep_equal(row("a").actions, { "paste", "run" }), vim.inspect(row("a").actions))
 assert(lines()[1] == "one!")
@@ -117,7 +115,7 @@ set_lines({ "a", "b", "c" })
 t:type(ID, count_key(), "2", true)
 assert(vim.deep_equal(lines(), { "a!", "b!", "c" }), vim.inspect(lines()))
 assert(t:find(ID, function(el)
-  return el.t == "input" and tostring(el.key):match("^count:") and el.value == "2"
+  return el.t == "input" and el.key == "count" and el.clear_on_submit == false
 end))
 t:type(ID, count_key(), "")
 
@@ -141,6 +139,17 @@ t:type(ID, el.key, "A;<Esc>")
 t:type(ID, el.key, "A;<Esc>", true)
 assert(vim.fn.getreg("a") == "A;\27", vim.inspect(vim.fn.getreg("a")))
 assert(editor_value() == "A;<Esc>", "the field gets its text back")
+local _, after_el = editor_value()
+assert(after_el.key == el.key, "the same field stays, so it keeps the keyboard")
+assert(after_el.mono and after_el.clear_on_submit == false)
+-- Saving "<" typed as is: the field shows it as Neovim's notation.
+t:type(ID, el.key, "A<<Esc>")
+t:type(ID, el.key, "A<<Esc>", true)
+assert(vim.fn.getreg("a") == "A<\27", vim.inspect(vim.fn.getreg("a")))
+assert(editor_value() == "A<lt><Esc>", tostring(editor_value()))
+assert(select(2, editor_value()).key == el.key)
+t:type(ID, el.key, "A;<Esc>")
+t:type(ID, el.key, "A;<Esc>", true)
 
 step("revert drops what was typed")
 _, el = editor_value()
