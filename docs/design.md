@@ -400,7 +400,10 @@ the frame (`renderer/floats.rs`):
 - **Picker (`vim.ui.select`/`input`):** like the palette, with a footer of key
   hints ("↑↓ move", "⏎ pick", "Esc cancel") and a count.
 - **Messages:** toasts at the bottom right, raised, with a severity icon,
-  `×N` for repeats, and a note when lines are cut off. `:messages` is a raised
+  `×N` for repeats, and a note when lines are cut off. They go after a few
+  seconds, except what a command typed on the command line printed (`:ls`,
+  `:echo`, `:!cmd`, or several lines of anything), which stays until the
+  next key, like Neovim's message area. `:messages` is a raised
   panel titled "Messages".
 - **Notifications (`gui.notify`):** 380px cards at the bottom right, under
   Neovim's messages (which move up to make room), raised with

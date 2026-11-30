@@ -119,9 +119,11 @@ local function show()
     vim.fn.win_execute(win, "normal! zt")
   end
   -- Wrapped and concealed, the text may take more or fewer rows.
-  local ok, h = pcall(api.nvim_win_text_height, win, {})
+  -- Long docs stop counting at the most rows we'd show.
+  local most = math.min(MAX_HEIGHT, height_room)
+  local ok, h = pcall(api.nvim_win_text_height, win, { max_height = most })
   if ok and h.all ~= config.height then
-    config.height = math.max(1, math.min(h.all, MAX_HEIGHT, height_room))
+    config.height = math.max(1, math.min(h.all, most))
     api.nvim_win_set_config(win, config)
   end
   if fresh then

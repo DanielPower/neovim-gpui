@@ -320,6 +320,9 @@ pub enum RedrawEvent {
         history: bool,
         append: bool,
         id: Option<Value>,
+        /// What caused it: "typed_cmd" for a command typed on the command
+        /// line, else "".
+        trigger: String,
     },
     MsgClear,
     MsgShowmode {
@@ -612,6 +615,11 @@ fn decode_event(name: &str, args: &[Value]) -> Result<RedrawEvent, DecodeError> 
             history: a.opt_value().and_then(Value::as_bool).unwrap_or(false),
             append: a.opt_value().and_then(Value::as_bool).unwrap_or(false),
             id: a.opt_value().filter(|v| !v.is_nil()).cloned(),
+            trigger: a
+                .opt_value()
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
         },
         "msg_clear" => E::MsgClear,
         "msg_showmode" => E::MsgShowmode {

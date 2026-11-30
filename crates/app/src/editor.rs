@@ -492,8 +492,10 @@ impl Editor {
             self.send_keys(keys);
             cx.stop_propagation();
         }
-        // `:messages` stays up until the next key, like the hit-enter prompt.
-        if self.ui.message_history.take().is_some() {
+        // `:messages` and typed commands' output stay up until the next
+        // key, like the hit-enter prompt.
+        let history = self.ui.message_history.take().is_some();
+        if self.ui.dismiss_typed_messages() || history {
             cx.notify();
         }
     }
@@ -1000,7 +1002,10 @@ impl Editor {
             self.ui.messages.iter().map(|m| m.serial).collect();
         self.timed_messages.retain(|s| live.contains(s));
         for message in &self.ui.messages {
-            if message.is_prompt() || !self.timed_messages.insert(message.serial) {
+            if message.is_prompt()
+                || message.stays_until_key()
+                || !self.timed_messages.insert(message.serial)
+            {
                 continue;
             }
             let lines = nvim_ui::redraw::styled_plain(&message.content)

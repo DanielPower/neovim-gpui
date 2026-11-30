@@ -274,10 +274,22 @@ fn ext_ui_events_arrive_and_fold_into_state() {
     nvim.send_input("<CR>").unwrap();
     pump(&|ui| {
         ui.active_cmdline().is_none()
-            && ui
-                .messages
-                .iter()
-                .any(|m| nvim_ui::redraw::styled_plain(&m.content) == "hi")
+            && ui.messages.iter().any(|m| {
+                nvim_ui::redraw::styled_plain(&m.content) == "hi"
+                    // Typed on the command line, so it stays until the
+                    // next key; the same from a plugin times out.
+                    && m.stays_until_key()
+            })
+    });
+    nvim.notify_lua(
+        "vim.api.nvim_echo({ { 'from a plugin' } }, false, {})",
+        vec![],
+    )
+    .unwrap();
+    pump(&|ui| {
+        ui.messages.iter().any(|m| {
+            nvim_ui::redraw::styled_plain(&m.content) == "from a plugin" && !m.stays_until_key()
+        })
     });
 
     // Completion menu.

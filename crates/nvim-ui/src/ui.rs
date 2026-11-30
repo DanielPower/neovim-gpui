@@ -319,6 +319,8 @@ pub struct Message {
     pub serial: u64,
     /// How many times in a row this message was shown.
     pub count: u32,
+    /// Shown by a command typed on the command line.
+    pub typed: bool,
 }
 
 impl Message {
@@ -346,6 +348,26 @@ impl Message {
     /// Prompts wait for an answer, so they must stay up until Neovim clears them.
     pub fn is_prompt(&self) -> bool {
         matches!(self.kind.as_str(), "confirm" | "confirm_sub")
+    }
+
+    /// What a typed command was asked to show (`:ls`, `:echo`, `:!cmd`,
+    /// `:lua print()`), or anything a typed command said over several lines:
+    /// it stays until the next key, as Neovim's message area keeps it,
+    /// instead of timing out while it's being read.
+    pub fn stays_until_key(&self) -> bool {
+        self.typed
+            && (matches!(
+                self.kind.as_str(),
+                "" | "echo"
+                    | "echomsg"
+                    | "list_cmd"
+                    | "lua_print"
+                    | "verbose"
+                    | "shell_cmd"
+                    | "shell_out"
+                    | "shell_err"
+                    | "shell_ret"
+            ) || crate::redraw::styled_plain(&self.content).contains('\n'))
     }
 }
 
@@ -700,9 +722,11 @@ impl UiState {
                 replace_last,
                 append,
                 id,
+                trigger,
                 ..
             } => {
-                self.show_message(kind, content, replace_last, append, id);
+                let typed = trigger == "typed_cmd";
+                self.show_message(kind, content, replace_last, append, id, typed);
             }
             E::MsgClear => self.messages.clear(),
             E::MsgShowmode { content } => self.showmode = content,
@@ -735,6 +759,7 @@ impl UiState {
         replace_last: bool,
         append: bool,
         id: Option<Value>,
+        typed: bool,
     ) {
         match kind.as_str() {
             // `:echo ""` clears the message area.
@@ -790,6 +815,7 @@ impl UiState {
             id,
             serial: self.message_serial,
             count: 1,
+            typed,
         };
         let same_id = message
             .id
@@ -909,6 +935,14 @@ impl UiState {
     pub fn dismiss_message(&mut self, serial: u64) -> bool {
         let before = self.messages.len();
         self.messages.retain(|m| m.serial != serial);
+        self.messages.len() != before
+    }
+
+    /// Drop the messages that stay until the next key (see
+    /// [`Message::stays_until_key`]). Returns whether any went.
+    pub fn dismiss_typed_messages(&mut self) -> bool {
+        let before = self.messages.len();
+        self.messages.retain(|m| !m.stays_until_key());
         self.messages.len() != before
     }
 
@@ -1365,6 +1399,7 @@ mod tests {
                 history: true,
                 append,
                 id: id.map(Value::from),
+                trigger: String::new(),
             };
         let mut ui = UiState::new();
         ui.apply(show("echo", "one", false, false, None));
@@ -1402,6 +1437,7 @@ mod tests {
             history: true,
             append: false,
             id: None,
+            trigger: String::new(),
         };
         let mut ui = UiState::new();
         // What `:version` sends: a blank line, then a message per line.
@@ -1471,6 +1507,7 @@ mod tests {
             history: false,
             append: false,
             id: None,
+            trigger: String::new(),
         });
         ui.apply(RedrawEvent::CmdlineShow {
             content: vec![],
