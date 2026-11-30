@@ -75,24 +75,67 @@ pub fn token(chrome: &Chrome, hl: Option<&str>) -> Option<Hsla> {
 /// Text in highlight groups (or design tokens, see [`token`]). Icons and
 /// dots in the spans are left out: see [`rich`].
 pub fn styled(host: &Host, spans: &[Span]) -> StyledText {
+    styled_on(host, spans, None)
+}
+
+/// [`styled`] on a fill other than the panel (a selected row): every
+/// colour is kept readable on `bg`, at 4.5:1, and `gui.muted` is the
+/// selection's own muted colour.
+pub fn styled_on(host: &Host, spans: &[Span], bg: Option<Hsla>) -> StyledText {
     let mut text = String::new();
     let mut highlights = Vec::new();
+    let mut fonts = Vec::new();
     for span in spans.iter().filter(|s| !s.is_symbol()) {
         let start = text.len();
         text.push_str(&span.text);
-        if let Some(c) = token(&host.chrome, span.hl.as_deref()) {
-            highlights.push((
-                start..text.len(),
-                HighlightStyle {
-                    color: Some(c),
-                    ..Default::default()
-                },
-            ));
+        let range = start..text.len();
+        let mut style = if span.hl.as_deref() == Some("gui.match") {
+            // A match is a fill, like a search highlight in the editor.
+            HighlightStyle {
+                color: Some(host.chrome.match_fg),
+                background_color: Some(host.chrome.match_bg),
+                ..Default::default()
+            }
+        } else if let Some(c) = token(&host.chrome, span.hl.as_deref()) {
+            HighlightStyle {
+                color: Some(c),
+                ..Default::default()
+            }
         } else if let Some(style) = host.style(span.hl.as_deref()) {
-            highlights.push((start..text.len(), highlight(style)));
+            highlight(style)
+        } else {
+            HighlightStyle::default()
+        };
+        if let Some(bg) = bg
+            && span.hl.as_deref() != Some("gui.match")
+            && let Some(c) = style.color
+        {
+            style.color = Some(crate::theme::readable_either(c, bg, 4.5));
         }
+        if span.strike {
+            style.strikethrough = Some(StrikethroughStyle {
+                thickness: px(1.),
+                color: None,
+            });
+        }
+        if span.mono
+            && let Some(mono) = &host.mono
+        {
+            fonts.push((range.clone(), mono.family.clone()));
+        }
+        // Every span gets its own run (even unstyled), so a font override
+        // covers exactly its span.
+        if range.is_empty() {
+            continue;
+        }
+        highlights.push((range, style));
     }
-    StyledText::new(SharedString::from(text)).with_highlights(highlights)
+    let text = StyledText::new(SharedString::from(text)).with_highlights(highlights);
+    if fonts.is_empty() {
+        text
+    } else {
+        text.with_font_family_overrides(fonts)
+    }
 }
 
 /// The colour of a highlight group or token's foreground.
@@ -106,8 +149,20 @@ fn fg_of(host: &Host, hl: Option<&str>, fallback: Hsla) -> Hsla {
 /// and dots in a row, each in its group's colour.
 /// `id` names it uniquely in the window, for the symbols' tooltips.
 pub fn rich(host: &Host, spans: &[Span], fallback: Hsla, id: &str) -> AnyElement {
+    rich_on(host, spans, fallback, id, None)
+}
+
+/// [`rich`] on a fill other than the panel (a selected row): text is kept
+/// at 4.5:1 on `bg`, icons and dots at 3:1.
+pub fn rich_on(
+    host: &Host,
+    spans: &[Span],
+    fallback: Hsla,
+    id: &str,
+    bg: Option<Hsla>,
+) -> AnyElement {
     if !spans.iter().any(Span::is_symbol) {
-        return div().child(styled(host, spans)).into_any_element();
+        return div().child(styled_on(host, spans, bg)).into_any_element();
     }
     let mut symbols = 0;
     let size = host.ui.small + px(2.);
@@ -119,9 +174,13 @@ pub fn rich(host: &Host, spans: &[Span], fallback: Hsla, id: &str) -> AnyElement
             continue;
         }
         if !run.is_empty() {
-            row = row.child(styled(host, &std::mem::take(&mut run)));
+            row = row.child(styled_on(host, &std::mem::take(&mut run), bg));
         }
         let fg = fg_of(host, span.hl.as_deref(), fallback);
+        let fg = match bg {
+            Some(bg) => crate::theme::readable_either(fg, bg, 3.),
+            None => fg,
+        };
         let symbol = match &span.icon {
             Some(name) => icon_sized(host, name, size, fg),
             None => div()
@@ -146,7 +205,7 @@ pub fn rich(host: &Host, spans: &[Span], fallback: Hsla, id: &str) -> AnyElement
         });
     }
     if !run.is_empty() {
-        row = row.child(styled(host, &run));
+        row = row.child(styled_on(host, &run, bg));
     }
     row.into_any_element()
 }

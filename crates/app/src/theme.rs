@@ -4,11 +4,11 @@
 //!
 //! Colours come only from highlight groups whose foreground and background
 //! are meant to be used together (`Normal`, `NormalFloat`, `Visual`,
-//! `CursorLine`), plus foreground-only accents (`Function`, `Comment`,
-//! diagnostics, `Added`/`Changed`/`Removed`). Everything else is mixed from
-//! those, and text is nudged until it's readable on its surface. Groups like
-//! `TabLineSel` are not used: their foreground is only readable on their own
-//! background, which the GUI doesn't draw.
+//! `CursorLine`, `Search`), plus foreground-only accents (`Function`,
+//! `Comment`, diagnostics, `Added`/`Changed`/`Removed`). Everything else is
+//! mixed from those, and text is nudged until it's readable on its surface.
+//! Groups like `TabLineSel` are not used: their foreground is only readable
+//! on their own background, which the GUI doesn't draw.
 
 use gpui::{Hsla, Pixels, Rgba, px, rgb};
 use nvim_ui::ui::UiState;
@@ -79,9 +79,17 @@ pub struct Chrome {
     pub selection_fg: Hsla,
     /// Selected rows elsewhere.
     pub selection_inactive_bg: Hsla,
+    /// Secondary text (`muted`) on a selected row, focused or not, kept at
+    /// 4.5:1 on it.
+    pub selection_muted: Hsla,
+    pub selection_inactive_muted: Hsla,
     pub hover_bg: Hsla,
     /// Badges, chips and inline code.
     pub badge_bg: Hsla,
+    /// Behind the part of a row's text that matched a search or filter
+    /// (`gui.match`), with its text colour.
+    pub match_bg: Hsla,
+    pub match_fg: Hsla,
     pub status_bg: Hsla,
     pub status_fg: Hsla,
     pub ok: Hsla,
@@ -244,6 +252,46 @@ pub fn readable(fg: Hsla, bg: Hsla, min: f32) -> Hsla {
     c
 }
 
+/// Like [`readable`], for a mid-tone `bg` where moving away from it one way
+/// can't reach `min`: then it goes the other way.
+pub fn readable_either(fg: Hsla, bg: Hsla, min: f32) -> Hsla {
+    let c = readable(fg, bg, min);
+    if contrast(c, bg) >= min {
+        return c;
+    }
+    let target = if luminance(bg) < 0.4 {
+        hsla(0x000000)
+    } else {
+        hsla(0xffffff)
+    };
+    let mut c = fg;
+    for _ in 0..24 {
+        if contrast(c, bg) >= min {
+            break;
+        }
+        c = mix(c, target, 0.12);
+    }
+    c
+}
+
+/// `c`, moved toward white or black (away from `other`) until the two
+/// differ by at least `min` contrast, for a fill that must show on another.
+fn distinct(c: Hsla, other: Hsla, min: f32) -> Hsla {
+    let target = if luminance(c) >= luminance(other) {
+        hsla(0xffffff)
+    } else {
+        hsla(0x000000)
+    };
+    let mut out = c;
+    for _ in 0..24 {
+        if contrast(out, other) >= min {
+            break;
+        }
+        out = mix(out, target, 0.1);
+    }
+    out
+}
+
 /// Text for a filled background `bg` (a pill, a badge, a button): the
 /// editor's background when it reads well on it, else black or white.
 pub fn on_color(bg: Hsla, chrome: Chrome) -> Hsla {
@@ -286,6 +334,7 @@ impl Chrome {
             float_bg: bg_of("NormalFloat"),
             visual_bg: bg_of("Visual"),
             cursorline_bg: bg_of("CursorLine"),
+            search_bg: bg_of("Search").or_else(|| bg_of("IncSearch")),
             accent: fg_of(&["Function", "Directory", "Title", "Special"]),
             comment: fg_of(&["Comment", "NonText"]),
             ok: fg_of(&["DiagnosticOk", "DiagnosticHint", "String"]),
@@ -337,6 +386,20 @@ impl Chrome {
         };
         let visual = s.visual_bg.unwrap_or_else(|| mix(panel_bg, accent, 0.25));
         let selection_bg = mix(visual, accent, 0.12);
+        // Matches: the scheme's search background, which it designed to
+        // stand out from text and selections (a quarter of the way to the
+        // panel, so a list full of matches isn't loud), else the
+        // selection's colour pushed toward the accent. Either way it's kept
+        // apart from the panel and the selection, so a match in a selected
+        // row shows.
+        let match_bg = s
+            .search_bg
+            .map(|c| mix(c, panel_bg, 0.25))
+            .unwrap_or_else(|| mix(visual, accent, 0.45));
+        let match_bg = distinct(distinct(match_bg, selection_bg, 1.5), panel_bg, 1.3);
+        let selection_inactive_bg = s
+            .cursorline_bg
+            .map_or_else(|| mix(panel_bg, fg, 0.1), |c| mix(panel_bg, c, 0.85));
         let signal =
             |c: Option<Hsla>, fallback: u32| readable(c.unwrap_or(hsla(fallback)), panel_bg, 3.);
         Chrome {
@@ -358,11 +421,13 @@ impl Chrome {
             accent_line: mix(visual, accent, 0.55),
             selection_bg,
             selection_fg: readable(fg, selection_bg, 4.5),
-            selection_inactive_bg: s
-                .cursorline_bg
-                .map_or_else(|| mix(panel_bg, fg, 0.1), |c| mix(panel_bg, c, 0.85)),
+            selection_inactive_bg,
+            selection_muted: readable_either(muted, selection_bg, 4.5),
+            selection_inactive_muted: readable_either(muted, selection_inactive_bg, 4.5),
             hover_bg: mix(panel_bg, fg, 0.07),
             badge_bg: mix(raised_bg, fg, 0.12),
+            match_bg,
+            match_fg: readable_either(fg, match_bg, 4.5),
             status_bg: panel_bg,
             status_fg: muted,
             ok: signal(s.ok, 0x3fb950),
@@ -385,6 +450,8 @@ pub struct Source {
     pub float_bg: Option<Hsla>,
     pub visual_bg: Option<Hsla>,
     pub cursorline_bg: Option<Hsla>,
+    /// `Search`'s background (or `IncSearch`'s).
+    pub search_bg: Option<Hsla>,
     pub accent: Option<Hsla>,
     pub comment: Option<Hsla>,
     pub ok: Option<Hsla>,
@@ -411,6 +478,7 @@ mod tests {
             float_bg: h(float),
             visual_bg: h(visual),
             cursorline_bg: None,
+            search_bg: None,
             accent: h(accent),
             comment: h(comment),
             ok: None,
@@ -426,8 +494,19 @@ mod tests {
     /// tokyonight (moon), tokyonight-day and Neovim's default scheme.
     fn schemes() -> Vec<Source> {
         vec![
-            scheme(0xc8d3f5, 0x222436, 0x1e2030, 0x2d3f76, 0x82aaff, 0x636da6),
-            scheme(0x3760bf, 0xe1e2e7, 0xd0d5e3, 0xb7c1e3, 0x2e7de9, 0x848cb5),
+            Source {
+                search_bg: h(0x3e68d7),
+                ..scheme(0xc8d3f5, 0x222436, 0x1e2030, 0x2d3f76, 0x82aaff, 0x636da6)
+            },
+            Source {
+                search_bg: h(0x7890dd),
+                ..scheme(0x3760bf, 0xe1e2e7, 0xd0d5e3, 0xb7c1e3, 0x2e7de9, 0x848cb5)
+            },
+            Source {
+                search_bg: h(0x6b5300),
+                ..scheme(0xe0e2ea, 0x14161b, 0x07080d, 0x4f5258, 0x8cf8f7, 0x9b9ea4)
+            },
+            // Without a Search background, the match is mixed instead.
             scheme(0xe0e2ea, 0x14161b, 0x07080d, 0x4f5258, 0x8cf8f7, 0x9b9ea4),
             // A scheme that sets almost nothing.
             Source {
@@ -451,6 +530,50 @@ mod tests {
             assert!(contrast(c.selection_fg, c.selection_bg) >= 4.5, "{s:?}");
             assert!(contrast(c.on_accent, c.accent) >= 3., "{s:?}");
             assert!(contrast(c.accent, c.panel_bg) >= 3., "{s:?}");
+            assert!(contrast(c.match_fg, c.match_bg) >= 4.5, "{s:?}");
+            // Secondary text on selected rows.
+            assert!(contrast(c.selection_muted, c.selection_bg) >= 4.5, "{s:?}");
+            assert!(
+                contrast(c.selection_inactive_muted, c.selection_inactive_bg) >= 4.5,
+                "{s:?}"
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "prints the derived match colours"]
+    fn print_match_colours() {
+        let hex = |c: Hsla| {
+            let c: Rgba = c.into();
+            format!(
+                "#{:02x}{:02x}{:02x}",
+                (c.r * 255.).round() as u8,
+                (c.g * 255.).round() as u8,
+                (c.b * 255.).round() as u8
+            )
+        };
+        for s in schemes() {
+            let c = Chrome::derive(s);
+            eprintln!(
+                "panel {} sel {} match {} on {} ({:.1}:1; {:.2} vs panel, {:.2} vs sel)",
+                hex(c.panel_bg),
+                hex(c.selection_bg),
+                hex(c.match_bg),
+                hex(c.match_fg),
+                contrast(c.match_fg, c.match_bg),
+                contrast(c.match_bg, c.panel_bg),
+                contrast(c.match_bg, c.selection_bg),
+            );
+        }
+    }
+
+    #[test]
+    fn matches_show_on_the_panel_and_in_a_selection() {
+        for s in schemes() {
+            let c = Chrome::derive(s);
+            assert!(contrast(c.match_bg, c.panel_bg) >= 1.3, "{s:?}");
+            assert!(contrast(c.match_bg, c.selection_bg) >= 1.5, "{s:?}");
+            assert!(contrast(c.match_bg, c.hover_bg) >= 1.2, "{s:?}");
         }
     }
 

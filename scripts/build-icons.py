@@ -33,6 +33,8 @@ ICONS = [
     "square-function", "variable", "tag", "box", "component", "list", "type",
     "hash", "package", "key", "sigma", "scissors", "text", "link", "zap",
     "palette",
+    # LSP symbol kinds (gui.symbol_icon), with the completion kinds above
+    "hammer", "list-minus", "quote", "brackets", "circle-slash", "ruler",
     # For plugins (and listed in docs/plugins.md; a test checks it)
     "arrow-left", "arrow-right", "arrow-right-left", "at-sign", "book-open",
     "bot", "copy", "download", "eye", "file-diff", "file-plus", "folder-tree",
@@ -46,7 +48,7 @@ ICONS = [
     "step-forward", "repeat", "shuffle", "rotate-ccw", "rotate-cw",
     "loader-circle", "flask-conical", "test-tube", "test-tube-diagonal",
     "bug", "bug-play", "activity", "gauge", "target", "crosshair", "rocket",
-    "hammer", "cog", "command", "workflow", "power", "plug", "unplug",
+    "cog", "command", "workflow", "power", "plug", "unplug",
     # Status
     "circle", "circle-dot", "circle-alert", "circle-minus", "circle-plus",
     "octagon-alert", "square-check", "square-dashed", "ban", "shield",

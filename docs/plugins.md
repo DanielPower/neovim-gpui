@@ -85,7 +85,7 @@ Containers take their children in the list part of the table. A `nil` or
 | `gui.markdown{...}` | `model` (a `gui.text_model()`), `grow`: headings, emphasis, code, lists, quotes and links |
 | `gui.tab_view{...}` | tabs over its children: `items` (`{ key, label, icon, icon_hl, tooltip }`), `active` (a key), `on_select(args)` and `on_close(args)` (`args.key`), `actions` (buttons beside the tabs). The tabs go down the right side when the element is at least `min_width` pixels wide (560 by default) and along the top when it's narrower; `vertical = true` or `false` fixes it |
 | `gui.buffer{...}` | a Neovim window, see below |
-| `gui.input{...}` | a text field: `key` (keeps what's typed across re-renders), `value` (a new value replaces it), `placeholder`, `multiline` (wraps; Enter submits, Shift+Enter adds a line), `on_change(text)`, `on_submit(text)` (the field then clears), `autofocus` (takes the keyboard when the dock gets focus; Escape goes back to the editor), `grow` |
+| `gui.input{...}` | a text field: `key` (keeps what's typed across re-renders), `value` (a new value replaces it), `placeholder`, `multiline` (wraps; Enter submits, Shift+Enter adds a line), `on_change(text)`, `on_submit(text)` (the field then clears, unless `clear_on_submit = false`), `autofocus` (takes the keyboard when the dock gets focus; Escape goes back to the editor), `grow`, `mono` (the typed text is in the editor's font: for keys and code; the placeholder stays in the UI font) |
 
 **Text** is a string, or a list of chunks: `{ { "text", "hl_group" }, ... }`,
 where a chunk can also be a plain string (in the element's `hl`). That's
@@ -105,6 +105,18 @@ badge = {
 -- or { dot = true, hl = "gui.ok", tooltip = "..." }, { icon = "star", tooltip = "..." }
 ```
 
+A text chunk can carry a style: `mono = true` sets it in the editor's font
+(a symbol or path inside a sentence), and `strike = true` strikes it
+through, for text a change takes out. The pseudo-group `gui.match` draws a
+chunk as a match, a fill like a search highlight, for the part of a row
+that matched a filter or a search:
+
+```lua
+-- a search result, and a replace preview
+text = { { "let " }, { "count", "gui.match", mono = true }, { " = 0" } }
+desc = { { "count", "gui.removed", strike = true }, { " total", "gui.added" } }
+```
+
 **Rows** don't wrap or shrink their buttons: what doesn't fit is cut off at
 the dock's edge (text in a row truncates first if it has `wrap = false`).
 In a narrow dock, give a row of actions `wrap = true` to let them flow onto
@@ -120,6 +132,22 @@ with `pressed = true`, not with a colour. A button's `on_click` gets
 give the editor the keyboard (`gui.focus_editor()`) only when it was
 pressed from the keyboard, as list handlers do.
 
+**Symbol icons.** `gui.symbol_icon(kind)` gives the icon and colour for an
+LSP symbol kind, so outlines, symbol pickers and completion lists look
+alike: `kind` is a `SymbolKind` number (as `textDocument/documentSymbol`
+returns it) or a name (`"Class"`, `"EnumMember"`, and the
+`CompletionItemKind` names such as `"Snippet"`; case and `_` don't matter).
+With `{ completion = true }`, a number is a `CompletionItemKind`. It returns
+`icon, hl`, where `hl` is a `gui.*` token: types are `gui.warn`, functions
+and methods `gui.info`, fields, variables and constants `gui.ok`, and
+modules, literals and the rest `gui.muted`. An unknown kind gets a muted
+`circle`.
+
+```lua
+local icon, hl = gui.symbol_icon(symbol.kind)
+items[#items + 1] = { key = id, text = symbol.name, icon = icon, icon_hl = hl, mono = true }
+```
+
 Wherever an element takes an `icon`, give it the name of one of the bundled
 [Lucide](https://lucide.dev) icons (`"folder"`, `"git-branch"`, `"refresh-cw"`)
 to match the app's own icons, or a Nerd Font glyph (`"\u{e7a8}"`) for
@@ -131,7 +159,7 @@ added to [`scripts/build-icons.py`](../scripts/build-icons.py).
 <details>
 <summary>The bundled icons</summary>
 
-`activity`, `archive`, `arrow-down`, `arrow-down-up`, `arrow-down-wide-narrow`, `arrow-left`, `arrow-right`, `arrow-right-left`, `arrow-up`, `arrow-up-down`, `at-sign`, `ban`, `bell`, `binary`, `book`, `book-open`, `bookmark`, `bot`, `box`, `boxes`, `braces`, `bug`, `bug-play`, `calendar`, `calendar-days`, `case-sensitive`, `chart-bar`, `chart-line`, `chart-no-axes-column`, `check`, `chevron-down`, `chevron-left`, `chevron-right`, `chevron-up`, `chevrons-down-up`, `chevrons-up-down`, `circle`, `circle-alert`, `circle-check`, `circle-dot`, `circle-help`, `circle-minus`, `circle-pause`, `circle-play`, `circle-plus`, `circle-stop`, `circle-x`, `clipboard`, `clipboard-check`, `clipboard-copy`, `clock`, `cloud`, `code`, `code-xml`, `cog`, `columns-2`, `command`, `component`, `container`, `copy`, `cpu`, `crosshair`, `database`, `diff`, `download`, `ellipsis`, `ellipsis-vertical`, `external-link`, `eye`, `fast-forward`, `file`, `file-code`, `file-diff`, `file-plus`, `file-search`, `file-text`, `files`, `filter`, `flag`, `flask-conical`, `folder`, `folder-git-2`, `folder-open`, `folder-plus`, `folder-tree`, `gauge`, `gift`, `git-branch`, `git-commit-horizontal`, `git-compare`, `git-fork`, `git-graph`, `git-merge`, `git-pull-request`, `globe`, `grip-vertical`, `hammer`, `hash`, `heart`, `history`, `hourglass`, `house`, `inbox`, `info`, `key`, `keyboard`, `laptop`, `layers`, `layout-grid`, `lightbulb`, `link`, `list`, `list-checks`, `list-filter`, `list-ordered`, `list-todo`, `list-tree`, `loader-circle`, `lock`, `mail`, `map-pin`, `maximize-2`, `menu`, `merge`, `message-square`, `minimize-2`, `minus`, `monitor`, `moon`, `move`, `notebook-pen`, `octagon-alert`, `package`, `palette`, `panels-top-left`, `pause`, `pencil`, `pin`, `pin-off`, `play`, `plug`, `plus`, `power`, `puzzle`, `refresh-cw`, `regex`, `repeat`, `replace`, `rocket`, `rotate-ccw`, `rotate-cw`, `rows-2`, `save`, `scissors`, `scroll-text`, `search`, `send`, `send-horizontal`, `server`, `settings`, `share`, `share-2`, `shield`, `shield-check`, `shuffle`, `sigma`, `skip-back`, `skip-forward`, `sliders-horizontal`, `smartphone`, `sparkle`, `sparkles`, `split`, `square`, `square-check`, `square-dashed`, `square-function`, `square-play`, `square-terminal`, `star`, `step-forward`, `sun`, `tag`, `tags`, `target`, `terminal`, `test-tube`, `test-tube-diagonal`, `text`, `text-search`, `timer`, `toggle-left`, `toggle-right`, `trash-2`, `tree-pine`, `triangle-alert`, `trophy`, `type`, `undo-2`, `unplug`, `upload`, `user`, `users`, `variable`, `wand-sparkles`, `whole-word`, `workflow`, `wrench`, `x`, `zap`
+`activity`, `archive`, `arrow-down`, `arrow-down-up`, `arrow-down-wide-narrow`, `arrow-left`, `arrow-right`, `arrow-right-left`, `arrow-up`, `arrow-up-down`, `at-sign`, `ban`, `bell`, `binary`, `book`, `book-open`, `bookmark`, `bot`, `box`, `boxes`, `braces`, `brackets`, `bug`, `bug-play`, `calendar`, `calendar-days`, `case-sensitive`, `chart-bar`, `chart-line`, `chart-no-axes-column`, `check`, `chevron-down`, `chevron-left`, `chevron-right`, `chevron-up`, `chevrons-down-up`, `chevrons-up-down`, `circle`, `circle-alert`, `circle-check`, `circle-dot`, `circle-help`, `circle-minus`, `circle-pause`, `circle-play`, `circle-plus`, `circle-slash`, `circle-stop`, `circle-x`, `clipboard`, `clipboard-check`, `clipboard-copy`, `clock`, `cloud`, `code`, `code-xml`, `cog`, `columns-2`, `command`, `component`, `container`, `copy`, `cpu`, `crosshair`, `database`, `diff`, `download`, `ellipsis`, `ellipsis-vertical`, `external-link`, `eye`, `fast-forward`, `file`, `file-code`, `file-diff`, `file-plus`, `file-search`, `file-text`, `files`, `filter`, `flag`, `flask-conical`, `folder`, `folder-git-2`, `folder-open`, `folder-plus`, `folder-tree`, `gauge`, `gift`, `git-branch`, `git-commit-horizontal`, `git-compare`, `git-fork`, `git-graph`, `git-merge`, `git-pull-request`, `globe`, `grip-vertical`, `hammer`, `hash`, `heart`, `history`, `hourglass`, `house`, `inbox`, `info`, `key`, `keyboard`, `laptop`, `layers`, `layout-grid`, `lightbulb`, `link`, `list`, `list-checks`, `list-filter`, `list-minus`, `list-ordered`, `list-todo`, `list-tree`, `loader-circle`, `lock`, `mail`, `map-pin`, `maximize-2`, `menu`, `merge`, `message-square`, `minimize-2`, `minus`, `monitor`, `moon`, `move`, `notebook-pen`, `octagon-alert`, `package`, `palette`, `panels-top-left`, `pause`, `pencil`, `pin`, `pin-off`, `play`, `plug`, `plus`, `power`, `puzzle`, `quote`, `refresh-cw`, `regex`, `repeat`, `replace`, `rocket`, `rotate-ccw`, `rotate-cw`, `rows-2`, `ruler`, `save`, `scissors`, `scroll-text`, `search`, `send`, `send-horizontal`, `server`, `settings`, `share`, `share-2`, `shield`, `shield-check`, `shuffle`, `sigma`, `skip-back`, `skip-forward`, `sliders-horizontal`, `smartphone`, `sparkle`, `sparkles`, `split`, `square`, `square-check`, `square-dashed`, `square-function`, `square-play`, `square-terminal`, `star`, `step-forward`, `sun`, `tag`, `tags`, `target`, `terminal`, `test-tube`, `test-tube-diagonal`, `text`, `text-search`, `timer`, `toggle-left`, `toggle-right`, `trash-2`, `tree-pine`, `triangle-alert`, `trophy`, `type`, `undo-2`, `unplug`, `upload`, `user`, `users`, `variable`, `wand-sparkles`, `whole-word`, `workflow`, `wrench`, `x`, `zap`
 
 </details>
 
@@ -149,6 +177,7 @@ theme.
 | `gui.ok`, `gui.warn`, `gui.error`, `gui.info` | status: done, needs attention, failed, neutral notes |
 | `gui.added`, `gui.changed`, `gui.removed` | version control |
 | `gui.primary` | buttons only: the filled accent button |
+| `gui.match` | text chunks only: the part that matched a search or filter, drawn on a fill |
 
 See [design.md](design.md) for when to use which.
 
@@ -214,9 +243,19 @@ w:set(gui.list({
 An item has a `key` (unique in the model) and `text`, and optionally `icon`,
 `icon_hl`, `desc` (dimmed text after it), `badge` (text, icons or dots at the
 right), `tooltip`, `busy` (a spinner in place of its icon while work on it
-runs), `actions` (which row actions it shows, see below), `has_children`,
-`expanded` and `children`. Other fields are yours: they come back in
-`args.item`.
+runs), `actions` (which row actions it shows, see below), `mono` (its `text`
+is in the editor's font, for symbols, keys and code; `desc` stays in the UI
+font), `wrap` (see below), `has_children`, `expanded` and `children`. Other
+fields are yours: they come back in `args.item`.
+
+**Wrapping rows.** A row is one line, cut off at the dock's edge. Give an
+item `wrap = true` to let its text wrap onto more lines instead, for
+messages that must be read whole (diagnostics, test failures); its `desc`
+follows the text in the same paragraph, and the icon, badge and actions sit
+by the first line. Rows then differ in height, so a list with any wrapping
+item measures its rows as they scroll into view rather than assuming one
+height: fine for thousands of rows, but keep `wrap` off in a list of a
+hundred thousand files.
 
 ### What handlers get
 
@@ -240,7 +279,8 @@ the table you gave the model, tree children included, so you don't need a
 items that changed when the keys are the same; otherwise it replaces the
 list. For bigger lists, edit in place: `model:append(items)`,
 `model:splice(at, delete, items)`, `model:update(item)`, `model:remove(key)`,
-`model:reveal(key)` (select and scroll to it) and `model:drop()`.
+`model:reveal(key)` (select and scroll to it), `model:set_current(key)` (see
+below) and `model:drop()`.
 `model:get(key)` and `model:parent(key)` read it back.
 
 ### Trees
@@ -303,6 +343,27 @@ node is revealed when it arrives; if it never does, nothing happens. For a
 node the model already has, the path is worked out for you. A reveal
 doesn't call `on_select`, but it does call `on_expand` for the parents it
 opens.
+
+### The current item
+
+The selection is where the keyboard is. Some panels also follow something
+else: an outline the symbol under the cursor, a debugger the paused frame.
+`model:set_current(key, { scroll = true })` marks that item as current, with
+an accent edge at the left of its row, and `model:set_current(nil)` clears
+it. It never moves the selection or calls `on_select`, so following the
+cursor doesn't fight the user's `j`/`k`. A tree opens the item's parents
+(calling `on_expand` with `via = "reveal"`); with `scroll` the view scrolls
+just enough to show it. Calling it again with the same key does nothing
+unless `scroll` is set, so a parent the user closed stays closed while the
+cursor stays inside it. `model:current()` gives the key back. The mark
+stays through `set()` and `update()` by key; if the key isn't in the model
+yet, the row is marked when it arrives (its parents aren't opened then).
+
+```lua
+vim.api.nvim_create_autocmd("CursorHold", { callback = function()
+  outline:set_current(symbol_at_cursor(), { scroll = true })
+end })
+```
 
 ### Context menus
 
@@ -614,6 +675,7 @@ assert(t:find("my-plugin.panel", { t = "text", text = "Day 1" }))
 | `t:rows(model)`, `t:outline(model)` | the visible rows (`{ key, depth, item }`), or their keys indented two spaces a level |
 | `t:menu(model, key)`, `t:menu_click(model, key, label)` | an item's context menu (fixed or from a function), and picking from it |
 | `t:selected(model)` | the selected item's key (from `t:select`, `t:open` or a reveal), or `nil` |
+| `t:current(model)` | the key `model:set_current()` marked, or `nil` (its parents are opened as in the window) |
 | `t:actions(model, key)`, `t:action(model, key, which)` | the row actions an item shows, and clicking one (by `id` or label) |
 | `t:tab(id, key)`, `t:close_tab(id, key)` | pick or close a tab in a `gui.tab_view` (`on_select`, `on_close`) |
 | `t:log(model)` | a log's text as lines, without its colours, carriage returns played out |

@@ -66,6 +66,11 @@ pub struct Span {
     pub dot: bool,
     /// Shown on hovering an icon or dot.
     pub tooltip: Option<String>,
+    /// Set in the editor's monospace font (`mono = true` on a chunk).
+    pub mono: bool,
+    /// Struck through (`strike = true` on a chunk), for text a change
+    /// takes out.
+    pub strike: bool,
 }
 
 impl Span {
@@ -91,7 +96,9 @@ impl Span {
 }
 
 /// `{ { text, hl }, ... }` chunks. A chunk can also be a map,
-/// `{ icon = name, hl = group }` or `{ dot = true, hl = group }`.
+/// `{ icon = name, hl = group }` or `{ dot = true, hl = group }`. A text
+/// chunk can carry a style in a third element, `{ text, hl, { mono = true,
+/// strike = true } }`.
 pub fn decode_spans(value: Option<&Value>) -> Vec<Span> {
     let Some(Value::Array(chunks)) = value else {
         return match value.and_then(Value::as_str) {
@@ -111,12 +118,16 @@ pub fn decode_spans(value: Option<&Value>) -> Vec<Span> {
                     icon,
                     dot,
                     tooltip: get(c, "tooltip").map(|t| spans_text(&decode_spans(Some(t)))),
+                    ..Default::default()
                 });
             }
             let parts = c.as_array()?;
+            let style = parts.get(2).filter(|s| s.is_map());
             Some(Span {
                 text: parts.first()?.as_str()?.to_string(),
                 hl: parts.get(1).and_then(Value::as_str).map(str::to_string),
+                mono: style.is_some_and(|s| get_bool(s, "mono")),
+                strike: style.is_some_and(|s| get_bool(s, "strike")),
                 ..Default::default()
             })
         })
@@ -323,6 +334,10 @@ pub enum Element {
         grow: bool,
         /// Takes the keyboard when its dock gets focus.
         autofocus: bool,
+        /// In the editor's monospace font: keys, code being typed.
+        mono: bool,
+        /// Empty the field on submit (default true).
+        clear_on_submit: bool,
     },
     /// A Neovim window: an external window (`gui.buffer{}` opens one) drawn
     /// here and sized to fit. `None` while the widget is hidden.
@@ -522,6 +537,10 @@ impl Element {
                 on_submit: get_handler(v, "on_submit"),
                 grow: get_bool(v, "grow"),
                 autofocus: get_bool(v, "autofocus"),
+                mono: get_bool(v, "mono"),
+                clear_on_submit: get(v, "clear_on_submit")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true),
             },
             "buffer" => Element::Buffer {
                 win: get(v, "win").and_then(Value::as_u64),
@@ -880,6 +899,57 @@ mod tests {
 
     fn map(pairs: Vec<(&str, Value)>) -> Value {
         Value::Map(pairs.into_iter().map(|(k, v)| (k.into(), v)).collect())
+    }
+
+    #[test]
+    fn decodes_styled_chunks() {
+        let v = Value::Array(vec![
+            Value::Array(vec!["fn ".into(), "Keyword".into()]),
+            Value::Array(vec![
+                "main".into(),
+                "gui.match".into(),
+                map(vec![("mono", true.into())]),
+            ]),
+            Value::Array(vec![
+                "old".into(),
+                Value::Nil,
+                map(vec![("strike", true.into())]),
+            ]),
+        ]);
+        let spans = decode_spans(Some(&v));
+        assert_eq!(spans.len(), 3);
+        assert!(!spans[0].mono && !spans[0].strike);
+        assert_eq!(spans[1].hl.as_deref(), Some("gui.match"));
+        assert!(spans[1].mono && !spans[1].strike);
+        assert_eq!(spans[2].hl, None);
+        assert!(spans[2].strike && !spans[2].mono);
+        assert_eq!(spans_text(&spans), "fn mainold");
+
+        let input = Element::decode(&map(vec![
+            ("t", "input".into()),
+            ("key", "k".into()),
+            ("mono", true.into()),
+        ]));
+        assert!(matches!(
+            input,
+            Element::Input {
+                mono: true,
+                clear_on_submit: true,
+                ..
+            }
+        ));
+        let keep = Element::decode(&map(vec![
+            ("t", "input".into()),
+            ("key", "k".into()),
+            ("clear_on_submit", false.into()),
+        ]));
+        assert!(matches!(
+            keep,
+            Element::Input {
+                clear_on_submit: false,
+                ..
+            }
+        ));
     }
 
     fn handler(id: u64) -> Value {

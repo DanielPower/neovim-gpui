@@ -102,8 +102,8 @@ There are three levels, from back to front.
 safe to use:
 
 - `Normal` (foreground and background), `NormalFloat` (background),
-  `Visual` and `CursorLine` (backgrounds), which a colorscheme designs to
-  sit together;
+  `Visual`, `CursorLine` and `Search` or `IncSearch` (backgrounds), which
+  a colorscheme designs to sit together;
 - foreground-only accents: `Function` (the accent), `Comment` (muted),
   diagnostics (`DiagnosticOk/Warn/Error/Info`) and `Added`/`Changed`/`Removed`.
 
@@ -136,8 +136,10 @@ the scheme to those tests if you change the derivation.
 | `on_accent` | text on the accent |
 | `selection_bg` / `selection_fg` | the selected row where the keyboard is |
 | `selection_inactive_bg` | the selected row elsewhere |
+| `selection_muted`, `selection_inactive_muted` | `muted` text (a row's `desc`, `gui.muted` chunks) on a selected row; every other colour in a selected row's text is also kept at 4.5:1 on the fill (`elements::styled_on`) |
 | `hover_bg` | rows and buttons under the mouse |
 | `badge_bg` | chips, inline code, neutral badges |
+| `match_bg` / `match_fg` | the matched part of a row's text (`gui.match`): `Search`'s background (or `IncSearch`'s, else `Visual` pushed toward the accent), kept 1.3:1 from the panel and 1.5:1 from the selection, with text at 4.5:1 on it |
 | `border`, `border_strong` | hairlines between surfaces, around raised surfaces |
 | `ok`, `warn`, `error`, `info` | status and severity |
 | `added`, `changed`, `removed` | version control |
@@ -145,7 +147,8 @@ the scheme to those tests if you change the derivation.
 Lua widgets name these as `gui.*` highlight "groups" (see
 [plugins.md](plugins.md#elements)): `gui.fg`, `gui.muted`, `gui.accent`,
 `gui.ok`, `gui.warn`, `gui.error`, `gui.info`, `gui.added`, `gui.changed`,
-`gui.removed`, and `gui.primary` for the main button. Use real highlight
+`gui.removed`, `gui.primary` for the main button, and `gui.match` for the
+matched part of a text (a fill, not a colour). Use real highlight
 groups (`Special`, `Number`, a file type's icon colour) only for content
 that's syntax, not for UI meaning.
 
@@ -163,6 +166,11 @@ The keyboard's location must always be visible.
   buffer tabs. With `tabs = false`, the tabline is back and the current tab
   page has the accent top edge.
 - **Text fields:** `border_strong` hairline, `accent` when focused.
+- **Current item** (`model:set_current`: the symbol under the cursor, the
+  paused frame): a 2px `accent` bar, fully round, at the row's left edge,
+  4px from its top and bottom. It's the "this is the current one" use of
+  the accent, separate from the selection's fill and edge (where the
+  keyboard is) and from hover, and it shows with either.
 - **Hover:** `hover_bg`, never a change of text colour alone.
 - **Disabled:** `muted` text, no hover.
 - **Busy:** a spinner and a muted "Working…", not a blocking overlay.
@@ -235,7 +243,16 @@ the frame (`renderer/floats.rs`):
   icon buttons (14px icons) before the badge, `muted` (`selection_fg` on a
   focused selection) with `hover_bg`. They show on the hovered and the
   selected row only, and keep their space while hidden so the text doesn't
-  move under the pointer. Each has a tooltip with its key.
+  move under the pointer. Each has a tooltip with its key. An item's text
+  can be `mono` (symbols, keys, code; the `desc` stays in the UI font), and
+  a `wrap` row grows to fit its text: lines `ui.text × 1.25` tall, padded
+  so the first line sits where a one-line row's text does, with the icon,
+  chevron, actions and badge beside the first line and the `desc` running
+  on in the same paragraph. Matched text (`gui.match`) is on `match_bg`;
+  struck text (`strike`) keeps its colour.
+- **Symbol icons:** LSP kinds use `gui.symbol_icon`'s Lucide icons, in
+  `warn` for types, `info` for callables, `ok` for fields, variables and
+  constants, `muted` for the rest, so outlines and symbol lists match.
 - **Section headers:** `row + 4` tall, semibold, a chevron, actions on the
   right shown as icon buttons.
 - **Buttons:** icon-only buttons are a `row`-sized square, `muted`, with

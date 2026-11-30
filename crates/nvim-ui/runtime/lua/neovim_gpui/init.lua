@@ -122,7 +122,8 @@ end
 -- Text: a string, or a list of { text, hl_group } chunks. In badges a
 -- chunk can also be an icon or a dot: { icon = "star", hl = "gui.warn" },
 -- gui.icon("star", "gui.warn") or gui.dot("gui.ok"), each with an optional
--- tooltip.
+-- tooltip. A text chunk can be styled: { "x", "gui.match", mono = true },
+-- { "old", "gui.removed", strike = true }.
 local function spans(text, hl)
   if text == nil then
     return nil
@@ -147,6 +148,15 @@ local function spans(text, hl)
         dot = chunk.dot and true or nil,
         hl = group,
         tooltip = chunk.tooltip and tostring(chunk.tooltip) or nil,
+      }
+    elseif chunk.mono or chunk.strike then
+      -- A styled run goes as { text, hl, { mono, strike } }.
+      local group = chunk[2] or hl
+      use_group(group)
+      out[#out + 1] = {
+        tostring(chunk[1] or ""),
+        group or vim.NIL,
+        { mono = chunk.mono and true or nil, strike = chunk.strike and true or nil },
       }
     else
       local group = chunk[2] or hl
@@ -493,7 +503,9 @@ M.markdown = element("markdown")
 --- new value replaces what's typed), placeholder, multiline (wraps; Enter
 --- submits, Shift+Enter adds a line), on_change(text), on_submit(text) (the
 --- field clears), autofocus (takes the keyboard when the dock gets focus;
---- Escape gives it back to the editor), grow.
+--- Escape gives it back to the editor), grow, mono (the typed text is in
+--- the editor's font: keys, code), clear_on_submit (default true; false
+--- keeps the text after on_submit).
 M.input = element("input")
 
 --- Text: gui.text("plain"), gui.text("warn", "WarningMsg"), or chunks
@@ -542,6 +554,87 @@ end
 --- badge = { gui.dot("gui.ok"), gui.dot("gui.error", { tooltip = "Part 2 failed" }) }.
 function M.dot(hl, opts)
   return { dot = true, hl = hl, tooltip = opts and opts.tooltip }
+end
+
+-- LSP kinds: the bundled icon and the token it's drawn in. Types are
+-- gui.warn, callables gui.info, members and values gui.ok, the rest muted.
+local symbol_kinds = {
+  File = { "file", "gui.muted" },
+  Module = { "package", "gui.muted" },
+  Namespace = { "boxes", "gui.muted" },
+  Package = { "package", "gui.muted" },
+  Class = { "box", "gui.warn" },
+  Method = { "square-function", "gui.info" },
+  Property = { "wrench", "gui.ok" },
+  Field = { "tag", "gui.ok" },
+  Constructor = { "hammer", "gui.info" },
+  Enum = { "list", "gui.warn" },
+  Interface = { "component", "gui.warn" },
+  Function = { "square-function", "gui.info" },
+  Variable = { "variable", "gui.ok" },
+  Constant = { "hash", "gui.ok" },
+  String = { "quote", "gui.muted" },
+  Number = { "binary", "gui.muted" },
+  Boolean = { "toggle-left", "gui.muted" },
+  Array = { "brackets", "gui.muted" },
+  Object = { "braces", "gui.muted" },
+  Key = { "key", "gui.ok" },
+  Null = { "circle-slash", "gui.muted" },
+  EnumMember = { "list-minus", "gui.ok" },
+  Struct = { "box", "gui.warn" },
+  Event = { "zap", "gui.info" },
+  Operator = { "sigma", "gui.muted" },
+  TypeParameter = { "type", "gui.warn" },
+  -- CompletionItemKind's others
+  Text = { "text", "gui.muted" },
+  Unit = { "ruler", "gui.muted" },
+  Value = { "hash", "gui.ok" },
+  Keyword = { "key", "gui.muted" },
+  Snippet = { "scissors", "gui.muted" },
+  Color = { "palette", "gui.muted" },
+  Reference = { "link", "gui.muted" },
+  Folder = { "folder", "gui.muted" },
+}
+-- SymbolKind's numbers (LSP 3.17), 1 to 26.
+local symbol_names = {
+  "File", "Module", "Namespace", "Package", "Class", "Method", "Property",
+  "Field", "Constructor", "Enum", "Interface", "Function", "Variable",
+  "Constant", "String", "Number", "Boolean", "Array", "Object", "Key",
+  "Null", "EnumMember", "Struct", "Event", "Operator", "TypeParameter",
+}
+-- CompletionItemKind's numbers, 1 to 25, where they differ.
+local completion_names = {
+  "Text", "Method", "Function", "Constructor", "Field", "Variable", "Class",
+  "Interface", "Module", "Property", "Unit", "Value", "Enum", "Keyword",
+  "Snippet", "Color", "File", "Reference", "Folder", "EnumMember",
+  "Constant", "Struct", "Event", "Operator", "TypeParameter",
+}
+
+--- The icon and highlight for an LSP symbol kind: a SymbolKind number
+--- (`vim.lsp.protocol.SymbolKind`, as documentSymbol gives it) or a name
+--- ("Class", "Method", also CompletionItemKind's names such as "Snippet").
+--- With opts.completion = true a number is a CompletionItemKind. Returns
+--- icon, hl (a gui.* token): { key = ..., icon = icon, icon_hl = hl }.
+--- Unknown kinds get a muted circle.
+function M.symbol_icon(kind, opts)
+  if type(kind) == "number" then
+    kind = ((opts and opts.completion) and completion_names or symbol_names)[kind]
+  end
+  local found = kind and symbol_kinds[kind]
+  if not found and type(kind) == "string" then
+    -- "enum_member", "typeparameter", "class": match ignoring case and _.
+    local want = kind:lower():gsub("[_%s-]", "")
+    for name, v in pairs(symbol_kinds) do
+      if name:lower() == want then
+        found = v
+        break
+      end
+    end
+  end
+  if not found then
+    return "circle", "gui.muted"
+  end
+  return found[1], found[2]
 end
 
 ---------------------------------------------------------------------------
@@ -911,6 +1004,8 @@ local function norm_item(item)
     has_children = item.has_children,
     expanded = item.expanded,
     busy = item.busy or nil,
+    mono = item.mono or nil,
+    wrap = item.wrap or nil,
   }
   if item.actions then
     local ids = {}
@@ -1032,6 +1127,8 @@ end
 ---   badge      short text at the right edge (badge_hl); chunks can be
 ---              icons ({ icon = "star", hl = ... }) or dots (gui.dot(hl))
 ---   tooltip    text shown on hover
+---   mono       set text in the editor's font (code, keys); desc stays UI
+---   wrap       let the text (and desc) wrap onto more lines
 function M.list_model()
   return new_model("list")
 end
@@ -1258,6 +1355,30 @@ function Model:reveal(key, opts)
     end
   end
   change(self, { k = "reveal", key = key, path = path })
+end
+
+--- Mark an item as the current one, or none with nil: the symbol under
+--- the cursor in an outline, the paused frame in a debugger. It's drawn
+--- with an accent edge, apart from the selection, which it never moves
+--- (and on_select isn't called). A tree opens the item's parents.
+--- opts.scroll scrolls it into view. Calling it again with the same key
+--- does nothing unless opts.scroll is set, so a node the user closed stays
+--- closed while the cursor stays in it.
+function Model:set_current(key, opts)
+  local scroll = (opts and opts.scroll) and true or nil
+  if key ~= nil then
+    key = tostring(key)
+  end
+  if key == self._current and not scroll then
+    return
+  end
+  self._current = key
+  change(self, { k = "current", key = key, scroll = scroll })
+end
+
+--- The key set with :set_current(), or nil.
+function Model:current()
+  return self._current
 end
 
 --- Text models: replace the text (also :set(text)).
