@@ -134,6 +134,30 @@ directory; in other Neovim frontends they do nothing.
   LSP log, tailed as it grows, with a log level dropdown (`L`) and a button
   to open the file (`O`); `v` switches between the log and details.
   `:LspStatus` focuses it; `:LspStatus restart [name]` and `stop [name]`.
+- **registers-panel**: every register that holds something, with what it is
+  (a macro, a yank, a delete, the clipboard, the last search, command or
+  insert, the file names), and the register being recorded into marked
+  live. Select one to edit it below: macros as keys in Neovim's notation
+  (`ciw"<C-r>""<Esc>w`), other registers as text (`m` switches). Save, or
+  Enter in the field, writes it back, keeping it charwise, linewise or
+  blockwise. Run plays it on the current line (a Count of times), and Run on
+  lines… on each line of the visual selection or a range you type. Rows have
+  buttons to paste after the cursor and to run a macro; right-click for more.
+  Registers Neovim sets itself (`.`, `:`, `%`, `#`) can't be saved. Keys:
+  `p`/`P` paste, `@` run, `L` run on lines, `y` copy, `X` clear, `R`
+  refresh. Nothing fires when `:let @a = …` or `setreg()` changes a
+  register, so the panel reads them again after each command line, yank,
+  recording and insert, and when it shows. `:Registers` focuses it.
+- **undo-history**: the current buffer's undo tree, oldest first, with each
+  state's time, the lines it added and removed and the first line it
+  touched. Branches are indented under the state they grew from, saves are
+  marked, and so is the current state. Select a state to see its diff in a
+  Neovim window below: what going back to it would change, or (`d`) the
+  change that made it. Enter, the row's button or the menu goes back to it
+  (`:undo N`); a click only selects. Browsing works on a hidden copy of the
+  buffer (`:wundo`/`:rundo`), so it never touches the buffer, its language
+  servers or its 'modified' flag. `p` hides or shows the diff.
+  `:UndoHistory` shows it.
 
 Install one with your plugin manager by path, e.g. with lazy.nvim:
 
