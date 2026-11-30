@@ -647,7 +647,7 @@ impl Element {
         f(self);
         match self {
             Element::Col(c) | Element::Row(c) => c.children.iter().for_each(|e| e.visit(f)),
-            Element::Section { actions, body, .. } => {
+            Element::Section { actions, body, .. } | Element::Tabs { actions, body, .. } => {
                 actions.iter().for_each(|e| e.visit(f));
                 body.children.iter().for_each(|e| e.visit(f));
             }
@@ -659,6 +659,27 @@ impl Element {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn visit_reaches_a_tab_views_body() {
+        let tree = map(vec![
+            ("t", "tab_view".into()),
+            (
+                "c",
+                Value::Array(vec![map(vec![
+                    ("t", "buffer".into()),
+                    ("win", 1001.into()),
+                ])]),
+            ),
+        ]);
+        let mut wins = Vec::new();
+        Element::decode(&tree).visit(&mut |el| {
+            if let Element::Buffer { win: Some(w) } = el {
+                wins.push(*w);
+            }
+        });
+        assert_eq!(wins, [1001]);
+    }
 
     fn map(pairs: Vec<(&str, Value)>) -> Value {
         Value::Map(pairs.into_iter().map(|(k, v)| (k.into(), v)).collect())
