@@ -1,0 +1,236 @@
+# Design guide
+
+This is how the parts of the window around the editor look and behave: the
+docks, tab strips, status bar, command palette, menus, messages and plugin
+widgets. Follow it when you add or change any of them. The editor itself
+stays a grid of cells drawn exactly as Neovim says; everything else is a
+GUI and should look like one.
+
+The tokens live in `crates/app/src/theme.rs` (`Chrome`, `UiMetrics`, the
+radius and spacing constants). Use them instead of literal colours and sizes.
+
+## Principles
+
+1. **Clarity first.** This is a power user's tool. Dense, scannable and
+   predictable beats decorative. Never hide information to look clean.
+2. **The editor is the content.** Chrome recedes: quieter colours, smaller
+   text, hairline borders. The one place with full contrast and the
+   editor's font is the editor.
+3. **Monospace means "this is text you edit or type".** Code, paths in a
+   prompt, the command line, completion words, hashes and positions use the
+   editor's font. Labels, titles, buttons, tabs and prose use the UI font.
+4. **One accent, used for focus.** The accent says "the keyboard is here" or
+   "this is the current one". Don't spend it on decoration.
+5. **Follow the colorscheme, but stay readable.** Colours are derived from
+   it, with a contrast check, so every theme works without its own GUI
+   theme.
+6. **Keyboard parity.** Anything you can click has a key, and the keyboard's
+   location is always visible.
+
+## Typography
+
+| Use | Font | Size | Weight |
+| --- | --- | --- | --- |
+| Labels, tabs, buttons, list rows, prose | UI font | `ui.text` (13px) | regular |
+| Dock tab labels, section headers, palette titles | UI font | `ui.text` | medium (tabs), semibold (headers) |
+| Badges, key hints, sources, counts, status items | UI font, or mono for data | `ui.small` (about 11.5px) | regular or medium |
+| Code, paths being typed, command line, completion words, hashes, positions | editor's font (`mono_font()`) | the editor's size or `ui.small` | regular |
+
+- The UI font is the bundled Inter subset, family `Neovim GPUI Sans`
+  (`theme::UI_FAMILY`). Users can pick another with `ui_font` and size it
+  with `ui_font_size`. Always get it from `editor.ui_font()` or
+  `layout.ui_font`, which carries the icon and mono fallbacks; never name a
+  family yourself.
+- Sentence case everywhere ("Source control", "Staged changes"). Capitals
+  only for the mode pill, which mirrors Neovim's own words.
+- Don't use bold for emphasis in chrome. Use weight medium or semibold for
+  headers, and colour (`gui.fg` against `gui.muted`) for hierarchy.
+
+## Sizes and spacing
+
+`UiMetrics` (from `editor.ui_metrics()`) scales with the UI text size and the
+zoom, and has two densities. Comfortable is the default;
+`density = "compact"` is for people who want more rows.
+
+| Metric | Comfortable | Compact | Used for |
+| --- | --- | --- | --- |
+| `row` | 24 | 22 | list and tree rows, icon buttons |
+| `tab_bar` | 36 | 30 | dock tab bars, the tabline |
+| `status` | 26 | 24 | the status bar |
+| `popup_row` | 28 | 24 | palette, picker and menu rows |
+
+Spacing is a 4px scale: `SPACE_1` 4, `SPACE_2` 8, `SPACE_3` 12, `SPACE_4` 16.
+Inside a row, 6 or 8 between icon and label. Around a panel body, 4. Between
+blocks in a feed (the agent panel), 10. Avoid other values unless you're
+lining something up with the cell grid.
+
+## Radii
+
+| Constant | px | For |
+| --- | --- | --- |
+| `RADIUS_SM` | 4 | badges' inner corners, small chips, scrollbar thumbs |
+| `RADIUS_ROW` | 5 | selected and hovered rows, buttons, tabs' top corners |
+| `RADIUS_POPOVER` | 8 | menus, completion, toasts, tooltips, cards |
+| `RADIUS_PALETTE` | 10 | the command palette and the picker |
+
+Pills (the mode, badges, counts) are fully round. Editor cells are never
+rounded.
+
+## Surfaces
+
+There are three levels, from back to front.
+
+| Surface | Token | What sits on it |
+| --- | --- | --- |
+| Base | `editor_bg` | the editor, the active buffer tab, code blocks |
+| Side | `panel_bg` | docks, tab strips, the status bar |
+| Raised | `raised_bg` + `border_strong` hairline + `popover_shadow` | palettes, menus, completion, toasts, tooltips, text fields, cards |
+
+- Surfaces are separated by a 1px `border` hairline, never by a thick bar
+  or a box-drawing character.
+- Only raised surfaces get a shadow (`elements::popover_shadow`, or
+  `shadow: Some(chrome.shadow)` on a renderer `Item::Panel`).
+- Plugins pick a surface with a container's `surface`: `"raised"` (a card),
+  `"outline"` (a bordered box on the panel) or `"sunken"` (a well in the
+  editor's background, for output and code).
+
+## Colour
+
+### Where colours come from
+
+`Chrome::from_ui` derives every token from a few highlight groups that are
+safe to use:
+
+- `Normal` (foreground and background), `NormalFloat` (background),
+  `Visual` and `CursorLine` (backgrounds), which a colorscheme designs to
+  sit together;
+- foreground-only accents: `Function` (the accent), `Comment` (muted),
+  diagnostics (`DiagnosticOk/Warn/Error/Info`) and `Added`/`Changed`/`Removed`.
+
+**Never take a group's foreground without its own background.** Groups such
+as `TabLineSel`, `StatusLine` or `PmenuSel` pair a foreground with a
+background the GUI doesn't draw, and in some schemes (tokyonight's
+`TabLineSel`) the foreground is invisible on anything else. If you need a
+new colour, derive it in `Chrome::derive` with `mix`, then pass text through
+`readable(fg, bg, min)`.
+
+### Contrast
+
+- Body text: 7:1 on its surface (`panel_fg`).
+- Muted text: 4.5:1 (`muted`). That's the floor for anything you need to read.
+- Icons, accents and status colours: 3:1.
+- Text on a filled colour (a pill, a primary button): `on_color(bg, chrome)`.
+- Text from Neovim shown in chrome (status items, messages): pass it through
+  `readable(…, status_bg, 4.5)` like `workspace::chunks_text` does.
+
+`theme.rs` tests the contrast of the derived tokens in several schemes. Add
+the scheme to those tests if you change the derivation.
+
+### Tokens
+
+| Token | Use |
+| --- | --- |
+| `panel_fg` | labels and text in chrome |
+| `muted` | secondary text: descriptions, hints, inactive tabs, empty states |
+| `accent` | focus and "current": active tab underline, focused selection edge, mode pill, primary button, drop indicator, cursor in the palette |
+| `on_accent` | text on the accent |
+| `selection_bg` / `selection_fg` | the selected row where the keyboard is |
+| `selection_inactive_bg` | the selected row elsewhere |
+| `hover_bg` | rows and buttons under the mouse |
+| `badge_bg` | chips, inline code, neutral badges |
+| `border`, `border_strong` | hairlines between surfaces, around raised surfaces |
+| `ok`, `warn`, `error`, `info` | status and severity |
+| `added`, `changed`, `removed` | version control |
+
+Lua widgets name these as `gui.*` highlight "groups" (see
+[plugins.md](plugins.md#elements)): `gui.fg`, `gui.muted`, `gui.accent`,
+`gui.ok`, `gui.warn`, `gui.error`, `gui.info`, `gui.added`, `gui.changed`,
+`gui.removed`, and `gui.primary` for the main button. Use real highlight
+groups (`Special`, `Number`, a file type's icon colour) only for content
+that's syntax, not for UI meaning.
+
+## Focus and state
+
+The keyboard's location must always be visible.
+
+- **Focused dock:** its active tab's 2px underline is `accent`, and the
+  selected row is `selection_bg` with an `accent_line` edge. An unfocused dock
+  has a `border_strong` underline and an `selection_inactive_bg` row.
+- **Current split:** its active buffer tab has a 2px `accent` top edge.
+- **Current tab page:** the same accent top edge in the tabline.
+- **Text fields:** `border_strong` hairline, `accent` when focused.
+- **Hover:** `hover_bg`, never a change of text colour alone.
+- **Disabled:** `muted` text, no hover.
+- **Busy:** a spinner and a muted "Working…", not a blocking overlay.
+- **Empty:** a muted icon and one sentence that says what to do next
+  ("Drag a panel's tab here", "No changes").
+
+## Icons
+
+- Use the codicons in the bundled Nerd Font for UI actions, so the chrome
+  has one icon style: chevrons `\u{eab4}` (down) and `\u{eab6}` (right),
+  close `\u{ea76}`, add `\u{ea60}`, error `\u{ea87}`, warning `\u{ea6c}`,
+  question `\u{eb32}`, file `\u{ea7b}`, folder `\u{ea83}`. Others are in the
+  codicon range of the Nerd Font cheat sheet (`nf-cod-*`).
+- File type icons (devicons) keep their own colours.
+- Icons are `ui.icon` big, `muted` unless they carry state, and sit 6 to 8px
+  from their label.
+- An icon-only button needs a `tooltip`.
+
+## Components
+
+- **Dock tab bar:** `tab_bar` tall, icon and label in medium weight, `muted`
+  for inactive tabs, an underline for the active one (see Focus).
+- **List and tree rows:** `row` tall, rounded selection inset 4px from the
+  edges, indent guides as hairlines, chevrons from codicons, `desc` in
+  `muted`, badges at the right in `ui.small`.
+- **Section headers:** `row + 4` tall, semibold, a chevron, actions on the
+  right shown as icon buttons.
+- **Buttons:** icon-only buttons are a `row`-sized square, `muted`, with
+  `hover_bg`. Text buttons are raised with a `border_strong` hairline.
+  `gui.primary` is filled with the accent: use it for at most one button in
+  a group, for the action the user most likely wants.
+- **Badges:** fully round pills in `ui.small`. A coloured badge uses its
+  colour at 16% opacity behind the coloured text.
+- **Buffer tabs:** in the split's winbar row, `ui.small` text. The active tab
+  is on `editor_bg` and joins the buffer; unsaved shows a dot that turns into
+  a close button on hover.
+- **Status bar:** `status` tall on `panel_bg`. The mode is a pill in the mode's
+  colour; recording adds a red dot. Data items (position, search count,
+  pending keys) are `ui.small` mono. Plugins' items are UI font.
+- **Command palette:** a raised panel at least 560px wide near the top, a
+  label chip ("Command", "Search", the prompt), the typed text in mono with a
+  bar cursor in the accent. Its completions sit directly under it, with file
+  and folder icons for paths.
+- **Completion menu:** raised, kind icons in a coloured column, the word in
+  mono, the kind or source right-aligned in `muted`.
+- **Picker (`vim.ui.select`/`input`):** like the palette, with a footer of key
+  hints ("↑↓ move", "⏎ pick", "Esc cancel") and a count.
+- **Messages:** toasts at the bottom right, raised, with a severity icon,
+  `×N` for repeats, and a note when lines are cut off. `:messages` is a raised
+  panel titled "Messages".
+- **Markdown:** UI font for prose, semibold headings at most 1.3× the text
+  size, code blocks in mono on `editor_bg` with a hairline.
+
+## Writing
+
+- Say what something does in plain words: "Drag a panel's tab here", not
+  "No widgets".
+- Sentence case, no trailing full stop on labels, buttons or tooltips.
+- Key hints use symbols for keys (⏎, ⎋, ↑↓, ⌘ on macOS) and words for
+  actions.
+- Error messages say what failed and, where there is one, what to do.
+
+## Checklist for a change to the chrome
+
+1. Colours come from `Chrome` tokens (or `gui.*` in Lua), sizes from
+   `UiMetrics`, radii and spacing from the constants. No new literal colours.
+2. Screenshot it in at least **tokyonight** (dark), **tokyonight-day**
+   (light) and Neovim's **default** scheme. Check that text is readable and
+   that the focused thing is obvious in each.
+3. Check it at `density = "compact"` and zoomed in (Zoom In in the menu, ⌘= on macOS).
+4. Check focus: with the keyboard in the editor, in a dock, and in a
+   popup, can you tell where it is?
+5. Check empty, busy and error states.
+6. If you add a token or derivation, add it to the contrast tests in
+   `theme.rs` and to this guide.

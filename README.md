@@ -117,6 +117,23 @@ vim.g.neovim_gpui = { default_mappings = false }
 Mouse-hover events (`mousemoveevent`) are sent to Neovim when you set that
 option, for plugins that show hovers.
 
+The chrome around the editor (docks, tabs, status bar, popups) is set in a
+proportional UI font, separate from `guifont`. It bundles Inter (OFL), so it
+looks the same everywhere; you can pick another font, size or a denser layout:
+
+```lua
+vim.g.neovim_gpui = {
+  ui_font = "IBM Plex Sans", -- default: the bundled Inter
+  ui_font_size = 14,         -- pixels, default 13
+  density = "compact",       -- shorter rows and bars; default "comfortable"
+}
+```
+
+The app's status bar shows the mode, pending keys, search count and ruler, so
+a statusline plugin repeats them. If you'd rather not see both, set
+`laststatus=0` (or `3` for one global line). See [docs/design.md](docs/design.md)
+for how the chrome is designed.
+
 ## Building
 
 Requires Neovim 0.10 or newer on `PATH` (or set `NVIM_GPUI_NVIM` to its path).
@@ -160,7 +177,9 @@ fallback. `linespace` is honoured too.
 Nerd Font and Powerline icons work without installing anything: the app bundles
 Nerd Fonts' symbols (`crates/app/assets/fonts`, MIT licensed, built by
 `scripts/build-icon-font.py`). If your `guifont` chain includes a patched Nerd
-Font, its icons are used instead. With `RUST_LOG=debug`, the log shows which font drew each icon.
+Font, its icons are used instead. The UI font is a subset of Inter 4.1
+(`scripts/build-ui-font.py`, OFL licensed, renamed so it can't clash with an
+installed Inter). With `RUST_LOG=debug`, the log shows which font drew each icon.
 
 Set `RUST_LOG=debug` to see RPC traffic, and `RUST_LOG=trace` for unhandled UI events.
 

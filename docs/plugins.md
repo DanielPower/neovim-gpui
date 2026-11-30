@@ -32,7 +32,7 @@ w = gui.widget({
   on_hide = function() end,   -- skip expensive updates while hidden
   render = function()
     return gui.col({ gap = 4, pad = 8,
-      gui.text({ { "Clicks: ", "Comment" }, { tostring(clicks), "Number" } }),
+      gui.text({ { "Clicks: ", "gui.muted" }, { tostring(clicks) } }),
       gui.button({ label = "Click me", on_click = function()
         clicks = clicks + 1
         w:render()
@@ -57,10 +57,10 @@ Containers take their children in the list part of the table. A `nil` or
 
 | Element | Props |
 | --- | --- |
-| `gui.col{...}`, `gui.row{...}` | `gap`, `pad`, `align` (`"center"` or `"end"`; by default a column stretches its children across and a row centres them), `justify` (rows, also `"between"`), `grow` (fill the space left), `scroll` (columns), `follow` (with `scroll`: stay at the bottom as content is added, unless the user scrolled up) |
-| `gui.text(text, hl, opts)` | `text` is a string or chunks `{ { "M ", "DiffChange" }, { "main.rs" } }`; opts `wrap = false` truncates instead of wrapping, `grow` |
+| `gui.col{...}`, `gui.row{...}` | `surface` (`"raised"`: a card, `"outline"`: a bordered box, `"sunken"`: a well for output or code), `gap`, `pad`, `align` (`"center"` or `"end"`; by default a column stretches its children across and a row centres them), `justify` (rows, also `"between"`), `grow` (fill the space left), `scroll` (columns), `follow` (with `scroll`: stay at the bottom as content is added, unless the user scrolled up) |
+| `gui.text(text, hl, opts)` | `text` is a string or chunks `{ { "M ", "gui.changed" }, { "main.rs" } }`; opts `wrap = false` truncates instead of wrapping, `mono = true` sets it in the editor's font (paths, code, hashes), `size = "small"` for secondary text, `grow` |
 | `gui.icon(glyph, hl)` | one glyph in a highlight group's colour |
-| `gui.button{...}` | `label`, `icon`, `tooltip`, `on_click`, `disabled`, `hl` |
+| `gui.button{...}` | `label`, `icon`, `tooltip`, `on_click`, `disabled`, `hl` (`"gui.primary"` for the one main action) |
 | `gui.section{...}` | a collapsible header like VS Code's side bar views: `title`, `collapsed`, `actions` (buttons in the header), `on_toggle(collapsed)`, `grow`, `id` (keeps it collapsed or open when the title changes) |
 | `gui.badge{...}` | `text`, `hl`: a small label such as a count |
 | `gui.spacer()`, `gui.divider()`, `gui.spinner()` | |
@@ -70,7 +70,22 @@ Containers take their children in the list part of the table. A `nil` or
 | `gui.buffer{...}` | a Neovim window, see below |
 | `gui.input{...}` | a text field: `key` (keeps what's typed across re-renders), `value` (a new value replaces it), `placeholder`, `multiline` (wraps; Enter submits, Shift+Enter adds a line), `on_change(text)`, `on_submit(text)` (the field then clears), `autofocus` (takes the keyboard when the dock gets focus; Escape goes back to the editor), `grow` |
 
-Colours come from highlight groups, so widgets follow the colorscheme.
+Colours come from highlight groups, so widgets follow the colorscheme. For
+UI meaning rather than syntax, use the design tokens below instead of groups
+like `Comment` or `DiffAdd`: they're derived from the colorscheme with a
+contrast check, so they stay readable on the panel's background in every
+theme.
+
+| Token | For |
+| --- | --- |
+| `gui.fg` | normal panel text |
+| `gui.muted` | hints, secondary text, empty states |
+| `gui.accent` | the focused or current thing, links |
+| `gui.ok`, `gui.warn`, `gui.error`, `gui.info` | status: done, needs attention, failed, neutral notes |
+| `gui.added`, `gui.changed`, `gui.removed` | version control |
+| `gui.primary` | buttons only: the filled accent button |
+
+See [design.md](design.md) for when to use which.
 
 A text model holds Markdown that can be streamed in, which only sends what
 was added:
@@ -118,7 +133,7 @@ changing an item sends only that item.
 local files = gui.list_model()
 files:set({
   { key = "src/main.rs", text = "main.rs", desc = "src", icon = "\u{e7a8}", icon_hl = "Special" },
-  { key = "README.md", text = "README.md", badge = { { "M", "DiffChange" } } },
+  { key = "README.md", text = "README.md", badge = { { "M", "gui.changed" } } },
 })
 
 w:set(gui.list({
