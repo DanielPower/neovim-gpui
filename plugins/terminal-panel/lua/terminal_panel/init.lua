@@ -190,7 +190,9 @@ end
 --- Start a terminal in a new tab and focus it.
 --- opts: cmd (string or list; the shell by default), cwd (the current
 --- directory by default), name (the tab's title until the program sets
---- one), focus (default true).
+--- one), focus (default true), close_on_exit (close its tab when the
+--- process exits; the config's close_on_exit by default: false keeps a
+--- task's output to read).
 function M.new(opts)
   if not widget then
     return
@@ -221,6 +223,7 @@ function M.new(opts)
     buf = buf,
     name = opts.name or vim.fn.fnamemodify(first or "terminal", ":t"),
     cmd_text = cmd_text,
+    close_on_exit = opts.close_on_exit,
   }
   active = buf
   render()
@@ -376,7 +379,12 @@ function M.setup(opts)
   api.nvim_create_autocmd("TermClose", {
     group = group,
     callback = function(args)
-      if config.close_on_exit and index_of(args.buf) then
+      local i = index_of(args.buf)
+      local close = i and terms[i].close_on_exit
+      if close == nil then
+        close = config.close_on_exit
+      end
+      if i and close then
         vim.schedule(function()
           M.close(args.buf)
         end)
