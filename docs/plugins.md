@@ -25,7 +25,7 @@ local w
 w = gui.widget({
   id = "my-plugin.counter",  -- stable: the saved layout refers to it
   title = "Counter",
-  icon = "\u{f05a}",          -- any Nerd Font glyph; no font install needed
+  icon = "info",              -- a bundled Lucide icon, or any Nerd Font glyph
   location = "right",         -- "left" (default), "right" or "bottom"
   keys = { r = function() clicks = 0; w:render() end },  -- while focused
   on_show = function() end,   -- the tab became visible
@@ -59,7 +59,7 @@ Containers take their children in the list part of the table. A `nil` or
 | --- | --- |
 | `gui.col{...}`, `gui.row{...}` | `surface` (`"raised"`: a card, `"outline"`: a bordered box, `"sunken"`: a well for output or code), `gap`, `pad`, `align` (`"center"` or `"end"`; by default a column stretches its children across and a row centres them), `justify` (rows, also `"between"`), `grow` (fill the space left), `scroll` (columns), `follow` (with `scroll`: stay at the bottom as content is added, unless the user scrolled up) |
 | `gui.text(text, hl, opts)` | `text` is a string or chunks `{ { "M ", "gui.changed" }, { "main.rs" } }`; opts `wrap = false` truncates instead of wrapping, `mono = true` sets it in the editor's font (paths, code, hashes), `size = "small"` for secondary text, `grow` |
-| `gui.icon(glyph, hl)` | one glyph in a highlight group's colour. Put icons here or in an `icon` prop rather than inside text, so they're drawn in the icon font on every platform |
+| `gui.icon(icon, hl)` | an icon in a highlight group's colour. Put icons here or in an `icon` prop rather than inside text, so they're drawn right on every platform |
 | `gui.button{...}` | `label`, `icon`, `tooltip`, `on_click`, `disabled`, `hl` (`"gui.primary"` for the one main action) |
 | `gui.section{...}` | a collapsible header like VS Code's side bar views: `title`, `collapsed`, `actions` (buttons in the header), `on_toggle(collapsed)`, `grow`, `id` (keeps it collapsed or open when the title changes) |
 | `gui.badge{...}` | `text`, `hl`: a small label such as a count |
@@ -69,6 +69,12 @@ Containers take their children in the list part of the table. A `nil` or
 | `gui.tab_view{...}` | tabs over its children: `items` (`{ key, label, icon, icon_hl, tooltip }`), `active` (a key), `on_select(args)` and `on_close(args)` (`args.key`), `actions` (buttons beside the tabs). The tabs go down the right side when the element is at least `min_width` pixels wide (560 by default) and along the top when it's narrower; `vertical = true` or `false` fixes it |
 | `gui.buffer{...}` | a Neovim window, see below |
 | `gui.input{...}` | a text field: `key` (keeps what's typed across re-renders), `value` (a new value replaces it), `placeholder`, `multiline` (wraps; Enter submits, Shift+Enter adds a line), `on_change(text)`, `on_submit(text)` (the field then clears), `autofocus` (takes the keyboard when the dock gets focus; Escape goes back to the editor), `grow` |
+
+Wherever an element takes an `icon`, give it the name of one of the bundled
+[Lucide](https://lucide.dev) icons (`"folder"`, `"git-branch"`, `"refresh-cw"`;
+the list is in [`scripts/build-icons.py`](../scripts/build-icons.py)) to match
+the app's own icons, or a Nerd Font glyph (`"\u{e7a8}"`) for anything else,
+such as file type icons. Nerd Font glyphs work without a font install.
 
 Colours come from highlight groups, so widgets follow the colorscheme. For
 UI meaning rather than syntax, use the design tokens below instead of groups
@@ -180,7 +186,7 @@ to the editor.
 ```lua
 local item = gui.status_item({ id = "my-plugin.branch", align = "left", priority = 50 })
 item:set({
-  icon = "\u{e725}",
+  icon = "git-branch",
   text = "main",            -- or chunks
   hl = "Normal",
   tooltip = "Switch branch",

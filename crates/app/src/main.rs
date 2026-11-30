@@ -3,6 +3,7 @@ mod dock;
 mod editor;
 mod elements;
 mod host;
+mod icons;
 mod input;
 mod markdown;
 mod menu;
@@ -28,36 +29,38 @@ fn main() {
         ..Default::default()
     };
 
-    gpui_platform::application().run(move |cx: &mut App| {
-        // Nerd Font icons work out of the box, like in Ghostty, without the user
-        // installing a Nerd Font.
-        if let Err(err) = cx.text_system().add_fonts(vec![std::borrow::Cow::Borrowed(
-            renderer::BUNDLED_ICON_FONT,
-        )]) {
-            log::error!("failed to load the bundled icon font: {err:#}");
-        }
-        // The UI font for everything around the editor (docs/design.md).
-        if let Err(err) = cx.text_system().add_fonts(
-            theme::BUNDLED_UI_FONTS
-                .iter()
-                .map(|f| std::borrow::Cow::Borrowed(*f))
-                .collect(),
-        ) {
-            log::error!("failed to load the bundled UI font: {err:#}");
-        }
-
-        menu::install(cx);
-
-        cx.on_window_closed(|cx, _window_id| {
-            if cx.windows().is_empty() {
-                cx.quit();
+    gpui_platform::application()
+        .with_assets(icons::Assets)
+        .run(move |cx: &mut App| {
+            // Nerd Font icons work out of the box, like in Ghostty, without the user
+            // installing a Nerd Font.
+            if let Err(err) = cx.text_system().add_fonts(vec![std::borrow::Cow::Borrowed(
+                renderer::BUNDLED_ICON_FONT,
+            )]) {
+                log::error!("failed to load the bundled icon font: {err:#}");
             }
-        })
-        .detach();
+            // The UI font for everything around the editor (docs/design.md).
+            if let Err(err) = cx.text_system().add_fonts(
+                theme::BUNDLED_UI_FONTS
+                    .iter()
+                    .map(|f| std::borrow::Cow::Borrowed(*f))
+                    .collect(),
+            ) {
+                log::error!("failed to load the bundled UI font: {err:#}");
+            }
 
-        windows::set_base_config(&config, cx);
-        let bounds = windows::cascade(None, cx);
-        windows::open(config, bounds, None, cx);
-        cx.activate(true);
-    });
+            menu::install(cx);
+
+            cx.on_window_closed(|cx, _window_id| {
+                if cx.windows().is_empty() {
+                    cx.quit();
+                }
+            })
+            .detach();
+
+            windows::set_base_config(&config, cx);
+            let bounds = windows::cascade(None, cx);
+            windows::open(config, bounds, None, cx);
+            cx.activate(true);
+        });
 }

@@ -179,7 +179,9 @@ Nerd Fonts' symbols (`crates/app/assets/fonts`, MIT licensed, built by
 `scripts/build-icon-font.py`). If your `guifont` chain includes a patched Nerd
 Font, its icons are used instead. The UI font is a subset of Inter 4.1
 (`scripts/build-ui-font.py`, OFL licensed, renamed so it can't clash with an
-installed Inter). With `RUST_LOG=debug`, the log shows which font drew each icon.
+installed Inter). The chrome's icons are
+[Lucide](https://lucide.dev) SVGs (`crates/app/assets/icons`, ISC licensed,
+bundled by `scripts/build-icons.py`). With `RUST_LOG=debug`, the log shows which font drew each icon.
 
 Set `RUST_LOG=debug` to see RPC traffic, and `RUST_LOG=trace` for unhandled UI events.
 

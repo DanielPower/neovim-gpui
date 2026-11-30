@@ -391,6 +391,8 @@ enum Item {
     Clip(Bounds<Pixels>, Vec<Item>),
     /// A shape, in frame coordinates (see [`boxdraw`]).
     Path(PathBuilder, Hsla),
+    /// A bundled icon (see [`crate::icons`]).
+    Icon(Bounds<Pixels>, &'static str, Hsla),
 }
 
 impl Frame {
@@ -445,6 +447,18 @@ fn paint_items(
                 }
                 Item::Rounded(bounds, radius, color) => {
                     window.paint_quad(fill(bounds + origin, color).corner_radii(radius))
+                }
+                Item::Icon(bounds, name, color) => {
+                    if let Err(err) = window.paint_svg(
+                        bounds + origin,
+                        crate::icons::path(name),
+                        crate::icons::get(name),
+                        gpui::TransformationMatrix::unit(),
+                        color,
+                        cx,
+                    ) {
+                        log::warn!("icon {name}: {err:#}");
+                    }
                 }
                 Item::Pill(bounds, color) => {
                     let radius = bounds.size.width.min(bounds.size.height) / 2.;

@@ -167,28 +167,32 @@ The keyboard's location must always be visible.
 
 ## Icons
 
-- Use the codicons in the bundled Nerd Font for UI actions, so the chrome
-  has one icon style: chevrons `\u{eab4}` (down) and `\u{eab6}` (right),
-  close `\u{ea76}`, add `\u{ea60}`, error `\u{ea87}`, warning `\u{ea6c}`,
-  question `\u{eb32}`, file `\u{ea7b}`, folder `\u{ea83}`. Others are in the
-  codicon range of the Nerd Font cheat sheet (`nf-cod-*`).
-- File type icons (devicons) keep their own colours.
-- Icons are `ui.icon` big, `muted` unless they carry state, and sit 6 to 8px
-  from their label.
+- The chrome's icons are SVGs from [Lucide](https://lucide.dev), bundled by
+  `scripts/build-icons.py` (stroke 1.75) and named by their Lucide name:
+  `chevron-down`, `chevron-right`, `x`, `plus`, `circle-x` (error),
+  `triangle-alert` (warning), `info`, `circle-help` (question), `file`,
+  `folder`, and so on. The list in the script is the whole set; add to it
+  when you need a new one rather than reaching for a font glyph.
+- Draw them with `elements::icon_view`/`icon_sized` (or `icon_hover` when the
+  colour changes on hover: SVGs don't inherit the text colour), and in the
+  renderer with `Builder::icon`, which paints an `Item::Icon`.
+- Plugins name the same icons (`icon = "folder"`). A string that isn't a
+  bundled name is drawn as a Nerd Font glyph, which is still right for file
+  type icons (devicons), and those keep their own colours.
+- Glyphs are drawn in the icon font by name (`elements::glyph`, `ui_line`'s
+  icon runs). Never rely on the UI font's fallbacks for them: macOS's
+  fallback cascade can't see fonts the app loads itself. For the same reason
+  icons go in `icon` props, not inside text.
+- Icons are `ui.icon` big (14px for chevrons and close buttons), `muted`
+  unless they carry state, and sit 6 to 8px from their label.
 - An icon-only button needs a `tooltip`.
-- Draw icons with `elements::glyph` (or `elements::icon`), and in the
-  renderer through `ui_line`, which name the icon font directly. Never rely
-  on the UI font's fallbacks for icons: macOS's fallback cascade can't see
-  fonts the app loads itself, so bundled icons show as missing glyphs there.
-  For the same reason, plugins should put icons in `icon` fields, not inside
-  text.
 
 ## Components
 
 - **Dock tab bar:** `tab_bar` tall, icon and label in medium weight, `muted`
   for inactive tabs, an underline for the active one (see Focus).
 - **List and tree rows:** `row` tall, rounded selection inset 4px from the
-  edges, indent guides as hairlines, chevrons from codicons, `desc` in
+  edges, indent guides as hairlines, Lucide chevrons, `desc` in
   `muted`, badges at the right in `ui.small`.
 - **Section headers:** `row + 4` tall, semibold, a chevron, actions on the
   right shown as icon buttons.

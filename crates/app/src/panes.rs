@@ -247,13 +247,14 @@ pub fn tabs(t: Tabs, ctx: &Ctx, path: &str) -> AnyElement {
         );
         if t.on_close.is_some() {
             let group = SharedString::from(format!("{id}:tab{i}:group"));
+            let close_group = SharedString::from(format!("{id}:tab{i}:close-group"));
             d = d.group(group.clone()).child(
                 div()
                     .id(SharedString::from(format!("{id}:tab{i}:close")))
+                    .group(close_group.clone())
                     .flex_none()
-                    .px(px(3.))
+                    .p(px(2.))
                     .rounded(crate::theme::RADIUS_SM)
-                    .text_color(chrome.muted)
                     // Only on the selected tab and the one under the mouse.
                     .when(!selected, |d| d.invisible())
                     .group_hover(group, |s| s.visible())
@@ -262,7 +263,13 @@ pub fn tabs(t: Tabs, ctx: &Ctx, path: &str) -> AnyElement {
                         cx.stop_propagation();
                         close(cx)
                     })
-                    .child(crate::elements::glyph(ctx.host, "\u{ea76}")),
+                    .child(crate::elements::icon_hover(
+                        "x",
+                        px(14.),
+                        chrome.muted,
+                        close_group,
+                        chrome.panel_fg,
+                    )),
             );
         }
         if let Some(tip) = &item.tooltip {

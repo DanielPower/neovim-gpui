@@ -98,9 +98,45 @@ pub fn icon(host: &Host, glyph: &str, hl: Option<&str>, fallback: Hsla) -> AnyEl
     let fg = token(&host.chrome, hl)
         .or_else(|| host.style(hl).and_then(|s| s.fg).map(color))
         .unwrap_or(fallback);
-    self::glyph(host, glyph.to_string())
-        .text_color(fg)
-        .into_any_element()
+    icon_view(host, glyph, fg)
+}
+
+/// An icon: a bundled Lucide icon by name (`"folder"`), else a glyph in
+/// the icon font (a plugin's Nerd Font icon).
+pub fn icon_view(host: &Host, name: &str, color: Hsla) -> AnyElement {
+    icon_sized(host, name, host.ui.icon, color)
+}
+
+/// A bundled icon that changes colour while `group` is hovered.
+pub fn icon_hover(
+    name: &'static str,
+    size: gpui::Pixels,
+    color: Hsla,
+    group: SharedString,
+    hover: Hsla,
+) -> gpui::Svg {
+    gpui::svg()
+        .path(crate::icons::path(name))
+        .flex_none()
+        .size(size)
+        .text_color(color)
+        .group_hover(group, move |s| s.text_color(hover))
+}
+
+/// [`icon_view`] at a given size.
+pub fn icon_sized(host: &Host, name: &str, size: gpui::Pixels, color: Hsla) -> AnyElement {
+    if crate::icons::get(name).is_some() {
+        gpui::svg()
+            .path(crate::icons::path(name))
+            .flex_none()
+            .size(size)
+            .text_color(color)
+            .into_any_element()
+    } else {
+        glyph(host, name.to_string())
+            .text_color(color)
+            .into_any_element()
+    }
 }
 
 /// Icon text, drawn in the icon font by name. Don't rely on the UI font's
@@ -113,9 +149,9 @@ pub fn glyph(host: &Host, text: impl Into<SharedString>) -> gpui::Div {
         .child(text.into())
 }
 
-/// Codicon chevrons (from the bundled icon font), for trees and sections.
-pub const CHEVRON_DOWN: &str = "\u{eab4}";
-pub const CHEVRON_RIGHT: &str = "\u{eab6}";
+/// Chevrons for trees and sections.
+pub const CHEVRON_DOWN: &str = "chevron-down";
+pub const CHEVRON_RIGHT: &str = "chevron-right";
 
 /// The shadow under raised surfaces: palettes, menus, tooltips, toasts.
 pub fn popover_shadow(chrome: Chrome) -> Vec<gpui::BoxShadow> {
@@ -298,21 +334,46 @@ pub fn element(el: &Element, ctx: &Ctx, path: &str) -> AnyElement {
                             .border_color(chrome.border_strong)
                     })
                     .when(icon_only, |b| b.w(ui.row).text_color(chrome.muted));
-                if hl.as_deref() == Some("gui.primary") {
+                let primary = hl.as_deref() == Some("gui.primary");
+                // SVG icons don't inherit the text colour, so track it.
+                let mut fg = if icon_only {
+                    chrome.muted
+                } else {
+                    chrome.panel_fg
+                };
+                let mut hover_fg = chrome.panel_fg;
+                if primary {
+                    fg = chrome.on_accent;
+                    hover_fg = chrome.on_accent;
                     b = b
                         .bg(chrome.accent)
                         .border_color(chrome.accent)
-                        .text_color(chrome.on_accent);
+                        .text_color(fg);
                 } else if let Some(style) = ctx.host.style(hl.as_deref()) {
                     if let Some(bg) = style.bg {
                         b = b.bg(color(bg)).border_color(color(bg));
                     }
-                    if let Some(fg) = style.fg {
-                        b = b.text_color(color(fg));
+                    if let Some(c) = style.fg {
+                        fg = color(c);
+                        b = b.text_color(fg);
                     }
                 }
+                let group = SharedString::from(format!("{}:{path}:button", ctx.widget));
+                b = b.group(group.clone());
                 if let Some(glyph) = glyph {
-                    b = b.child(self::glyph(ctx.host, glyph.clone()));
+                    b = b.child(if crate::icons::get(glyph).is_some() {
+                        gpui::svg()
+                            .path(crate::icons::path(glyph))
+                            .flex_none()
+                            .size(ui.icon)
+                            .text_color(fg)
+                            .when(!*disabled, |s| {
+                                s.group_hover(group.clone(), move |s| s.text_color(hover_fg))
+                            })
+                            .into_any_element()
+                    } else {
+                        self::glyph(ctx.host, glyph.clone()).into_any_element()
+                    });
                 }
                 if !icon_only {
                     b = b.child(styled(ctx.host, label));
@@ -326,7 +387,13 @@ pub fn element(el: &Element, ctx: &Ctx, path: &str) -> AnyElement {
                     let host = ctx.entity.clone();
                     b = b
                         .cursor_pointer()
-                        .hover(move |s| s.bg(chrome.hover_bg).text_color(chrome.panel_fg))
+                        .hover(move |s| {
+                            if primary {
+                                s.opacity(0.88)
+                            } else {
+                                s.bg(chrome.hover_bg).text_color(chrome.panel_fg)
+                            }
+                        })
                         .on_click(move |_, _, cx| {
                             cx.stop_propagation();
                             host.update(cx, |h, cx| h.fire(handler, Value::Nil, cx));
@@ -524,8 +591,7 @@ fn section(
                 .flex_none()
                 .flex()
                 .justify_center()
-                .text_color(chrome.muted)
-                .child(glyph(ctx.host, chevron)),
+                .child(icon_sized(ctx.host, chevron, px(14.), chrome.muted)),
         )
         .child(
             div()

@@ -324,9 +324,7 @@ fn row(
                     .bg(chrome.border),
             );
         }
-        let chevron = if !expandable {
-            " "
-        } else if expanded {
+        let chevron = if expanded {
             crate::elements::CHEVRON_DOWN
         } else {
             crate::elements::CHEVRON_RIGHT
@@ -337,9 +335,15 @@ fn row(
                 .flex_none()
                 .flex()
                 .justify_center()
-                .text_color(chrome.muted)
                 .when(loading, |d| d.opacity(0.5))
-                .child(crate::elements::glyph(host, chevron)),
+                .when(expandable, |d| {
+                    d.child(crate::elements::icon_sized(
+                        host,
+                        chevron,
+                        px(14.),
+                        chrome.muted,
+                    ))
+                }),
         );
     }
     if let Some(glyph) = &item.icon {
@@ -627,8 +631,10 @@ impl DockView {
                 title: title.clone(),
                 chrome,
             };
+            let tab_group = SharedString::from(format!("tab-group-{id}"));
             let mut tab = div()
                 .id(SharedString::from(format!("tab-{id}")))
+                .group(tab_group.clone())
                 .relative()
                 .flex()
                 .flex_row()
@@ -664,7 +670,23 @@ impl DockView {
                     drop_host.update(cx, |h, cx| h.move_widget(&tab, side, index, cx));
                 });
             if let Some(glyph) = &w.spec.icon {
-                tab = tab.child(crate::elements::glyph(host, glyph.clone()).text_size(ui.icon));
+                let fg = if selected {
+                    chrome.tab_active_fg
+                } else {
+                    chrome.tab_fg
+                };
+                tab = tab.child(match crate::icons::get(glyph) {
+                    Some(_) => gpui::svg()
+                        .path(crate::icons::path(glyph))
+                        .flex_none()
+                        .size(ui.icon)
+                        .text_color(fg)
+                        .group_hover(tab_group, |s| s.text_color(chrome.tab_active_fg))
+                        .into_any_element(),
+                    None => crate::elements::glyph(host, glyph.clone())
+                        .text_size(ui.icon)
+                        .into_any_element(),
+                });
             }
             bar = bar.child(tab.child(title));
         }
@@ -957,7 +979,12 @@ impl Render for DockView {
                 .gap(px(8.))
                 .p(px(16.))
                 .text_color(chrome.muted)
-                .child(crate::elements::glyph(host, "\u{eb7f}").text_size(host.ui.icon * 2.))
+                .child(crate::elements::icon_sized(
+                    host,
+                    "panels-top-left",
+                    host.ui.icon * 2.,
+                    chrome.muted,
+                ))
                 .child("Drag a panel's tab here")
                 .into_any_element(),
         };

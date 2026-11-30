@@ -19,14 +19,14 @@ const PAD_X: Pixels = px(12.);
 const PAD_Y: Pixels = px(8.);
 /// Gap between stacked panels and the window edges.
 const MARGIN: Pixels = px(12.);
-/// Codicons from the bundled icon font.
-const ICON_ERROR: &str = "\u{ea87}";
-const ICON_WARNING: &str = "\u{ea6c}";
-const ICON_QUESTION: &str = "\u{eb32}";
-const ICON_FILE: &str = "\u{ea7b}";
-const ICON_FOLDER: &str = "\u{ea83}";
-const ICON_CLOSE: &str = "\u{ea76}";
-const ICON_ADD: &str = "\u{ea60}";
+/// Bundled Lucide icons (see `crate::icons`).
+const ICON_ERROR: &str = "circle-x";
+const ICON_WARNING: &str = "triangle-alert";
+const ICON_QUESTION: &str = "circle-help";
+const ICON_FILE: &str = "file";
+const ICON_FOLDER: &str = "folder";
+const ICON_CLOSE: &str = "x";
+const ICON_ADD: &str = "plus";
 
 /// Whether the tabline should show, following 'showtabline'.
 pub fn tabline_visible(ui: &UiState) -> bool {
@@ -69,32 +69,32 @@ fn cmdline_label(firstc: &str, prompt: &str) -> String {
     .to_string()
 }
 
-/// A codicon for an LSP completion kind, and the highlight group its colour
+/// An icon for an LSP completion kind, and the highlight group its colour
 /// comes from. None for kinds we don't know (Vim's own `v`, `f`, ...).
 fn kind_icon(kind: &str) -> Option<(&'static str, &'static str)> {
     Some(match kind.trim() {
-        "Function" | "Method" | "Constructor" => ("\u{ea8c}", "Function"),
-        "Variable" => ("\u{ea88}", "Identifier"),
-        "Field" => ("\u{eb5f}", "Identifier"),
-        "Property" => ("\u{eb65}", "Identifier"),
-        "Class" => ("\u{eb5b}", "Type"),
-        "Struct" => ("\u{ea91}", "Type"),
-        "Interface" => ("\u{eb61}", "Type"),
-        "Enum" => ("\u{ea95}", "Type"),
-        "TypeParameter" => ("\u{ea92}", "Type"),
-        "EnumMember" => ("\u{eb5e}", "Constant"),
-        "Constant" => ("\u{eb5d}", "Constant"),
-        "Value" | "Unit" => ("\u{ea90}", "Constant"),
-        "Module" => ("\u{ea8b}", "Special"),
-        "Keyword" => ("\u{eb62}", "Keyword"),
-        "Operator" => ("\u{eb64}", "Operator"),
-        "Snippet" => ("\u{eb66}", "Special"),
-        "Text" => ("\u{ea93}", "Comment"),
+        "Function" | "Method" | "Constructor" => ("square-function", "Function"),
+        "Variable" => ("variable", "Identifier"),
+        "Field" => ("tag", "Identifier"),
+        "Property" => ("wrench", "Identifier"),
+        "Class" => ("box", "Type"),
+        "Struct" => ("box", "Type"),
+        "Interface" => ("component", "Type"),
+        "Enum" => ("list", "Type"),
+        "TypeParameter" => ("type", "Type"),
+        "EnumMember" => ("list", "Constant"),
+        "Constant" => ("hash", "Constant"),
+        "Value" | "Unit" => ("hash", "Constant"),
+        "Module" => ("package", "Special"),
+        "Keyword" => ("key", "Keyword"),
+        "Operator" => ("sigma", "Operator"),
+        "Snippet" => ("scissors", "Special"),
+        "Text" => ("text", "Comment"),
         "File" => (ICON_FILE, "Directory"),
         "Folder" => (ICON_FOLDER, "Directory"),
-        "Reference" => ("\u{eb36}", "Special"),
-        "Event" => ("\u{ea86}", "Special"),
-        "Color" => ("\u{eb5c}", "Special"),
+        "Reference" => ("link", "Special"),
+        "Event" => ("zap", "Special"),
+        "Color" => ("palette", "Special"),
         _ => return None,
     })
 }
@@ -281,6 +281,22 @@ impl Builder<'_> {
         (line, width)
     }
 
+    /// A bundled icon `size` big at `x`, vertically centred in a box
+    /// `height` tall at `top`. Returns its width.
+    fn icon(
+        &mut self,
+        name: &'static str,
+        color: Hsla,
+        size: Pixels,
+        x: Pixels,
+        top: Pixels,
+        height: Pixels,
+    ) -> Pixels {
+        let bounds = Bounds::new(point(x, top + (height - size) / 2.), gpui::size(size, size));
+        self.frame.items.push(Item::Icon(bounds, name, color));
+        size
+    }
+
     /// UI text, vertically centred in a box `height` tall at `top`. Returns
     /// its width.
     #[allow(clippy::too_many_arguments)]
@@ -457,12 +473,15 @@ impl Builder<'_> {
                         .items
                         .push(Item::Rounded(close_bounds, RADIUS_SM, c.hover_bg));
                 }
-                let (line, iw) = self.ui_line(ICON_CLOSE, c.muted, text_size, FontWeight::NORMAL);
-                let y = (height - self.m.cell_height) / 2.;
-                self.frame.items.push(Item::Text(
-                    point(close.x + (close_w - iw) / 2., y),
-                    Box::new(line),
-                ));
+                let is = px(14.);
+                self.icon(
+                    ICON_CLOSE,
+                    c.muted,
+                    is,
+                    close.x + (close_w - is) / 2.,
+                    px(0.),
+                    height,
+                );
             } else if modified {
                 let d = px(8.);
                 self.frame.items.push(Item::Rounded(
@@ -515,14 +534,15 @@ impl Builder<'_> {
                 c.hover_bg,
             ));
         }
-        let (line, iw) = self.ui_line(ICON_ADD, c.muted, text_size, FontWeight::NORMAL);
-        self.frame.items.push(Item::Text(
-            point(
-                new_x + (new_w - iw) / 2.,
-                (height - self.m.cell_height) / 2.,
-            ),
-            Box::new(line),
-        ));
+        let is = px(14.);
+        self.icon(
+            ICON_ADD,
+            c.muted,
+            is,
+            new_x + (new_w - is) / 2.,
+            px(0.),
+            height,
+        );
         self.frame.tab_hits.push((new_bounds, TabHit::New));
     }
 
@@ -737,8 +757,7 @@ impl Builder<'_> {
                 } else {
                     (ICON_FILE, c.muted)
                 };
-                tx += self.ui_text(glyph, col, self.uim.text, FontWeight::NORMAL, tx, ry, row_h)
-                    + px(8.);
+                tx += self.icon(glyph, col, self.uim.icon, tx, ry, row_h) + px(8.);
             }
             let w = self.mono_text(&item.word, fg, tx, ry, row_h);
             if !item.menu.is_empty() {
@@ -853,14 +872,15 @@ impl Builder<'_> {
                 self.frame
                     .items
                     .push(Item::Rounded(badge, RADIUS_SM, alpha(kc, 0.16)));
-                let (line, gw) = self.ui_line(glyph, kc, self.uim.small, FontWeight::NORMAL);
-                self.frame.items.push(Item::Text(
-                    point(
-                        badge.origin.x + (icon_w - gw) / 2.,
-                        ry + (row_h - cell_h) / 2.,
-                    ),
-                    Box::new(line),
-                ));
+                let is = (icon_w - px(4.)).min(self.uim.icon);
+                self.icon(
+                    glyph,
+                    kc,
+                    is,
+                    badge.origin.x + (icon_w - is) / 2.,
+                    badge.origin.y,
+                    icon_w,
+                );
             }
             let word: String = item.word.chars().take(48).collect();
             let tx = x + px(4.) + lead;
@@ -965,15 +985,7 @@ impl Builder<'_> {
             self.raised(bounds, RADIUS_POPOVER);
             let mut ty = y + PAD_Y + px(1.);
             if let Some(glyph) = icon {
-                self.ui_text(
-                    glyph,
-                    icon_color,
-                    self.uim.icon,
-                    FontWeight::NORMAL,
-                    x + PAD_X,
-                    ty,
-                    ch,
-                );
+                self.icon(glyph, icon_color, self.uim.icon, x + PAD_X, ty, ch);
             }
             let tx = x + PAD_X + icon_w;
             if let Some(note) = &note {

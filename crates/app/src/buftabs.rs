@@ -208,7 +208,7 @@ pub fn overlay(
 }
 
 /// The codicon close glyph.
-const CLOSE: &str = "\u{ea76}";
+const CLOSE: &str = "x";
 
 fn translucent(c: Hsla, a: f32) -> Hsla {
     Hsla { a, ..c }
@@ -360,7 +360,6 @@ fn tab_element(
     // active tab).
     let close_host = host_entity.clone();
     let close = div()
-        .when_some(host.icon_family.clone(), |d, f| d.font_family(f))
         .id(SharedString::from(format!("buftab-close-{win}-{buf}")))
         .flex_none()
         .size(px(18.))
@@ -388,21 +387,30 @@ fn tab_element(
                     .bg(fg)
                     .group_hover(dot_group, |s| s.bg(translucent(fg, 0.))),
             )
-            .child(
-                div()
-                    .absolute()
-                    .text_color(translucent(fg, 0.))
-                    .group_hover(group.clone(), |s| s.text_color(fg))
-                    .child(CLOSE),
-            )
+            .child(div().absolute().child(crate::elements::icon_hover(
+                CLOSE,
+                px(14.),
+                translucent(fg, 0.),
+                group.clone(),
+                fg,
+            )))
             .relative()
     } else if active {
-        close.text_color(chrome.muted).child(CLOSE)
+        close.child(crate::elements::icon_hover(
+            CLOSE,
+            px(14.),
+            chrome.muted,
+            group.clone(),
+            chrome.muted,
+        ))
     } else {
-        close
-            .child(CLOSE)
-            .text_color(translucent(fg, 0.))
-            .group_hover(group.clone(), |s| s.text_color(chrome.muted))
+        close.child(crate::elements::icon_hover(
+            CLOSE,
+            px(14.),
+            translucent(fg, 0.),
+            group.clone(),
+            chrome.muted,
+        ))
     };
     el = el.child(close);
 

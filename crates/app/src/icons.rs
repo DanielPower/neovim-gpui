@@ -1,0 +1,56 @@
+//! The bundled Lucide icons (`scripts/build-icons.py`): what the chrome
+//! draws its icons with, and what plugins name with `icon = "folder"`.
+//! See docs/design.md.
+
+use std::borrow::Cow;
+
+use gpui::{AssetSource, SharedString};
+
+include!("../assets/icons/icons.rs");
+
+/// An icon's SVG, if `name` is a bundled icon.
+pub fn get(name: &str) -> Option<&'static [u8]> {
+    ICONS
+        .binary_search_by(|(n, _)| (*n).cmp(name))
+        .ok()
+        .map(|i| ICONS[i].1)
+}
+
+/// The asset path GPUI's `svg()` loads an icon from.
+pub fn path(name: &str) -> SharedString {
+    format!("icons/{name}.svg").into()
+}
+
+/// Serves the icons to GPUI.
+pub struct Assets;
+
+impl AssetSource for Assets {
+    fn load(&self, path: &str) -> anyhow::Result<Option<Cow<'static, [u8]>>> {
+        Ok(path
+            .strip_prefix("icons/")
+            .and_then(|p| p.strip_suffix(".svg"))
+            .and_then(get)
+            .map(Cow::Borrowed))
+    }
+
+    fn list(&self, path: &str) -> anyhow::Result<Vec<SharedString>> {
+        Ok(if path.trim_end_matches('/') == "icons" {
+            ICONS.iter().map(|(n, _)| self::path(n)).collect()
+        } else {
+            Vec::new()
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sorted_and_found() {
+        assert!(ICONS.windows(2).all(|w| w[0].0 < w[1].0));
+        assert!(get("chevron-down").is_some());
+        assert!(get("\u{f07b}").is_none());
+        assert!(Assets.load("icons/x.svg").unwrap().is_some());
+    }
+}
