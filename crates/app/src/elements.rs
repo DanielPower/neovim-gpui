@@ -266,10 +266,31 @@ pub struct Tooltip {
     chrome: Chrome,
 }
 
+/// Each window's UI font and text size, for tooltips: GPUI draws a tooltip
+/// as a view of its own, which inherits no font from the window.
+#[derive(Default)]
+struct TooltipFonts(std::collections::HashMap<gpui::WindowId, (gpui::Font, gpui::Pixels)>);
+
+impl gpui::Global for TooltipFonts {}
+
+/// Remember the window's UI font for its tooltips (the workspace calls this
+/// as it draws).
+pub fn set_tooltip_font(window: &Window, font: gpui::Font, size: gpui::Pixels, cx: &mut App) {
+    let id = window.window_handle().window_id();
+    let fonts = cx.default_global::<TooltipFonts>();
+    if fonts.0.get(&id) != Some(&(font.clone(), size)) {
+        fonts.0.insert(id, (font, size));
+    }
+}
+
 impl Render for Tooltip {
-    fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
         let chrome = self.chrome;
+        let font = cx
+            .try_global::<TooltipFonts>()
+            .and_then(|f| f.0.get(&window.window_handle().window_id()).cloned());
         div()
+            .when_some(font, |d, (font, size)| d.font(font).text_size(size))
             .flex()
             .flex_row()
             .items_center()

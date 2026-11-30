@@ -245,6 +245,10 @@ the frame (`renderer/floats.rs`):
 - **Toggle buttons** (`pressed = true`): on `selection_bg` with a
   `border_strong` hairline and `selection_fg` text and icon, so "on" reads
   as selected. Never show a toggle's state with the accent, which is for focus.
+- **Tooltips:** raised, `ui.text` in the UI font. GPUI draws them as views of
+  their own that inherit nothing, so `elements::Tooltip` takes the window's
+  font from `set_tooltip_font` (the workspace sets it as it draws); always
+  build them with `elements::tooltip`/`tooltip_with_key`.
 - **Key hints:** a button or select with a `key` shows it after its tooltip
   text, in a `badge_bg` chip in `muted` (`elements::key_label` turns
   Neovim's notation into symbols: ⏎, ⎋, ⌃R or Ctrl+R).
