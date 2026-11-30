@@ -191,6 +191,7 @@ function M.refresh()
   timer:start(config.debounce, 0, function()
     vim.schedule(function()
       find_repo(function(r)
+        state.looked = true
         if not r then
           if repo then
             repo = nil
@@ -534,6 +535,16 @@ end
 
 render = function()
   if not widget then
+    return
+  end
+  if not repo and not state.looked then
+    -- Before git has answered the first time: don't say there's no repository.
+    widget:set(gui.row({
+      pad = 8,
+      gap = 6,
+      gui.spinner(),
+      gui.text("Looking for a repository\u{2026}", "gui.muted"),
+    }))
     return
   end
   if not repo then

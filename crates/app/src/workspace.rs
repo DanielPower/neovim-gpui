@@ -734,13 +734,17 @@ impl Workspace {
         }
         let metrics = editor.ui_metrics();
         // A tab page's own label (a worktree's branch, say) wins over the
-        // name of the buffer it shows.
+        // name the buffer tabs give it (the title of the file it shows),
+        // which wins over the name of its current buffer (a tab page the
+        // buffer tabs haven't named yet).
         let names = crate::renderer::tab_names(tabline.tabs.iter().map(|t| t.name.as_str()));
-        let names = tabline
-            .tabs
-            .iter()
-            .zip(names)
-            .map(|(t, name)| host.tab_labels.get(&t.tab.0).cloned().unwrap_or(name));
+        let names = tabline.tabs.iter().zip(names).map(|(t, name)| {
+            host.tab_labels
+                .get(&t.tab.0)
+                .or_else(|| host.tab_page_names.get(&t.tab.0))
+                .cloned()
+                .unwrap_or(name)
+        });
         let mut row =
             div()
                 .flex()
@@ -936,6 +940,8 @@ impl Render for Workspace {
                 .overflow_hidden()
                 .child(self.editor.clone())
                 .child(tabs)
+                // Floats go over the strips as they do over the windows.
+                .child(crate::editor::floating_layer(&self.editor))
                 .children(crate::notices::overlay(
                     &self.host,
                     self.editor.read(cx).messages_inset.clone(),

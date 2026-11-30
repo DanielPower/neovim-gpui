@@ -284,7 +284,12 @@ the frame (`renderer/floats.rs`):
   the editor keeps the last frame until Neovim has laid out again, so no
   frame is drawn without room for a strip. The active tab is on
   `editor_bg` and joins the buffer; unsaved shows a dot that turns into a
-  close button on hover.
+  close button on hover. The strips sit between the windows and everything
+  that floats: the editor paints its windows, the strips go over them, and
+  the floating layer (floats and their cards, messages, the command
+  palette, the completion menu, the cursor) is painted after the strips
+  (`editor::floating_layer`). Where a float covers a strip it also takes
+  the mouse there, so a click on it goes to Neovim, not to a tab.
 - **Status bar:** `status` tall on `panel_bg`. The mode is a pill in the mode's
   colour; recording adds a red dot. Data items (position, search count,
   pending keys) are `ui.small` mono. Plugins' items are UI font.
