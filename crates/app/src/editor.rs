@@ -160,6 +160,9 @@ pub enum EditorEvent {
     Config(rmpv::Value),
     /// Neovim is up and the UI attached.
     Attached,
+    /// `:restart` or `:connect`: the window is moving to another Neovim, and
+    /// everything the last one said is gone. `Attached` follows.
+    Reattaching,
 }
 
 impl gpui::EventEmitter<EditorEvent> for Editor {}
@@ -1169,14 +1172,91 @@ impl Editor {
     }
 }
 
-/// Drive the Neovim connection: attach, then apply redraw batches until it exits.
+/// How a connection to Neovim ended.
+enum Ended {
+    /// Neovim exited (`:qa`): close the window.
+    Exited,
+    /// The view is gone, or attaching failed (the error screen says why).
+    Stop,
+    /// `:restart` or `:connect`: attach to the Neovim at this address.
+    MoveTo { addr: String, restart: bool },
+}
+
+/// Drive the Neovim connection: attach, then apply redraw batches until it
+/// exits. When `:restart` or `:connect` hands the window to another Neovim,
+/// attach to that one and carry on.
 async fn run(
     nvim: Arc<Neovim>,
     notifications: async_channel::Receiver<Notification>,
-    (cols, rows): (u64, u64),
+    size: (u64, u64),
     this: WeakEntity<Editor>,
     cx: &mut AsyncWindowContext,
 ) {
+    let (mut nvim, mut notifications, mut size) = (nvim, notifications, size);
+    // An embedded Neovim stops when we let go of it; the server `:restart`
+    // starts in its place should too. One we `:connect` to is the user's.
+    loop {
+        let (addr, restart) = match session(&nvim, notifications, size, &this, cx).await {
+            Ended::Exited => break,
+            Ended::Stop => return,
+            Ended::MoveTo { addr, restart } => (addr, restart),
+        };
+        log::info!("attaching to the Neovim at {addr}");
+        let (next, rx) = match connect(&addr) {
+            Ok(pair) => pair,
+            Err(err) => {
+                log::error!("could not connect to {addr}: {err}");
+                this.update(cx, |editor, cx| {
+                    editor.error = Some(StartError::new(format!(
+                        "Couldn't connect to the Neovim at {addr}: {err}"
+                    )));
+                    cx.notify();
+                })
+                .ok();
+                return;
+            }
+        };
+        if restart && let Err(err) = next.own_server() {
+            log::warn!("could not set up the restarted Neovim: {err}");
+        }
+        let next = Arc::new(next);
+        let Ok(next_size) = this.update(cx, |editor, cx| {
+            editor.nvim = Some(next.clone());
+            editor.attached = false;
+            editor.ui = UiState::new();
+            editor.timed_messages.clear();
+            cx.emit(EditorEvent::Reattaching);
+            cx.notify();
+            editor.requested_size
+        }) else {
+            return;
+        };
+        (nvim, notifications, size) = (next, rx, next_size);
+    }
+
+    // The notification stream ends when Neovim exits (e.g. after `:qa`).
+    log::info!("Neovim exited");
+    cx.update(|window, _cx| window.remove_window()).ok();
+}
+
+#[cfg(unix)]
+fn connect(addr: &str) -> std::io::Result<(Neovim, async_channel::Receiver<Notification>)> {
+    Neovim::connect(addr)
+}
+
+#[cfg(not(unix))]
+fn connect(_addr: &str) -> std::io::Result<(Neovim, async_channel::Receiver<Notification>)> {
+    Err(std::io::Error::other("not supported on this platform yet"))
+}
+
+/// One Neovim, from attaching until it goes away.
+async fn session(
+    nvim: &Arc<Neovim>,
+    notifications: async_channel::Receiver<Notification>,
+    (cols, rows): (u64, u64),
+    this: &WeakEntity<Editor>,
+    cx: &mut AsyncWindowContext,
+) -> Ended {
     let attach = async {
         let info = nvim.get_api_info().await?;
         if info.version < MIN_VERSION {
@@ -1214,8 +1294,10 @@ async fn run(
         })
         .is_ok();
     if !ok || result.is_err() {
-        return;
+        return Ended::Stop;
     }
+    // Where `:restart` said the new Neovim is, once this one has gone.
+    let mut restart_to: Option<String> = None;
 
     let mut pending: Vec<RedrawEvent> = Vec::new();
     while let Ok(note) = notifications.recv().await {
@@ -1225,7 +1307,24 @@ async fn run(
                 // every line) over several notifications, with `flush` only
                 // in the last. Applying the pieces as they come would let a
                 // frame draw the grid half updated, so hold them until then.
-                pending.extend(decode_redraw(&note.params));
+                let events = decode_redraw(&note.params);
+                for e in &events {
+                    match e {
+                        RedrawEvent::Restart { listen_addr } => {
+                            restart_to = Some(listen_addr.clone())
+                        }
+                        // Neovim has detached us: nothing more comes here,
+                        // not even a `flush`.
+                        RedrawEvent::Connect { server_addr } => {
+                            return Ended::MoveTo {
+                                addr: server_addr.clone(),
+                                restart: false,
+                            };
+                        }
+                        _ => {}
+                    }
+                }
+                pending.extend(events);
                 let Some(end) = pending
                     .iter()
                     .rposition(|e| matches!(e, RedrawEvent::Flush))
@@ -1241,7 +1340,7 @@ async fn run(
                     }
                 });
                 if applied.is_err() {
-                    return; // The view is gone.
+                    return Ended::Stop; // The view is gone.
                 }
             }
             UI_NOTIFICATION => {
@@ -1253,7 +1352,7 @@ async fn run(
                     .update(cx, |_, cx| cx.emit(EditorEvent::Ui(ops)))
                     .is_err()
                 {
-                    return;
+                    return Ended::Stop;
                 }
             }
             CONFIG_NOTIFICATION => {
@@ -1266,7 +1365,7 @@ async fn run(
                         })
                         .is_err()
                 {
-                    return;
+                    return Ended::Stop;
                 }
                 let names = note
                     .params
@@ -1290,7 +1389,7 @@ async fn run(
                     cx.notify();
                 });
                 if alive.is_err() {
-                    return;
+                    return Ended::Stop;
                 }
             }
             SCROLLED_NOTIFICATION => {
@@ -1307,7 +1406,7 @@ async fn run(
                     cx.notify();
                 });
                 if alive.is_err() {
-                    return;
+                    return Ended::Stop;
                 }
             }
             HOVER_NOTIFICATION => {
@@ -1319,7 +1418,7 @@ async fn run(
                     cx.notify();
                 });
                 if alive.is_err() {
-                    return;
+                    return Ended::Stop;
                 }
             }
             VIEW_NOTIFICATION => {
@@ -1330,22 +1429,28 @@ async fn run(
                     editor.ui.window_view(win, leftcol, max);
                 });
                 if alive.is_err() {
-                    return;
+                    return Ended::Stop;
                 }
             }
             ZOOM_NOTIFICATION => {
                 let step = note.params.first().and_then(|v| v.as_i64()).unwrap_or(0);
                 if this.update(cx, |editor, cx| editor.zoom(step, cx)).is_err() {
-                    return;
+                    return Ended::Stop;
                 }
             }
             other => log::debug!("ignoring notification {other}"),
         }
     }
 
-    // The notification stream ends when Neovim exits (e.g. after `:qa`).
-    log::info!("Neovim exited");
-    cx.update(|window, _cx| window.remove_window()).ok();
+    // The notification stream ends when Neovim exits (`:qa`, or after
+    // `:restart` started its successor).
+    match restart_to {
+        Some(addr) => Ended::MoveTo {
+            addr,
+            restart: true,
+        },
+        None => Ended::Exited,
+    }
 }
 
 impl Render for Editor {

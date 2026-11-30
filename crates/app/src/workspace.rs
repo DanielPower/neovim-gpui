@@ -206,6 +206,9 @@ impl Workspace {
             EditorEvent::Ui(ops) => {
                 self.host.update(cx, |h, cx| h.apply_ops(ops, cx));
             }
+            EditorEvent::Reattaching => {
+                self.host.update(cx, |h, cx| h.reset_session(cx));
+            }
             EditorEvent::Attached => {
                 if let Some(data) = self.pending_import.take() {
                     self.editor

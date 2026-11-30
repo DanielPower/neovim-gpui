@@ -846,3 +846,114 @@ fn leaving_a_completion_clears_the_mode_message() {
         );
     }
 }
+
+/// The pid of the Neovim `nvim` is attached to.
+fn pid_of(nvim: &Neovim) -> u64 {
+    block_on(nvim.exec_lua("return vim.fn.getpid()", vec![]))
+        .unwrap()
+        .as_u64()
+        .unwrap()
+}
+
+fn process_alive(pid: u64) -> bool {
+    std::path::Path::new(&format!("/proc/{pid}")).exists()
+        && !std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            .unwrap_or_default()
+            .contains(") Z ")
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn restart_hands_over_to_a_server_we_can_attach_to() {
+    let Some((nvim, rx)) = spawn() else { return };
+    block_on(nvim.ui_attach(60, 15, &UiOptions::default())).expect("ui_attach");
+    drain(&rx, &mut nvim_ui::ui::UiState::new(), &mut Vec::new(), 200);
+    let old_pid = pid_of(&nvim);
+    nvim.send_input(":restart<CR>").unwrap();
+    // Neovim says where the new server listens, then closes our channel.
+    let events = redraw_until(&rx, |e| {
+        e.iter().any(|e| matches!(e, RedrawEvent::Restart { .. }))
+    });
+    let addr = events
+        .iter()
+        .find_map(|e| match e {
+            RedrawEvent::Restart { listen_addr } => Some(listen_addr.clone()),
+            _ => None,
+        })
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !rx.is_closed() && rx.recv_blocking().is_ok() && Instant::now() < deadline {}
+
+    let (new, rx2) = Neovim::connect(&addr).expect("connect");
+    new.own_server().unwrap();
+    let info = block_on(new.get_api_info()).expect("api info");
+    assert!(info.version >= MIN_VERSION);
+    block_on(new.ui_attach(60, 15, &UiOptions::default())).expect("ui_attach");
+    redraw_until(&rx2, |e| {
+        e.iter().any(|e| matches!(e, RedrawEvent::GridLine { .. }))
+    });
+    let reason = block_on(new.exec_lua("return vim.v.startreason", vec![])).unwrap();
+    assert_eq!(reason.as_str(), Some("restart"));
+    let new_pid = pid_of(&new);
+    assert_ne!(new_pid, old_pid);
+    assert!(!process_alive(old_pid), "the old Neovim exits");
+
+    // Letting go of it stops it, like an embedded Neovim.
+    drop(new);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while process_alive(new_pid) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        !process_alive(new_pid),
+        "the restarted Neovim is left running"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn attaching_to_a_running_server_still_sends_the_config() {
+    let dir = std::env::temp_dir().join(format!("nvim-gpui-connect-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let addr = dir.join("nvim.sock");
+    let _ = std::fs::remove_file(&addr);
+    let Ok(mut server) = std::process::Command::new("nvim")
+        .args(["--headless", "--clean", "-n", "--listen"])
+        .arg(&addr)
+        .stdin(std::process::Stdio::null())
+        .spawn()
+    else {
+        eprintln!("skipping: no nvim");
+        return;
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !addr.exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let (nvim, rx) = Neovim::connect(addr.to_str().unwrap()).expect("connect");
+    let info = block_on(nvim.get_api_info()).unwrap();
+    // Startup is long over: the hook can't wait for VimEnter.
+    block_on(nvim.install_config_hook(info.channel_id)).unwrap();
+    block_on(nvim.ui_attach(60, 15, &UiOptions::default())).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut got = (false, false);
+    while Instant::now() < deadline && got != (true, true) {
+        match rx.try_recv() {
+            Ok(n) if n.method == nvim_ui::CONFIG_NOTIFICATION => got.0 = true,
+            Ok(n) if n.method == nvim_ui::STATE_NOTIFICATION => got.1 = true,
+            Ok(_) => {}
+            Err(_) => std::thread::sleep(Duration::from_millis(10)),
+        }
+    }
+    assert_eq!(got, (true, true), "config and buffer state arrive");
+    // Not ours: letting go leaves it running.
+    drop(nvim);
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(
+        matches!(server.try_wait(), Ok(None)),
+        "the server keeps running"
+    );
+    let _ = server.kill();
+    let _ = server.wait();
+    let _ = std::fs::remove_dir_all(&dir);
+}

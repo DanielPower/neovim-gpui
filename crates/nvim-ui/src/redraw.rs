@@ -129,6 +129,15 @@ pub enum RedrawEvent {
     BusyStart,
     BusyStop,
     Suspend,
+    /// `:restart` started a new Neovim at `listen_addr`; this one is about
+    /// to exit. Attach to the new one once our channel closes.
+    Restart {
+        listen_addr: String,
+    },
+    /// `:connect`: Neovim detached us; attach to `server_addr` instead.
+    Connect {
+        server_addr: String,
+    },
     UpdateMenu,
     Bell,
     VisualBell,
@@ -402,6 +411,12 @@ fn decode_event(name: &str, args: &[Value]) -> Result<RedrawEvent, DecodeError> 
         "busy_start" => E::BusyStart,
         "busy_stop" => E::BusyStop,
         "suspend" => E::Suspend,
+        "restart" => E::Restart {
+            listen_addr: a.string()?,
+        },
+        "connect" => E::Connect {
+            server_addr: a.string()?,
+        },
         "update_menu" => E::UpdateMenu,
         "bell" => E::Bell,
         "visual_bell" => E::VisualBell,

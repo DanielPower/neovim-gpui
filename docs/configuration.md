@@ -76,6 +76,11 @@ The clipboard uses Neovim's own providers (`pbcopy` on macOS, `wl-copy` or
 | `:Gpui window` | open another window, with its own Neovim, in the same folder |
 | `:Gpui folder [{dir}]` | open a window in another folder; with no `{dir}`, pick one |
 
+Neovim's own `:restart` (and `ZR`) keeps the window: the new Neovim reopens
+your session, your config runs again, and plugins' panels come back where
+they were. `:connect {address}` moves the window to the Neovim server at
+`{address}` (macOS and Linux). `:detach` closes the window.
+
 ## Statuslines
 
 The app's status bar shows the mode, pending keys (`'showcmd'`), the search

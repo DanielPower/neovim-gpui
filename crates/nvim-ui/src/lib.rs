@@ -15,7 +15,7 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use rmpv::Value;
 
@@ -103,6 +103,16 @@ impl SpawnConfig {
         }
     }
 }
+
+const QUIT_WITHOUT_UI_LUA: &str = r#"
+vim.api.nvim_create_autocmd("UILeave", {
+  callback = function()
+    vim.schedule(function()
+      if #vim.api.nvim_list_uis() == 0 then vim.cmd("qall!") end
+    end)
+  end,
+})
+"#;
 
 const SCROLL_WINDOW_LUA: &str = r#"
 local win, n, chan, method = ...
@@ -516,17 +526,21 @@ local function default_mappings()
   end
 end
 
-vim.api.nvim_create_autocmd("VimEnter", {
-  once = true,
-  callback = function()
-    local config = vim.g.neovim_gpui
-    if type(config) ~= "table" then config = {} end
-    if config.default_mappings ~= false then
-      default_mappings()
-    end
-    vim.rpcnotify(chan, method, vim.tbl_isempty(config) and vim.empty_dict() or config)
-  end,
-})
+local function on_enter()
+  local config = vim.g.neovim_gpui
+  if type(config) ~= "table" then config = {} end
+  if config.default_mappings ~= false then
+    default_mappings()
+  end
+  vim.rpcnotify(chan, method, vim.tbl_isempty(config) and vim.empty_dict() or config)
+end
+if vim.v.vim_did_enter == 1 then
+  -- A server that was already running (`:connect`): its startup is over.
+  vim.schedule(on_enter)
+  vim.schedule(send_state)
+else
+  vim.api.nvim_create_autocmd("VimEnter", { once = true, callback = on_enter })
+end
 "#;
 
 /// The `ext_*` options a `g:neovim_gpui` table turns off, e.g.
@@ -756,10 +770,14 @@ pub enum SpawnError {
     },
 }
 
-/// A running, embedded Neovim.
+/// A running Neovim we're attached to: one we started with `--embed`, or a
+/// server we connected to over its socket.
 pub struct Neovim {
     client: Client,
-    child: Mutex<Child>,
+    /// The process, when we started it.
+    child: Mutex<Option<Child>>,
+    /// Stop the server when we let go of it (see [`Neovim::own_server`]).
+    owns_server: AtomicBool,
     /// Our channel id, once known (0 until then): Lua we run notifies us on it.
     channel: AtomicU64,
 }
@@ -792,11 +810,40 @@ impl Neovim {
         Ok((
             Neovim {
                 client,
-                child: Mutex::new(child),
+                child: Mutex::new(Some(child)),
+                owns_server: AtomicBool::new(false),
                 channel: AtomicU64::new(0),
             },
             notifications,
         ))
+    }
+
+    /// Connect to a Neovim server listening at `addr` (a socket path, as in
+    /// `v:servername`), such as the one `:restart` starts. Attach with
+    /// [`Neovim::ui_attach`] as for an embedded one.
+    #[cfg(unix)]
+    pub fn connect(addr: &str) -> std::io::Result<(Self, async_channel::Receiver<Notification>)> {
+        let stream = std::os::unix::net::UnixStream::connect(addr)?;
+        let reader = stream.try_clone()?;
+        let (client, notifications) = Client::new(reader, stream);
+        Ok((
+            Neovim {
+                client,
+                child: Mutex::new(None),
+                owns_server: AtomicBool::new(false),
+                channel: AtomicU64::new(0),
+            },
+            notifications,
+        ))
+    }
+
+    /// Stop the server when we let go of it, as an embedded Neovim stops when
+    /// its pipe closes: for a server that exists only for us, like the one
+    /// `:restart` starts in place of the one we embedded. It also quits by
+    /// itself once no UI is attached, in case we go away without saying so.
+    pub fn own_server(&self) -> Result<(), RpcError> {
+        self.owns_server.store(true, Ordering::Relaxed);
+        self.notify_lua(QUIT_WITHOUT_UI_LUA, vec![])
     }
 
     pub fn client(&self) -> &Client {
@@ -1053,7 +1100,10 @@ impl Drop for Neovim {
     fn drop(&mut self) {
         // Neovim exits on its own when stdin closes, but don't leave it orphaned if
         // the reader thread is still holding the pipe open.
-        if let Ok(child) = self.child.get_mut()
+        if self.owns_server.load(Ordering::Relaxed) {
+            let _ = self.client.notify("nvim_command", vec!["qall!".into()]);
+        }
+        if let Ok(Some(child)) = self.child.get_mut()
             && matches!(child.try_wait(), Ok(None))
         {
             let _ = child.kill();

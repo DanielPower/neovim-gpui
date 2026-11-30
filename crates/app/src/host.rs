@@ -167,6 +167,34 @@ impl Host {
         }
     }
 
+    /// Forget everything the last Neovim told us (widgets, status items,
+    /// models, tabs, notifications), keeping the layout: after `:restart`,
+    /// the new Neovim's plugins register their widgets again, and they go
+    /// back where they were.
+    pub fn reset_session(&mut self, cx: &mut Context<Self>) {
+        for id in self.widgets.keys() {
+            self.layout.unregister_widget(id);
+        }
+        for id in self.status.keys() {
+            self.layout.unregister_status(id);
+        }
+        self.widgets.clear();
+        self.status.clear();
+        self.theme.clear();
+        self.models = Models::default();
+        self.selection.clear();
+        self.menu_reply = None;
+        self.notices.clear();
+        self.notice_shown.clear();
+        self.tabs.clear();
+        self.current_win = 0;
+        self.tab_scroll.clear();
+        self.tab_labels.clear();
+        self.tab_page_names.clear();
+        self.visible.clear();
+        cx.notify();
+    }
+
     pub fn apply_ops(&mut self, ops: &[Value], cx: &mut Context<Self>) {
         let mut layout_changed = false;
         for raw in ops {
