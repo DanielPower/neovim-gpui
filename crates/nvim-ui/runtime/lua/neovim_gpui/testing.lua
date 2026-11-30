@@ -354,6 +354,37 @@ function T:click(widget, want)
   fire(self, el.on_click, el.t == "button" and { via = "mouse" } or nil)
 end
 
+--- Click a link in the widget's gui.markdown (the first, or the one
+--- matching `want`), as the window does: its on_link gets { url, via =
+--- "click" }, or without one the default runs: a path (relative to
+--- `base`) opens in Neovim, and a web link or an #anchor is only
+--- reported, since the window does those itself. Returns "on_link",
+--- "web", "anchor" or "path".
+function T:md_link(widget, url, want)
+  local el = the(self, widget, want or { t = "markdown" }, "markdown")
+  if el.on_link then
+    fire(self, el.on_link, { url = url, via = "click" })
+    return "on_link"
+  end
+  if url:sub(1, 1) == "#" then
+    return "anchor"
+  end
+  local scheme = url:match("^(%a[%w+.-]*):")
+  if scheme and #scheme > 1 and scheme:lower() ~= "file" then
+    return "web"
+  end
+  local path, anchor = url:gsub("^[Ff][Ii][Ll][Ee]://", ""):match("^([^#]*)#?(.*)$")
+  path = path:gsub("%%(%x%x)", function(h)
+    return string.char(tonumber(h, 16))
+  end)
+  if not path:match("^/") and not path:match("^%a:[/\\]") then
+    path = vim.fs.joinpath(el.base or vim.fn.getcwd(), path)
+  end
+  self.gui._open_path(path, anchor)
+  self:flush()
+  return "path"
+end
+
 -- The tab view in the widget with a tab `key`.
 local function tab_view(self, widget, key)
   return the(self, widget, function(el)

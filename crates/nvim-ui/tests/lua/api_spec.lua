@@ -677,6 +677,38 @@ test("gui.buffer opens a window for its buffer without the GUI", function()
   eq(#vim.fn.win_findbuf(buf), 0)
 end)
 
+test("markdown links: on_link, or a path opens at its heading", function()
+  local dir = vim.fn.tempname()
+  vim.fn.mkdir(dir, "p")
+  vim.fn.writefile({ "# Top", "", "text", "", "## Second part", "more" }, dir .. "/b.md")
+  local doc = gui.text_model()
+  local got = {}
+  local handled = false
+  local w = gui.widget({ id = "spec.md", render = function()
+    return gui.markdown({ model = doc, base = dir, on_link = handled and function(a)
+      got[#got + 1] = a.url .. " " .. a.via
+    end or nil })
+  end })
+  t:show("spec.md")
+  eq(t:md_link("spec.md", "https://x.y"), "web")
+  eq(t:md_link("spec.md", "#top"), "anchor")
+  eq(t:md_link("spec.md", "b.md#second-part"), "path")
+  eq(vim.api.nvim_buf_get_name(0), vim.fs.normalize(dir .. "/b.md"))
+  eq(vim.api.nvim_win_get_cursor(0)[1], 5)
+  local said
+  local notify = vim.notify
+  vim.notify = function(msg)
+    said = msg
+  end
+  t:md_link("spec.md", "nope.md")
+  vim.notify = notify
+  assert(said and said:match("Can't find"), tostring(said))
+  handled = true
+  w:render()
+  eq(t:md_link("spec.md", "#top"), "on_link")
+  eq(got, { "#top click" })
+end)
+
 if failures > 0 then
   os.exit(1)
 end

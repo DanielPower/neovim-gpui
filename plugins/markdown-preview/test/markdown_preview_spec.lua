@@ -286,6 +286,14 @@ assert(preview.open_link("mailto:a@b.c") == "url")
 local what, line = preview.open_link("#setext-heading")
 assert(what == "anchor" and line == 13)
 assert(md_el().scroll_to_line == 13, "anchor didn't scroll: " .. tostring(md_el().scroll_to_line))
+-- The same heading again scrolls again (the reader may have scrolled away).
+local token = md_el().scroll_token
+preview.open_link("#setext-heading")
+t:flush()
+assert(md_el().scroll_to_line == 13 and md_el().scroll_token == token + 1, "same anchor didn't scroll again")
+-- A click in the preview comes to the plugin, which follows it the same way.
+assert(t:md_link(ID, "https://example.com/clicked") == "on_link")
+assert(opened[#opened] == "https://example.com/clicked")
 assert(preview.open_link("#nope") == nil and notes[#notes].msg:match("No heading #nope"))
 assert(preview.open_link("missing.md") == nil and notes[#notes].msg:match("Can't find"))
 assert(preview.open_link("pic.png") == "open" and opened[#opened] == dir .. "/pic.png")

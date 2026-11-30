@@ -144,6 +144,8 @@ pub struct DockState {
     /// Markdown scrolled to a source line: by element, the line and text
     /// version last scrolled for, and where its blocks were drawn.
     pub md_scroll: HashMap<String, crate::markdown::ScrollState>,
+    /// What scrolls the Markdown drawn this frame, for the keyboard.
+    pub md_drawn: Vec<gpui::ScrollHandle>,
 }
 
 impl DockState {
@@ -1534,6 +1536,40 @@ impl DockView {
     }
 
     /// Vim-style movement in the focused list or tree.
+    /// With no list to move in, the keys scroll the Markdown: j/k a line,
+    /// Ctrl+D/U half a page, gg/G to the top and the bottom.
+    fn md_key(&mut self, lhs: &str, cx: &mut Context<Self>) {
+        let Some(handle) = self.state.borrow().md_drawn.first().cloned() else {
+            return;
+        };
+        let line = self.host.read(cx).ui.text * 1.6;
+        let page = handle.bounds().size.height;
+        let offset = handle.offset();
+        let max = handle.max_offset().y;
+        let pending_g = std::mem::take(&mut self.state.borrow_mut().pending_g);
+        let y = match lhs {
+            "j" | "<Down>" | "<C-e>" => offset.y - line,
+            "k" | "<Up>" | "<C-y>" => offset.y + line,
+            "<C-d>" => offset.y - page / 2.,
+            "<C-u>" => offset.y + page / 2.,
+            "<C-f>" | "<PageDown>" | "<Space>" => offset.y - page + line,
+            "<C-b>" | "<PageUp>" => offset.y + page - line,
+            "G" | "<End>" => -max,
+            "<Home>" => px(0.),
+            "g" if pending_g => px(0.),
+            "g" => {
+                self.state.borrow_mut().pending_g = true;
+                return;
+            }
+            _ => return,
+        };
+        let y = y.min(px(0.)).max(-max);
+        if y != offset.y {
+            handle.set_offset(gpui::point(offset.x, y));
+            cx.notify();
+        }
+    }
+
     fn list_key(&mut self, lhs: &str, cx: &mut Context<Self>) {
         if matches!(lhs, "<Tab>" | "<S-Tab>") {
             self.next_list(lhs == "<Tab>", cx);
@@ -1541,6 +1577,7 @@ impl DockView {
         }
         let list = self.state.borrow().keyboard_list().cloned();
         let Some(list) = list else {
+            self.md_key(lhs, cx);
             return;
         };
         let model = list.model;
@@ -1869,6 +1906,7 @@ impl Render for DockView {
             let mut state = self.state.borrow_mut();
             state.lists.clear();
             state.logs_drawn.clear();
+            state.md_drawn.clear();
             state.has_view = false;
         }
         let focused_field = self.state.borrow().inputs.iter().find_map(|(name, f)| {

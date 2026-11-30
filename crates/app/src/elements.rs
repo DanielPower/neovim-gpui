@@ -46,6 +46,47 @@ impl Ctx<'_> {
     }
 }
 
+/// What clicking a link in Markdown does: the plugin's `on_link` if it
+/// gave one; otherwise web links open in the browser, `#anchors` scroll to
+/// their heading, and paths (relative to `base`) open in Neovim.
+fn md_link(
+    host: Entity<Host>,
+    handler: Option<HandlerId>,
+    base: Option<String>,
+    blocks: Rc<Vec<crate::markdown::Node>>,
+    ui: Option<crate::markdown::MdUi>,
+) -> crate::markdown::LinkFn {
+    use crate::markdown::LinkTarget;
+    Rc::new(move |url: &str, _: &mut Window, cx: &mut App| {
+        if let Some(handler) = handler {
+            let args = Value::Map(vec![
+                ("url".into(), url.into()),
+                ("via".into(), "click".into()),
+            ]);
+            host.update(cx, |h, cx| h.fire(handler, args, cx));
+            return;
+        }
+        match crate::markdown::link_target(url) {
+            LinkTarget::Web(url) => cx.open_url(&url),
+            LinkTarget::Anchor(anchor) => {
+                if let (Some(line), Some(ui)) =
+                    (crate::markdown::heading_line(&blocks, &anchor), &ui)
+                {
+                    ui.jump(u64::from(line), cx);
+                }
+            }
+            LinkTarget::Path(path, anchor) => {
+                let path =
+                    crate::markdown::image_path(&path, base.as_deref().map(std::path::Path::new));
+                let path = path.to_string_lossy().into_owned();
+                host.update(cx, |h, cx| {
+                    h.call("_open_path", vec![path.into(), anchor.into()], cx)
+                });
+            }
+        }
+    })
+}
+
 pub fn color(c: u32) -> Hsla {
     rgb(c).into()
 }
@@ -778,7 +819,9 @@ pub fn element(el: &Element, ctx: &Ctx, path: &str) -> AnyElement {
                 grow,
                 scroll,
                 scroll_to_line,
+                scroll_token,
                 base,
+                on_link,
             } => {
                 let blocks = match ctx.host.models.texts.get(model) {
                     Some(text) => {
@@ -811,16 +854,20 @@ pub fn element(el: &Element, ctx: &Ctx, path: &str) -> AnyElement {
                         .or_default()
                         .clone()
                 });
-                let scroll_to = scroll_to_line.and_then(|line| {
-                    let handle = own.clone().or_else(|| ctx.scroller.clone())?;
-                    Some(crate::markdown::ScrollTo {
-                        line,
-                        version,
-                        handle,
-                        state: ctx.state.clone(),
-                        dock: ctx.dock.clone(),
-                        key: id.clone(),
-                    })
+                // Whatever scrolls it: for scroll_to_line, #anchors and
+                // footnotes, and the keyboard.
+                let handle = own.clone().or_else(|| ctx.scroller.clone());
+                if let Some(handle) = &handle {
+                    ctx.state.borrow_mut().md_drawn.push(handle.clone());
+                }
+                let scroll_to = handle.map(|handle| crate::markdown::ScrollTo {
+                    line: *scroll_to_line,
+                    token: scroll_token.unwrap_or(0),
+                    version,
+                    handle,
+                    state: ctx.state.clone(),
+                    dock: ctx.dock.clone(),
+                    key: id.clone(),
                 });
                 let anchors = scroll_to.as_ref().map(|_| {
                     let mut state = ctx.state.borrow_mut();
@@ -833,6 +880,18 @@ pub fn element(el: &Element, ctx: &Ctx, path: &str) -> AnyElement {
                     anchors.borrow_mut().clear();
                     anchors
                 });
+                let ui = crate::markdown::MdUi {
+                    state: ctx.state.clone(),
+                    dock: ctx.dock.clone(),
+                    key: id.clone(),
+                };
+                let on_link = md_link(
+                    ctx.entity.clone(),
+                    *on_link,
+                    base.clone(),
+                    blocks.clone(),
+                    scroll_to.is_some().then(|| ui.clone()),
+                );
                 let style = crate::markdown::MdStyle {
                     chrome,
                     mono: ctx.host.mono.clone(),
@@ -841,6 +900,8 @@ pub fn element(el: &Element, ctx: &Ctx, path: &str) -> AnyElement {
                     icon: ctx.host.ui.icon,
                     base: base.as_ref().map(std::path::PathBuf::from),
                     anchors,
+                    on_link: Some(on_link),
+                    ui: Some(ui),
                 };
                 let content = crate::markdown::render(&blocks, &id, &style, scroll_to);
                 match own {

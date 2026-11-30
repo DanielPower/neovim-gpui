@@ -337,8 +337,14 @@ pub enum Element {
         /// block from this source line (1-based) is at the top. Applied
         /// when it changes, and again when the text does.
         scroll_to_line: Option<u64>,
+        /// Changing it scrolls to `scroll_to_line` again, even when the
+        /// line is the same.
+        scroll_token: Option<u64>,
         /// The folder relative image paths are found in.
         base: Option<String>,
+        /// Called with `{ url, via }` when a link is clicked, instead of
+        /// the default (see `gui.markdown`).
+        on_link: Option<HandlerId>,
     },
     /// Two panes with a divider the user drags: side by side when the
     /// element is wide enough, stacked when it isn't.
@@ -566,7 +572,9 @@ impl Element {
                 grow: get_bool(v, "grow"),
                 scroll: get_bool(v, "scroll"),
                 scroll_to_line: get_f32(v, "scroll_to_line").map(|n| n.max(1.) as u64),
+                scroll_token: get_f32(v, "scroll_token").map(|n| n.max(0.) as u64),
                 base: get_str(v, "base"),
+                on_link: get_handler(v, "on_link"),
             },
             "split" => Element::Split {
                 id: get_key(v, "id").unwrap_or_default(),
@@ -1394,7 +1402,9 @@ mod tests {
             ("model", 2.into()),
             ("scroll", true.into()),
             ("scroll_to_line", 12.into()),
+            ("scroll_token", 3.into()),
             ("base", "/notes/".into()),
+            ("on_link", map(vec![("$fn", 7.into())])),
         ]);
         assert_eq!(
             Element::decode(&md),
@@ -1403,7 +1413,9 @@ mod tests {
                 grow: false,
                 scroll: true,
                 scroll_to_line: Some(12),
+                scroll_token: Some(3),
                 base: Some("/notes/".into()),
+                on_link: Some(7),
             }
         );
         let op = map(vec![

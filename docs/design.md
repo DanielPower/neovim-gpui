@@ -386,16 +386,28 @@ the frame (`renderer/floats.rs`):
   raised text buttons, so there's one obvious choice.
 - **Markdown:** UI font for prose, semibold headings at most 1.3× the text
   size, code blocks in mono on `editor_bg` with a hairline.
+  - Inline code in mono, `panel_fg` on a `badge_bg` fill (which stays
+    visible on the panel in light schemes too); `<kbd>` the same fill in
+    the UI font, medium weight.
+  - Links `accent`, underlined; footnote references `accent` without the
+    underline. Footnotes sit at the end under a `border` hairline, in the
+    small size, numbered in `muted`.
+  - `<details>`: a `chevron-right`/`chevron-down` icon (`muted`, `ui.icon`)
+    and the summary in medium weight; the row is `hover_bg` under the mouse
+    (`RADIUS_SM`), and what it opens is indented by the icon's width.
   - Tables: UI font, a `border` hairline round the table (6px radius) and
     between rows and columns, cells padded 8 by 4, the header row `muted`
     in medium weight (no fill). Cells don't wrap: a wide table scrolls
-    sideways.
+    sideways, and fades out (28px, to `panel_bg`) on each side that has
+    more, so it's clear there's more.
   - Task items: a `square` icon (`muted`) or `square-check` (`ok`), `ui.icon`
     big, in the bullet's place.
   - Images at their own size, never wider than the text; one that can't be
     read is a `muted` file icon with its alt text and path.
   - A markdown that scrolls by itself (`scroll = true`) has `SPACE_2` of
-    padding, and `scroll_to_line` puts its block `SPACE_2` below the top.
+    padding, and `scroll_to_line` puts its block `SPACE_2` below the top
+    (as do `#anchors` and footnote references). With the panel focused and
+    no list to drive, j/k, Ctrl+D/U and gg/G scroll it.
 
 ## Writing
 

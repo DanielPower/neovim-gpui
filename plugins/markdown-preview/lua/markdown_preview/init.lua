@@ -7,10 +7,9 @@
 -- into them keeps the last preview. Pin keeps one file showing while you
 -- edit others.
 --
--- Links: gui.markdown opens a clicked link with the system's URL handler,
--- and doesn't tell Lua about the click. So the panel's "Go to a link"
+-- Links: a click in the preview (on_link), the panel's "Go to a link"
 -- button (key l) and :MarkdownPreview link (the link under the editor's
--- cursor) follow links the way an editor should: relative Markdown and
+-- cursor) all follow links the way an editor should: relative Markdown and
 -- source files open in the editor, #anchors scroll the preview to the
 -- heading, web links open with vim.ui.open.
 --
@@ -44,6 +43,7 @@ local state = {
   follow = true,
   line = nil, -- the editor line the preview follows
   jump = nil, -- a heading line picked from a link, until the editor scrolls
+  jumps = 0, -- counts jumps, so the same heading twice scrolls twice
   sent = nil, -- the text the model has
   sent_buf = nil,
   rendered = nil, -- what the last render showed, to skip identical ones
@@ -255,7 +255,7 @@ local function render()
   if valid(buf) then
     local line = state.jump or (state.follow and state.line) or nil
     key = table.concat({
-      buf, display_name(buf), tostring(line), tostring(state.pinned), tostring(state.follow),
+      buf, display_name(buf), tostring(line), state.jumps, tostring(state.pinned), tostring(state.follow),
       tostring(state.sent == ""), base_of(buf),
     }, "\0")
   else
@@ -316,7 +316,16 @@ local function render()
       gap = 6,
       gui.icon("file-text", "gui.muted"),
       gui.text("This file is empty", "gui.muted"),
-    }) or gui.markdown({ model = doc, scroll = true, scroll_to_line = line, base = base_of(buf) }),
+    }) or gui.markdown({
+      model = doc,
+      scroll = true,
+      scroll_to_line = line,
+      scroll_token = state.jumps,
+      base = base_of(buf),
+      on_link = function(args)
+        M.open_link(args.url, { buf = buf, via = args.via })
+      end,
+    }),
   }))
 end
 
@@ -526,6 +535,7 @@ function M.open_link(target, opts)
     end
     if from == state.buf then
       state.jump = line
+      state.jumps = state.jumps + 1
       render()
       return "anchor", line
     end

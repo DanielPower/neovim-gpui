@@ -609,8 +609,12 @@ M.tree = element("tree")
 --- Rendered Markdown from a text_model. Props: model, grow, scroll (fill
 --- the space left and scroll by itself), scroll_to_line (scroll so the
 --- block from that line of the text, 1-based, is at the top: applied when
---- it changes and when the text does), base (the folder relative image
---- paths are in; Neovim's current directory by default).
+--- it changes and when the text does), scroll_token (a number: change it
+--- to scroll to scroll_to_line again when the line is the same), base (the
+--- folder relative image and link paths are in; Neovim's current directory
+--- by default), on_link (called with { url, via = "click" } when a link is
+--- clicked; without it web links open in the browser, #anchors scroll to
+--- their heading and paths open in the editor).
 function M.markdown(props)
   props = props or {}
   props.t = "markdown"
@@ -990,6 +994,52 @@ function M.open_location(path, line, col, opts)
   if not (opts and opts.focus == false) then
     M.focus_editor()
   end
+end
+
+-- A heading's anchor as GitHub makes it (markdown.rs does the same).
+local function slug(text)
+  return (vim.trim(text):lower():gsub("[^%w%s_-]", ""):gsub("%s", "-"))
+end
+
+local outside = {
+  png = true, jpg = true, jpeg = true, gif = true, svg = true, webp = true,
+  pdf = true, mp4 = true, mov = true, zip = true,
+}
+
+--- A link in gui.markdown to a file, with no on_link to say what to do:
+--- open it in the editor (at the heading `anchor` names, if any), or with
+--- the system for images and the like.
+function M._open_path(path, anchor)
+  path = vim.fs.normalize(path)
+  if not vim.uv.fs_stat(path) then
+    vim.notify("Can't find " .. vim.fn.fnamemodify(path, ":~:."), vim.log.levels.WARN)
+    return
+  end
+  local ext = (path:match("%.(%w+)$") or ""):lower()
+  if outside[ext] then
+    vim.ui.open(path)
+    return
+  end
+  local line
+  if anchor and anchor ~= "" and vim.fn.isdirectory(path) == 0 then
+    local seen, fence = {}, false
+    for i, l in ipairs(vim.fn.readfile(path)) do
+      if l:match("^%s*```") or l:match("^%s*~~~") then
+        fence = not fence
+      end
+      local text = not fence and l:match("^#+%s+(.-)%s*#*$")
+      if text then
+        local s = slug(text)
+        local name = seen[s] and (s .. "-" .. seen[s]) or s
+        seen[s] = (seen[s] or 0) + 1
+        if name == anchor:lower() then
+          line = i
+          break
+        end
+      end
+    end
+  end
+  M.open_location(path, line)
 end
 
 --- The ids of all widgets, sorted.
