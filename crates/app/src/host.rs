@@ -6,7 +6,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
-use gpui::{Context, Font, Pixels, WeakEntity, px};
+use gpui::{Context, Font, Pixels, ScrollHandle, WeakEntity, px};
 use gui_model::layout::{
     Align, ConfigLayout, Layout, Saved, Side, StatusDefaults, WidgetDefaults, layout_file,
 };
@@ -72,6 +72,9 @@ pub struct Host {
     /// Buffer tabs of the windows on screen, and the current window.
     pub tabs: Vec<WinTabs>,
     pub current_win: u64,
+    /// Scroll state of each window's strip, so that its active tab can be
+    /// brought into view when it changes.
+    pub tab_scroll: HashMap<u64, ScrollHandle>,
     /// Names tab pages were given (`t:neovim_gpui_label`), by handle.
     pub tab_labels: HashMap<i64, String>,
     /// What the buffer tabs call each tab page otherwise, by handle.
@@ -126,6 +129,7 @@ impl Host {
             terminal_colors: Vec::new(),
             tabs: Vec::new(),
             current_win: 0,
+            tab_scroll: HashMap::new(),
             tab_labels: HashMap::new(),
             tab_page_names: HashMap::new(),
             editor,
@@ -219,6 +223,22 @@ impl Host {
                     names,
                 } => {
                     self.current_win = current;
+                    // Bring a strip's active tab into view when it changes
+                    // (`:bnext`, a newly opened file at the end of a long
+                    // strip), but leave the strip where the user scrolled
+                    // it otherwise.
+                    let mut scroll = HashMap::new();
+                    for w in &wins {
+                        let handle = self.tab_scroll.remove(&w.win).unwrap_or_default();
+                        let before = self.tabs.iter().find(|t| t.win == w.win).map(|t| t.active);
+                        if before != Some(w.active)
+                            && let Some(ix) = w.tabs.iter().position(|t| t.buf == w.active)
+                        {
+                            handle.scroll_to_item(ix);
+                        }
+                        scroll.insert(w.win, handle);
+                    }
+                    self.tab_scroll = scroll;
                     self.tabs = wins;
                     self.tab_labels = labels;
                     self.tab_page_names = names;
