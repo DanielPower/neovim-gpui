@@ -391,6 +391,13 @@ test("status items can be busy", function()
   item:set({ icon = "hammer", text = "Built" })
   t:flush()
   eq(t.status["spec.build"].busy, nil)
+  -- Icons and dots in the text, as in a badge.
+  item:set({ text = { gui.icon("circle-x", "gui.error"), { " 1 " }, gui.icon("triangle-alert", "gui.warn"), { " 4" }, gui.dot("gui.ok") } })
+  t:flush()
+  eq(t.status["spec.build"].text, {
+    { icon = "circle-x", hl = "gui.error" }, { " 1 " },
+    { icon = "triangle-alert", hl = "gui.warn" }, { " 4" }, { dot = true, hl = "gui.ok" },
+  })
   item:remove()
 end)
 

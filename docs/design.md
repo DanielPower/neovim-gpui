@@ -296,7 +296,8 @@ the frame (`renderer/floats.rs`):
   close button on hover.
 - **Status bar:** `status` tall on `panel_bg`. The mode is a pill in the mode's
   colour; recording adds a red dot. Data items (position, search count,
-  pending keys) are `ui.small` mono. Plugins' items are UI font. A busy
+  pending keys) are `ui.small` mono. Plugins' items are UI font, and their text can hold icons and dots
+  like a badge's (`ui.small + 2` icons, 7px dots, each in its token). A busy
   item shows the accent spinner in its icon's place (the icon's width, so
   the text doesn't move).
 - **Command palette:** a raised panel at least 560px wide near the top, a

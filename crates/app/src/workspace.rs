@@ -20,7 +20,7 @@ use rmpv::Value;
 use crate::buftabs::{self, DraggedBufTab, DropAction, DropTarget};
 use crate::dock::{DockEvent, DockView};
 use crate::editor::{Editor, EditorEvent};
-use crate::elements::{DragGhost, color, styled};
+use crate::elements::{DragGhost, color};
 use crate::host::{Host, HostEvent};
 use crate::menu;
 use crate::picker::{PickerEvent, PickerView};
@@ -593,7 +593,7 @@ impl Workspace {
                 busy,
                 ..
             } = spec;
-            if icon.is_none() && !busy && text.iter().all(|s| s.text.is_empty()) {
+            if icon.is_none() && !busy && text.iter().all(|s| s.text.is_empty() && !s.is_symbol()) {
                 return None;
             }
             let mut row = div().flex().flex_row().items_center().gap(px(5.));
@@ -619,7 +619,13 @@ impl Workspace {
                     chrome.status_fg,
                 ));
             }
-            row = row.child(styled(host, text));
+            // Text, icons and dots, as in a badge.
+            row = row.child(crate::elements::rich(
+                host,
+                text,
+                chrome.status_fg,
+                &format!("status:{id}"),
+            ));
             (
                 row.into_any_element(),
                 gui_model::protocol::spans_text(text),

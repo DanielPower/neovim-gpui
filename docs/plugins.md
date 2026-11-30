@@ -553,6 +553,18 @@ item:set({
 item:remove()
 ```
 
+`text` takes the same chunks as a badge, so one item can hold icons and
+status dots between its words, each in its own colour (and with its own
+`tooltip`):
+
+```lua
+diagnostics:set({
+  text = { gui.icon("circle-x", "gui.error"), { " 1 " }, gui.icon("triangle-alert", "gui.warn"), { " 4" } },
+  tooltip = "1 error, 4 warnings",
+  on_click = function() gui.get_widget("problems"):show() end,
+})
+```
+
 While work runs, `busy = true` shows a spinner in place of the icon (the
 same as a busy list row), with the text beside it:
 

@@ -799,7 +799,8 @@ StatusItem.__index = StatusItem
 --- further out; default 100).
 ---
 --- Returns an item with :set{ icon, text, hl, icon_hl, tooltip, on_click,
---- busy } (busy: a spinner in place of the icon) and :remove().
+--- busy } (busy: a spinner in place of the icon; text: chunks, icons and
+--- dots as in a badge) and :remove().
 function M.status_item(spec)
   assert(type(spec) == "table" and type(spec.id) == "string", "status item needs an id")
   local old = status_items[spec.id]
