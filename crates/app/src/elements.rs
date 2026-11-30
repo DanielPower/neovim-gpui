@@ -75,6 +75,13 @@ pub fn token(chrome: &Chrome, hl: Option<&str>) -> Option<Hsla> {
 /// Text in highlight groups (or design tokens, see [`token`]). Icons and
 /// dots in the spans are left out: see [`rich`].
 pub fn styled(host: &Host, spans: &[Span]) -> StyledText {
+    styled_on(host, spans, None)
+}
+
+/// [`styled`] on a fill other than the panel (a selected row): every
+/// colour is kept readable on `bg`, at 4.5:1, and `gui.muted` is the
+/// selection's own muted colour.
+pub fn styled_on(host: &Host, spans: &[Span], bg: Option<Hsla>) -> StyledText {
     let mut text = String::new();
     let mut highlights = Vec::new();
     let mut fonts = Vec::new();
@@ -99,6 +106,12 @@ pub fn styled(host: &Host, spans: &[Span]) -> StyledText {
         } else {
             HighlightStyle::default()
         };
+        if let Some(bg) = bg
+            && span.hl.as_deref() != Some("gui.match")
+            && let Some(c) = style.color
+        {
+            style.color = Some(crate::theme::readable_either(c, bg, 4.5));
+        }
         if span.strike {
             style.strikethrough = Some(StrikethroughStyle {
                 thickness: px(1.),

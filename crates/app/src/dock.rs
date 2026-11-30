@@ -19,7 +19,7 @@ use gui_model::layout::Side;
 use gui_model::protocol::{Element, HandlerId, MenuItem, Span, spans_text};
 use rmpv::Value;
 
-use crate::elements::{Ctx, DragGhost, element, icon, styled};
+use crate::elements::{Ctx, DragGhost, element, icon, styled, styled_on};
 use crate::host::Host;
 use crate::input::keystroke_to_nvim;
 use crate::textfield::{FieldEvent, TextField};
@@ -521,6 +521,16 @@ fn row(
     let key = row.key.clone();
 
     let focused = state.borrow().focused;
+    // On a selected row, text is kept readable on the selection's fill:
+    // `desc` and muted chunks especially.
+    let (fill, muted) = match (selected, focused) {
+        (true, true) => (Some(chrome.selection_bg), chrome.selection_muted),
+        (true, false) => (
+            Some(chrome.selection_inactive_bg),
+            chrome.selection_inactive_muted,
+        ),
+        (false, _) => (None, chrome.muted),
+    };
     // Rows sit 4px in from the dock's edges so selections read as rounded
     // shapes; each level of a tree indents 12px, with a guide line.
     const INDENT: f32 = 12.;
@@ -653,7 +663,12 @@ fn row(
                 ..s.clone()
             }));
         }
-        el = el.child(div().flex_1().min_w_0().child(styled(host, &spans)));
+        el = el.child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(styled_on(host, &spans, fill)),
+        );
     } else {
         el = el.child(
             div()
@@ -661,7 +676,7 @@ fn row(
                 .max_w_full()
                 .overflow_hidden()
                 .text_ellipsis()
-                .child(styled(host, &text)),
+                .child(styled_on(host, &text, fill)),
         );
     }
     el = if wrap {
@@ -675,8 +690,8 @@ fn row(
                 .min_w_0()
                 .overflow_hidden()
                 .text_ellipsis()
-                .text_color(chrome.muted)
-                .child(styled(host, &item.desc)),
+                .text_color(muted)
+                .child(styled_on(host, &item.desc, fill)),
         )
     };
     // Row actions: icon buttons on the hovered and the selected row.

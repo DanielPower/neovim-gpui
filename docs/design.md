@@ -136,6 +136,7 @@ the scheme to those tests if you change the derivation.
 | `on_accent` | text on the accent |
 | `selection_bg` / `selection_fg` | the selected row where the keyboard is |
 | `selection_inactive_bg` | the selected row elsewhere |
+| `selection_muted`, `selection_inactive_muted` | `muted` text (a row's `desc`, `gui.muted` chunks) on a selected row; every other colour in a selected row's text is also kept at 4.5:1 on the fill (`elements::styled_on`) |
 | `hover_bg` | rows and buttons under the mouse |
 | `badge_bg` | chips, inline code, neutral badges |
 | `match_bg` / `match_fg` | the matched part of a row's text (`gui.match`): `Search`'s background (or `IncSearch`'s, else `Visual` pushed toward the accent), kept 1.3:1 from the panel and 1.5:1 from the selection, with text at 4.5:1 on it |

@@ -79,6 +79,10 @@ pub struct Chrome {
     pub selection_fg: Hsla,
     /// Selected rows elsewhere.
     pub selection_inactive_bg: Hsla,
+    /// Secondary text (`muted`) on a selected row, focused or not, kept at
+    /// 4.5:1 on it.
+    pub selection_muted: Hsla,
+    pub selection_inactive_muted: Hsla,
     pub hover_bg: Hsla,
     /// Badges, chips and inline code.
     pub badge_bg: Hsla,
@@ -250,7 +254,7 @@ pub fn readable(fg: Hsla, bg: Hsla, min: f32) -> Hsla {
 
 /// Like [`readable`], for a mid-tone `bg` where moving away from it one way
 /// can't reach `min`: then it goes the other way.
-fn readable_either(fg: Hsla, bg: Hsla, min: f32) -> Hsla {
+pub fn readable_either(fg: Hsla, bg: Hsla, min: f32) -> Hsla {
     let c = readable(fg, bg, min);
     if contrast(c, bg) >= min {
         return c;
@@ -393,6 +397,9 @@ impl Chrome {
             .map(|c| mix(c, panel_bg, 0.25))
             .unwrap_or_else(|| mix(visual, accent, 0.45));
         let match_bg = distinct(distinct(match_bg, selection_bg, 1.5), panel_bg, 1.3);
+        let selection_inactive_bg = s
+            .cursorline_bg
+            .map_or_else(|| mix(panel_bg, fg, 0.1), |c| mix(panel_bg, c, 0.85));
         let signal =
             |c: Option<Hsla>, fallback: u32| readable(c.unwrap_or(hsla(fallback)), panel_bg, 3.);
         Chrome {
@@ -414,9 +421,9 @@ impl Chrome {
             accent_line: mix(visual, accent, 0.55),
             selection_bg,
             selection_fg: readable(fg, selection_bg, 4.5),
-            selection_inactive_bg: s
-                .cursorline_bg
-                .map_or_else(|| mix(panel_bg, fg, 0.1), |c| mix(panel_bg, c, 0.85)),
+            selection_inactive_bg,
+            selection_muted: readable_either(muted, selection_bg, 4.5),
+            selection_inactive_muted: readable_either(muted, selection_inactive_bg, 4.5),
             hover_bg: mix(panel_bg, fg, 0.07),
             badge_bg: mix(raised_bg, fg, 0.12),
             match_bg,
@@ -524,6 +531,12 @@ mod tests {
             assert!(contrast(c.on_accent, c.accent) >= 3., "{s:?}");
             assert!(contrast(c.accent, c.panel_bg) >= 3., "{s:?}");
             assert!(contrast(c.match_fg, c.match_bg) >= 4.5, "{s:?}");
+            // Secondary text on selected rows.
+            assert!(contrast(c.selection_muted, c.selection_bg) >= 4.5, "{s:?}");
+            assert!(
+                contrast(c.selection_inactive_muted, c.selection_inactive_bg) >= 4.5,
+                "{s:?}"
+            );
         }
     }
 
