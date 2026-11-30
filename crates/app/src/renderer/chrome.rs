@@ -1244,8 +1244,7 @@ impl Builder<'_> {
     /// text in the editor's font, and a count when repeated.
     pub(super) fn messages(&mut self) {
         let ui = self.ui;
-        let prompt = ui.return_prompt;
-        if ui.messages.is_empty() && !prompt {
+        if ui.messages.is_empty() {
             return;
         }
         let c = self.chrome;
@@ -1255,7 +1254,6 @@ impl Builder<'_> {
             ((max_w / self.m.cell_width).floor() as usize).min(self.cols.saturating_sub(8).max(10));
         let mut y = self.area_bottom() - MARGIN - self.messages_inset;
         let in_cmdline = ui.active_cmdline().is_some();
-        let hint_text = "Press Enter to continue";
 
         let shown: Vec<_> = ui
             .messages
@@ -1267,26 +1265,10 @@ impl Builder<'_> {
             .collect();
         let ch = self.m.cell_height;
         if shown.is_empty() {
-            // Only the search count (shown in the status bar) and no prompt:
-            // nothing to draw here.
-            if !prompt {
-                return;
-            }
-            // Only the prompt: a small toast of its own.
-            let (line, w) = self.ui_line(hint_text, c.panel_fg, self.uim.text, FontWeight::NORMAL);
-            let h = self.uim.popup_row + px(12.);
-            let width = w + PAD_X * 2.;
-            let origin = point((self.area_right() - width - MARGIN).max(px(0.)), y - h);
-            let bounds = Bounds::new(origin, size(width, h));
-            self.raised(bounds, RADIUS_POPOVER);
-            self.frame.items.push(Item::Text(
-                point(origin.x + PAD_X, origin.y + (h - ch) / 2.),
-                Box::new(line),
-            ));
-            self.frame.message_hits.push((bounds, None));
+            // Only the search count, shown in the status bar.
             return;
         }
-        for (i, message) in shown.into_iter().enumerate() {
+        for message in shown {
             let (mut rows, _) = layout_cells(&message.content, base, max_cols, None);
             // Keep huge outputs (`:ls`, `:set all`) to their last lines, and
             // say how much was left out.
@@ -1300,7 +1282,7 @@ impl Builder<'_> {
                 (Some(ICON_ERROR), c.error)
             } else if message.is_warning() {
                 (Some(ICON_WARNING), c.warn)
-            } else if message.is_prompt() || (i == 0 && prompt) {
+            } else if message.is_prompt() {
                 (Some(ICON_QUESTION), c.accent)
             } else {
                 (None, c.muted)
@@ -1312,19 +1294,15 @@ impl Builder<'_> {
                     .1
                     + px(22.)
             });
-            let hint = i == 0 && prompt;
             let note = (hidden > 0).then(|| format!("\u{2026} {hidden} more lines, see :messages"));
-            let extra_lines = note.is_some() as usize + hint as usize;
+            let extra_lines = note.is_some() as usize;
             let line_h = self.uim.small + px(8.);
             let cols = rows.iter().map(|r| row_width(r)).max().unwrap_or(1).max(1);
             let mut text_w = self.m.cell_width * cols as f32;
-            // The hint and the note are lines of their own: room for them too.
-            for extra in [hint.then_some(hint_text), note.as_deref()]
-                .into_iter()
-                .flatten()
-            {
+            // The note is a line of its own: room for it too.
+            if let Some(note) = &note {
                 let w = self
-                    .ui_line(extra, c.muted, self.uim.small, FontWeight::NORMAL)
+                    .ui_line(note, c.muted, self.uim.small, FontWeight::NORMAL)
                     .1;
                 text_w = text_w.max(w);
             }
@@ -1357,17 +1335,6 @@ impl Builder<'_> {
             }
             self.cells(&rows, point(tx, ty));
             ty += ch * rows.len() as f32;
-            if hint {
-                self.ui_text(
-                    hint_text,
-                    c.muted,
-                    self.uim.small,
-                    FontWeight::NORMAL,
-                    tx,
-                    ty,
-                    line_h,
-                );
-            }
             if let Some(count) = &count {
                 let (line, w) = self.ui_line(count, c.panel_fg, self.uim.small, FontWeight::MEDIUM);
                 let pill_h = px(18.);

@@ -409,7 +409,7 @@ for _, r in ipairs(t:rows(tree)) do
   found = found or (r.item.text == "from the server" and plain(r.item.desc) == "fake")
 end
 check(found, "server diagnostics show")
-vim.lsp.stop_client(client_id, true)
+vim.lsp.get_client_by_id(client_id):stop(true)
 t:wait(function()
   return #vim.lsp.get_clients() == 0
 end)

@@ -138,12 +138,10 @@ impl Workspace {
                     line_height: e.cell_height(),
                 };
                 // Neovim wants an answer (a plugin's vim.ui.input(), a
-                // confirm(), "Press ENTER"): typing goes to it, even if a
+                // confirm(), "Press any key"): typing goes to it, even if a
                 // dock has focus.
                 let ui = e.ui();
-                let asking = !ui.cmdlines.is_empty()
-                    || ui.return_prompt
-                    || ui.messages.iter().any(|m| m.is_confirm());
+                let asking = !ui.cmdlines.is_empty() || ui.messages.iter().any(|m| m.is_confirm());
                 let focused_dock = (0..3).find(|&i| {
                     this.docks[i]
                         .read(cx)

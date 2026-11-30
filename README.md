@@ -37,9 +37,11 @@ from Lua.
 
 ## Installing
 
-There are no releases yet, so build it from source. You need Neovim 0.10 or
+There are no releases yet, so build it from source. You need Neovim 0.12 or
 newer on `PATH` (or in `NVIM_GPUI_NVIM`), and Rust (the toolchain is pinned
-in `rust-toolchain.toml`).
+in `rust-toolchain.toml`). Distributions with older Neovim packages (Debian,
+Ubuntu) can use the release tarball from
+[Neovim's releases](https://github.com/neovim/neovim/releases).
 
 On Linux, install GPUI's system dependencies first (Debian/Ubuntu):
 

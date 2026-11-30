@@ -284,7 +284,7 @@ function impl.diagnostics(args)
       -- Just opened: give its language servers a moment to report.
       local done = false
       local id = vim.api.nvim_create_autocmd("DiagnosticChanged", {
-        buffer = buf,
+        buf = buf,
         callback = function()
           done = true
         end,

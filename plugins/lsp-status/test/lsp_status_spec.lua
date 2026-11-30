@@ -261,7 +261,7 @@ eq(status().icon, "server", "no failure left")
 local lvl = vim.lsp.log.get_level()
 t:choose(ID, { tooltip = "What the LSP log records" }, vim.log.levels.DEBUG)
 eq(vim.lsp.log.get_level(), vim.log.levels.DEBUG)
-vim.lsp.set_log_level(lvl)
+vim.lsp.log.set_level(lvl)
 
 ----------------------------------------------------------------------------
 -- Hidden, commands, the status click

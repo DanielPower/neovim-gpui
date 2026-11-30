@@ -99,7 +99,7 @@ local w = gui.widget({ id = "my-plugin.preview", title = "Preview", icon = "book
     return gui.markdown({ model = doc, scroll = true, scroll_to_line = line,
                           base = vim.fs.dirname(vim.api.nvim_buf_get_name(buf)) })
   end })
-vim.api.nvim_create_autocmd({ "CursorMoved", "TextChanged" }, { buffer = buf, callback = function()
+vim.api.nvim_create_autocmd({ "CursorMoved", "TextChanged" }, { buf = buf, callback = function()
   doc:set(table.concat(vim.api.nvim_buf_get_lines(buf, 0, -1, false), "\n"))
   line = vim.fn.line(".")
   w:render()
