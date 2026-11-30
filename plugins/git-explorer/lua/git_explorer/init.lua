@@ -519,12 +519,12 @@ local function change_list(model, kind)
     menu = kind == "staged" and {
       { label = "Open changes", on_click = function(item) open_diff(entries[item.key]) end },
       { label = "Open file", on_click = function(item) actions.open_file(item.key) end },
-      { label = "Unstage", on_click = function(item) actions.unstage(item.key) end },
+      { label = "Unstage", key = "u", on_click = function(item) actions.unstage(item.key) end },
     } or {
       { label = "Open changes", on_click = function(item) open_diff(entries[item.key]) end },
       { label = "Open file", on_click = function(item) actions.open_file(item.key) end },
-      { label = "Stage", on_click = function(item) actions.stage(item.key) end },
-      { label = "Discard changes", on_click = function(item) actions.discard(item.key) end },
+      { label = "Stage", key = "s", on_click = function(item) actions.stage(item.key) end },
+      { label = "Discard changes", key = "X", on_click = function(item) actions.discard(item.key) end },
     },
   })
 end
