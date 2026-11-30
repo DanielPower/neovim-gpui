@@ -27,7 +27,7 @@ use nvim_ui::{
 use crate::input::{escape_text, keystroke_to_nvim, mouse_modifiers};
 use crate::menu;
 use crate::renderer::{
-    FontSettings, Fonts, Frame, GridBox, Layout, Metrics, TabHit, box_at, build_frame,
+    FontSettings, Fonts, Frame, GridBox, Layout, Metrics, Strips, TabHit, box_at, build_frame,
     build_grid_frame, hover_metrics, tabline_height,
 };
 
@@ -102,6 +102,13 @@ pub struct Editor {
     grid_boxes: Vec<GridBox>,
     /// The grid size we last asked Neovim for, so we only send changes.
     requested_size: (u64, u64),
+    /// The room made for buffer tab strips in the last frame.
+    strips: Strips,
+    /// While Neovim lays its windows out again for a new number of strip
+    /// bands (a split above or below another), the last frame is shown
+    /// instead of one with no room for the new strip, until this deadline.
+    hold_until: Option<Instant>,
+    last_frame: Option<Rc<Frame>>,
     focus_handle: FocusHandle,
     /// Uncommitted IME composition text.
     preedit: Option<String>,
@@ -243,6 +250,9 @@ impl Editor {
             hover_metrics: Vec::new(),
             grid_boxes: Vec::new(),
             requested_size: initial_size,
+            strips: Strips::none(),
+            hold_until: None,
+            last_frame: None,
             focus_handle,
             preedit: None,
             drag: None,
@@ -567,13 +577,15 @@ impl Editor {
         self.metrics.cell_height
     }
 
-    pub fn cell_width(&self) -> Pixels {
-        self.metrics.cell_width
+    /// Where each grid was drawn in the last frame, from the editor's
+    /// top-left, bottom to top.
+    pub fn grid_boxes(&self) -> &[GridBox] {
+        &self.grid_boxes
     }
 
-    /// Where the global grid starts, below the tabline.
-    pub fn tabline_height(&self) -> Pixels {
-        self.tabline_height
+    /// The room made for buffer tab strips in the last frame.
+    pub fn strips(&self) -> Strips {
+        self.strips
     }
 
     /// A window position relative to the editor's top-left.
@@ -1008,6 +1020,7 @@ impl Editor {
             ui_font: self.ui_font(),
             ui_metrics: self.ui_metrics(),
             float_frames: !self.ui_settings.plain_floats,
+            strips: Strips::none(),
         };
         let frame = build_grid_frame(&self.ui, &self.metrics, grid, &layout, window)?;
         Some((grid, frame))
@@ -1321,7 +1334,41 @@ impl Render for Editor {
         self.tabline_height = tabline_height(&self.ui, self.metrics.cell_height, self.ui_metrics());
         let mut area = self.bounds.get().map_or(self.initial_area, |b| b.size);
         area.height = (area.height - self.tabline_height).max(px(0.));
-        self.sync_size(area, cx);
+        // Each row that windows start on gets a band for the buffer tab
+        // strips, taken from Neovim's grid.
+        let strip_height = if self.attached && !self.ui_settings.no_tabs {
+            self.ui_metrics().tab_bar
+        } else {
+            px(0.)
+        };
+        let strips = Strips::new(&self.ui, strip_height);
+        if strips.count() != self.strips.count() && self.last_frame.is_some() {
+            // Neovim laid the windows out with no room for the new band (or
+            // with room for one that's gone); keep showing the last frame
+            // until it has done so again at the new size.
+            self.hold_until = Some(Instant::now() + HOLD_FOR_LAYOUT);
+            let deadline = HOLD_FOR_LAYOUT;
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(deadline).await;
+                this.update(cx, |_, cx| cx.notify()).ok();
+            })
+            .detach();
+        }
+        self.strips = strips;
+        let grid_area = gpui::size(area.width, (area.height - strips.total()).max(px(0.)));
+        self.sync_size(grid_area, cx);
+        let neovim_size = self
+            .ui
+            .grids
+            .get(&GLOBAL_GRID)
+            .map(|g| (g.width as u64, g.height as u64));
+        if self.hold_until.is_some_and(|t| Instant::now() < t)
+            && neovim_size != Some(self.requested_size)
+            && let Some(frame) = self.last_frame.clone()
+        {
+            return self.frame_view(frame, window, cx);
+        }
+        self.hold_until = None;
         self.schedule_message_dismissal(cx);
 
         let animating = self.step_scroll_animation();
@@ -1343,6 +1390,7 @@ impl Render for Editor {
             ui_font: self.ui_font(),
             ui_metrics: self.ui_metrics(),
             float_frames: !self.ui_settings.plain_floats,
+            strips,
         };
         hover_metrics(&self.ui, &self.metrics, &mut self.hover_metrics, window);
         let fonts = Fonts {
@@ -1354,6 +1402,25 @@ impl Render for Editor {
         self.tab_hits = std::mem::take(&mut frame.tab_hits);
         self.message_hits = std::mem::take(&mut frame.message_hits);
         self.grid_boxes = std::mem::take(&mut frame.grid_boxes);
+        let frame = Rc::new(frame);
+        self.last_frame = Some(frame.clone());
+        self.frame_view(frame, window, cx)
+    }
+}
+
+/// How long to wait for Neovim to lay its windows out again when a strip
+/// band comes or goes, before drawing what it has.
+const HOLD_FOR_LAYOUT: Duration = Duration::from_millis(150);
+
+impl Editor {
+    /// The editor's element: input handling, and `frame` painted.
+    fn frame_view(
+        &mut self,
+        frame: Rc<Frame>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let _ = window;
         let entity = cx.entity();
         let focus_handle = self.focus_handle.clone();
         let pointer = self.pointer;

@@ -285,9 +285,8 @@ impl Workspace {
         let editor = self.editor.read(cx);
         let target = editor.bounds().and_then(|b| {
             let geo = buftabs::Geometry {
-                cell_width: editor.cell_width(),
-                cell_height: editor.cell_height(),
-                top: editor.tabline_height(),
+                boxes: editor.grid_boxes(),
+                strip: editor.strips().height,
             };
             buftabs::hit_test(editor.ui(), &geo, self.host.read(cx), at - b.origin)
         });
@@ -819,9 +818,8 @@ impl Render for Workspace {
             &self.host,
             editor.ui(),
             buftabs::Geometry {
-                cell_width: editor.cell_width(),
-                cell_height: editor.cell_height(),
-                top: editor.tabline_height(),
+                boxes: editor.grid_boxes(),
+                strip: editor.strips().height,
             },
             self.remote_hint.as_ref(),
             cx,

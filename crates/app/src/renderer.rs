@@ -19,7 +19,7 @@ use std::collections::HashMap;
 
 use nvim_ui::redraw::GridId;
 use nvim_ui::scroll::Drawn;
-use nvim_ui::ui::{Cell, GLOBAL_GRID, Grid, UiState};
+use nvim_ui::ui::{Cell, GLOBAL_GRID, Grid, Placement, UiState};
 
 use crate::theme::{Chrome, UiMetrics};
 
@@ -27,8 +27,10 @@ mod boxdraw;
 mod chrome;
 mod floats;
 mod hover;
+mod strips;
 pub use chrome::tabline_height;
 pub use hover::{Fonts, GridBox, box_at, grid_boxes, hover_metrics};
+pub use strips::Strips;
 
 /// Font family and size, from Neovim's `guifont` option or our defaults.
 #[derive(Debug, Clone, PartialEq)]
@@ -397,14 +399,93 @@ enum Item {
     /// Items painted only inside `bounds`.
     Clip(Bounds<Pixels>, Vec<Item>),
     /// A shape, in frame coordinates (see [`boxdraw`]).
-    Path(PathBuilder, Hsla),
+    Path(Shape, Hsla),
     /// A bundled icon (see [`crate::icons`]).
     Icon(Bounds<Pixels>, &'static str, Hsla),
 }
 
+/// A path, kept as the steps that build it so a frame can be painted
+/// again (a [`PathBuilder`] is used up by building it).
+#[derive(Clone, Debug)]
+pub(super) struct Shape {
+    stroke: Option<Pixels>,
+    steps: Vec<Step>,
+}
+
+#[derive(Clone, Debug)]
+enum Step {
+    Move(Point<Pixels>),
+    Line(Point<Pixels>),
+    Arc(Point<Pixels>, Pixels, bool, bool, Point<Pixels>),
+    Polygon(Vec<Point<Pixels>>, bool),
+}
+
+impl Shape {
+    pub(super) fn stroke(width: Pixels) -> Self {
+        Shape {
+            stroke: Some(width),
+            steps: Vec::new(),
+        }
+    }
+
+    pub(super) fn fill() -> Self {
+        Shape {
+            stroke: None,
+            steps: Vec::new(),
+        }
+    }
+
+    pub(super) fn move_to(&mut self, to: Point<Pixels>) {
+        self.steps.push(Step::Move(to));
+    }
+
+    pub(super) fn line_to(&mut self, to: Point<Pixels>) {
+        self.steps.push(Step::Line(to));
+    }
+
+    pub(super) fn arc_to(
+        &mut self,
+        radii: Point<Pixels>,
+        rotation: Pixels,
+        large: bool,
+        sweep: bool,
+        to: Point<Pixels>,
+    ) {
+        self.steps
+            .push(Step::Arc(radii, rotation, large, sweep, to));
+    }
+
+    pub(super) fn add_polygon(&mut self, points: &[Point<Pixels>], closed: bool) {
+        self.steps.push(Step::Polygon(points.to_vec(), closed));
+    }
+
+    fn build(&self, origin: Point<Pixels>) -> PathBuilder {
+        let mut path = match self.stroke {
+            Some(w) => PathBuilder::stroke(w),
+            None => PathBuilder::fill(),
+        };
+        for step in &self.steps {
+            match step {
+                Step::Move(p) => path.move_to(*p + origin),
+                Step::Line(p) => path.line_to(*p + origin),
+                Step::Arc(radii, rot, large, sweep, to) => {
+                    path.arc_to(*radii, *rot, *large, *sweep, *to + origin)
+                }
+                Step::Polygon(points, closed) => {
+                    let points: Vec<_> = points.iter().map(|p| *p + origin).collect();
+                    path.add_polygon(&points, *closed)
+                }
+            }
+        }
+        path
+    }
+}
+
 impl Frame {
-    pub fn paint(self, origin: Point<Pixels>, window: &mut Window, cx: &mut App) {
-        paint_items(self.items, origin, self.line_height, window, cx);
+    /// Paint the frame; it can be painted again (see `Editor`'s held
+    /// frames).
+    pub fn paint(&self, origin: Point<Pixels>, window: &mut Window, cx: &mut App) {
+        paint_items(&self.items, origin, self.line_height, window, cx);
     }
 
     fn rect(&mut self, bounds: Bounds<Pixels>, color: Hsla) {
@@ -413,7 +494,7 @@ impl Frame {
 }
 
 fn paint_items(
-    items: Vec<Item>,
+    items: &[Item],
     origin: Point<Pixels>,
     line_height: Pixels,
     window: &mut Window,
@@ -422,7 +503,7 @@ fn paint_items(
     {
         for item in items {
             match item {
-                Item::Rect(bounds, color) => window.paint_quad(fill(bounds + origin, color)),
+                Item::Rect(bounds, color) => window.paint_quad(fill(*bounds + origin, *color)),
                 Item::Panel {
                     bounds,
                     background,
@@ -430,10 +511,10 @@ fn paint_items(
                     radius,
                     shadow,
                 } => {
-                    if let Some(shadow) = shadow {
+                    if let Some(shadow) = *shadow {
                         window.paint_drop_shadows(
-                            bounds + origin,
-                            Corners::all(radius),
+                            *bounds + origin,
+                            Corners::all(*radius),
                             &[gpui::BoxShadow {
                                 color: shadow,
                                 offset: point(px(0.), px(8.)),
@@ -444,24 +525,24 @@ fn paint_items(
                         );
                     }
                     window.paint_quad(quad(
-                        bounds + origin,
-                        Corners::all(radius),
-                        background,
+                        *bounds + origin,
+                        Corners::all(*radius),
+                        *background,
                         Edges::all(px(1.)),
-                        border,
+                        *border,
                         BorderStyle::Solid,
                     ))
                 }
                 Item::Rounded(bounds, radius, color) => {
-                    window.paint_quad(fill(bounds + origin, color).corner_radii(radius))
+                    window.paint_quad(fill(*bounds + origin, *color).corner_radii(*radius))
                 }
                 Item::Icon(bounds, name, color) => {
                     if let Err(err) = window.paint_svg(
-                        bounds + origin,
+                        *bounds + origin,
                         crate::icons::path(name),
                         crate::icons::get(name),
                         gpui::TransformationMatrix::unit(),
-                        color,
+                        *color,
                         cx,
                     ) {
                         log::warn!("icon {name}: {err:#}");
@@ -469,34 +550,41 @@ fn paint_items(
                 }
                 Item::Pill(bounds, color) => {
                     let radius = bounds.size.width.min(bounds.size.height) / 2.;
-                    window.paint_quad(fill(bounds + origin, color).corner_radii(radius))
+                    window.paint_quad(fill(*bounds + origin, *color).corner_radii(radius))
                 }
                 Item::Clip(bounds, items) => {
                     let mask = ContentMask {
-                        bounds: bounds + origin,
+                        bounds: *bounds + origin,
                     };
                     window.with_content_mask(Some(mask), |window| {
                         paint_items(items, origin, line_height, window, cx)
                     });
                 }
-                Item::Path(mut path, color) => {
-                    path.translate(origin);
-                    match path.build() {
-                        Ok(path) => window.paint_path(path, color),
-                        Err(err) => log::warn!("failed to build a path: {err}"),
-                    }
-                }
+                Item::Path(shape, color) => match shape.build(origin).build() {
+                    Ok(path) => window.paint_path(path, *color),
+                    Err(err) => log::warn!("failed to build a path: {err}"),
+                },
                 Item::CellText(pos, line, line_height) => {
-                    if let Err(err) =
-                        line.paint(origin + pos, line_height, TextAlign::Left, None, window, cx)
-                    {
+                    if let Err(err) = line.paint(
+                        origin + *pos,
+                        *line_height,
+                        TextAlign::Left,
+                        None,
+                        window,
+                        cx,
+                    ) {
                         log::warn!("failed to paint text: {err}");
                     }
                 }
                 Item::Text(pos, line) => {
-                    if let Err(err) =
-                        line.paint(origin + pos, line_height, TextAlign::Left, None, window, cx)
-                    {
+                    if let Err(err) = line.paint(
+                        origin + *pos,
+                        line_height,
+                        TextAlign::Left,
+                        None,
+                        window,
+                        cx,
+                    ) {
                         log::warn!("failed to paint text: {err}");
                     }
                 }
@@ -525,6 +613,14 @@ fn inset_parts<'r>(
     (prefix, text, lead)
 }
 
+/// Whether a global-grid cell is under one of `windows` (see
+/// `Builder::window_cells`).
+fn covers(windows: &[(u64, u64, u64, u64)], r: u64, c: u64) -> bool {
+    windows
+        .iter()
+        .any(|&(row, col, w, h)| r >= row && r < row + h && c >= col && c < col + w)
+}
+
 fn is_box_cell(cell: &Cell) -> bool {
     let mut chars = cell.text.chars();
     chars.next().is_some_and(boxdraw::is_drawn) && chars.next().is_none()
@@ -541,6 +637,8 @@ struct Builder<'a> {
     m: &'a Metrics,
     /// Where each grid is, bottom to top.
     boxes: Vec<GridBox>,
+    /// Room made for the buffer tab strips.
+    strips: Strips,
     window: &'a Window,
     /// Design tokens, the UI font and sizes, for the parts we draw
     /// ourselves (command line, completion menu, messages, tabline).
@@ -576,6 +674,8 @@ pub struct Layout {
     pub ui_metrics: UiMetrics,
     /// Draw floats as cards (`floats = false` turns it off).
     pub float_frames: bool,
+    /// Room for the buffer tab strips above the windows.
+    pub strips: Strips,
 }
 
 /// Build the frame for the current UI state.
@@ -595,7 +695,8 @@ pub fn build_frame(
     let mut b = Builder {
         ui,
         m: metrics,
-        boxes: grid_boxes(ui, fonts, offset, layout.area),
+        boxes: grid_boxes(ui, fonts, offset, layout.area, &layout.strips),
+        strips: layout.strips,
         window,
         chrome: Chrome::from_ui(ui),
         ui_font: layout.ui_font.clone(),
@@ -641,6 +742,9 @@ pub fn build_frame(
             Some(ring) if ring.blank => {}
             Some(_) => b.grid_framed(grid_id, grid, origin, true),
             None => b.grid(grid_id, grid, origin),
+        }
+        if grid_id == GLOBAL_GRID {
+            b.strip_bands();
         }
         if !frames.rings.get(&grid_id).is_some_and(|r| r.blank)
             && let Some(&alpha) = layout.scrollbars.get(&grid_id)
@@ -693,6 +797,7 @@ pub fn build_grid_frame(
         ui,
         m: metrics,
         boxes: Vec::new(),
+        strips: Strips::none(),
         window,
         chrome: Chrome::from_ui(ui),
         ui_font: layout.ui_font.clone(),
@@ -770,7 +875,15 @@ impl Builder<'_> {
                 moving: Vec::new(),
             },
         };
-        let row_origin = |y: f32| origin + point(px(0.), m.cell_height * y);
+        // Global-grid rows (separators, statuslines) move down with the
+        // windows beside them, below the tab strips (see [`strips`]).
+        let strips = if grid_id == GLOBAL_GRID {
+            self.strips
+        } else {
+            Strips::none()
+        };
+        let row_origin =
+            |y: f32| origin + point(px(0.), m.cell_height * y + strips.shift(y.floor() as f64));
 
         // Mid-scroll rows slide by fractions of a row (clipped to the region
         // that scrolls, so they don't spill over the winbar or statusline),
@@ -836,12 +949,56 @@ impl Builder<'_> {
             .filter(|(r, _)| !inset || (*r >= skip && *r + skip < h))
             .map(|&(r, row)| (r, &row[cols(row)]))
             .collect();
-        for &(r, row) in &fixed {
-            self.row_backgrounds(row, row_origin(r as f32) + shift);
+        // With strips, the global grid's rows move by different amounts than
+        // the windows over them, so what Neovim left beneath a window could
+        // show beside it: draw only the cells no window covers.
+        let fixed: Vec<(usize, usize, &[Cell])> = if strips.count() > 0 {
+            let windows = self.window_cells();
+            fixed
+                .iter()
+                .flat_map(|&(r, row)| {
+                    let mut runs = Vec::new();
+                    let mut start = None;
+                    for c in 0..=row.len() {
+                        let open = c < row.len() && !covers(&windows, r as u64, c as u64);
+                        match (open, start) {
+                            (true, None) => start = Some(c),
+                            (false, Some(s)) => {
+                                runs.push((r, s, &row[s..c]));
+                                start = None;
+                            }
+                            _ => {}
+                        }
+                    }
+                    runs
+                })
+                .collect()
+        } else {
+            fixed.iter().map(|&(r, row)| (r, 0, row)).collect()
+        };
+        let at_col = |c: usize| point(m.cell_width * c as f32, px(0.));
+        for &(r, c, row) in &fixed {
+            self.row_backgrounds(row, row_origin(r as f32) + shift + at_col(c));
         }
-        for &(r, row) in &fixed {
-            self.row_text(row, row_origin(r as f32) + shift);
+        for &(r, c, row) in &fixed {
+            self.row_text(row, row_origin(r as f32) + shift + at_col(c));
         }
+    }
+
+    /// The cells each window covers on the global grid: (row, col, width,
+    /// height).
+    fn window_cells(&self) -> Vec<(u64, u64, u64, u64)> {
+        self.ui
+            .placements
+            .iter()
+            .filter_map(|(grid, p)| match *p {
+                Placement::Window { row, col, .. } => {
+                    let g = self.ui.grids.get(grid)?;
+                    Some((row, col, g.width as u64, g.height as u64))
+                }
+                _ => None,
+            })
+            .collect()
     }
 
     /// A thin overlay scrollbar on the right edge of a window, shown for a
@@ -931,6 +1088,84 @@ impl Builder<'_> {
 
     /// Draw a box-drawing, block or Powerline cell as shapes. False if the
     /// cell isn't one.
+    /// The tab strips' backgrounds above each window (the tabs themselves
+    /// are drawn over them, see [`crate::buftabs`]), and window separators
+    /// carried up between strips side by side.
+    fn strip_bands(&mut self) {
+        let height = self.strips.height;
+        if self.strips.count() == 0 {
+            return;
+        }
+        let border = self.chrome.border;
+        let bg = self.chrome.tabbar_bg;
+        let boxes: Vec<GridBox> = self
+            .boxes
+            .iter()
+            .filter(|gb| {
+                matches!(
+                    self.ui.placements.get(&gb.grid),
+                    Some(Placement::Window { .. })
+                )
+            })
+            .copied()
+            .collect();
+        for gb in &boxes {
+            let width = gb.cell_width * gb.cols as f32;
+            let top = gb.origin.y - height;
+            self.frame.rect(
+                Bounds::new(point(gb.origin.x, top), size(width, height)),
+                bg,
+            );
+            self.frame.rect(
+                Bounds::new(
+                    point(gb.origin.x, gb.origin.y - px(1.)),
+                    size(width, px(1.)),
+                ),
+                border,
+            );
+        }
+        let Some(global) = self.ui.grids.get(&GLOBAL_GRID) else {
+            return;
+        };
+        let Some(origin) = self
+            .boxes
+            .iter()
+            .find(|b| b.grid == GLOBAL_GRID)
+            .map(|b| b.origin)
+        else {
+            return;
+        };
+        let m = self.m;
+        // Neovim leaves old separators in the global grid under windows
+        // that have since grown over them: only carry up the ones showing.
+        let windows = self.window_cells();
+        let covered = |r: u64, c: u64| covers(&windows, r, c);
+        for &band in self.strips.rows() {
+            let Some(row) = global.rows().nth(band as usize) else {
+                continue;
+            };
+            let y = origin.y + m.cell_height * band as f32 + self.strips.shift(band as f64);
+            for (col, cell) in row.iter().enumerate() {
+                if covered(band as u64, col as u64) {
+                    continue;
+                }
+                let line = match cell.text.as_str() {
+                    "│" | "├" | "┤" | "┼" | "┬" | "┌" | "┐" => '│',
+                    "┃" => '┃',
+                    "║" => '║',
+                    _ => continue,
+                };
+                let colors = self.ui.colors(cell.hl);
+                let bounds = Bounds::new(
+                    point(origin.x + m.cell_width * col as f32, y - height),
+                    size(m.cell_width, height),
+                );
+                self.frame.rect(bounds, color(colors.bg));
+                boxdraw::draw(line, bounds, color(colors.fg), &mut self.frame.items);
+            }
+        }
+    }
+
     fn draw_box(&mut self, cell: &Cell, origin: Point<Pixels>, col: usize) -> bool {
         if !is_box_cell(cell) {
             return false;

@@ -13,6 +13,7 @@ use nvim_ui::ui::{GLOBAL_GRID, Placement, UiState};
 
 use super::Metrics;
 use super::floats::PAD;
+use super::strips::Strips;
 
 /// The font metrics for the editor and for hover floats at each scale in use.
 #[derive(Clone, Copy)]
@@ -87,12 +88,16 @@ pub struct GridBox {
     /// The card around a hover float's cells (its text plus the card's
     /// padding), which clicks on the padding also hit.
     pub panel: Option<Bounds<Pixels>>,
+    /// For the global grid: the tab strips its rows make room for (see
+    /// [`Strips`]); each row is drawn lower by the strips above it.
+    pub strips: Option<Strips>,
 }
 
 impl GridBox {
     /// The pixel position of a (possibly fractional) cell.
     pub fn at(&self, row: f32, col: f32) -> Point<Pixels> {
-        self.origin + point(self.cell_width * col, self.cell_height * row)
+        let shift = self.strips.map_or(px(0.), |s| s.shift(row.floor() as f64));
+        self.origin + point(self.cell_width * col, self.cell_height * row + shift)
     }
 
     /// What a click or scroll here hits: the cells, or the panel around them.
@@ -102,19 +107,21 @@ impl GridBox {
     }
 
     pub fn cells_size(&self) -> gpui::Size<Pixels> {
+        let strips = self.strips.map_or(px(0.), |s| s.total());
         size(
             self.cell_width * self.cols as f32,
-            self.cell_height * self.rows as f32,
+            self.cell_height * self.rows as f32 + strips,
         )
     }
 
     /// The cell of this grid under `pos`, which may be outside it.
     pub fn cell_at(&self, pos: Point<Pixels>) -> (i64, i64) {
         let d = pos - self.origin;
-        (
-            (d.y / self.cell_height).floor() as i64,
-            (d.x / self.cell_width).floor() as i64,
-        )
+        let row = match self.strips {
+            Some(s) => s.row_at(d.y, self.cell_height),
+            None => d.y / self.cell_height,
+        };
+        (row.floor() as i64, (d.x / self.cell_width).floor() as i64)
     }
 
     /// Like [`Self::cell_at`], kept inside the grid (clicks on a hover
@@ -131,12 +138,14 @@ impl GridBox {
 /// Every grid's box, bottom to top, as [`UiState::draw_order`] has them.
 ///
 /// `offset` is where the grid area starts (below the tabline) and `area` its
-/// size; hover panels are kept inside it.
+/// size; hover panels are kept inside it. Windows move down to make room
+/// for `strips`, and floats with the window they're placed relative to.
 pub fn grid_boxes(
     ui: &UiState,
     fonts: &Fonts,
     offset: Point<Pixels>,
     area: gpui::Size<Pixels>,
+    strips: &Strips,
 ) -> Vec<GridBox> {
     let main = fonts.main;
     ui.draw_order()
@@ -144,7 +153,19 @@ pub fn grid_boxes(
         .map(|(grid_id, (row, col))| {
             let grid = &ui.grids[&grid_id];
             let (cols, rows) = (grid.width, grid.height);
-            let at = offset + main.cell_origin(row, col);
+            let mut at = offset + main.cell_origin(row, col);
+            let global = grid_id == GLOBAL_GRID;
+            if !global {
+                at.y += strips.grid_shift(ui, grid_id);
+                // Editor-relative floats stay on screen.
+                if matches!(
+                    ui.placements.get(&grid_id),
+                    Some(Placement::Float { anchor_grid, .. }) if *anchor_grid == GLOBAL_GRID
+                ) {
+                    let bottom = offset.y + area.height - main.cell_height * rows as f32;
+                    at.y = at.y.min(bottom).max(offset.y);
+                }
+            }
             let scale = (grid_id != GLOBAL_GRID)
                 .then(|| ui.hover_scale(grid_id))
                 .flatten();
@@ -158,6 +179,7 @@ pub fn grid_boxes(
                 rows,
                 scale: None,
                 panel: None,
+                strips: global.then_some(*strips),
             };
             if scale.is_none() || std::ptr::eq(m, main) {
                 return plain;
@@ -262,6 +284,7 @@ mod tests {
                 compindex: 0,
                 anchor_bottom: anchor.starts_with('S'),
                 anchor_right: anchor.ends_with('E'),
+                anchor_grid: 1,
             },
         );
         ui
@@ -275,7 +298,13 @@ mod tests {
             hover: &hover,
         };
         // A 30px tabline above an 80x24 cell area.
-        grid_boxes(ui, &fonts, point(px(0.), px(30.)), size(px(800.), px(480.)))
+        grid_boxes(
+            ui,
+            &fonts,
+            point(px(0.), px(30.)),
+            size(px(800.), px(480.)),
+            &Strips::none(),
+        )
     }
 
     #[test]

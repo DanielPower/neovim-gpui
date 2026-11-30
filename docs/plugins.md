@@ -201,8 +201,9 @@ items never move into a dock.
 
 ## Buffer tabs
 
-Each split has a strip of tabs for the buffers opened in it, drawn over the
-window's winbar row. Opening a file adds a tab after the active one; closing
+Each split has a strip of tabs for the buffers opened in it, drawn above
+the window in room the GUI makes for it (the winbar stays free for your own
+use). Opening a file adds a tab after the active one; closing
 the last tab of a split closes the split. Drag a tab to reorder it, onto
 another split's strip or middle to move it there, or onto a split's edge to
 split it. The lists are kept in Lua, so keymaps can drive them:
@@ -219,8 +220,8 @@ vim.keymap.set("n", "<leader>x", function() tabs.close() end)
 changes; `tabs.move(buf, from_win, to_win, index)` and
 `tabs.split(buf, from_win, target_win, "left"|"right"|"above"|"below")` do
 what the drags do. A buffer whose last tab closes is deleted, unless
-`vim.g.neovim_gpui = { tabs_close = "hide" }`. If you use a winbar plugin,
-turn the tabs off with `vim.g.neovim_gpui = { tabs = false }`.
+`vim.g.neovim_gpui = { tabs_close = "hide" }`. Turn the tabs off with
+`vim.g.neovim_gpui = { tabs = false }`.
 
 ### Other windows
 

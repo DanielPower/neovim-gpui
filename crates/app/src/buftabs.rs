@@ -1,5 +1,5 @@
-//! Buffer tab strips over each Neovim window's winbar row, and the drop
-//! zones that let a dragged tab move to another window or split one.
+//! Buffer tab strips above each Neovim window (in the room the editor
+//! makes for them, see `renderer::strips`), and the drop zones that let a dragged tab move to another window or split one.
 //!
 //! The tab lists live in Lua (`neovim_gpui/tabs.lua`); this draws them and
 //! sends what the user does back as `_tab` calls.
@@ -14,6 +14,7 @@ use rmpv::Value;
 
 use crate::elements::{DragGhost, color, tooltip};
 use crate::host::Host;
+use crate::renderer::GridBox;
 use crate::theme::Chrome;
 
 /// A buffer tab being dragged.
@@ -26,14 +27,15 @@ pub struct DraggedBufTab {
 }
 
 /// What the strips need to know about the editor.
-pub struct Geometry {
-    pub cell_width: Pixels,
-    pub cell_height: Pixels,
-    /// The top of the global grid, below the tabline.
-    pub top: Pixels,
+pub struct Geometry<'a> {
+    /// Where the editor drew each grid in its last frame.
+    pub boxes: &'a [GridBox],
+    /// How tall a strip is (zero when there's no room for them).
+    pub strip: Pixels,
 }
 
-/// A Neovim window on screen, in pixels from the editor's top-left.
+/// A Neovim window on screen and its strip, in pixels from the editor's
+/// top-left: the strip is the top `strip` of it.
 struct WinArea {
     x: Pixels,
     y: Pixels,
@@ -42,18 +44,21 @@ struct WinArea {
 }
 
 fn windows(ui: &UiState, geo: &Geometry) -> Vec<(u64, WinArea)> {
-    ui.placements
+    if geo.strip <= px(0.) {
+        return Vec::new();
+    }
+    geo.boxes
         .iter()
-        .filter_map(|(grid, p)| match *p {
-            Placement::Window { win, row, col } => {
-                let g = ui.grids.get(grid)?;
+        .filter_map(|gb| match ui.placements.get(&gb.grid)? {
+            Placement::Window { win, .. } => {
+                let cells = gb.cells_size();
                 Some((
                     win.0 as u64,
                     WinArea {
-                        x: geo.cell_width * col as f32,
-                        y: geo.top + geo.cell_height * row as f32,
-                        width: geo.cell_width * g.width as f32,
-                        height: geo.cell_height * g.height as f32,
+                        x: gb.origin.x,
+                        y: gb.origin.y - geo.strip,
+                        width: cells.width,
+                        height: cells.height + geo.strip,
                     },
                 ))
             }
@@ -123,7 +128,7 @@ pub fn hit_test(
         let Some(tabs) = host.tabs.iter().find(|t| t.win == win) else {
             continue;
         };
-        let strip = Bounds::new(point(area.x, area.y), size(area.width, geo.cell_height));
+        let strip = Bounds::new(point(area.x, area.y), size(area.width, geo.strip));
         if strip.contains(&at) {
             return Some(DropTarget {
                 action: DropAction::Move {
@@ -133,8 +138,8 @@ pub fn hit_test(
                 rect: strip,
             });
         }
-        let body_origin = point(area.x, area.y + geo.cell_height);
-        let body = Bounds::new(body_origin, size(area.width, area.height - geo.cell_height));
+        let body_origin = point(area.x, area.y + geo.strip);
+        let body = Bounds::new(body_origin, size(area.width, area.height - geo.strip));
         if !body.contains(&at) {
             continue;
         }
@@ -188,7 +193,7 @@ pub fn overlay(
             host.current_win == win,
             chrome,
         ));
-        if dragging && area.height > geo.cell_height * 2. {
+        if dragging && area.height > geo.strip * 2. {
             layer = layer.child(drop_zones(host_entity, win, &area, &geo, chrome));
         }
     }
@@ -233,7 +238,7 @@ fn strip(
         .left(area.x)
         .top(area.y)
         .w(area.width)
-        .h(geo.cell_height)
+        .h(geo.strip)
         .flex()
         .flex_row()
         .overflow_x_scroll()
@@ -242,7 +247,6 @@ fn strip(
         .text_size(host.ui.small)
         .border_b_1()
         .border_color(chrome.border)
-        // Neovim's winbar is under here: clicks stop at the strip.
         .occlude()
         // Dropping past the last tab puts it at the end.
         .drag_over::<DraggedBufTab>(move |s, _, _, _| s.bg(chrome.hover_bg))
@@ -477,8 +481,8 @@ fn drop_zones(
     geo: &Geometry,
     chrome: Chrome,
 ) -> AnyElement {
-    let top = area.y + geo.cell_height;
-    let height = area.height - geo.cell_height;
+    let top = area.y + geo.strip;
+    let height = area.height - geo.strip;
     let (w, h) = (area.width, height);
     let names = ["left", "right", "top", "bottom", "middle"];
     let mut layer = div().absolute().left(area.x).top(top).w(w).h(h);

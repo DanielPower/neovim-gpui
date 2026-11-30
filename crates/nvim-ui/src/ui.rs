@@ -156,6 +156,9 @@ pub enum Placement {
         /// where Neovim put it.
         anchor_bottom: bool,
         anchor_right: bool,
+        /// The grid it's placed relative to (the global grid for
+        /// `relative = "editor"`), so the GUI can move it with that window.
+        anchor_grid: GridId,
     },
     /// The message area (`msg_set_pos`), spanning the full width from `row`.
     Messages { row: u64, zindex: u64 },
@@ -565,6 +568,7 @@ impl UiState {
                         compindex,
                         anchor_bottom: anchor.starts_with('S'),
                         anchor_right: anchor.ends_with('E'),
+                        anchor_grid,
                     },
                 );
             }

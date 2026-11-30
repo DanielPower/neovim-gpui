@@ -3,9 +3,9 @@
 //! when `linespace` is set (or when the font's box glyphs don't match its
 //! line height), which breaks window borders, tree guides and statuslines.
 
-use gpui::{Bounds, Hsla, PathBuilder, Pixels, Point, point, px, size};
+use gpui::{Bounds, Hsla, Pixels, Point, point, px, size};
 
-use super::Item;
+use super::{Item, Shape as PathBuilder};
 
 /// Whether `c` is drawn by [`draw`] rather than by the font.
 pub fn is_drawn(c: char) -> bool {

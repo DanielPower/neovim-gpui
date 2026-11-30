@@ -232,9 +232,18 @@ the frame (`renderer/floats.rs`):
   a group, for the action the user most likely wants.
 - **Badges:** fully round pills in `ui.small`. A coloured badge uses its
   colour at 16% opacity behind the coloured text.
-- **Buffer tabs:** in the split's winbar row, `ui.small` text. The active tab
-  is on `editor_bg` and joins the buffer; unsaved shows a dot that turns into
-  a close button on hover.
+- **Buffer tabs:** a `tab_bar`-tall strip above each split, `ui.small` text,
+  on `tabbar_bg`. The GUI makes the room by moving windows down
+  (`renderer/strips.rs`); Neovim's winbar is left to the user. Splits that
+  start on the same row share a band, so their strips and edges line up
+  across columns (a shorter column ends with a strip's worth of blank
+  editor background). Anything placed on the editor's cells goes through
+  `GridBox` (`at`, `cell_at`) so it follows the shift; never convert rows
+  to pixels with the cell height alone. When the number of bands changes
+  the editor keeps the last frame until Neovim has laid out again, so no
+  frame is drawn without room for a strip. The active tab is on
+  `editor_bg` and joins the buffer; unsaved shows a dot that turns into a
+  close button on hover.
 - **Status bar:** `status` tall on `panel_bg`. The mode is a pill in the mode's
   colour; recording adds a red dot. Data items (position, search count,
   pending keys) are `ui.small` mono. Plugins' items are UI font.

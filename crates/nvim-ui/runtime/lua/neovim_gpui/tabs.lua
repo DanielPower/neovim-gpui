@@ -3,19 +3,20 @@
 -- Each non-floating window keeps a list of the buffers opened in it, in
 -- w:neovim_gpui_tabs. The list grows as buffers are shown in the window
 -- (:edit, :buffer, a picker...) and shrinks when a tab is closed or a buffer
--- deleted. The GUI draws the list as a tab strip over the window's winbar
--- row, which is reserved for it, and sends clicks and drags back here as
--- calls, so tabs work from keymaps and plugins too.
+-- deleted. The GUI draws the list as a tab strip above the window, in room
+-- it makes by moving the window down (the winbar stays yours), and sends
+-- clicks and drags back here as calls, so tabs work from keymaps and plugins
+-- too.
 --
--- Turn them off with vim.g.neovim_gpui = { tabs = false } (for instance if
--- you use a winbar plugin).
+-- Turn them off with vim.g.neovim_gpui = { tabs = false }.
 
 local M = {}
 
 local api = vim.api
 local VAR = "neovim_gpui_tabs"
--- The reserved winbar: one blank cell the GUI draws over.
-local WINBAR = "%#Normal# "
+-- The winbar earlier versions reserved for the strip; cleared where a
+-- session or a moved window still has it.
+local OLD_WINBAR = "%#Normal# "
 
 local mru = {} -- win -> buffers, most recently shown last
 
@@ -164,8 +165,8 @@ sync = function()
   local wins = {}
   for _, win in ipairs(api.nvim_tabpage_list_wins(0)) do
     if is_split(win) then
-      if vim.wo[win].winbar ~= WINBAR then
-        vim.wo[win].winbar = WINBAR
+      if vim.wo[win].winbar == OLD_WINBAR then
+        vim.wo[win].winbar = ""
       end
       add_current(win)
       local l = {}
@@ -396,7 +397,6 @@ function M.split(buf, from, target, dir)
     return
   end
   local new = api.nvim_open_win(buf, true, { split = dir, win = target })
-  vim.wo[new].winbar = WINBAR
   set_list(new, { buf })
   touch(new, buf)
   if api.nvim_win_is_valid(from) and not (from == target and #M.list(from) <= 1) then
@@ -653,21 +653,16 @@ function M._setup()
     schedule_sync()
   end)
   on("OptionSet", function(args)
-    if args.match == "buftype" or args.match == "winbar" then
+    if args.match == "buftype" then
       schedule_sync()
     end
   end)
-  -- Turned off in the config (read once it has run): give the winbars back.
+  -- Turned off in the config (read once it has run): no strips.
   api.nvim_create_autocmd("VimEnter", {
     group = group,
     once = true,
     callback = function()
       if not M.enabled() then
-        for _, win in ipairs(api.nvim_list_wins()) do
-          if vim.wo[win].winbar == WINBAR then
-            vim.wo[win].winbar = ""
-          end
-        end
         require("neovim_gpui")._send({ op = "tabs", wins = {} })
       end
     end,

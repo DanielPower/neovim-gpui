@@ -624,8 +624,8 @@ fn buffer_tabs_follow_edits_moves_splits_and_closes() {
         .as_u64()
         .unwrap();
     let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-    // Each window reserves its winbar row for the strip.
-    assert_eq!(gui.lua("return vim.wo.winbar"), Value::from("%#Normal# "));
+    // The winbar is left alone: the GUI makes room for the strip itself.
+    assert_eq!(gui.lua("return vim.wo.winbar"), Value::from(""));
     let s = tab_state(&gui);
     assert_eq!(
         s,
