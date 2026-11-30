@@ -675,8 +675,15 @@ impl Builder<'_> {
         match (pum.anchor, cmdline) {
             (PopupmenuAnchor::Cmdline { .. }, Some(anchor)) => self.wildmenu(anchor),
             (PopupmenuAnchor::Grid { grid, row, col }, _) => {
-                if let Some((r0, c0)) = self.ui.grid_origin(grid) {
-                    let at = self.at(r0 + row as f64, c0 + col as f64);
+                // Where the grid's cells were drawn (smaller in a hover).
+                let at = match self.grid_box(grid) {
+                    Some(gb) => Some(gb.at(row as f32, col as f32)),
+                    None => self
+                        .ui
+                        .grid_origin(grid)
+                        .map(|(r0, c0)| self.at(r0 + row as f64, c0 + col as f64)),
+                };
+                if let Some(at) = at {
                     self.completion(at);
                 }
             }

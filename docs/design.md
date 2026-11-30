@@ -207,6 +207,14 @@ the frame (`renderer/floats.rs`):
   shared card, the part's title is), and a shared card dims the editor
   behind it.
 - Floats narrower than 4 cells (scrollbars, markers) get no card.
+- Hover docs, signature help and diagnostics (anything opened with
+  `vim.lsp.util.open_floating_preview`) are prose next to the code, so their
+  cells are drawn smaller than the editor's (`hover.font_scale`, 0.85 by
+  default) and Neovim's border is turned off in favour of the card. The card
+  keeps the edge Neovim anchored the float by: a hover above the cursor sits
+  right above it. Clicks, the cursor and scrolling use the smaller cells
+  (`renderer/hover.rs`'s `GridBox`); anything mapping pixels to a grid's
+  cells must go through it.
 - `vim.g.neovim_gpui = { floats = false }` turns all of this off.
 
 ## Components

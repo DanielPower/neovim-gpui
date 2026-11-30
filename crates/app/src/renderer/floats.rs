@@ -15,7 +15,7 @@ use gpui::{Bounds, FontWeight, Pixels, Point, point, px, size};
 use nvim_ui::redraw::{GridId, HlId};
 use nvim_ui::ui::{Grid, Placement, UiState};
 
-use super::{Builder, Item, color};
+use super::{Builder, GridBox, Item, color};
 use crate::theme::{RADIUS_POPOVER, alpha, mix, readable};
 
 /// A border in box characters around a grid's edge.
@@ -364,29 +364,20 @@ pub(super) fn dividers(card: &Card, tol: Pixels) -> Vec<(Point<Pixels>, Point<Pi
     joined
 }
 
-/// The floats to frame, in draw order, with their pixel rectangles.
-pub(super) fn floats<'a>(
-    ui: &'a UiState,
-    at: impl Fn(f64, f64) -> Point<Pixels>,
-    cell: gpui::Size<Pixels>,
-) -> Vec<Float<'a>> {
-    ui.draw_order()
-        .into_iter()
-        .filter_map(|(grid, (row, col))| {
-            let Some(Placement::Float { zindex, .. }) = ui.placements.get(&grid) else {
+/// The floats to frame, in draw order, with the pixel rectangles their
+/// cells are drawn in (smaller for a hover float, see [`super::hover`]).
+pub(super) fn floats<'a>(ui: &'a UiState, boxes: &[GridBox]) -> Vec<Float<'a>> {
+    boxes
+        .iter()
+        .filter_map(|gb| {
+            let Some(Placement::Float { zindex, .. }) = ui.placements.get(&gb.grid) else {
                 return None;
             };
-            let data = ui.grids.get(&grid)?;
+            let data = ui.grids.get(&gb.grid)?;
             Some(Float {
-                grid,
+                grid: gb.grid,
                 zindex: *zindex,
-                bounds: Bounds::new(
-                    at(row, col),
-                    size(
-                        cell.width * data.width as f32,
-                        cell.height * data.height as f32,
-                    ),
-                ),
+                bounds: Bounds::new(gb.origin, gb.cells_size()),
                 data,
             })
         })

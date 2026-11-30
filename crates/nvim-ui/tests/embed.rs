@@ -604,3 +604,177 @@ fn borders_between_windows_know_their_direction() {
         }
     }
 }
+
+/// Like [`spawn_with_hook`], but keeps the notification stream and attaches
+/// at 80x24 so floats have room.
+fn spawn_hooked(extra: &str) -> Option<(Neovim, async_channel::Receiver<Notification>)> {
+    let config = SpawnConfig {
+        args: ["--clean", "-n", "--cmd", extra].map(Into::into).to_vec(),
+        ..Default::default()
+    };
+    let (nvim, rx) = Neovim::spawn(&config).ok()?;
+    let info = block_on(nvim.get_api_info()).expect("api info");
+    block_on(nvim.install_config_hook(info.channel_id)).expect("hook");
+    block_on(nvim.ui_attach(80, 24, &UiOptions::default())).expect("ui_attach");
+    Some((nvim, rx))
+}
+
+/// Apply redraws (at flush) and hover notifications to `ui` for `ms`
+/// milliseconds, returning the hover notifications seen.
+fn drain_hovers(
+    rx: &async_channel::Receiver<Notification>,
+    ui: &mut nvim_ui::ui::UiState,
+    ms: u64,
+) -> Vec<(nvim_ui::redraw::Handle, f32)> {
+    let deadline = Instant::now() + Duration::from_millis(ms);
+    let mut pending = Vec::new();
+    let mut hovers = Vec::new();
+    while Instant::now() < deadline {
+        match rx.try_recv() {
+            Ok(n) if n.method == "redraw" => {
+                pending.extend(decode_redraw(&n.params));
+                if let Some(end) = pending.iter().rposition(|e| *e == RedrawEvent::Flush) {
+                    let rest = pending.split_off(end + 1);
+                    for e in std::mem::replace(&mut pending, rest) {
+                        ui.apply(e);
+                    }
+                }
+            }
+            Ok(n) if n.method == nvim_ui::HOVER_NOTIFICATION => {
+                let hover = nvim_ui::decode_hover(&n.params).expect("hover params");
+                // Before the redraw that shows it, so it's never drawn large.
+                assert!(pending.is_empty(), "hover reported mid-redraw");
+                ui.hover_wins.insert(hover.0, hover.1);
+                hovers.push(hover);
+            }
+            Ok(_) => {}
+            Err(_) => std::thread::sleep(Duration::from_millis(5)),
+        }
+    }
+    hovers
+}
+
+fn float_grid(ui: &nvim_ui::ui::UiState, win: nvim_ui::redraw::Handle) -> Option<u64> {
+    ui.placements.iter().find_map(|(grid, p)| match p {
+        nvim_ui::ui::Placement::Float { win: w, .. } if *w == win => Some(*grid),
+        _ => None,
+    })
+}
+
+fn lua(nvim: &Neovim, code: &str) -> rmpv::Value {
+    block_on(nvim.exec_lua(code, vec![])).expect("lua")
+}
+
+#[test]
+fn hover_floats_are_reported_and_lose_their_border() {
+    // A user config that wraps open_floating_preview to add a border, as
+    // many do: the GUI's frame replaces it.
+    let user = "lua local o = vim.lsp.util.open_floating_preview \
+        vim.lsp.util.open_floating_preview = function(c, s, opts, ...) \
+        opts = opts or {} opts.border = 'rounded' return o(c, s, opts, ...) end";
+    let Some((nvim, rx)) = spawn_hooked(user) else {
+        eprintln!("skipping: no nvim");
+        return;
+    };
+    let mut ui = nvim_ui::ui::UiState::new();
+    drain_hovers(&rx, &mut ui, 300);
+
+    let win = lua(
+        &nvim,
+        "local _, win = vim.lsp.util.open_floating_preview(\
+           {'# Title', '', 'Some `code` and text.'}, 'markdown', {}) return win",
+    );
+    let hovers = drain_hovers(&rx, &mut ui, 300);
+    assert_eq!(hovers.len(), 1, "one hover notification: {hovers:?}");
+    let (hwin, scale) = hovers[0];
+    assert_eq!(rmpv::Value::from(hwin.0), win);
+    assert_eq!(scale, 0.85);
+    let border = lua(
+        &nvim,
+        &format!(
+            "return vim.inspect(vim.api.nvim_win_get_config({}).border)",
+            hwin.0
+        ),
+    );
+    assert!(
+        matches!(border.as_str(), Some("nil") | Some(r#""none""#)) || {
+            // Neovim 0.10 reports "none" as eight empty strings.
+            border
+                .as_str()
+                .unwrap_or("")
+                .replace(['{', '}', ' ', '"', ','], "")
+                .is_empty()
+        },
+        "border should be off, got {border}"
+    );
+    let grid = float_grid(&ui, hwin).expect("float placed");
+    assert_eq!(ui.hover_scale(grid), Some(0.85));
+
+    // Moving the cursor closes it, and the GUI forgets it.
+    lua(
+        &nvim,
+        "vim.api.nvim_buf_set_lines(0, 0, -1, false, {'a', 'b'})",
+    );
+    drain_hovers(&rx, &mut ui, 100);
+    let win2 = lua(
+        &nvim,
+        "local _, win = vim.lsp.util.open_floating_preview({'x'}, 'markdown', {}) return win",
+    );
+    drain_hovers(&rx, &mut ui, 200);
+    assert!(float_grid(&ui, hwin).is_none(), "old hover closed");
+    lua(&nvim, &format!("vim.api.nvim_win_close({win2}, true)"));
+    drain_hovers(&rx, &mut ui, 200);
+    assert!(
+        ui.hover_wins.is_empty(),
+        "closed hovers forgotten: {:?}",
+        ui.hover_wins
+    );
+
+    // Diagnostics floats go through it too.
+    lua(
+        &nvim,
+        "local ns = vim.api.nvim_create_namespace('t') \
+         vim.diagnostic.set(ns, 0, {{lnum = 0, col = 0, message = 'oops', severity = 1}}) \
+         vim.diagnostic.open_float()",
+    );
+    let hovers = drain_hovers(&rx, &mut ui, 300);
+    assert_eq!(hovers.len(), 1, "diagnostic float reported");
+
+    // A plain float isn't a hover.
+    lua(
+        &nvim,
+        "vim.api.nvim_open_win(vim.api.nvim_create_buf(false, true), false, \
+         {relative = 'editor', row = 1, col = 1, width = 10, height = 2})",
+    );
+    assert!(drain_hovers(&rx, &mut ui, 200).is_empty());
+}
+
+#[test]
+fn hover_styling_follows_g_neovim_gpui() {
+    let Some((nvim, rx)) = spawn_hooked("let g:neovim_gpui = {'hover': {'font_scale': 0.7}}")
+    else {
+        eprintln!("skipping: no nvim");
+        return;
+    };
+    let mut ui = nvim_ui::ui::UiState::new();
+    drain_hovers(&rx, &mut ui, 300);
+    let open = "vim.lsp.util.open_floating_preview({'doc'}, 'markdown', {border = 'single'})";
+    lua(&nvim, open);
+    let hovers = drain_hovers(&rx, &mut ui, 300);
+    assert_eq!(hovers.iter().map(|h| h.1).collect::<Vec<_>>(), [0.7]);
+
+    // Turned off (read each time, so it can change at runtime): Neovim draws
+    // it as before, border and all.
+    lua(&nvim, "vim.g.neovim_gpui = {hover = false}");
+    let win = lua(
+        &nvim,
+        "local _, win = vim.lsp.util.open_floating_preview({'doc'}, 'markdown', \
+         {border = 'single'}) return win",
+    );
+    assert!(drain_hovers(&rx, &mut ui, 300).is_empty());
+    let border = lua(
+        &nvim,
+        &format!("return vim.api.nvim_win_get_config({win}).border[1]"),
+    );
+    assert_eq!(border.as_str(), Some("┌"));
+}

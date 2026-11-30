@@ -52,6 +52,10 @@ closing the window runs `:confirm qall`, so unsaved changes prompt first.
   Client Protocol, which installs agents from the ACP Registry in a click.
   Panels can also hold a real Neovim window (`gui.buffer`), which is how the
   terminal panel shows Neovim's own `:terminal`.
+- **Hover docs** (`K`), signature help and diagnostic floats use a smaller
+  font than the editor, on the same card as other floats. They're still
+  Neovim windows, so highlighting, `K` again to jump in, scrolling, clicking
+  and `q` work as usual.
 - **Messages** stack in the bottom right, newest first, and time out unless
   they're a prompt. A command's output (`:ls`, `:version`) is one message, a
   repeated message shows a count, and long output says how much is cut off.
@@ -113,6 +117,16 @@ them all off:
 ```lua
 vim.g.neovim_gpui = { default_mappings = false }
 ```
+
+Hover floats (anything opened with `vim.lsp.util.open_floating_preview`) use
+85% of the editor's font size. To change that, or to draw them at full size:
+
+```lua
+vim.g.neovim_gpui = { hover = { font_scale = 0.75 } }
+vim.g.neovim_gpui = { hover = false }
+```
+
+This is read each time a hover opens, so it can change at any time.
 
 Mouse-hover events (`mousemoveevent`) are sent to Neovim when you set that
 option, for plugins that show hovers.

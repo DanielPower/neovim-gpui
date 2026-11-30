@@ -26,7 +26,9 @@ use crate::theme::{Chrome, UiMetrics};
 mod boxdraw;
 mod chrome;
 mod floats;
+mod hover;
 pub use chrome::tabline_height;
+pub use hover::{Fonts, GridBox, box_at, grid_boxes, hover_metrics};
 
 /// Font family and size, from Neovim's `guifont` option or our defaults.
 #[derive(Debug, Clone, PartialEq)]
@@ -342,7 +344,7 @@ impl Metrics {
         (cols, rows)
     }
 
-    fn cell_origin(&self, row: f64, col: f64) -> Point<Pixels> {
+    pub(crate) fn cell_origin(&self, row: f64, col: f64) -> Point<Pixels> {
         point(self.cell_width * col as f32, self.cell_height * row as f32)
     }
 }
@@ -371,6 +373,8 @@ pub struct Frame {
     /// Where text input is going: the grid cursor or the command line cursor.
     /// The IME candidate window is placed here.
     pub ime_cursor: Option<Bounds<Pixels>>,
+    /// Where each grid was drawn, bottom to top, for mouse hits.
+    pub grid_boxes: Vec<GridBox>,
 }
 
 enum Item {
@@ -386,6 +390,8 @@ enum Item {
     /// A filled rounded rectangle.
     Rounded(Bounds<Pixels>, Pixels, Hsla),
     Text(Point<Pixels>, Box<ShapedLine>),
+    /// Grid text with its own line height (a hover float's smaller cells).
+    CellText(Point<Pixels>, Box<ShapedLine>, Pixels),
     /// A filled shape with fully rounded ends.
     Pill(Bounds<Pixels>, Hsla),
     /// Items painted only inside `bounds`.
@@ -480,6 +486,13 @@ fn paint_items(
                         Err(err) => log::warn!("failed to build a path: {err}"),
                     }
                 }
+                Item::CellText(pos, line, line_height) => {
+                    if let Err(err) =
+                        line.paint(origin + pos, line_height, TextAlign::Left, None, window, cx)
+                    {
+                        log::warn!("failed to paint text: {err}");
+                    }
+                }
                 Item::Text(pos, line) => {
                     if let Err(err) =
                         line.paint(origin + pos, line_height, TextAlign::Left, None, window, cx)
@@ -523,7 +536,11 @@ fn color(c: u32) -> Hsla {
 
 struct Builder<'a> {
     ui: &'a UiState,
+    /// The font metrics of what's being drawn: the editor's, or a hover
+    /// float's while drawing one.
     m: &'a Metrics,
+    /// Where each grid is, bottom to top.
+    boxes: Vec<GridBox>,
     window: &'a Window,
     /// Design tokens, the UI font and sizes, for the parts we draw
     /// ourselves (command line, completion menu, messages, tabline).
@@ -567,15 +584,18 @@ pub struct Layout {
 /// method commits it.
 pub fn build_frame(
     ui: &UiState,
-    metrics: &Metrics,
+    fonts: &Fonts,
     layout: &Layout,
     preedit: Option<&str>,
     window: &Window,
 ) -> Frame {
+    let metrics = fonts.main;
     let (cols, rows) = metrics.grid_size(layout.area);
+    let offset = point(px(0.), layout.tabline_height);
     let mut b = Builder {
         ui,
         m: metrics,
+        boxes: grid_boxes(ui, fonts, offset, layout.area),
         window,
         chrome: Chrome::from_ui(ui),
         ui_font: layout.ui_font.clone(),
@@ -587,8 +607,9 @@ pub fn build_frame(
             tab_hits: Vec::new(),
             message_hits: Vec::new(),
             ime_cursor: None,
+            grid_boxes: Vec::new(),
         },
-        offset: point(px(0.), layout.tabline_height),
+        offset,
         cols: cols as usize,
         rows: rows as usize,
         full_width: layout.area.width,
@@ -598,53 +619,63 @@ pub fn build_frame(
     }
     let cell = size(metrics.cell_width, metrics.cell_height);
     let frames = if layout.float_frames {
-        let offset = b.offset;
-        let list = floats::floats(ui, |r, c| offset + metrics.cell_origin(r, c), cell);
+        let list = floats::floats(ui, &b.boxes);
         floats::plan(&list, cell, ui.cursor.as_ref().map(|c| c.grid))
     } else {
         floats::Frames::default()
     };
     let mut drawn_cards = vec![false; frames.cards.len()];
-    for (grid_id, (row, col)) in ui.draw_order() {
+    for gb in b.boxes.clone() {
+        let grid_id = gb.grid;
         let grid = &ui.grids[&grid_id];
-        let origin = b.at(row, col);
+        let origin = gb.origin;
         if let Some(&card) = frames.card_of.get(&grid_id)
             && !drawn_cards[card]
         {
             drawn_cards[card] = true;
             b.card(&frames.cards[card]);
         }
+        // A hover float's text in its own, smaller font.
+        b.m = fonts.for_scale(gb.scale);
         match frames.rings.get(&grid_id) {
-            Some(ring) if ring.blank => continue,
+            Some(ring) if ring.blank => {}
             Some(_) => b.grid_framed(grid_id, grid, origin, true),
             None => b.grid(grid_id, grid, origin),
         }
-        if let Some(&alpha) = layout.scrollbars.get(&grid_id) {
+        if !frames.rings.get(&grid_id).is_some_and(|r| r.blank)
+            && let Some(&alpha) = layout.scrollbars.get(&grid_id)
+        {
             b.scrollbar(grid_id, grid, origin, alpha);
         }
+        b.m = metrics;
     }
     b.messages();
     let cmdline_anchor = b.cmdline();
     b.popupmenu(cmdline_anchor);
     b.message_history();
 
+    let cursor = b.cursor_box();
     if cmdline_anchor.is_none() {
-        b.frame.ime_cursor = ui.cursor_screen_pos().map(|(row, col)| {
-            Bounds::new(
-                b.at(row, col),
-                size(metrics.cell_width, metrics.cell_height),
-            )
-        });
+        b.frame.ime_cursor =
+            cursor.map(|(gb, origin)| Bounds::new(origin, size(gb.cell_width, gb.cell_height)));
     }
     match preedit {
-        Some(text) if !text.is_empty() => b.preedit(text),
+        Some(text) if !text.is_empty() => {
+            // In the cursor's grid's font.
+            b.m = fonts.for_scale(cursor.and_then(|(gb, _)| gb.scale));
+            b.preedit(text);
+            b.m = metrics;
+        }
         _ if !ui.busy && cmdline_anchor.is_none() && (layout.cursor_on || !layout.focused) => {
-            if let Some(pos) = ui.cursor_screen_pos() {
-                b.cursor(pos, layout.focused)
+            if let Some((gb, origin)) = cursor {
+                b.m = fonts.for_scale(gb.scale);
+                b.cursor_at(origin, layout.focused);
+                b.m = metrics;
             }
         }
         _ => {}
     }
+    b.frame.grid_boxes = std::mem::take(&mut b.boxes);
     b.frame
 }
 
@@ -661,6 +692,7 @@ pub fn build_grid_frame(
     let mut b = Builder {
         ui,
         m: metrics,
+        boxes: Vec::new(),
         window,
         chrome: Chrome::from_ui(ui),
         ui_font: layout.ui_font.clone(),
@@ -672,6 +704,7 @@ pub fn build_grid_frame(
             tab_hits: Vec::new(),
             message_hits: Vec::new(),
             ime_cursor: None,
+            grid_boxes: Vec::new(),
         },
         offset: point(px(0.), px(0.)),
         cols: grid.width,
@@ -689,7 +722,8 @@ pub fn build_grid_frame(
             size(metrics.cell_width, metrics.cell_height),
         ));
         if !ui.busy && ui.active_cmdline().is_none() && (layout.cursor_on || !layout.focused) {
-            b.cursor(pos, layout.focused);
+            let origin = b.at(pos.0, pos.1);
+            b.cursor_at(origin, layout.focused);
         }
     }
     Some(b.frame)
@@ -982,7 +1016,9 @@ impl Builder<'_> {
         if icon {
             log_icon_font(&line.text, &line, self.window);
         }
-        self.frame.items.push(Item::Text(pos, Box::new(line)));
+        self.frame
+            .items
+            .push(Item::CellText(pos, Box::new(line), self.m.cell_height));
     }
 
     /// IME composition text at the cursor: underlined, on an opaque background,
@@ -1016,13 +1052,32 @@ impl Builder<'_> {
                 &[run],
                 Some(m.cell_width * cells as f32),
             );
-            self.frame.items.push(Item::Text(x, Box::new(line)));
+            self.frame
+                .items
+                .push(Item::CellText(x, Box::new(line), m.cell_height));
             x.x += m.cell_width * cells as f32;
         }
     }
 
     /// Draw the cursor at `(row, col)`, in cells from the frame's offset.
-    fn cursor(&mut self, (row, col): (f64, f64), focused: bool) {
+    /// The cursor's grid, and where its cell is drawn (riding along with a
+    /// smooth scroll).
+    fn cursor_box(&self) -> Option<(GridBox, Point<Pixels>)> {
+        let cursor = self.ui.cursor?;
+        let gb = *self.grid_box(cursor.grid)?;
+        let row = self.ui.visual_row(cursor.grid, cursor.row as usize);
+        let col = self
+            .ui
+            .visual_col(cursor.grid, cursor.row as usize, cursor.col as usize);
+        Some((gb, gb.at(row, col)))
+    }
+
+    fn grid_box(&self, grid: GridId) -> Option<&GridBox> {
+        self.boxes.iter().find(|b| b.grid == grid)
+    }
+
+    /// Draw the cursor with its cell at `origin`, in `self.m`'s cell size.
+    fn cursor_at(&mut self, origin: Point<Pixels>, focused: bool) {
         let ui = self.ui;
         let Some(cursor) = ui.cursor else { return };
         let Some(grid) = ui.grids.get(&cursor.grid) else {
@@ -1047,7 +1102,6 @@ impl Builder<'_> {
         };
 
         let m = self.m;
-        let origin = self.at(row, col);
         let cell_w = m.cell_width * if wide { 2.0 } else { 1.0 };
         if !focused {
             // A hollow block, as GUIs draw a cursor that isn't taking keys.
