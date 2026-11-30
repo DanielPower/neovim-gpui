@@ -81,6 +81,8 @@ function M.start()
     logs = {}, -- model id -> everything appended to the log since a clear
     selection = {}, -- model id -> the selected key
     reveals = {}, -- reveals the window hasn't finished
+    currents = {}, -- model id -> the current key (model:set_current)
+    opening = {}, -- current items whose parents the window still opens
   }, T)
   gui._setup(nil, nil, {
     transport = function(ops)
@@ -129,6 +131,11 @@ function T:_take(op)
         self.logs[op.id] = ""
       elseif c.k == "reveal" then
         self.reveals[#self.reveals + 1] = { model = op.id, key = c.key, path = c.path or {} }
+      elseif c.k == "current" then
+        self.currents[op.id] = c.key
+        if c.key then
+          self.opening[#self.opening + 1] = { model = op.id, key = c.key }
+        end
       end
     end
   end
@@ -192,7 +199,34 @@ function T:flush()
   if #self.reveals > 0 then
     self:_reveal()
   end
+  if #self.opening > 0 then
+    self:_open_current()
+  end
   return self
+end
+
+-- As the window does for model:set_current(): open the closed parents of
+-- the current item (that the model has), with via = "reveal".
+function T:_open_current()
+  local opening = self.opening
+  self.opening = {}
+  for _, c in ipairs(opening) do
+    local model = self.gui._model(c.model)
+    if model and model._nodes[c.key] then
+      local path = {}
+      local at = model:parent(c.key)
+      while at do
+        table.insert(path, 1, at)
+        at = model:parent(at)
+      end
+      for _, key in ipairs(path) do
+        if not model:is_expanded(key) then
+          self.gui._expanded(c.model, key, true, "reveal")
+        end
+      end
+    end
+  end
+  self.gui._flush()
 end
 
 --- Every op sent so far, in order (or only those with op == kind).
@@ -441,6 +475,13 @@ function T:selected(model)
   if key and model._nodes[key] then
     return key
   end
+end
+
+--- The current item's key in a list or tree (model:set_current), or nil.
+--- It's apart from the selection: t:selected() doesn't change.
+function T:current(model)
+  self:flush()
+  return self.currents[model.id]
 end
 
 -- The row actions that apply to an item, as serialized.

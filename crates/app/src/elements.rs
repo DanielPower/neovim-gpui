@@ -77,22 +77,52 @@ pub fn token(chrome: &Chrome, hl: Option<&str>) -> Option<Hsla> {
 pub fn styled(host: &Host, spans: &[Span]) -> StyledText {
     let mut text = String::new();
     let mut highlights = Vec::new();
+    let mut fonts = Vec::new();
     for span in spans.iter().filter(|s| !s.is_symbol()) {
         let start = text.len();
         text.push_str(&span.text);
-        if let Some(c) = token(&host.chrome, span.hl.as_deref()) {
-            highlights.push((
-                start..text.len(),
-                HighlightStyle {
-                    color: Some(c),
-                    ..Default::default()
-                },
-            ));
+        let range = start..text.len();
+        let mut style = if span.hl.as_deref() == Some("gui.match") {
+            // A match is a fill, like a search highlight in the editor.
+            HighlightStyle {
+                color: Some(host.chrome.match_fg),
+                background_color: Some(host.chrome.match_bg),
+                ..Default::default()
+            }
+        } else if let Some(c) = token(&host.chrome, span.hl.as_deref()) {
+            HighlightStyle {
+                color: Some(c),
+                ..Default::default()
+            }
         } else if let Some(style) = host.style(span.hl.as_deref()) {
-            highlights.push((start..text.len(), highlight(style)));
+            highlight(style)
+        } else {
+            HighlightStyle::default()
+        };
+        if span.strike {
+            style.strikethrough = Some(StrikethroughStyle {
+                thickness: px(1.),
+                color: None,
+            });
         }
+        if span.mono
+            && let Some(mono) = &host.mono
+        {
+            fonts.push((range.clone(), mono.family.clone()));
+        }
+        // Every span gets its own run (even unstyled), so a font override
+        // covers exactly its span.
+        if range.is_empty() {
+            continue;
+        }
+        highlights.push((range, style));
     }
-    StyledText::new(SharedString::from(text)).with_highlights(highlights)
+    let text = StyledText::new(SharedString::from(text)).with_highlights(highlights);
+    if fonts.is_empty() {
+        text
+    } else {
+        text.with_font_family_overrides(fonts)
+    }
 }
 
 /// The colour of a highlight group or token's foreground.

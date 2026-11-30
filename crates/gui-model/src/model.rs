@@ -38,6 +38,11 @@ pub struct Item {
     /// The ids of the list's `row_actions` that apply to this item, or
     /// `None` for all of them.
     pub actions: Option<Vec<String>>,
+    /// Its text is set in the editor's font (code, keys); `desc` isn't.
+    pub mono: bool,
+    /// Its text wraps onto more lines instead of being cut off, so the row
+    /// can be taller than the others.
+    pub wrap: bool,
 }
 
 fn key_of(v: &Value) -> Option<String> {
@@ -74,6 +79,8 @@ impl Item {
                 Some(Value::Array(a)) => Some(a.iter().filter_map(key_of).collect()),
                 _ => None,
             },
+            mono: get(v, "mono").and_then(Value::as_bool).unwrap_or(false),
+            wrap: get(v, "wrap").and_then(Value::as_bool).unwrap_or(false),
         })
     }
 }
@@ -117,6 +124,14 @@ pub enum Change {
     Reveal {
         key: String,
         path: Vec<String>,
+    },
+    /// Mark an item as the current one (the symbol under the cursor, the
+    /// paused frame), or none. Unlike a reveal it leaves the selection
+    /// alone. Its parents are opened, and with `scroll` the view scrolls
+    /// to it.
+    Current {
+        key: Option<String>,
+        scroll: bool,
     },
     /// Text models: replace or add to the text.
     SetText(String),
@@ -178,6 +193,10 @@ fn decode_change(v: &Value) -> Option<Change> {
                 Some(Value::Array(p)) => p.iter().filter_map(key_of).collect(),
                 _ => Vec::new(),
             },
+        },
+        "current" => Change::Current {
+            key: key(),
+            scroll: get(v, "scroll").and_then(Value::as_bool).unwrap_or(false),
         },
         "set_text" => Change::SetText(get(v, "text")?.as_str()?.to_string()),
         "append" => Change::Append(get(v, "text")?.as_str()?.to_string()),
@@ -256,6 +275,13 @@ pub struct TreeModel {
     pub reveal_seq: u64,
     /// A reveal waiting for its item to load: the key and its ancestors.
     pending_reveal: Option<(String, Vec<String>)>,
+    /// The current item ([`Change::Current`]), drawn apart from the
+    /// selection, and a count of the times it asked to be scrolled to.
+    pub current: Option<String>,
+    pub current_seq: u64,
+    /// Whether any item wraps (since the last [`Change::Set`]), so rows
+    /// can differ in height and the view has to measure them.
+    pub wraps: bool,
 }
 
 /// What the GUI should do after a change.
@@ -324,6 +350,7 @@ impl TreeModel {
             self.remove_subtree(&key);
         }
         let mut item = keep_state(old, item);
+        self.wraps |= item.wrap;
         let given = item.children.take();
         let mut node = Node {
             expanded: item.expanded,
@@ -407,6 +434,7 @@ impl TreeModel {
                 // loaded under them, so a refresh doesn't fold the tree up.
                 let old = std::mem::take(&mut self.nodes);
                 self.roots.clear();
+                self.wraps = false;
                 for item in items {
                     let k = self.insert(item, None, &old, &mut effects);
                     self.roots.push(k);
@@ -441,6 +469,7 @@ impl TreeModel {
                 self.rows_dirty = true;
             }
             Change::Update(item) => {
+                self.wraps |= item.wrap;
                 if let Some(node) = self.nodes.get_mut(&item.key) {
                     let had = node.item.has_children;
                     node.item = Item {
@@ -484,6 +513,15 @@ impl TreeModel {
             Change::Reveal { key, path } => {
                 self.pending_reveal = Some((key, path));
             }
+            Change::Current { key, scroll } => {
+                if let Some(k) = &key {
+                    self.open_parents(k, &mut effects);
+                    if scroll {
+                        self.current_seq += 1;
+                    }
+                }
+                self.current = key;
+            }
             Change::SetText(_)
             | Change::Append(_)
             | Change::LogAppend(_)
@@ -503,17 +541,7 @@ impl TreeModel {
             return;
         };
         if self.nodes.contains_key(&key) {
-            // Expand the way down to it.
-            let mut at = self.parent(&key).map(str::to_string);
-            while let Some(p) = at {
-                if let Some(node) = self.nodes.get_mut(&p)
-                    && !node.expanded
-                {
-                    node.expanded = true;
-                    effects.expanded.push((p.clone(), true));
-                }
-                at = self.parent(&p).map(str::to_string);
-            }
+            self.open_parents(&key, effects);
             self.pending_reveal = None;
             self.reveal = Some(key.clone());
             self.reveal_seq += 1;
@@ -544,6 +572,21 @@ impl TreeModel {
         }
         // Everything on the way is loaded and the item isn't there.
         self.pending_reveal = None;
+    }
+
+    /// Expand the way down to a node, noting the nodes opened.
+    fn open_parents(&mut self, key: &str, effects: &mut Effects) {
+        let mut at = self.parent(key).map(str::to_string);
+        while let Some(p) = at {
+            if let Some(node) = self.nodes.get_mut(&p)
+                && !node.expanded
+            {
+                node.expanded = true;
+                effects.expanded.push((p.clone(), true));
+                self.rows_dirty = true;
+            }
+            at = self.parent(&p).map(str::to_string);
+        }
     }
 
     /// Expand or collapse a node. Expanding one whose children haven't been
@@ -831,6 +874,127 @@ mod tests {
         assert_eq!(m.reveal.as_deref(), Some("a/b/c"));
         assert_eq!(e.reveal.as_deref(), Some("a/b/c"));
         assert_eq!(e.expanded, [("a/b".into(), true), ("a".into(), true)]);
+    }
+
+    #[test]
+    fn current_opens_parents_but_leaves_the_selection() {
+        let mut m = TreeModel::new();
+        m.apply(Change::Set(vec![
+            Item {
+                children: Some(vec![Item {
+                    children: Some(vec![item("a/b/c")]),
+                    ..dir("a/b")
+                }]),
+                ..dir("a")
+            },
+            item("z"),
+        ]));
+        let e = m.apply(Change::Current {
+            key: Some("a/b/c".into()),
+            scroll: false,
+        });
+        assert_eq!(keys(&mut m), ["a", "  a/b", "    a/b/c", "z"]);
+        assert_eq!(m.current.as_deref(), Some("a/b/c"));
+        assert_eq!(e.expanded, [("a/b".into(), true), ("a".into(), true)]);
+        // Not a reveal: nothing is selected, nothing scrolls.
+        assert_eq!(e.reveal, None);
+        assert_eq!(m.reveal, None);
+        assert_eq!(m.current_seq, 0);
+
+        // The user closes a parent; marking it current again with scroll
+        // opens it and asks to scroll once.
+        m.set_expanded("a", false);
+        let e = m.apply(Change::Current {
+            key: Some("a/b/c".into()),
+            scroll: true,
+        });
+        assert_eq!(e.expanded, [("a".into(), true)]);
+        assert_eq!(m.current_seq, 1);
+
+        // It survives a refresh by key, and can be cleared.
+        m.apply(Change::Set(vec![item("z"), dir("a")]));
+        assert_eq!(m.current.as_deref(), Some("a/b/c"));
+        m.apply(Change::Current {
+            key: None,
+            scroll: true,
+        });
+        assert_eq!(m.current, None);
+        assert_eq!(m.current_seq, 1);
+    }
+
+    #[test]
+    fn current_on_a_missing_key_is_kept_for_when_it_arrives() {
+        let mut m = TreeModel::new();
+        m.apply(Change::Set(vec![dir("a")]));
+        let e = m.apply(Change::Current {
+            key: Some("a/x".into()),
+            scroll: true,
+        });
+        assert_eq!(e, Effects::default());
+        assert_eq!(m.current.as_deref(), Some("a/x"));
+        m.apply(Change::Children {
+            parent: "a".into(),
+            items: vec![item("a/x")],
+        });
+        assert_eq!(m.current.as_deref(), Some("a/x"));
+    }
+
+    #[test]
+    fn wrapping_items_are_noted() {
+        let mut m = TreeModel::new();
+        m.apply(Change::Set(vec![item("a"), item("b")]));
+        assert!(!m.wraps);
+        m.apply(Change::Update(Item {
+            wrap: true,
+            ..item("b")
+        }));
+        assert!(m.wraps);
+        m.apply(Change::Set(vec![item("a")]));
+        assert!(!m.wraps);
+        m.apply(Change::Set(vec![Item {
+            children: Some(vec![Item {
+                wrap: true,
+                ..item("a/1")
+            }]),
+            ..dir("a")
+        }]));
+        assert!(m.wraps, "children count too");
+    }
+
+    #[test]
+    fn decodes_item_styles_and_current() {
+        let v = Value::Map(vec![
+            ("key".into(), "k".into()),
+            ("mono".into(), true.into()),
+            ("wrap".into(), true.into()),
+        ]);
+        let i = Item::decode(&v).unwrap();
+        assert!(i.mono && i.wrap);
+        let plain = Item::decode(&Value::Map(vec![("key".into(), "k".into())])).unwrap();
+        assert!(!plain.mono && !plain.wrap);
+        let c = |pairs: Vec<(&str, Value)>| {
+            decode_change(&Value::Map(
+                pairs.into_iter().map(|(k, v)| (k.into(), v)).collect(),
+            ))
+        };
+        assert_eq!(
+            c(vec![
+                ("k", "current".into()),
+                ("key", 3.into()),
+                ("scroll", true.into())
+            ]),
+            Some(Change::Current {
+                key: Some("3".into()),
+                scroll: true
+            })
+        );
+        assert_eq!(
+            c(vec![("k", "current".into())]),
+            Some(Change::Current {
+                key: None,
+                scroll: false
+            })
+        );
     }
 
     #[test]

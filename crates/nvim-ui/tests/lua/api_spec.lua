@@ -320,6 +320,133 @@ test("log links resolve against cwd, and the text reads back plain", function()
   eq(got.abs, nil)
 end)
 
+test("rows and text: mono, matches, strikes, wrapping", function()
+  local list = gui.list_model()
+  gui.widget({ id = "spec.rows", render = function()
+    return gui.col({
+      gui.input({ key = "keys", mono = true, placeholder = "Type a key" }),
+      gui.text({ { "fn " }, { "main", "gui.match", mono = true }, { "old", "gui.removed", strike = true } }),
+      gui.list({ model = list }),
+    })
+  end })
+  t:show("spec.rows")
+  list:set({
+    { key = "k", text = "<leader>ff", desc = "Find files", mono = true },
+    { key = "d", text = "a long diagnostic message", wrap = true },
+    { key = "p", text = "plain" },
+  })
+  eq(t:find("spec.rows", { t = "input" }).mono, true)
+  local text = t:find("spec.rows", { t = "text" }).text
+  eq(text, {
+    { "fn " },
+    { "main", "gui.match", { mono = true } },
+    { "old", "gui.removed", { strike = true } },
+  })
+  eq(t:find("spec.rows", { t = "text", text = "fn mainold" }) ~= nil, true, "plain text reads through styles")
+  -- What goes to the window: flags on the item, and nothing for plain ones.
+  local sent = {}
+  for _, op in ipairs(t:ops("model")) do
+    for _, c in ipairs(op.changes or {}) do
+      for _, item in ipairs(c.items or {}) do
+        sent[item.key] = item
+      end
+    end
+  end
+  eq({ sent.k.mono, sent.k.wrap }, { true, nil })
+  eq({ sent.d.mono, sent.d.wrap }, { nil, true })
+  eq({ sent.p.mono, sent.p.wrap }, { nil, nil })
+  eq(sent.k.desc, { { "Find files", "Comment" } }, "desc stays as given")
+  -- A styled chunk without a group still sends a group slot.
+  local chunks = gui._spans({ { "x", strike = true } })
+  eq(chunks[1][1], "x")
+  eq(chunks[1][2], vim.NIL)
+  eq(chunks[1][3], { strike = true })
+end)
+
+test("set_current marks an item apart from the selection", function()
+  local selected, expanded = {}, {}
+  local tree = gui.tree_model({
+    on_expand = function(a)
+      expanded[#expanded + 1] = a.key .. " " .. a.via
+    end,
+  })
+  gui.widget({ id = "spec.current", render = function()
+    return gui.tree({ model = tree, on_select = function(a)
+      selected[#selected + 1] = a.key
+    end })
+  end })
+  t:show("spec.current")
+  tree:set({
+    { key = "mod", text = "mod", children = {
+      { key = "mod/S", text = "S", children = { { key = "mod/S/new", text = "new" } } },
+    } },
+    { key = "main", text = "main" },
+  })
+  t:select(tree, "main")
+  selected = {}
+  tree:set_current("mod/S/new")
+  eq(t:current(tree), "mod/S/new")
+  eq(tree:current(), "mod/S/new")
+  eq(t:selected(tree), "main", "the selection stays")
+  eq(selected, {}, "on_select isn't called")
+  eq(t:outline(tree), { "mod", "  mod/S", "    mod/S/new", "main" }, "parents open")
+  eq(expanded, { "mod reveal", "mod/S reveal" })
+
+  -- The same key again sends nothing (a parent the user closed stays
+  -- closed), unless it asks to scroll.
+  t:expand(tree, "mod", false)
+  local before = #t:ops("model")
+  tree:set_current("mod/S/new")
+  eq(#t:ops("model"), before)
+  eq(t:outline(tree), { "mod", "main" })
+  tree:set_current("mod/S/new", { scroll = true })
+  local last = t:ops("model")[#t:ops("model")]
+  eq(last.changes[#last.changes], { k = "current", key = "mod/S/new", scroll = true })
+  eq(t:outline(tree), { "mod", "  mod/S", "    mod/S/new", "main" })
+
+  -- nil clears it; a number key is a string.
+  tree:set_current(nil)
+  eq(t:current(tree), nil)
+  eq(tree:current(), nil)
+  local list = gui.list_model()
+  list:set({ { key = 1, text = "frame 1" }, { key = 2, text = "frame 2" } })
+  list:set_current(2)
+  eq(list:current(), "2")
+  eq(t:selected(tree), "main")
+end)
+
+test("symbol_icon maps LSP kinds to bundled icons and gui tokens", function()
+  eq({ gui.symbol_icon(5) }, { "box", "gui.warn" }, "SymbolKind 5 is Class")
+  eq({ gui.symbol_icon(12) }, { "square-function", "gui.info" })
+  eq({ gui.symbol_icon("Method") }, { "square-function", "gui.info" })
+  eq({ gui.symbol_icon("enum_member") }, { "list-minus", "gui.ok" })
+  eq({ gui.symbol_icon("typeparameter") }, { "type", "gui.warn" })
+  eq({ gui.symbol_icon(15, { completion = true }) }, { "scissors", "gui.muted" }, "CompletionItemKind 15 is Snippet")
+  eq({ gui.symbol_icon(99) }, { "circle", "gui.muted" })
+  eq({ gui.symbol_icon(nil) }, { "circle", "gui.muted" })
+  eq({ gui.symbol_icon("Nonsense") }, { "circle", "gui.muted" })
+  -- Every kind, by number, as Neovim names them, uses a bundled icon and a
+  -- gui token.
+  local bundled = {}
+  for name in io.lines(here .. "/../../../app/assets/icons/icons.rs") do
+    local n = name:match('^%s+%("([%w-]+)"')
+    if n then
+      bundled[n] = true
+    end
+  end
+  for i = 1, 26 do
+    local icon, hl = gui.symbol_icon(i)
+    assert(bundled[icon], "not bundled: " .. icon)
+    assert(hl:match("^gui%."), hl)
+    eq({ gui.symbol_icon(vim.lsp.protocol.SymbolKind[i]) }, { icon, hl }, "by name " .. i)
+  end
+  for i = 1, 25 do
+    local icon = gui.symbol_icon(i, { completion = true })
+    assert(icon ~= "circle" and bundled[icon], "completion kind " .. i)
+    eq({ gui.symbol_icon(vim.lsp.protocol.CompletionItemKind[i]) }, { gui.symbol_icon(i, { completion = true }) })
+  end
+end)
+
 test("tab views", function()
   local active, closed = "a", {}
   local w

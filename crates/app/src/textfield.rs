@@ -51,6 +51,10 @@ pub struct TextField {
     /// The `value` a plugin last gave, so a new one replaces the text but
     /// re-renders with the same value don't.
     pub last_value: Option<String>,
+    /// The font typed text is set in, when it isn't the UI font: the
+    /// editor's, for keys and code (`gui.input{ mono = true }`). The
+    /// placeholder stays in the UI font.
+    pub font: Option<gpui::Font>,
     selected: Range<usize>,
     reversed: bool,
     marked: Option<Range<usize>>,
@@ -73,6 +77,7 @@ impl TextField {
             chrome,
             bare: false,
             last_value: None,
+            font: None,
             selected: 0..0,
             reversed: false,
             marked: None,
@@ -632,15 +637,21 @@ struct Prepaint {
 }
 
 /// Shape the text (or the placeholder) at a width.
+#[allow(clippy::too_many_arguments)]
 fn layout(
     text: &str,
     placeholder: bool,
     color: Hsla,
     marked: Option<Range<usize>>,
     width: Option<Pixels>,
+    font: Option<&gpui::Font>,
     window: &mut Window,
 ) -> (Vec<LaidLine>, Pixels) {
     let style = window.text_style();
+    let font = match font {
+        Some(f) if !placeholder => f.clone(),
+        _ => style.font(),
+    };
     let font_size = style.font_size.to_pixels(window.rem_size());
     let line_height = window.line_height();
     let mut lines = Vec::new();
@@ -649,7 +660,7 @@ fn layout(
     for piece in text.split('\n') {
         let base = TextRun {
             len: piece.len(),
-            font: style.font(),
+            font: font.clone(),
             color,
             background_color: None,
             underline: None,
@@ -733,7 +744,8 @@ impl Element for TextElement {
             return (window.request_layout(style, [], cx), ());
         }
         // An empty field is as tall as its placeholder.
-        let text = if field.text.is_empty() {
+        let placeholder = field.text.is_empty();
+        let text = if placeholder {
             field.placeholder.to_string()
         } else {
             field.text.clone()
@@ -744,8 +756,17 @@ impl Element for TextElement {
                 gpui::AvailableSpace::Definite(w) => Some(w),
                 _ => None,
             });
-            let color = entity.read(cx).chrome.panel_fg;
-            let (_, height) = layout(&text, false, color, None, width, window);
+            let field = entity.read(cx);
+            let (color, font) = (field.chrome.panel_fg, field.font.clone());
+            let (_, height) = layout(
+                &text,
+                placeholder,
+                color,
+                None,
+                width,
+                font.as_ref(),
+                window,
+            );
             size(width.unwrap_or(px(0.)), height)
         });
         (id, ())
@@ -769,7 +790,16 @@ impl Element for TextElement {
         };
         let wrap = field.multiline.then_some(bounds.size.width);
         let marked = field.marked.clone();
-        let (lines, _) = layout(&text, placeholder, color, marked, wrap, window);
+        let font = field.font.clone();
+        let (lines, _) = layout(
+            &text,
+            placeholder,
+            color,
+            marked,
+            wrap,
+            font.as_ref(),
+            window,
+        );
         let line_height = window.line_height();
         let selected = field.selected.clone();
         let cursor = field.cursor();

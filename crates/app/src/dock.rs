@@ -10,9 +10,10 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Context, Entity, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent,
-    Pixels, Point, ScrollStrategy, SharedString, UniformListScrollHandle, WeakEntity, Window,
-    anchored, deferred, div, prelude::*, px, uniform_list,
+    AnyElement, App, Context, Entity, FocusHandle, KeyDownEvent, ListAlignment, ListOffset,
+    ListState, MouseButton, MouseDownEvent, Pixels, Point, ScrollStrategy, SharedString,
+    UniformListScrollHandle, WeakEntity, Window, anchored, deferred, div, prelude::*, px,
+    uniform_list,
 };
 use gui_model::layout::Side;
 use gui_model::protocol::{Element, HandlerId, MenuItem, Span, spans_text};
@@ -98,6 +99,9 @@ pub struct DockState {
     /// Neovim window it shows), for focused vs unfocused selections.
     pub focused: bool,
     scroll: HashMap<u64, UniformListScrollHandle>,
+    /// Lists whose rows can differ in height (an item wraps), which GPUI's
+    /// `list` measures, by model.
+    measured: HashMap<u64, MeasuredList>,
     /// Row count at which `on_near_end` last fired, per model, so it fires
     /// once per page.
     near_end: HashMap<u64, usize>,
@@ -111,6 +115,9 @@ pub struct DockState {
     pending_g: bool,
     /// The last reveal scrolled to, per model (`TreeModel::reveal_seq`).
     revealed: HashMap<u64, u64>,
+    /// The last scroll to the current item, per model
+    /// (`TreeModel::current_seq`).
+    current_scrolled: HashMap<u64, u64>,
     /// Log views: their scroll handles, and how many lines were dropped from
     /// the top when last drawn (to keep the view still as lines go).
     pub logs: HashMap<u64, (UniformListScrollHandle, u64)>,
@@ -131,6 +138,44 @@ pub struct DockState {
     pub has_view: bool,
     /// Widths of tab bars from the last frame, for their layout.
     pub widths: HashMap<String, gpui::Pixels>,
+}
+
+/// A list with rows of different heights: GPUI's measuring `list`, and
+/// the model version and row keys it was last told about.
+struct MeasuredList {
+    state: ListState,
+    version: u64,
+    keys: Vec<String>,
+}
+
+impl DockState {
+    /// Scroll a list so row `ix` is in view (`center`: in the middle).
+    fn scroll_to_row(&mut self, model: u64, ix: usize, center: bool, row: Pixels) {
+        if let Some(m) = self.measured.get(&model) {
+            if center {
+                // Rows are at least `row` tall: put about half a view of
+                // them above it.
+                let view = m.state.viewport_bounds().size.height;
+                let above = ((view / row) / 2.).floor().max(0.) as usize;
+                m.state.scroll_to(ListOffset {
+                    item_ix: ix.saturating_sub(above),
+                    offset_in_item: px(0.),
+                });
+            } else {
+                m.state.scroll_to_reveal_item(ix);
+            }
+            return;
+        }
+        let strategy = if center {
+            ScrollStrategy::Center
+        } else {
+            ScrollStrategy::Nearest
+        };
+        self.scroll
+            .entry(model)
+            .or_default()
+            .scroll_to_item(ix, strategy);
+    }
 }
 
 /// What a text field's events go to.
@@ -283,20 +328,36 @@ pub fn list(el: &Element, ctx: &Ctx, path: &str) -> AnyElement {
             .child(styled(ctx.host, empty))
             .into_any_element();
     }
-    let handle = ctx
-        .state
-        .borrow_mut()
-        .scroll
-        .entry(model)
-        .or_default()
-        .clone();
+    let row_height = ctx.host.ui.row;
+    let measured = if m.wraps {
+        Some(sync_measured(
+            &mut ctx.state.borrow_mut(),
+            model,
+            m,
+            row_height,
+        ))
+    } else {
+        ctx.state.borrow_mut().measured.remove(&model);
+        None
+    };
     // Scroll to an item Lua revealed (the host selected it), once.
     if let Some(key) = &m.reveal
         && ctx.state.borrow().revealed.get(&model) != Some(&m.reveal_seq)
         && let Some(ix) = m.visible_rows().iter().position(|r| &r.key == key)
     {
-        handle.scroll_to_item(ix, ScrollStrategy::Center);
-        ctx.state.borrow_mut().revealed.insert(model, m.reveal_seq);
+        let mut state = ctx.state.borrow_mut();
+        state.scroll_to_row(model, ix, true, row_height);
+        state.revealed.insert(model, m.reveal_seq);
+    }
+    // And to the current item, when Lua asked for that.
+    if m.current_seq > 0
+        && ctx.state.borrow().current_scrolled.get(&model) != Some(&m.current_seq)
+        && let Some(key) = &m.current
+        && let Some(ix) = m.visible_rows().iter().position(|r| &r.key == key)
+    {
+        let mut state = ctx.state.borrow_mut();
+        state.scroll_to_row(model, ix, false, row_height);
+        state.current_scrolled.insert(model, m.current_seq);
     }
     let tree = *tree;
     let menu = Menu {
@@ -305,10 +366,40 @@ pub fn list(el: &Element, ctx: &Ctx, path: &str) -> AnyElement {
         row_actions: row_actions.clone(),
     };
     let on_near_end = *on_near_end;
-    let row_height = ctx.host.ui.row;
     let host = ctx.entity.clone();
     let dock = ctx.dock.clone();
     let state = ctx.state.clone();
+    if let Some(list_state) = measured {
+        // Every row is drawn once to measure it, so the end is near when
+        // the rows from the top of the view on (at least a row tall each)
+        // come within 20 of it.
+        let in_view = (list_state.viewport_bounds().size.height / row_height).ceil() as usize;
+        let mut near_end = on_near_end.filter(|_| {
+            list_state.logical_scroll_top().item_ix + in_view + 20 >= count
+                && state.borrow().near_end.get(&model) != Some(&count)
+        });
+        let list = gpui::list(list_state, move |ix, _, cx: &mut App| {
+            if let Some(handler) = near_end.take() {
+                state.borrow_mut().near_end.insert(model, count);
+                let host = host.clone();
+                cx.defer(move |cx| host.update(cx, |h, cx| h.fire(handler, Value::Nil, cx)));
+            }
+            row(&host, &dock, &state, &info, tree, &menu, ix, row_height, cx)
+        })
+        .w_full();
+        return if *grow {
+            list.flex_1().min_h_0().into_any_element()
+        } else {
+            list.h(row_height * count.min(12) as f32).into_any_element()
+        };
+    }
+    let handle = ctx
+        .state
+        .borrow_mut()
+        .scroll
+        .entry(model)
+        .or_default()
+        .clone();
     let list = uniform_list(
         SharedString::from(format!("{}:{path}:list", ctx.widget)),
         count,
@@ -334,6 +425,59 @@ pub fn list(el: &Element, ctx: &Ctx, path: &str) -> AnyElement {
         // Not growing: as tall as its rows, up to a dozen.
         list.h(row_height * count.min(12) as f32).into_any_element()
     }
+}
+
+/// Bring a measured list's state up to date with its model: the rows
+/// changed height or number when the model changed. The row at the top
+/// stays at the top, by key, so rows coming and going above it don't move
+/// the view.
+fn sync_measured(
+    state: &mut DockState,
+    model: u64,
+    m: &gui_model::model::TreeModel,
+    row_height: Pixels,
+) -> ListState {
+    let rows = m.visible_rows();
+    let keys = || rows.iter().map(|r| r.key.clone()).collect::<Vec<_>>();
+    let entry = state.measured.entry(model).or_insert_with(|| MeasuredList {
+        // Measure every row (on each change, and when the width changes),
+        // so scrolling to a row far away lands on it: unmeasured rows would
+        // count as one line.
+        state: ListState::new(rows.len(), ListAlignment::Top, px(200.))
+            .with_uniform_item_height(row_height)
+            .measure_all(),
+        version: m.version,
+        keys: keys(),
+    });
+    if entry.version != m.version {
+        entry.version = m.version;
+        let same =
+            entry.keys.len() == rows.len() && entry.keys.iter().zip(rows).all(|(k, r)| *k == r.key);
+        if same {
+            entry.state.remeasure_items(0..rows.len());
+        } else {
+            let top = entry.state.logical_scroll_top();
+            let ix = entry
+                .keys
+                .get(top.item_ix)
+                .and_then(|k| rows.iter().position(|r| &r.key == k));
+            entry
+                .state
+                .reset_with_uniform_height(rows.len(), row_height);
+            entry.state.scroll_to(match ix {
+                Some(item_ix) => ListOffset {
+                    item_ix,
+                    offset_in_item: top.offset_in_item,
+                },
+                None => ListOffset {
+                    item_ix: top.item_ix.min(rows.len()),
+                    offset_in_item: px(0.),
+                },
+            });
+            entry.keys = keys();
+        }
+    }
+    entry.state.clone()
 }
 
 /// A list's context menu (fixed entries, or a Lua function that makes
@@ -370,6 +514,7 @@ fn row(
         return div().into_any_element();
     };
     let selected = host.selection.get(&model) == Some(&row.key);
+    let current = m.current.as_ref() == Some(&row.key);
     let expandable = tree && item.has_children;
     let expanded = m.is_expanded(&row.key);
     let loading = m.is_loading(&row.key);
@@ -380,21 +525,46 @@ fn row(
     // shapes; each level of a tree indents 12px, with a guide line.
     const INDENT: f32 = 12.;
     let base_pad = if tree { 4. } else { 8. };
+    // A wrapping row grows with its text: lines of `line` height, padded
+    // so the first sits where a one-line row's text would, with the icon,
+    // chevron, actions and badge beside it.
+    let wrap = item.wrap;
+    let line = (host.ui.text * 1.25).round();
+    let lead = move |e: AnyElement| -> AnyElement {
+        if wrap {
+            div()
+                .flex_none()
+                .h(line)
+                .flex()
+                .items_center()
+                .child(e)
+                .into_any_element()
+        } else {
+            e
+        }
+    };
     let mut el = div()
         .id(SharedString::from(format!("row-{model}-{key}")))
         .relative()
         .flex()
         .flex_row()
-        .items_center()
         .gap(px(6.))
-        .h(row_height)
         .w_full()
         .pl(px(base_pad + INDENT * row.depth as f32))
         .pr(px(8.))
         .rounded(crate::theme::RADIUS_ROW)
-        .whitespace_nowrap()
         .overflow_hidden()
         .cursor_pointer()
+        .map(|d| {
+            if wrap {
+                d.items_start()
+                    .min_h(row_height)
+                    .py(((row_height - line) / 2.).max(px(2.)))
+                    .line_height(line)
+            } else {
+                d.items_center().h(row_height).whitespace_nowrap()
+            }
+        })
         .when(selected && focused, |d| {
             d.bg(chrome.selection_bg)
                 .text_color(chrome.selection_fg)
@@ -420,7 +590,7 @@ fn row(
         } else {
             crate::elements::CHEVRON_RIGHT
         };
-        el = el.child(
+        el = el.child(lead(
             div()
                 .w(px(16.))
                 .flex_none()
@@ -434,11 +604,12 @@ fn row(
                         px(14.),
                         chrome.muted,
                     ))
-                }),
-        );
+                })
+                .into_any_element(),
+        ));
     }
     if item.busy {
-        el = el.child(
+        el = el.child(lead(
             div()
                 .w(host.ui.icon)
                 .flex_none()
@@ -447,20 +618,55 @@ fn row(
                 .child(crate::elements::spinner(
                     format!("row-busy-{model}-{key}"),
                     chrome.accent,
-                )),
-        );
+                ))
+                .into_any_element(),
+        ));
     } else if let Some(glyph) = &item.icon {
-        el = el.child(icon(host, glyph, item.icon_hl.as_deref(), chrome.panel_fg));
+        el = el.child(lead(icon(
+            host,
+            glyph,
+            item.icon_hl.as_deref(),
+            chrome.panel_fg,
+        )));
     }
-    el = el.child(
-        div()
-            .flex_none()
-            .max_w_full()
-            .overflow_hidden()
-            .text_ellipsis()
-            .child(styled(host, &item.text)),
-    );
-    el = if item.desc.is_empty() {
+    // `mono` sets the item's own text in the editor's font; its desc stays
+    // in the UI font.
+    let text: Vec<Span> = if item.mono {
+        item.text
+            .iter()
+            .map(|s| Span {
+                mono: true,
+                ..s.clone()
+            })
+            .collect()
+    } else {
+        item.text.clone()
+    };
+    if wrap {
+        // One paragraph: the text, then the desc in muted, wrapping
+        // together.
+        let mut spans = text;
+        if !item.desc.is_empty() {
+            spans.push(Span::plain("  "));
+            spans.extend(item.desc.iter().map(|s| Span {
+                hl: s.hl.clone().or_else(|| Some("gui.muted".into())),
+                ..s.clone()
+            }));
+        }
+        el = el.child(div().flex_1().min_w_0().child(styled(host, &spans)));
+    } else {
+        el = el.child(
+            div()
+                .flex_none()
+                .max_w_full()
+                .overflow_hidden()
+                .text_ellipsis()
+                .child(styled(host, &text)),
+        );
+    }
+    el = if wrap {
+        el
+    } else if item.desc.is_empty() {
         el.child(div().flex_1())
     } else {
         el.child(
@@ -524,12 +730,12 @@ fn row(
             }
             bar = bar.child(b);
         }
-        el = el.group(group).child(bar);
+        el = el.group(group).child(lead(bar.into_any_element()));
     }
     if !item.badge.is_empty() {
         // Badges are short codes (git status letters, counts): monospace.
         // They can hold icons and status dots too.
-        el = el.child(
+        el = el.child(lead(
             div()
                 .flex_none()
                 .when_some(host.mono.clone(), |d, f| d.font(f))
@@ -540,7 +746,23 @@ fn row(
                     &item.badge,
                     chrome.panel_fg,
                     &format!("row-{model}-{key}-badge"),
-                )),
+                ))
+                .into_any_element(),
+        ));
+    }
+    if current {
+        // The current item (the symbol under the cursor, the paused frame):
+        // an accent bar at the row's left edge, apart from the selection
+        // (a fill) and the hover, and seen with either.
+        el = el.child(
+            div()
+                .absolute()
+                .left_0()
+                .top(px(4.))
+                .bottom(px(4.))
+                .w(px(2.))
+                .rounded_full()
+                .bg(chrome.accent),
         );
     }
     if let Some(tip) = &item.tooltip {
@@ -659,6 +881,7 @@ impl DockView {
                     on_change,
                     on_submit,
                     autofocus,
+                    mono,
                     ..
                 } = el
                 {
@@ -672,6 +895,7 @@ impl DockView {
                             on_submit: *on_submit,
                         },
                         *autofocus,
+                        *mono,
                     ));
                 }
             });
@@ -693,7 +917,8 @@ impl DockView {
             self.field_subscriptions.remove(&name);
             self.field_handlers.borrow_mut().remove(&name);
         }
-        for (name, value, placeholder, multiline, handlers, autofocus) in found {
+        let mono_font = host.mono.clone();
+        for (name, value, placeholder, multiline, handlers, autofocus, mono) in found {
             self.field_handlers
                 .borrow_mut()
                 .insert(name.clone(), handlers);
@@ -735,6 +960,7 @@ impl DockView {
             field.update(cx, |f, cx| {
                 f.multiline = multiline;
                 f.chrome = chrome;
+                f.font = mono.then(|| mono_font.clone()).flatten();
                 f.placeholder = placeholder.into();
                 if value != f.last_value {
                     if let Some(v) = &value {
@@ -1071,10 +1297,7 @@ impl DockView {
             let key = rows[ix].key.clone();
             self.state
                 .borrow_mut()
-                .scroll
-                .entry(model)
-                .or_default()
-                .scroll_to_item(ix, ScrollStrategy::Nearest);
+                .scroll_to_row(model, ix, false, host.ui.row);
             select(&host_entity, &list, &key, cx);
             return;
         }
@@ -1095,9 +1318,8 @@ impl DockView {
             "h" | "<Left>" => {
                 if let Some(parent) = parent {
                     select(&host_entity, &list, &parent, cx);
-                    if let Some(ix) = self
-                        .host
-                        .read(cx)
+                    let host = self.host.read(cx);
+                    if let Some(ix) = host
                         .models
                         .trees
                         .get(&model)
@@ -1105,10 +1327,7 @@ impl DockView {
                     {
                         self.state
                             .borrow_mut()
-                            .scroll
-                            .entry(model)
-                            .or_default()
-                            .scroll_to_item(ix, ScrollStrategy::Nearest);
+                            .scroll_to_row(model, ix, false, host.ui.row);
                     }
                 }
             }
