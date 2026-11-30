@@ -41,6 +41,25 @@ directory; in other Neovim frontends they do nothing.
   also configure agents yourself with
   `agents = { Name = { cmd = { ... }, env = { ... } } }`, and point
   `registry` at another registry URL or a local file.
+
+  The agent knows what you're looking at. Each prompt carries a short
+  summary of the editor (working directory, current file and cursor, the
+  splits and their tabs, unsaved buffers, diagnostic counts, language
+  servers), sent again only when it changes (`context = false` turns it
+  off). A visual selection goes along too, shown as a chip you can click to
+  leave out. Tab-local directories (`:tcd`) become extra roots of the
+  session. For more, the agent gets a `neovim` MCP server (`tools = false`
+  turns it off) with `editor_state`, `diagnostics`, `document_symbols`,
+  `workspace_symbols`, `definition`, `references`, `hover`, `quickfix` and
+  `open_file`; the language server tools work on files that aren't open
+  too. None of them edits text or runs commands. The agent's shell commands
+  run through the panel (`terminal = false` leaves them to the agent), with
+  their output in the tool card and Stop ending them. An agent write is
+  refused if the buffer changed since the agent read it, or has unsaved
+  changes it never read, so it can't overwrite what you typed; a write that
+  goes through is one undo step. Give every agent your own MCP servers with
+  `mcp_servers = { { name = "x", command = "x-mcp", args = {}, env = {} } }`
+  (or `{ type = "http", name, url, headers }` for agents that take those).
 - **terminal-panel**: terminals in the bottom dock, like VS Code's terminal
   panel. Each is a Neovim `:terminal` buffer in a window in the dock, so
   Normal mode (`<C-\><C-n>`), search, yanking into registers and macros

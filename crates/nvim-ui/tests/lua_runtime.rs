@@ -45,6 +45,10 @@ impl Gui {
         block_on(self.nvim.exec_lua(code, vec![])).expect(code)
     }
 
+    fn call_lua(&self, code: &str, args: Vec<Value>) -> Value {
+        block_on(self.nvim.exec_lua(code, args)).expect(code)
+    }
+
     /// Call one of the runtime's functions, as the GUI does.
     fn call(&self, function: &str, args: Vec<Value>) {
         block_on(
@@ -912,6 +916,134 @@ fn the_agent_panel_talks_to_an_acp_agent() {
     // A new session starts empty.
     gui.lua("require('agent_panel').new_session()");
     assert_eq!(gui.lua(&format!("return #{state}.entries")), Value::from(0));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Send a prompt to the fake agent and wait for its answer: the text of the
+/// last entry.
+fn ask_agent(gui: &Gui, prompt: &str) -> String {
+    let state = "require('agent_panel')._state()";
+    let before = gui.lua(&format!("return #{state}.entries"));
+    gui.call_lua("require('agent_panel').send(...)", vec![prompt.into()]);
+    wait_lua(
+        gui,
+        &format!("{state}.status == 'idle' and #{state}.entries > {before} + 1"),
+    );
+    match gui.lua(&format!("return {state}.entries[#{state}.entries].text")) {
+        Value::String(s) => s.into_str().unwrap_or_default(),
+        other => panic!("no answer: {other:?}"),
+    }
+}
+
+#[test]
+fn the_agent_panel_gives_the_agent_editor_context() {
+    let Some(gui) = start() else { return };
+    let dir = std::env::temp_dir().join(format!("gpui-agent-ctx-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("notes.txt"), "on disk\n").unwrap();
+    std::fs::write(dir.join("other.txt"), "other\n").unwrap();
+    let plugin = concat!(env!("CARGO_MANIFEST_DIR"), "/../../plugins/agent-panel");
+    gui.lua(&format!(
+        r#"vim.opt.rtp:append({plugin:?}); vim.cmd.cd({dir:?})
+        require('agent_panel').setup({{ agents = {{ Fake = {{ cmd = {{ vim.v.progpath, '-l', {fake:?} }} }} }} }})
+        vim.cmd.edit('other.txt')
+        vim.cmd('vsplit notes.txt')
+        vim.api.nvim_buf_set_lines(0, 0, -1, false, {{ 'typed', 'more' }})
+        local ns = vim.api.nvim_create_namespace('test')
+        vim.diagnostic.set(ns, 0, {{ {{ lnum = 0, col = 0, message = 'oops', severity = 1, source = 'lint' }} }})"#,
+        dir = dir.to_str().unwrap(),
+        fake = format!("{plugin}/test/fake_agent.lua"),
+    ));
+
+    // The first prompt carries a summary of the editor.
+    let first = ask_agent(&gui, "context please");
+    for want in [
+        "<editor-state>",
+        "Current file: notes.txt, line 1",
+        "- notes.txt (focused, unsaved)",
+        "- other.txt",
+        "Unsaved changes in: notes.txt",
+        "notes.txt: 1 error",
+    ] {
+        assert!(first.contains(want), "{want:?} missing from:\n{first}");
+    }
+    // Nothing changed, so the next one doesn't repeat it.
+    assert_eq!(ask_agent(&gui, "context again"), "");
+
+    // The Neovim MCP server, run by the agent, answers from this editor.
+    assert_eq!(
+        ask_agent(&gui, "tool list"),
+        "editor_state,diagnostics,document_symbols,workspace_symbols,definition,references,hover,quickfix,open_file"
+    );
+    assert_eq!(
+        ask_agent(&gui, "tool diagnostics {}"),
+        "notes.txt:1:1: error: oops [lint]"
+    );
+    assert!(ask_agent(&gui, "tool editor_state {}").contains("Unsaved changes in: notes.txt"));
+    assert!(
+        ask_agent(&gui, r#"tool document_symbols {"path":"notes.txt"}"#)
+            .starts_with("ERROR No language server")
+    );
+    assert_eq!(
+        ask_agent(&gui, r#"tool open_file {"path":"other.txt","line":1}"#),
+        "Opened other.txt"
+    );
+    assert_eq!(
+        gui.lua("return vim.fn.expand('%')"),
+        Value::from("other.txt")
+    );
+    gui.lua("vim.cmd('wincmd p')");
+
+    // A write over unsaved text the agent never read is refused...
+    assert!(
+        ask_agent(&gui, "write notes.txt clobbered")
+            .contains("unsaved changes in the editor that you haven't seen")
+    );
+    assert_eq!(
+        gui.lua("return vim.api.nvim_buf_get_lines(0, 0, -1, false)"),
+        Value::Array(vec!["typed".into(), "more".into()])
+    );
+    // ...and so is one based on a read the user has typed over since.
+    gui.lua("vim.cmd('silent write')");
+    ask_agent(&gui, "hello"); // reads the attached file
+    gui.lua("vim.api.nvim_buf_set_lines(0, 1, 2, false, { 'changed' })");
+    assert!(
+        ask_agent(&gui, "write notes.txt stale")
+            .contains("changed in the editor since you last read it")
+    );
+    // Once read, the write lands as one undo step, keeping the cursor.
+    gui.lua("vim.api.nvim_win_set_cursor(0, { 1, 3 })");
+    ask_agent(&gui, "hello");
+    assert_eq!(ask_agent(&gui, "write notes.txt typed\nnew\n"), "written");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("notes.txt")).unwrap(),
+        "typed\nnew\n"
+    );
+    assert_eq!(
+        gui.lua("return vim.api.nvim_win_get_cursor(0)"),
+        Value::Array(vec![1.into(), 3.into()])
+    );
+    gui.lua("vim.cmd('silent undo')");
+    assert_eq!(
+        gui.lua("return vim.api.nvim_buf_get_lines(0, 0, -1, false)"),
+        Value::Array(vec!["typed".into(), "changed".into()])
+    );
+
+    // Commands run in the panel's terminals; output is capped from the start.
+    assert_eq!(
+        ask_agent(&gui, "run printf 'a\\nb'; exit 3"),
+        "exit 3 truncated false output a\nb"
+    );
+    let long = ask_agent(&gui, "run seq 1 100");
+    assert!(long.starts_with("exit 0 truncated true output "), "{long}");
+    assert!(long.ends_with("99\n100\n"), "{long}");
+
+    // A visual selection goes along with the prompt.
+    gui.lua("vim.cmd('normal! ggVj')");
+    let sel = ask_agent(&gui, "context selection");
+    assert!(sel.contains("#L1-2\ntyped\nchanged"), "{sel}");
+    assert!(sel.contains("Selected: lines 1-2 of notes.txt"), "{sel}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

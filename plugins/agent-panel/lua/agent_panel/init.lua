@@ -2,11 +2,16 @@
 -- Protocol (Claude Code through claude-code-acp, Gemini CLI, ...). Answers
 -- stream in as Markdown; tool calls, plans and permission requests show
 -- inline; the agent reads and edits files through Neovim, so it sees unsaved
--- changes and its edits land in open buffers.
+-- changes and its edits land in open buffers. It also gets a summary of the
+-- editor with each prompt (context.lua), Neovim's tools as an MCP server
+-- (tools.lua, mcp/bridge.lua), and runs its commands through the panel
+-- (terminal.lua).
 --
 -- Works in neovim-gpui only; elsewhere setup() does nothing.
 
 local acp = require("agent_panel.acp")
+local context = require("agent_panel.context")
+local terminal = require("agent_panel.terminal")
 local registry = require("agent_panel.registry")
 
 local M = {}
@@ -24,6 +29,20 @@ local config = {
   prefer = { "Claude Code", "Gemini" },
   -- Attach the current file to each prompt (the agent can read it).
   include_file = true,
+  -- Tell the agent about the editor with each prompt (when it changed): the
+  -- working directory, current file and selection, splits, unsaved changes,
+  -- diagnostics, language servers.
+  context = true,
+  -- Run the agent's shell commands through the panel (ACP terminals), so
+  -- their output shows in the tool cards.
+  terminal = true,
+  -- Give the agent Neovim's tools (diagnostics, symbols, definitions, ...)
+  -- as an MCP server.
+  tools = true,
+  -- More MCP servers for every agent, as in ACP's session/new:
+  -- { name = "x", command = "x-mcp", args = {}, env = { KEY = "v" } } or
+  -- { type = "http", name = "x", url = "https://...", headers = {} }.
+  mcp_servers = {},
   -- Where to find more agents (the ACP Registry), or false to hide it.
   registry = registry.url,
 }
@@ -41,7 +60,12 @@ local state = {
   queued = {}, -- functions waiting for a session
   include_file = true,
   last_file = nil,
+  include_selection = true,
+  pinned = nil, -- lines given with :'<,'>AgentPanel: { buf, first, last }
+  selection = nil, -- the visual selection's label, while there is one
   view = "chat", -- chat | registry
+  agent_caps = {}, -- the agent's capabilities, from initialize
+  last_summary = nil, -- the editor summary last sent this session
 }
 
 -- The registry browser.
@@ -64,6 +88,10 @@ local function render()
     widget:render()
   end)
 end
+
+terminal.on_change(function()
+  render()
+end)
 
 local function add(entry)
   table.insert(entries, entry)
@@ -94,36 +122,90 @@ local function loaded_buf(path)
   end
 end
 
-local function read_text_file(params, reply)
-  local path = params.path
-  local lines
+-- What the agent last saw of each file (a hash of the whole text), so a
+-- write based on an old read doesn't overwrite what the user typed since.
+local seen = {}
+
+local function key(path)
+  return vim.fs.normalize(vim.fn.fnamemodify(path, ":p"))
+end
+
+local function hash(lines)
+  return vim.fn.sha256(table.concat(lines, "\n"))
+end
+
+local function current_lines(path)
   local buf = loaded_buf(path)
   if buf then
-    lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
-  else
-    local ok, res = pcall(vim.fn.readfile, path)
-    if not ok or vim.fn.filereadable(path) == 0 then
-      return reply(nil, { code = -32002, message = "Cannot read " .. path })
-    end
-    lines = res
+    return vim.api.nvim_buf_get_lines(buf, 0, -1, false), buf
   end
+  if vim.fn.filereadable(path) == 0 then
+    return nil
+  end
+  local ok, res = pcall(vim.fn.readfile, path)
+  return ok and res or nil
+end
+
+local function read_text_file(params, reply)
+  local path = params.path
+  local lines = current_lines(path)
+  if not lines then
+    return reply(nil, { code = -32002, message = "Cannot read " .. path })
+  end
+  seen[key(path)] = hash(lines)
   local first = math.max(params.line or 1, 1)
   local last = params.limit and (first + params.limit - 1) or #lines
   reply({ content = table.concat(vim.list_slice(lines, first, last), "\n") })
 end
 
+-- Replace a buffer's text with `lines`, changing only the lines that differ
+-- (so the cursor, marks and folds elsewhere stay put), as one undo step.
+local function apply_lines(buf, lines)
+  local old = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+  local a, b = table.concat(old, "\n") .. "\n", table.concat(lines, "\n") .. "\n"
+  if a == b then
+    return
+  end
+  local hunks = vim.diff(a, b, { result_type = "indices" }) or {}
+  vim.api.nvim_buf_call(buf, function()
+    -- Bottom up, so earlier hunks' line numbers stay right.
+    for i = #hunks, 1, -1 do
+      local sa, ca, sb, cb = unpack(hunks[i])
+      local start = ca == 0 and sa or sa - 1
+      if i < #hunks then
+        pcall(vim.cmd, "undojoin")
+      end
+      vim.api.nvim_buf_set_lines(buf, start, start + ca, false, vim.list_slice(lines, sb, sb + cb - 1))
+    end
+  end)
+end
+
 local function write_text_file(params, reply)
   local path, content = params.path, params.content or ""
-  local buf = loaded_buf(path)
+  local before, buf = current_lines(path)
+  local last = seen[key(path)]
+  if before and last and last ~= hash(before) then
+    return reply(nil, {
+      code = -32603,
+      message = ("%s changed in the editor since you last read it; read it again before writing"):format(path),
+    })
+  end
+  if buf and not last and vim.bo[buf].modified then
+    return reply(nil, {
+      code = -32603,
+      message = ("%s has unsaved changes in the editor that you haven't seen; read it before writing"):format(path),
+    })
+  end
   if buf then
     local lines = vim.split(content, "\n", { plain = true })
     if lines[#lines] == "" then
       table.remove(lines)
     end
-    vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+    apply_lines(buf, lines)
     local ok, err = pcall(vim.api.nvim_buf_call, buf, function()
       vim.cmd("silent noautocmd write!")
     end)
+    seen[key(path)] = hash(vim.api.nvim_buf_get_lines(buf, 0, -1, false))
     if not ok then
       return reply(nil, { code = -32603, message = tostring(err) })
     end
@@ -135,6 +217,8 @@ local function write_text_file(params, reply)
     end
     f:write(content)
     f:close()
+    local lines = current_lines(path)
+    seen[key(path)] = lines and hash(lines) or nil
   end
   vim.cmd("checktime")
   reply(nil)
@@ -303,11 +387,11 @@ local function start_client(name)
     cmd = agent.cmd,
     env = agent.env,
     cwd = vim.fn.getcwd(),
-    handlers = {
+    handlers = vim.tbl_extend("error", {
       ["fs/read_text_file"] = read_text_file,
       ["fs/write_text_file"] = write_text_file,
       ["session/request_permission"] = request_permission,
-    },
+    }, config.terminal and terminal.handlers or {}),
     on_notification = function(method, params)
       if method == "session/update" then
         on_update(params)
@@ -318,6 +402,7 @@ local function start_client(name)
         local was = state.status
         state.client, state.session = nil, nil
         cancel_permissions()
+        terminal.kill_all()
         if was ~= "idle" or code ~= 0 then
           local tail = vim.trim(stderr or ""):sub(-600)
           fail(("%s exited (code %d)%s"):format(name, code, tail ~= "" and (":\n\n```\n" .. tail .. "\n```") or ""))
@@ -333,8 +418,62 @@ local function start_client(name)
   return client
 end
 
+local BRIDGE = vim.fs.normalize(
+  vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h:h") .. "/mcp/bridge.lua"
+)
+
+-- ACP wants env as a list of { name, value }; config may give a map.
+local function env_list(env)
+  if type(env) ~= "table" or vim.islist(env) then
+    return env or {}
+  end
+  local out = {}
+  for name, value in vim.spairs(env) do
+    table.insert(out, { name = name, value = tostring(value) })
+  end
+  return out
+end
+
+local function mcp_servers()
+  local out = {}
+  local caps = state.agent_caps.mcpCapabilities or {}
+  if config.tools and vim.v.servername ~= "" and vim.uv.fs_stat(BRIDGE) then
+    table.insert(out, {
+      name = "neovim",
+      command = vim.v.progpath,
+      args = { "--clean", "--headless", "-l", BRIDGE, vim.v.servername },
+      env = {},
+    })
+  end
+  for _, s in ipairs(config.mcp_servers or {}) do
+    local server = vim.deepcopy(s)
+    if server.url then
+      -- Only if the agent can talk to it.
+      if (server.type == "sse" and caps.sse) or (server.type ~= "sse" and caps.http) then
+        server.type = server.type or "http"
+        server.headers = env_list(server.headers)
+        table.insert(out, server)
+      end
+    elseif server.command then
+      server.args = server.args or {}
+      server.env = env_list(server.env)
+      table.insert(out, server)
+    end
+  end
+  return out
+end
+
+M._mcp_servers = mcp_servers
+
 new_session = function()
-  state.client:request("session/new", { cwd = vim.fn.getcwd(), mcpServers = {} }, function(res, err)
+  local params = { cwd = vim.fn.getcwd(), mcpServers = mcp_servers() }
+  local extra = context.extra_dirs()
+  if #extra > 0 then
+    params.additionalDirectories = extra
+  end
+  state.last_summary = nil
+  seen = {}
+  state.client:request("session/new", params, function(res, err)
     if err then
       if err.code == -32000 and #state.auth_methods > 0 then
         state.status = "auth"
@@ -378,12 +517,14 @@ local function with_session(fn)
     state.client = client
     client:request("initialize", {
       protocolVersion = 1,
-      clientCapabilities = { fs = { readTextFile = true, writeTextFile = true }, terminal = false },
+      clientCapabilities = { fs = { readTextFile = true, writeTextFile = true }, terminal = config.terminal and true or false },
+      clientInfo = { name = "neovim-gpui", title = "Neovim GPUI", version = "0.1" },
     }, function(res, err2)
       if err2 then
         return fail(("%s did not start: %s"):format(name, err2.message or vim.inspect(err2)))
       end
       state.auth_methods = (res and res.authMethods) or {}
+      state.agent_caps = (res and res.agentCapabilities) or {}
       new_session()
     end)
   else
@@ -446,6 +587,36 @@ local function authenticate(method)
   end)
 end
 
+-- The lines to send with the prompt: the visual selection, or the lines
+-- given to :AgentPanel.
+local function current_selection()
+  local sel = context.selection()
+  if sel then
+    return sel
+  end
+  local p = state.pinned
+  if p and vim.api.nvim_buf_is_valid(p.buf) then
+    local count = vim.api.nvim_buf_line_count(p.buf)
+    return { buf = p.buf, first = math.min(p.first, count), last = math.min(p.last, count) }
+  end
+end
+
+-- Update the selection chip.
+local function refresh_selection()
+  local sel = current_selection()
+  local label
+  if sel then
+    label = sel.first == sel.last and ("Line " .. sel.first) or ("Lines %d-%d"):format(sel.first, sel.last)
+    if sel.buf ~= vim.api.nvim_get_current_buf() then
+      label = label .. " of " .. vim.fn.fnamemodify(vim.api.nvim_buf_get_name(sel.buf), ":t")
+    end
+  end
+  if label ~= state.selection then
+    state.selection = label
+    render()
+  end
+end
+
 function M.send(text)
   text = vim.trim(text or "")
   if text == "" then
@@ -456,6 +627,39 @@ function M.send(text)
     return
   end
   local prompt = { { type = "text", text = text } }
+  local embedded = (state.agent_caps.promptCapabilities or {}).embeddedContext
+  local sel = state.include_selection and current_selection() or nil
+  state.pinned = nil
+  refresh_selection()
+  if sel then
+    local name = vim.api.nvim_buf_get_name(sel.buf)
+    local lines = vim.api.nvim_buf_get_lines(sel.buf, sel.first - 1, sel.last, false)
+    local uri = (name ~= "" and vim.uri_from_fname(name) or "buffer://" .. sel.buf)
+      .. ("#L%d-%d"):format(sel.first, sel.last)
+    if embedded then
+      table.insert(prompt, {
+        type = "resource",
+        resource = { uri = uri, mimeType = "text/plain", text = table.concat(lines, "\n") },
+      })
+    else
+      table.insert(prompt, {
+        type = "text",
+        text = ("Selected in %s, lines %d-%d:\n```%s\n%s\n```"):format(
+          context.short(name), sel.first, sel.last, vim.bo[sel.buf].filetype, table.concat(lines, "\n")),
+      })
+    end
+  end
+  if config.context then
+    local summary = context.summary({ selection = sel })
+    if summary ~= state.last_summary then
+      state.pending_summary = summary
+      table.insert(prompt, {
+        type = "text",
+        text = "<editor-state>\nThe user's Neovim, as of this message (only sent when it changes; "
+          .. "the neovim MCP tools give more):\n" .. summary .. "\n</editor-state>",
+      })
+    end
+  end
   local file = state.include_file and state.last_file
   if file and vim.fn.filereadable(file) == 1 then
     table.insert(prompt, {
@@ -464,7 +668,12 @@ function M.send(text)
       name = vim.fn.fnamemodify(file, ":t"),
     })
   end
-  add({ kind = "user", text = text, file = file and vim.fn.fnamemodify(file, ":~:.") })
+  add({
+    kind = "user",
+    text = text,
+    file = file and vim.fn.fnamemodify(file, ":~:."),
+    selection = sel and ("lines %d-%d"):format(sel.first, sel.last),
+  })
   with_session(function()
     state.status = "running"
     render()
@@ -473,6 +682,10 @@ function M.send(text)
       if state.session ~= session then
         return
       end
+      if not err and state.pending_summary then
+        state.last_summary = state.pending_summary
+      end
+      state.pending_summary = nil
       state.status = "idle"
       if err then
         add_error(err.message or vim.inspect(err))
@@ -489,12 +702,14 @@ function M.stop()
     state.client:notify("session/cancel", { sessionId = state.session })
   end
   cancel_permissions()
+  terminal.kill_all()
 end
 
 --- Start over: a new session with the same agent.
 function M.new_session()
   M.stop()
   drop_models()
+  terminal.clear()
   entries, tools = {}, {}
   state.session = nil
   state.queued = {}
@@ -658,12 +873,25 @@ local status_hl = {
   failed = "gui.error",
 }
 
+local show_output
+
 local function open_location(loc)
   vim.cmd("wincmd p")
   vim.cmd.edit(vim.fn.fnameescape(loc.path))
   if loc.line then
     pcall(vim.api.nvim_win_set_cursor, 0, { loc.line, 0 })
   end
+  gui.focus_editor()
+end
+
+-- A command's whole output, in a scratch buffer in a new tab page.
+show_output = function(term)
+  local buf = vim.api.nvim_create_buf(false, true)
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, vim.split(term.output, "\n", { plain = true }))
+  pcall(vim.api.nvim_buf_set_name, buf, "agent://output/" .. term.id)
+  vim.bo[buf].bufhidden = "wipe"
+  vim.bo[buf].modifiable = false
+  vim.cmd("tab sbuffer " .. buf)
   gui.focus_editor()
 end
 
@@ -690,6 +918,55 @@ local function show_diff(d)
   gui.focus_editor()
 end
 
+local TERMINAL_LINES = 12
+
+local function terminal_view(term, title)
+  local lines = vim.split(vim.trim(term.output), "\n", { plain = true })
+  local hidden = #lines - TERMINAL_LINES
+  if hidden > 0 then
+    lines = vim.list_slice(lines, hidden + 1)
+  end
+  local status
+  if not term.exit then
+    status = gui.row({ gap = 4, gui.spinner(), gui.text("Running", "gui.muted", { size = "small" }) })
+  elseif term.exit.code == 0 then
+    status = gui.text("Exited 0", "gui.ok", { size = "small" })
+  else
+    status = gui.text(
+      term.exit.signal and term.exit.signal ~= 0 and ("Killed (signal " .. term.exit.signal .. ")")
+        or ("Exited " .. tostring(term.exit.code)),
+      "gui.error",
+      { size = "small" }
+    )
+  end
+  local output = (hidden > 0 or term.truncated) and ("…\n" .. table.concat(lines, "\n")) or table.concat(lines, "\n")
+  -- The tool's title is usually the command already.
+  local shown = title and title ~= "" and (term.command:find(title, 1, true) or title:find(term.command, 1, true))
+  return gui.col({
+    gap = 4,
+    gui.row({
+      gap = 6,
+      not shown and gui.text("$ " .. term.command, "gui.fg", { mono = true, size = "small", grow = true })
+        or gui.spacer(),
+      status,
+    }),
+    output ~= "" and gui.col({
+      surface = "sunken",
+      pad = 6,
+      gui.text(output, "gui.muted", { mono = true, size = "small" }),
+    }) or nil,
+    (hidden > 0 or term.truncated) and gui.row({
+      gui.button({
+        label = "Show all output",
+        icon = "terminal",
+        on_click = function()
+          show_output(term)
+        end,
+      }),
+    }) or nil,
+  })
+end
+
 local function tool_view(e)
   local rows = {
     gui.row({
@@ -709,6 +986,11 @@ local function tool_view(e)
           show_diff(c)
         end,
       }))
+    elseif c.type == "terminal" and c.terminalId then
+      local term = terminal.get(c.terminalId)
+      if term then
+        table.insert(rows, terminal_view(term, e.title))
+      end
     elseif c.type == "content" then
       local t = vim.trim(text_of(c.content))
       if t ~= "" then
@@ -755,7 +1037,11 @@ local function entry_view(e, i)
       gap = 2,
       pad = 8,
       surface = "raised",
-      gui.text({ { "You", "gui.muted" }, e.file and { "  @" .. e.file, "gui.muted" } or nil }, { size = "small" }),
+      gui.text({
+        { "You", "gui.muted" },
+        e.file and { "  @" .. e.file, "gui.muted" } or nil,
+        e.selection and { "  selection, " .. e.selection, "gui.muted" } or nil,
+      }, { size = "small" }),
       gui.text(e.text),
     })
   elseif e.kind == "agent" then
@@ -955,9 +1241,9 @@ local function view()
     header,
     gui.divider(),
     gui.col(body),
-    file and gui.row({
+    (file or state.selection) and gui.row({
       gap = 4,
-      gui.button({
+      file and gui.button({
         label = "@" .. file,
         tooltip = state.include_file and "Sent with each prompt; click to leave it out"
           or "Click to send the current file with each prompt",
@@ -966,7 +1252,18 @@ local function view()
           state.include_file = not state.include_file
           render()
         end,
-      }),
+      }) or nil,
+      state.selection and gui.button({
+        label = state.selection,
+        icon = "text",
+        tooltip = state.include_selection and "The selected lines go with the prompt; click to leave them out"
+          or "Click to send the selected lines with the prompt",
+        hl = state.include_selection and "gui.accent" or "gui.muted",
+        on_click = function()
+          state.include_selection = not state.include_selection
+          render()
+        end,
+      }) or nil,
     }) or nil,
     gui.input({
       key = "prompt",
@@ -1062,6 +1359,16 @@ function M.setup(opts)
     end,
   })
   track(vim.api.nvim_get_current_buf())
+  -- The selection chip follows visual mode.
+  vim.api.nvim_create_autocmd({ "ModeChanged", "CursorMoved", "BufEnter" }, {
+    group = group,
+    callback = function(args)
+      if args.event == "CursorMoved" and not state.selection then
+        return
+      end
+      refresh_selection()
+    end,
+  })
   vim.api.nvim_create_autocmd("VimLeavePre", {
     group = group,
     callback = function()
@@ -1082,14 +1389,20 @@ function M.setup(opts)
       M.browse()
     elseif sub and sub ~= "" then
       M.send(a.args)
+    elseif a.range > 0 then
+      -- :'<,'>AgentPanel: send these lines with the next prompt.
+      state.pinned = { buf = vim.api.nvim_get_current_buf(), first = a.line1, last = a.line2 }
+      state.include_selection = true
+      refresh_selection()
     end
     widget:focus()
   end, {
     nargs = "*",
+    range = true,
     complete = function()
       return { "new", "stop", "agent", "browse" }
     end,
-    desc = "Focus the agent panel (new, stop, agent, browse, or a prompt to send)",
+    desc = "Focus the agent panel (new, stop, agent, browse, or a prompt to send); with a range, attach those lines",
   })
 end
 
