@@ -113,6 +113,27 @@ directory; in other Neovim frontends they do nothing.
 - **branch-picker**: the current Git branch in the status bar, with how far
   it is ahead of or behind its upstream. Click it to switch branches or make a
   new one.
+- **problems-panel**: a Problems panel like VS Code's, in the bottom dock: the
+  diagnostics of every open buffer, from any source (language servers,
+  linters, or a plugin's own `vim.diagnostic` namespace), grouped by file
+  with counts. Filter by severity (`f` cycles All, Errors, Warnings, Info) or
+  to the current file (`c`), and collapse or expand everything (`W`). Moving
+  through the problems moves the editor's cursor to each one; Enter goes
+  there and gives the editor the keyboard. On a problem, `a` asks the
+  language server for a quick fix and `y` copies the message; right-click to
+  copy it with its location. The status bar counts errors and warnings, and
+  a click shows or hides the panel. `:Problems` focuses it; `:Problems
+  toggle`, `current`, `all`, `error`, `warn` and `info` do what they say.
+- **lsp-status**: what your language servers are doing. A status bar item
+  shows a server's progress while it works ("rust_analyzer: Indexing
+  412/1830"), the current file's servers when they're idle, and a red mark
+  when one exits with an error; click it for the Language servers panel.
+  There, servers are listed under their root folders as ready, busy, stopped
+  or "exited with code N", with buttons to restart (`r`), stop (`s`), see
+  details (`i`) and dismiss a dead one (`x`). Below them is the end of the
+  LSP log, tailed as it grows, with a log level dropdown (`L`) and a button
+  to open the file (`O`); `v` switches between the log and details.
+  `:LspStatus` focuses it; `:LspStatus restart [name]` and `stop [name]`.
 
 Install one with your plugin manager by path, e.g. with lazy.nvim:
 

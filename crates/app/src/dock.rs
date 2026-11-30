@@ -490,10 +490,13 @@ fn row(
     } else if let Some(glyph) = &item.icon {
         el = el.child(icon(host, glyph, item.icon_hl.as_deref(), chrome.panel_fg));
     }
+    // The label shrinks (with an ellipsis) only once the description,
+    // which takes the space left over, is gone.
     el = el.child(
         div()
-            .flex_none()
-            .max_w_full()
+            .flex_shrink(1.)
+            .min_w_0()
+            .whitespace_nowrap()
             .overflow_hidden()
             .text_ellipsis()
             .child(styled(host, &item.text)),

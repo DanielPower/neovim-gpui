@@ -2563,7 +2563,8 @@ local function view()
     return history_view()
   end
   local T = ensure_cur()
-  local name = T.agent or pick_agent() or "No agent"
+  local has_agent = (T.agent or pick_agent()) ~= nil
+  local name = T.agent or pick_agent() or "Choose an agent"
   local busy = T.status == "running" or T.status == "starting" or T.status == "loading"
   local others_waiting = 0
   for _, o in pairs(threads) do
@@ -2677,7 +2678,8 @@ local function view()
       key = "prompt-" .. T.id,
       multiline = true,
       autofocus = true,
-      placeholder = "Ask " .. name .. " (Enter sends, Shift+Enter for a new line)",
+      placeholder = has_agent and ("Ask " .. name .. " (Enter sends, Shift+Enter for a new line)")
+        or "Choose an agent above to start",
       on_submit = M.send,
     }) or nil,
   })
