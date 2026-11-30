@@ -463,6 +463,22 @@ impl DockView {
             });
         }
         self.autofocus = None;
+        // Fields the widget no longer has go.
+        let prefix = input_name(&widget, "");
+        let keep: std::collections::HashSet<String> = found.iter().map(|f| f.0.clone()).collect();
+        let gone: Vec<String> = self
+            .state
+            .borrow()
+            .inputs
+            .keys()
+            .filter(|k| k.starts_with(&prefix) && !keep.contains(*k))
+            .cloned()
+            .collect();
+        for name in gone {
+            self.state.borrow_mut().inputs.remove(&name);
+            self.field_subscriptions.remove(&name);
+            self.field_handlers.borrow_mut().remove(&name);
+        }
         for (name, value, placeholder, multiline, handlers, autofocus) in found {
             self.field_handlers
                 .borrow_mut()
@@ -806,9 +822,28 @@ impl DockView {
 }
 
 impl Render for DockView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.state.borrow_mut().lists.clear();
+        let focused_field = self.state.borrow().inputs.iter().find_map(|(name, f)| {
+            f.read(cx)
+                .focus_handle
+                .is_focused(window)
+                .then(|| name.clone())
+        });
         self.sync_fields(cx);
+        // The keyboard was in a field that's gone (the widget changed views)
+        // or on the dock itself: it goes to the field that asks for it.
+        let lost = focused_field
+            .as_ref()
+            .is_some_and(|name| !self.state.borrow().inputs.contains_key(name));
+        if (lost || self.focus_handle.is_focused(window))
+            && let Some(field) = &self.autofocus
+        {
+            let handle = field.read(cx).focus_handle.clone();
+            handle.focus(window, cx);
+        } else if lost {
+            self.focus_handle.focus(window, cx);
+        }
         let tab_bar = self.tab_bar(cx);
         let menu = self.context_menu(cx);
         let dock = cx.weak_entity();

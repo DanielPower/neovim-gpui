@@ -18,8 +18,13 @@ struct Gui {
 }
 
 fn start() -> Option<Gui> {
+    start_with(Vec::new())
+}
+
+fn start_with(env: Vec<(std::ffi::OsString, std::ffi::OsString)>) -> Option<Gui> {
     let config = SpawnConfig {
         args: ["--clean", "-n"].map(Into::into).to_vec(),
+        env,
         ..Default::default()
     };
     let (nvim, rx) = match Neovim::spawn(&config) {
@@ -943,4 +948,152 @@ fn ui_select_and_input_go_to_the_quick_pick() {
         gui.lua("return { got.select, got.input }"),
         Value::Array(vec!["b2".into(), "none".into()])
     );
+}
+
+#[test]
+fn agents_install_from_the_registry_and_run() {
+    let dir = std::env::temp_dir().join(format!("gpui-registry-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("pkg")).unwrap();
+    let fake = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../plugins/agent-panel/test/fake_agent.lua"
+    );
+    // A "binary" agent: an archive with a script that runs the fake agent.
+    let nvim = std::env::var("NVIM_GPUI_NVIM").unwrap_or_else(|_| "nvim".into());
+    let script = dir.join("pkg/fake-agent");
+    std::fs::write(
+        &script,
+        format!("#!/bin/sh\nexec {nvim} -l {fake} \"$@\"\n"),
+    )
+    .unwrap();
+    let archive = dir.join("fake.tar.gz");
+    let ok = std::process::Command::new("tar")
+        .args([
+            "-czf",
+            archive.to_str().unwrap(),
+            "-C",
+            dir.join("pkg").to_str().unwrap(),
+            "fake-agent",
+        ])
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if !ok {
+        eprintln!("skipping: no tar");
+        return;
+    }
+    let sum = std::process::Command::new("sha256sum")
+        .arg(&archive)
+        .output();
+    let Ok(sum) = sum else {
+        eprintln!("skipping: no sha256sum");
+        return;
+    };
+    let sum = String::from_utf8_lossy(&sum.stdout)
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .to_string();
+    let target = serde_json::json!({
+        "archive": format!("file://{}", archive.display()),
+        "cmd": "./fake-agent",
+        "sha256": sum,
+    });
+    let mut binary = serde_json::Map::new();
+    for platform in [
+        "linux-x86_64",
+        "linux-aarch64",
+        "linux-x86_64-musl",
+        "linux-aarch64-musl",
+        "darwin-aarch64",
+        "darwin-x86_64",
+    ] {
+        binary.insert(platform.into(), target.clone());
+    }
+    let mut bad = target.clone();
+    bad["sha256"] = serde_json::json!("00".repeat(32));
+    let mut bad_binary = serde_json::Map::new();
+    for platform in binary.keys() {
+        bad_binary.insert(platform.clone(), bad.clone());
+    }
+    let registry = serde_json::json!({
+        "version": "1.0.0",
+        "agents": [
+            { "id": "fake", "name": "Fake Agent", "version": "1.0.0", "description": "For tests",
+              "distribution": { "binary": binary } },
+            { "id": "tampered", "name": "Tampered", "version": "1.0.0",
+              "distribution": { "binary": bad_binary } },
+            { "id": "nowhere", "name": "Nowhere", "version": "1.0.0",
+              "distribution": { "binary": { "plan9-mips": target } } },
+        ]
+    });
+    let reg_file = dir.join("registry.json");
+    std::fs::write(&reg_file, registry.to_string()).unwrap();
+
+    let env = vec![
+        ("XDG_DATA_HOME".into(), dir.join("data").into_os_string()),
+        ("XDG_CACHE_HOME".into(), dir.join("cache").into_os_string()),
+    ];
+    let Some(gui) = start_with(env) else { return };
+    let plugin = concat!(env!("CARGO_MANIFEST_DIR"), "/../../plugins/agent-panel");
+    gui.lua(&format!(
+        "vim.opt.rtp:append({plugin:?}); vim.cmd.cd({:?})
+        require('agent_panel').setup({{ agents = {{}}, registry = {:?} }})",
+        dir.to_str().unwrap(),
+        reg_file.to_str().unwrap(),
+    ));
+    let state = "require('agent_panel')._state()";
+    gui.lua("require('agent_panel').browse()");
+    wait_lua(&gui, &format!("{state}.registry.count == 3"));
+    assert_eq!(
+        gui.lua(&format!("return {state}.view")),
+        Value::from("registry")
+    );
+    // Can't install for another platform.
+    assert_eq!(
+        gui.lua("local r = require('agent_panel.registry'); return r.method({ distribution = { binary = { ['plan9-mips'] = {} } } }) == nil"),
+        Value::Boolean(true)
+    );
+
+    // A download whose checksum doesn't match isn't installed.
+    gui.lua("require('agent_panel').install('tampered')");
+    wait_lua(&gui, &format!("{state}.registry.error ~= nil"));
+    assert!(
+        gui.lua(&format!("return {state}.registry.error"))
+            .as_str()
+            .unwrap()
+            .contains("checksum")
+    );
+    assert_eq!(
+        gui.lua("return require('agent_panel.registry').installed().tampered == nil"),
+        Value::Boolean(true)
+    );
+
+    gui.lua("require('agent_panel').install('fake')");
+    wait_lua(
+        &gui,
+        &format!("{state}.agent == 'Fake Agent' and {state}.view == 'chat'"),
+    );
+    // Remembered, and it runs.
+    assert_eq!(
+        gui.lua("return require('agent_panel.registry').selected()"),
+        Value::from("Fake Agent")
+    );
+    gui.lua("require('agent_panel').send('hi')");
+    wait_lua(
+        &gui,
+        &format!("{state}.status == 'idle' and #{state}.entries >= 4"),
+    );
+    assert_eq!(
+        gui.lua(&format!("return {state}.entries[4].text")),
+        Value::from("You said **hi**.")
+    );
+
+    gui.lua("require('agent_panel').uninstall('fake')");
+    assert_eq!(
+        gui.lua("return require('agent_panel.registry').installed().fake == nil"),
+        Value::Boolean(true)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }

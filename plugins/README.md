@@ -32,9 +32,15 @@ directory; in other Neovim frontends they do nothing.
   (click the `@file` chip to leave it out). Enter sends, Shift+Enter adds a
   line, Escape goes back to the editor. `:AgentPanel` focuses it;
   `:AgentPanel new`, `stop` and `agent` start over, stop the agent, or switch
-  agents. Configure agents with
-  `agents = { Name = { cmd = { ... }, env = { ... } } }`; the first one
-  installed is used.
+  agents. `:AgentPanel browse` (or the download button) lists the agents in
+  the [ACP Registry](https://agentclientprotocol.com/registry), the same
+  list Zed and JetBrains offer: one click installs an agent and starts using
+  it. Native agents are downloaded (and their checksum checked) into
+  `stdpath("data")/agent_panel`; Node and Python ones run through `npx` or
+  `uvx`. Agents that sign in from a terminal open one in a new tab. You can
+  also configure agents yourself with
+  `agents = { Name = { cmd = { ... }, env = { ... } } }`, and point
+  `registry` at another registry URL or a local file.
 - **branch-picker**: the current Git branch in the status bar, with how far
   it is ahead of or behind its upstream. Click it to switch branches or make a
   new one.

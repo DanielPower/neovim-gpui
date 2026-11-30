@@ -7,6 +7,7 @@
 -- Works in neovim-gpui only; elsewhere setup() does nothing.
 
 local acp = require("agent_panel.acp")
+local registry = require("agent_panel.registry")
 
 local M = {}
 
@@ -23,6 +24,8 @@ local config = {
   prefer = { "Claude Code", "Gemini" },
   -- Attach the current file to each prompt (the agent can read it).
   include_file = true,
+  -- Where to find more agents (the ACP Registry), or false to hide it.
+  registry = registry.url,
 }
 
 local gui
@@ -38,6 +41,16 @@ local state = {
   queued = {}, -- functions waiting for a session
   include_file = true,
   last_file = nil,
+  view = "chat", -- chat | registry
+}
+
+-- The registry browser.
+local reg = {
+  agents = nil,
+  loading = false,
+  error = nil,
+  filter = "",
+  busy = {}, -- id -> progress text
 }
 
 local render_scheduled = false
@@ -250,6 +263,10 @@ local function pick_agent()
   if config.agent and config.agents[config.agent] then
     return config.agent
   end
+  local chosen = registry.selected()
+  if chosen and config.agents[chosen] then
+    return chosen
+  end
   local names = vim.deepcopy(config.prefer)
   for name in vim.spairs(config.agents) do
     if not vim.tbl_contains(names, name) then
@@ -346,9 +363,8 @@ local function with_session(fn)
   if not name then
     state.queued = {}
     return fail(
-      "No agent found. Install one that speaks the Agent Client Protocol, such as "
-        .. "`claude-code-acp` or `gemini`, or configure `agents` in "
-        .. "`require('agent_panel').setup()`."
+      "No agent yet. Pick one from the registry with the download button above, "
+        .. "or configure `agents` in `require('agent_panel').setup()`."
     )
   end
   state.agent = name
@@ -375,7 +391,49 @@ local function with_session(fn)
   end
 end
 
+--- Terminal sign-in: run the agent's login in a terminal tab, then start
+--- it again.
+local function terminal_auth(method)
+  local agent = config.agents[state.agent] or {}
+  local cmd = vim.list_extend(vim.deepcopy(agent.base or agent.cmd or {}), method.args or {})
+  local env = vim.tbl_extend("force", agent.env or {}, method.env or {})
+  vim.cmd("tabnew")
+  local buf = vim.api.nvim_get_current_buf()
+  vim.fn.jobstart(cmd, {
+    term = true,
+    env = next(env) and env or nil,
+    on_exit = function()
+      vim.schedule(function()
+        if vim.api.nvim_buf_is_valid(buf) then
+          pcall(vim.api.nvim_buf_delete, buf, { force = true })
+        end
+        -- Start fresh, signed in, with whatever was waiting.
+        if state.client then
+          local old = state.client
+          state.client = nil
+          old:stop()
+        end
+        state.session = nil
+        state.status = "idle"
+        local queued = state.queued
+        state.queued = {}
+        for _, fn in ipairs(queued) do
+          M._with_session(fn)
+        end
+        render()
+      end)
+    end,
+  })
+  vim.cmd("startinsert")
+  gui.focus_editor()
+end
+
+M._with_session = with_session
+
 local function authenticate(method)
+  if method.type == "terminal" then
+    return terminal_auth(method)
+  end
   state.status = "starting"
   render()
   state.client:request("authenticate", { methodId = method.id }, function(_, err)
@@ -444,22 +502,138 @@ function M.new_session()
   render()
 end
 
+--- Use another agent from now on (also after a restart).
+function M.use_agent(name)
+  if not config.agents[name] then
+    return
+  end
+  registry.select(name)
+  state.view = "chat"
+  if name == state.agent then
+    return render()
+  end
+  if state.client then
+    local old = state.client
+    state.client = nil
+    old:stop()
+  end
+  M.new_session()
+  state.agent = name
+  render()
+end
+
+local BROWSE = "Get more agents…"
+
 --- Switch to another configured agent.
 function M.pick_agent()
-  local names = vim.tbl_keys(config.agents)
+  local names = {}
+  for name, a in pairs(config.agents) do
+    -- Only agents that can run here.
+    if a.cmd and (vim.fn.executable(a.cmd[1]) == 1) then
+      table.insert(names, name)
+    end
+  end
   table.sort(names)
+  if config.registry then
+    table.insert(names, BROWSE)
+  end
   vim.ui.select(names, { prompt = "Agent" }, function(name)
-    if not name or name == state.agent then
-      return
+    if name == BROWSE then
+      M.browse()
+    elseif name then
+      M.use_agent(name)
     end
-    if state.client then
-      state.client:stop()
-      state.client = nil
+  end)
+end
+
+---------------------------------------------------------------------------
+-- The registry
+---------------------------------------------------------------------------
+
+local function add_installed(entry)
+  config.agents[entry.name] = {
+    cmd = entry.cmd,
+    base = entry.base,
+    env = entry.env,
+    registry_id = entry.id,
+    version = entry.version,
+  }
+end
+
+local function load_registry()
+  reg.loading, reg.error = true, nil
+  render()
+  registry.fetch(config.registry, function(agents, err)
+    reg.loading = false
+    reg.error = err
+    if agents then
+      table.sort(agents, function(a, b)
+        return (a.name or a.id):lower() < (b.name or b.id):lower()
+      end)
+      reg.agents = agents
     end
-    M.new_session()
-    state.agent = name
     render()
   end)
+end
+
+--- Show the registry of agents.
+function M.browse()
+  state.view = "registry"
+  if not reg.agents and not reg.loading then
+    load_registry()
+  end
+  render()
+  if widget then
+    widget:show()
+  end
+end
+
+--- Install an agent from the registry (by id) and switch to it.
+function M.install(id)
+  local agent
+  for _, a in ipairs(reg.agents or {}) do
+    if a.id == id then
+      agent = a
+    end
+  end
+  if not agent or reg.busy[id] then
+    return
+  end
+  reg.busy[id] = "Installing…"
+  render()
+  registry.install(agent, function(text)
+    reg.busy[id] = text
+    render()
+  end, function(entry, err)
+    reg.busy[id] = nil
+    if not entry then
+      reg.error = err
+      vim.notify(err, vim.log.levels.ERROR)
+      return render()
+    end
+    reg.error = nil
+    add_installed(entry)
+    M.use_agent(entry.name)
+  end)
+end
+
+function M.uninstall(id)
+  for name, a in pairs(config.agents) do
+    if a.registry_id == id then
+      if state.agent == name then
+        if state.client then
+          local old = state.client
+          state.client = nil
+          old:stop()
+        end
+        state.agent = nil
+        M.new_session()
+      end
+      config.agents[name] = nil
+    end
+  end
+  registry.uninstall(id)
+  render()
 end
 
 ---------------------------------------------------------------------------
@@ -622,7 +796,95 @@ local function entry_view(e, i)
   end
 end
 
+local function registry_view()
+  local installed = registry.installed()
+  local rows = { gap = 10, scroll = true, grow = true, pad = 2 }
+  if reg.loading then
+    table.insert(rows, gui.row({ gap = 6, gui.spinner(), gui.text("Loading the registry…", "Comment") }))
+  end
+  if reg.error then
+    table.insert(rows, gui.text(reg.error, "ErrorMsg"))
+  end
+  local filter = vim.trim(reg.filter):lower()
+  for _, a in ipairs(reg.agents or {}) do
+    local hay = ((a.name or "") .. " " .. (a.description or "") .. " " .. a.id):lower()
+    if filter == "" or hay:find(filter, 1, true) then
+      local have = installed[a.id]
+      local how, why = registry.method(a)
+      local action
+      if reg.busy[a.id] then
+        action = gui.row({ gap = 4, gui.spinner(), gui.text(reg.busy[a.id], "Comment") })
+      elseif have and have.version == a.version then
+        action = gui.row({
+          gap = 4,
+          state.agent == have.name and gui.badge({ text = "In use", hl = "DiffAdd" })
+            or gui.button({ label = "Use", on_click = function()
+              M.use_agent(have.name)
+            end }),
+          gui.button({ icon = "\u{f1f8}", tooltip = "Remove", on_click = function()
+            M.uninstall(a.id)
+          end }),
+        })
+      elseif have then
+        action = gui.button({ label = "Update to " .. a.version, hl = "DiffAdd", on_click = function()
+          M.install(a.id)
+        end })
+      elseif how then
+        action = gui.button({
+          label = "Install",
+          icon = "\u{f019}",
+          hl = "DiffAdd",
+          tooltip = how.kind == "binary" and "Downloads it" or ("Runs it with " .. how.kind),
+          on_click = function()
+            M.install(a.id)
+          end,
+        })
+      else
+        action = gui.text("Can't install: " .. why, "Comment")
+      end
+      table.insert(rows, gui.col({
+        gap = 2,
+        gui.row({
+          gap = 6,
+          gui.text(a.name or a.id, "Title", { wrap = false, grow = true }),
+          gui.text(a.version or "", "Comment", { wrap = false }),
+        }),
+        a.description and gui.text(a.description, "Comment") or nil,
+        gui.row({ action }),
+      }))
+    end
+  end
+  return gui.col({
+    gap = 6,
+    pad = 4,
+    grow = true,
+    gui.row({
+      gap = 6,
+      gui.button({ icon = "\u{f060}", tooltip = "Back to the chat", on_click = function()
+        state.view = "chat"
+        render()
+      end }),
+      gui.text("Agent Registry", "Title", { grow = true }),
+      gui.button({ icon = "\u{f021}", tooltip = "Refresh", on_click = load_registry }),
+    }),
+    gui.input({
+      key = "registry-filter",
+      placeholder = "Search agents",
+      autofocus = true,
+      on_change = function(text)
+        reg.filter = text
+        render()
+      end,
+    }),
+    gui.divider(),
+    gui.col(rows),
+  })
+end
+
 local function view()
+  if state.view == "registry" then
+    return registry_view()
+  end
   local name = state.agent or pick_agent() or "No agent"
   local busy = state.status == "running" or state.status == "starting"
   local header = gui.row({
@@ -637,10 +899,16 @@ local function view()
     busy and gui.text(state.status == "starting" and "Starting…" or "Working…", "Comment") or nil,
     gui.spacer(),
     state.status == "running" and gui.button({ icon = "\u{f04d}", tooltip = "Stop", on_click = M.stop }) or nil,
+    config.registry and gui.button({ icon = "\u{f019}", tooltip = "Get more agents", on_click = M.browse }) or nil,
     gui.button({ icon = "\u{f067}", tooltip = "New session", on_click = M.new_session }),
   })
   local body = { gap = 10, scroll = true, follow = true, grow = true, pad = 2 }
-  if #entries == 0 then
+  if #entries == 0 and not pick_agent() then
+    table.insert(body, gui.text("No agent yet. Pick one from the ACP Registry to get started.", "Comment"))
+    if config.registry then
+      table.insert(body, gui.row({ gui.button({ label = "Browse agents", icon = "\u{f019}", on_click = M.browse }) }))
+    end
+  elseif #entries == 0 then
     table.insert(body, gui.text(
       "Ask " .. name .. " about this project. It can read and edit files, and asks before running tools.",
       "Comment"
@@ -696,7 +964,14 @@ end
 
 --- For tests: what the panel holds.
 function M._state()
-  local out = { status = state.status, agent = state.agent, session = state.session, entries = {} }
+  local out = {
+    status = state.status,
+    agent = state.agent,
+    session = state.session,
+    view = state.view,
+    registry = { loading = reg.loading, error = reg.error, count = reg.agents and #reg.agents, busy = reg.busy },
+    entries = {},
+  }
   for _, e in ipairs(entries) do
     table.insert(out.entries, {
       kind = e.kind,
@@ -733,6 +1008,12 @@ function M.setup(opts)
   end
   config = vim.tbl_deep_extend("force", config, opts)
   state.include_file = config.include_file
+  -- Agents installed from the registry, unless configured by name.
+  for _, entry in pairs(registry.installed()) do
+    if entry.name and entry.cmd and not config.agents[entry.name] then
+      add_installed(entry)
+    end
+  end
   local ok, mod = pcall(require, "neovim_gpui")
   if not ok then
     return
@@ -779,6 +1060,8 @@ function M.setup(opts)
       M.stop()
     elseif sub == "agent" then
       M.pick_agent()
+    elseif sub == "browse" then
+      M.browse()
     elseif sub and sub ~= "" then
       M.send(a.args)
     end
@@ -786,9 +1069,9 @@ function M.setup(opts)
   end, {
     nargs = "*",
     complete = function()
-      return { "new", "stop", "agent" }
+      return { "new", "stop", "agent", "browse" }
     end,
-    desc = "Focus the agent panel (new, stop, agent, or a prompt to send)",
+    desc = "Focus the agent panel (new, stop, agent, browse, or a prompt to send)",
   })
 end
 
