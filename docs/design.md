@@ -314,7 +314,16 @@ the frame (`renderer/floats.rs`):
   the editor keeps the last frame until Neovim has laid out again, so no
   frame is drawn without room for a strip. The active tab is on
   `editor_bg` and joins the buffer; unsaved shows a dot that turns into a
-  close button on hover. The strips sit between the windows and everything
+  close button on hover. Every split gets its strip, tabs or not: a
+  window whose buffer gets no tab (the quickfix or location list, a
+  prompt) shows a title in its place ("Quickfix list", then the command
+  that filled it in `muted`), drawn like an active tab with the accent
+  while it's the current split, but with no close button and no drag; a
+  click only moves the cursor there. A plugin's stand-in (diffview's empty
+  side) gets an empty strip. Don't drop the band for tab-less windows: the
+  GUI learns which windows have tabs from Lua only after Neovim has laid
+  them out, so leaving room depending on it would lay the grid out twice
+  (and shift the splits' heights) every time such a window opens. The strips sit between the windows and everything
   that floats: the editor paints its windows, the strips go over them, and
   the floating layer (floats and their cards, messages, the command
   palette, the completion menu, the cursor) is painted after the strips

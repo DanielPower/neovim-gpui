@@ -8,7 +8,7 @@ use gpui::{
     AnyElement, App, Bounds, Entity, Hsla, MouseButton, Pixels, Point, SharedString, div, point,
     prelude::*, px, size,
 };
-use gui_model::protocol::{BufTab, WinTabs};
+use gui_model::protocol::{BufTab, WinTabs, WinTitle};
 use nvim_ui::ui::{Placement, UiState};
 use rmpv::Value;
 
@@ -275,7 +275,103 @@ fn strip(
             chrome,
         ));
     }
+    if tabs.tabs.is_empty()
+        && let Some(title) = &tabs.title
+    {
+        row = row.child(title_element(
+            host_entity,
+            host,
+            win,
+            title,
+            current,
+            chrome,
+        ));
+    }
     row.into_any_element()
+}
+
+/// The header of a window with no tabs (the quickfix list): drawn like its
+/// active tab, joined to the window and with the accent while it's the
+/// current split, but with no close button, and a click only moves the
+/// cursor there.
+fn title_element(
+    host_entity: &Entity<Host>,
+    host: &Host,
+    win: u64,
+    title: &WinTitle,
+    current: bool,
+    chrome: Chrome,
+) -> AnyElement {
+    let fg = chrome.tab_active_fg;
+    let mut el = div()
+        .id(SharedString::from(format!("buftitle-{win}")))
+        .relative()
+        .flex()
+        .flex_row()
+        .flex_shrink_1()
+        .min_w_0()
+        .items_center()
+        .gap(px(6.))
+        .h_full()
+        .px(px(10.))
+        .border_r_1()
+        .border_color(chrome.border)
+        .bg(chrome.editor_bg)
+        .text_color(fg)
+        .child(
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom(px(-1.))
+                .h(px(1.))
+                .bg(chrome.editor_bg),
+        )
+        .when(current, |d| {
+            d.child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .top_0()
+                    .h(px(2.))
+                    .bg(chrome.accent),
+            )
+        });
+    if let Some(icon) = &title.icon {
+        let c = host
+            .style(title.icon_hl.as_deref())
+            .and_then(|s| s.fg)
+            .map_or(fg, color);
+        el = el.child(crate::elements::glyph(host, icon.clone()).text_color(c));
+    }
+    // In a narrow window the description gives way first.
+    el = el.child(
+        div()
+            .min_w_0()
+            .truncate()
+            .child(SharedString::from(title.name.clone())),
+    );
+    if let Some(desc) = &title.desc {
+        el = el.child(
+            div()
+                .min_w_0()
+                .flex_shrink(100.)
+                .truncate()
+                .text_color(chrome.muted)
+                .child(SharedString::from(desc.clone())),
+        );
+    }
+    let click_host = host_entity.clone();
+    el = el.on_click(move |_, _, cx| {
+        call(&click_host, vec!["focus".into(), 0.into(), win.into()], cx)
+    });
+    if let Some(tip) = &title.tooltip
+        && !tip.is_empty()
+    {
+        el = el.tooltip(tooltip(tip.clone(), chrome));
+    }
+    el.into_any_element()
 }
 
 #[allow(clippy::too_many_arguments)]

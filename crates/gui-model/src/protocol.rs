@@ -680,6 +680,21 @@ pub struct WinTabs {
     /// The buffer the window shows.
     pub active: u64,
     pub tabs: Vec<BufTab>,
+    /// With no tabs: what the strip says instead ("Quickfix list"), if
+    /// anything.
+    pub title: Option<WinTitle>,
+}
+
+/// The header of a window that has no tabs (the quickfix list): not a tab,
+/// so it can't be closed or dragged.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WinTitle {
+    pub name: String,
+    /// What it's showing (the command that filled the list).
+    pub desc: Option<String>,
+    pub tooltip: Option<String>,
+    pub icon: Option<String>,
+    pub icon_hl: Option<String>,
 }
 
 impl WinTabs {
@@ -704,6 +719,15 @@ impl WinTabs {
                     .collect(),
                 _ => Vec::new(),
             },
+            title: get(v, "title").and_then(|t| {
+                Some(WinTitle {
+                    name: get_str(t, "name")?,
+                    desc: get_str(t, "desc"),
+                    tooltip: get_str(t, "tooltip"),
+                    icon: get_str(t, "icon"),
+                    icon_hl: get_str(t, "icon_hl"),
+                })
+            }),
         })
     }
 }

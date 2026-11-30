@@ -283,6 +283,34 @@ local function title(buf)
   return vim.fs.basename(name), dir ~= "." and dir or nil, name, false
 end
 
+-- What a window with no tabs shows in its strip instead: the quickfix or
+-- location list (with the command that filled it) and prompts get a title,
+-- so the strip above them reads as a header rather than an empty bar; a
+-- plugin's stand-in gets none.
+local function window_title(win, buf)
+  local bt = vim.bo[buf].buftype
+  if bt == "quickfix" then
+    local info = vim.fn.getwininfo(win)[1]
+    local loc = info ~= nil and info.loclist == 1
+    local what = loc and vim.fn.getloclist(win, { title = 0 }) or vim.fn.getqflist({ title = 0 })
+    local t = type(what) == "table" and what.title or ""
+    return {
+      name = loc and "Location list" or "Quickfix list",
+      desc = t ~= "" and t or nil,
+      tooltip = t ~= "" and t or nil,
+      ft = "qf",
+      icon = "\xee\xac\x97", -- codicon list-unordered, without devicons' own
+    }
+  elseif bt == "prompt" then
+    local name = api.nvim_buf_get_name(buf)
+    local ft = vim.bo[buf].filetype
+    return {
+      name = name ~= "" and vim.fs.basename(name) or (ft ~= "" and ft) or "Prompt",
+      ft = ft,
+    }
+  end
+end
+
 -- Folders whose files get a label on their tabs when the tab page works in
 -- another one (git worktrees of one repo, say), longest first.
 local roots = {}
@@ -426,7 +454,20 @@ sync = function()
         gui._use_group(icon_hl)
       end
     end
-    out[#out + 1] = { win = w.win, active = api.nvim_win_get_buf(w.win), tabs = tabs }
+    local shown = api.nvim_win_get_buf(w.win)
+    local header
+    if #tabs == 0 then
+      local t = window_title(w.win, shown)
+      if t then
+        local icon, icon_hl = icon_for("", t.ft)
+        icon = icon or t.icon
+        if icon_hl then
+          gui._use_group(icon_hl)
+        end
+        header = { name = t.name, desc = t.desc, tooltip = t.tooltip, icon = icon, icon_hl = icon_hl }
+      end
+    end
+    out[#out + 1] = { win = w.win, active = shown, tabs = tabs, title = header }
   end
   local labels = {}
   for _, tp in ipairs(api.nvim_list_tabpages()) do
@@ -808,6 +849,10 @@ function M._action(action, buf, win, a, b)
     M.split(buf, win, a, b)
   elseif action == "to_layout" then
     M.to_tabpage(buf, win, a)
+  elseif action == "focus" then
+    if api.nvim_win_is_valid(win) then
+      api.nvim_set_current_win(win)
+    end
   end
 end
 
@@ -848,6 +893,8 @@ function M._setup()
     "TermRequest",
     "VimEnter",
     "VimResized",
+    -- A new list in the quickfix window: its title changes.
+    "QuickFixCmdPost",
   }, schedule_sync)
   -- The same file open in two windows of the app: open it read-only here
   -- rather than ask about the swap file.

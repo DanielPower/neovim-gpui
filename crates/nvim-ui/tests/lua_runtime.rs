@@ -1981,6 +1981,56 @@ fn url_buffers_get_readable_tabs_and_stand_ins_get_none() {
 }
 
 #[test]
+fn the_quickfix_and_location_lists_get_a_title_instead_of_tabs() {
+    let Some(gui) = start() else { return };
+    gui.lua(
+        r#"vim.api.nvim_buf_set_lines(0, 0, -1, false, { "one", "two" })
+        vim.fn.setqflist({}, " ", { title = "Results", items = {
+          { bufnr = vim.api.nvim_get_current_buf(), lnum = 1, text = "one" } } })
+        vim.cmd("copen")"#,
+    );
+    let (wins, _) = tabs_op(&gui);
+    let qf = gui
+        .lua("return vim.api.nvim_get_current_win()")
+        .as_u64()
+        .unwrap();
+    let w = wins.iter().find(|w| w.win == qf).expect("no strip for it");
+    assert!(w.tabs.is_empty());
+    let title = w.title.as_ref().expect("no title");
+    assert_eq!(title.name, "Quickfix list");
+    assert_eq!(title.desc.as_deref(), Some("Results"));
+    // The window with tabs has no title.
+    assert!(wins.iter().all(|w| w.win == qf || w.title.is_none()));
+
+    // A click on the title moves the cursor there, and nothing else.
+    gui.lua("vim.cmd('wincmd p')");
+    gui.lua(&format!("require('neovim_gpui')._tab('focus', 0, {qf})"));
+    assert_eq!(
+        gui.lua("return vim.api.nvim_get_current_win()").as_u64(),
+        Some(qf)
+    );
+
+    gui.lua(
+        r#"vim.cmd("cclose")
+        vim.fn.setloclist(0, {}, " ", { title = "Mine", items = {
+          { bufnr = vim.api.nvim_get_current_buf(), lnum = 2, text = "two" } } })
+        vim.cmd("lopen")"#,
+    );
+    let (wins, _) = tabs_op(&gui);
+    let ll = gui
+        .lua("return vim.api.nvim_get_current_win()")
+        .as_u64()
+        .unwrap();
+    let title = wins
+        .iter()
+        .find(|w| w.win == ll)
+        .and_then(|w| w.title.clone())
+        .expect("no title");
+    assert_eq!(title.name, "Location list");
+    assert_eq!(title.desc.as_deref(), Some("Mine"));
+}
+
+#[test]
 fn a_new_windows_empty_buffer_makes_way_for_the_first_file() {
     let Some(gui) = start() else { return };
     let dir = std::env::temp_dir().join(format!("nvim-gpui-blank-{}", std::process::id()));
