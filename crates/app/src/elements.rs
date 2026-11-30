@@ -100,6 +100,23 @@ pub fn styled(host: &Host, spans: &[Span]) -> StyledText {
 /// colour is kept readable on `bg`, at 4.5:1, and `gui.muted` is the
 /// selection's own muted colour.
 pub fn styled_on(host: &Host, spans: &[Span], bg: Option<Hsla>) -> StyledText {
+    styled_with(host, spans, bg, false)
+}
+
+/// [`styled_on`] for a container set in the editor's font (see
+/// [`any_mono`]): spans that aren't `mono` go back to the UI font. Text
+/// that truncates measures itself in its container's font, so text with
+/// mono spans goes in a mono container to get its ellipsis.
+pub fn styled_in_mono(host: &Host, spans: &[Span], bg: Option<Hsla>) -> StyledText {
+    styled_with(host, spans, bg, true)
+}
+
+/// Whether any of the spans is set in the editor's font.
+pub fn any_mono(spans: &[Span]) -> bool {
+    spans.iter().any(|s| s.mono && !s.is_symbol())
+}
+
+fn styled_with(host: &Host, spans: &[Span], bg: Option<Hsla>, in_mono: bool) -> StyledText {
     let mut text = String::new();
     let mut highlights = Vec::new();
     let mut fonts = Vec::new();
@@ -136,7 +153,14 @@ pub fn styled_on(host: &Host, spans: &[Span], bg: Option<Hsla>) -> StyledText {
                 color: None,
             });
         }
-        if span.mono
+        if in_mono {
+            if !span.mono
+                && !range.is_empty()
+                && let Some(ui) = &host.font
+            {
+                fonts.push((range.clone(), ui.family.clone()));
+            }
+        } else if span.mono
             && let Some(mono) = &host.mono
         {
             fonts.push((range.clone(), mono.family.clone()));

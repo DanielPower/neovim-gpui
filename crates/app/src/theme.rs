@@ -84,6 +84,9 @@ pub struct Chrome {
     pub selection_muted: Hsla,
     pub selection_inactive_muted: Hsla,
     pub hover_bg: Hsla,
+    /// Behind the current item of a list (`model:set_current`): a tint of
+    /// the accent, with an accent edge at the row's left.
+    pub current_bg: Hsla,
     /// Badges, chips and inline code.
     pub badge_bg: Hsla,
     /// Behind the part of a row's text that matched a search or filter
@@ -400,6 +403,23 @@ impl Chrome {
         let selection_inactive_bg = s
             .cursorline_bg
             .map_or_else(|| mix(panel_bg, fg, 0.1), |c| mix(panel_bg, c, 0.85));
+        // The current item: a tint of the accent, kept apart from the panel
+        // (so it shows) and from the selection (so the two don't read as
+        // one).
+        let current_bg = distinct(
+            mix(panel_bg, accent, if dark { 0.12 } else { 0.15 }),
+            panel_bg,
+            1.12,
+        );
+        // Chips and inline code: a step toward the text (from the raised
+        // surface in a dark scheme, from the panel in a light one, where
+        // the raised surface is lighter than the panel), kept apart from
+        // the panel they sit on.
+        let badge_bg = if dark {
+            distinct(mix(raised_bg, fg, 0.12), panel_bg, 1.15)
+        } else {
+            distinct(mix(panel_bg, fg, 0.1), panel_bg, 1.15)
+        };
         let signal =
             |c: Option<Hsla>, fallback: u32| readable(c.unwrap_or(hsla(fallback)), panel_bg, 3.);
         Chrome {
@@ -425,7 +445,8 @@ impl Chrome {
             selection_muted: readable_either(muted, selection_bg, 4.5),
             selection_inactive_muted: readable_either(muted, selection_inactive_bg, 4.5),
             hover_bg: mix(panel_bg, fg, 0.07),
-            badge_bg: mix(raised_bg, fg, 0.12),
+            current_bg,
+            badge_bg,
             match_bg,
             match_fg: readable_either(fg, match_bg, 4.5),
             status_bg: panel_bg,
@@ -564,6 +585,68 @@ mod tests {
                 contrast(c.match_bg, c.panel_bg),
                 contrast(c.match_bg, c.selection_bg),
             );
+        }
+    }
+
+    #[test]
+    #[ignore = "prints the derived row and chip colours"]
+    fn print_row_colours() {
+        let hex = |c: Hsla| {
+            let c: Rgba = c.into();
+            format!(
+                "#{:02x}{:02x}{:02x}",
+                (c.r * 255.).round() as u8,
+                (c.g * 255.).round() as u8,
+                (c.b * 255.).round() as u8
+            )
+        };
+        for s in schemes() {
+            let c = Chrome::derive(s);
+            eprintln!(
+                "panel {} hover {} sel {} current {} ({:.2} vs panel, {:.2} vs sel, {:.2} vs hover) badge {} ({:.2} vs panel)",
+                hex(c.panel_bg),
+                hex(c.hover_bg),
+                hex(c.selection_bg),
+                hex(c.current_bg),
+                contrast(c.current_bg, c.panel_bg),
+                contrast(c.current_bg, c.selection_bg),
+                contrast(c.current_bg, c.hover_bg),
+                hex(c.badge_bg),
+                contrast(c.badge_bg, c.panel_bg),
+            );
+        }
+    }
+
+    #[test]
+    fn the_current_row_and_chips_show_on_the_panel() {
+        for s in schemes() {
+            let c = Chrome::derive(s);
+            assert!(contrast(c.current_bg, c.panel_bg) >= 1.12, "{s:?}");
+            assert!(contrast(c.current_bg, c.selection_bg) >= 1.2, "{s:?}");
+            assert!(contrast(c.panel_fg, c.current_bg) >= 4.5, "{s:?}");
+            assert!(
+                contrast(readable_either(c.muted, c.current_bg, 4.5), c.current_bg) >= 4.5,
+                "{s:?}"
+            );
+            assert!(contrast(c.badge_bg, c.panel_bg) >= 1.15, "{s:?}");
+            assert!(contrast(c.panel_fg, c.badge_bg) >= 4.5, "{s:?}");
+        }
+    }
+
+    /// Coloured chunks (`gui.added`, `gui.error`, ...) on a selected row
+    /// are passed through `readable_either` (`elements::styled_on`).
+    #[test]
+    fn status_colours_stay_readable_on_selected_rows() {
+        for s in schemes() {
+            let c = Chrome::derive(s);
+            for fill in [c.selection_bg, c.selection_inactive_bg, c.current_bg] {
+                for fg in [
+                    c.added, c.removed, c.changed, c.ok, c.warn, c.error, c.info, c.accent,
+                ] {
+                    let shown = readable_either(fg, fill, 4.5);
+                    assert!(contrast(shown, fill) >= 4.5, "{s:?}");
+                }
+            }
         }
     }
 

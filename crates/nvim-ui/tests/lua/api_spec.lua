@@ -553,6 +553,25 @@ test("markdown scrolls to a line and finds images from a base folder", function(
   eq(t:find("spec.md2", { t = "markdown" }).base, vim.fn.getcwd())
 end)
 
+test("on_open says how an item was opened", function()
+  local list = gui.list_model()
+  list:set({ { key = "a" } })
+  local got = {}
+  gui.widget({ id = "spec.via", render = function()
+    return gui.list({ model = list, on_open = function(a)
+      got[#got + 1] = ("%s %s %s"):format(a.key, a.via, tostring(a.mouse))
+    end })
+  end })
+  local el = t:find("spec.via", { t = "list" })
+  -- As the window sends them: a click on a leaf, then the double-click's
+  -- second click, then Enter.
+  for _, via in ipairs({ "click", "double_click", "key" }) do
+    gui._event(el.on_open["$fn"], { key = "a", via = via })
+  end
+  t:open(list, "a", "mouse") -- the old name of a click
+  eq(got, { "a click true", "a double_click true", "a key false", "a click true" })
+end)
+
 if failures > 0 then
   os.exit(1)
 end

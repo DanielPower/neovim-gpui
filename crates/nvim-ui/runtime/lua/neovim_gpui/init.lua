@@ -280,7 +280,18 @@ local function with_items(owner, el)
   for k, v in pairs(el) do
     copy[k] = v
   end
-  copy.on_open = wrap(el.on_open)
+  local open = wrap(el.on_open)
+  copy.on_open = type(open) == "function"
+      and function(args)
+        -- args.via is "click", "double_click" or "key"; args.mouse says it
+        -- was a click of either kind (before "click" and "double_click",
+        -- via was "mouse").
+        if type(args) == "table" then
+          args.mouse = args.via == "click" or args.via == "double_click"
+        end
+        return open(args)
+      end
+    or open
   copy.on_select = wrap(el.on_select)
   if type(el.row_actions) == "table" then
     local actions = {}
@@ -498,8 +509,9 @@ M.spinner = element("spinner")
 --- { { label = "Stage", on_click = function(item) end } }), empty (text when
 --- there are no items), grow (default true: fill the space left), max_rows
 --- (as tall as its rows up to this many, then it scrolls; doesn't grow).
---- Handlers get { key = item_key }; on_open also gets via = "mouse" or
---- "key", since opening from the keyboard usually moves focus too.
+--- Handlers get { key = item_key }; on_open also gets via = "click" (a
+--- leaf opens on one), "double_click" or "key" (opening from the keyboard
+--- usually moves focus too), and mouse = true for either click.
 M.list = element("list")
 --- A tree showing a tree_model. Same props as gui.list; clicking a node
 --- with children expands it, double-clicking opens it.

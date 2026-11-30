@@ -313,7 +313,7 @@ hundred thousand files.
 
 | Handler | Called | `args` |
 | --- | --- | --- |
-| `on_open(args)` | double-click (or click on a leaf), Enter, `o`, `l` | `key`, `item`, `via` (`"mouse"` or `"key"`: from the keyboard you usually move focus too) |
+| `on_open(args)` | a click on a leaf, a double-click, Enter, `o`, `l` | `key`, `item`, `via` (`"click"`, `"double_click"` or `"key"`: see below), `mouse` (`true` for either click) |
 | `on_select(args)` | the user selects a row: a click, `j`/`k`, ... (not `model:reveal()`, which you called yourself) | `key`, `item` |
 | a menu entry's `on_click(args)` | its entry is picked | `key`, `item` |
 | a row action's `on_click(args)` | its button is clicked, or its `key` pressed on the selected row | `key`, `item` |
@@ -324,6 +324,26 @@ hundred thousand files.
 `key` is always a string, even if the item's key was a number. `item` is
 the table you gave the model, tree children included, so you don't need a
 `by_key` table of your own; `model:get(key)` gives it too.
+
+**How an item was opened.** A single click opens a leaf (a node with
+children expands instead), which is what a file tree wants. A
+double-click then calls `on_open` again, so a double-click on a leaf
+gives `via = "click"` and then `via = "double_click"`; on a node with
+children, only the second. Opening from the keyboard is `via = "key"`,
+where you usually also give the editor the keyboard. An open that
+destroys or changes something (going back in the undo history, deleting)
+should ignore single clicks, so a stray click only selects:
+
+```lua
+on_open = function(args)
+  if args.via == "click" then return end   -- Enter or a double-click
+  restore(args.key)
+end
+```
+
+Before `"click"` and `"double_click"`, a click was `via = "mouse"`; a
+handler that checks for that should check `args.mouse` (true for either
+click) instead.
 
 ### Changing a model
 
@@ -400,8 +420,9 @@ opens.
 
 The selection is where the keyboard is. Some panels also follow something
 else: an outline the symbol under the cursor, a debugger the paused frame.
-`model:set_current(key, { scroll = true })` marks that item as current, with
-an accent edge at the left of its row, and `model:set_current(nil)` clears
+`model:set_current(key, { scroll = true })` marks that item as current (its
+row is tinted with the accent and has a thick accent edge on its left,
+apart from the selection's look), and `model:set_current(nil)` clears
 it. It never moves the selection or calls `on_select`, so following the
 cursor doesn't fight the user's `j`/`k`. A tree opens the item's parents
 (calling `on_expand` with `via = "reveal"`); with `scroll` the view scrolls
@@ -795,7 +816,7 @@ assert(t:find("my-plugin.panel", { t = "text", text = "Day 1" }))
 | `t:choose(id, want, value)` | pick a value in a `gui.select` |
 | `t:type(id, key, text, submit)` | type in a `gui.input` (by its `key`): `on_change`, and `on_submit` if `submit` |
 | `t:key(id, lhs)` | press a key in the widget; returns whether anything took it |
-| `t:select(model, key)`, `t:open(model, key, via)` | select or open a list or tree item |
+| `t:select(model, key)`, `t:open(model, key, via)` | select or open a list or tree item (`via`: `"key"` by default, `"click"` or `"double_click"`) |
 | `t:expand(model, key, expanded)` | open (or close, with `false`) a tree node as the user would |
 | `t:rows(model)`, `t:outline(model)` | the visible rows (`{ key, depth, item }`), or their keys indented two spaces a level |
 | `t:menu(model, key)`, `t:menu_click(model, key, label)` | an item's context menu (fixed or from a function), and picking from it |

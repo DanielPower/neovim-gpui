@@ -138,7 +138,8 @@ the scheme to those tests if you change the derivation.
 | `selection_inactive_bg` | the selected row elsewhere |
 | `selection_muted`, `selection_inactive_muted` | `muted` text (a row's `desc`, `gui.muted` chunks) on a selected row; every other colour in a selected row's text is also kept at 4.5:1 on the fill (`elements::styled_on`) |
 | `hover_bg` | rows and buttons under the mouse |
-| `badge_bg` | chips, inline code, neutral badges |
+| `current_bg` | the current item's row (`model:set_current`): the accent mixed into the panel, at least 1.12:1 from it and 1.2:1 from the selection |
+| `badge_bg` | chips, inline code, neutral badges, key hints: from the raised surface toward the text in a dark scheme, from the panel in a light one, at least 1.15:1 from the panel |
 | `match_bg` / `match_fg` | the matched part of a row's text (`gui.match`): `Search`'s background (or `IncSearch`'s, else `Visual` pushed toward the accent), kept 1.3:1 from the panel and 1.5:1 from the selection, with text at 4.5:1 on it |
 | `border`, `border_strong` | hairlines between surfaces, around raised surfaces |
 | `ok`, `warn`, `error`, `info` | status and severity |
@@ -167,10 +168,17 @@ The keyboard's location must always be visible.
   page has the accent top edge.
 - **Text fields:** `border_strong` hairline, `accent` when focused.
 - **Current item** (`model:set_current`: the symbol under the cursor, the
-  paused frame): a 2px `accent` bar, fully round, at the row's left edge,
-  4px from its top and bottom. It's the "this is the current one" use of
-  the accent, separate from the selection's fill and edge (where the
-  keyboard is) and from hover, and it shows with either.
+  paused frame): the row is on `current_bg`, a tint of the accent, with a
+  3px `accent` left edge that is part of the row's rounded shape (a left
+  border, so it follows the corners), not a mark in the gutter. It's the
+  "this is the current one" use of the accent, separate from the
+  selection's fill and hairline (where the keyboard is) and from hover
+  (`current_bg` stays under the pointer, a step toward the text). On a
+  selected row the selection's fill wins and the thick accent edge stays
+  (with a focused selection, its whole hairline is the accent). The
+  padding gives back what the edges take, so the text doesn't move when a
+  row becomes selected or current. Text on it is kept readable like on a
+  selection.
 - **Hover:** `hover_bg`, never a change of text colour alone.
 - **Disabled:** `muted` text, no hover.
 - **Busy:** a spinner and a muted "Working…", not a blocking overlay.
@@ -261,7 +269,10 @@ the frame (`renderer/floats.rs`):
   focused selection) with `hover_bg`. They show on the hovered and the
   selected row only, and keep their space while hidden so the text doesn't
   move under the pointer. Each has a tooltip with its key. An item's text
-  can be `mono` (symbols, keys, code; the `desc` stays in the UI font), and
+  can be `mono` (symbols, keys, code; the `desc` stays in the UI font);
+  text cut at the dock's edge ends in an ellipsis in either font (GPUI
+  measures truncation in the container's font, so text with mono runs is
+  laid out in a mono container with the UI runs overridden back), and
   a `wrap` row grows to fit its text: lines `ui.text × 1.25` tall, padded
   so the first line sits where a one-line row's text does, with the icon,
   chevron, actions and badge beside the first line and the `desc` running

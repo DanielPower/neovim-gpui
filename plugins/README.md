@@ -153,10 +153,11 @@ directory; in other Neovim frontends they do nothing.
   touched. Branches are indented under the state they grew from, saves are
   marked, and so is the current state. Select a state to see its diff in a
   Neovim window below: what going back to it would change, or (`d`) the
-  change that made it. Enter, the row's button or the menu goes back to it
-  (`:undo N`); a click only selects. Browsing works on a hidden copy of the
-  buffer (`:wundo`/`:rundo`), so it never touches the buffer, its language
-  servers or its 'modified' flag. `p` hides or shows the diff.
+  change that made it. Enter, a double-click, the row's button or the menu
+  goes back to it (`:undo N`); a single click only selects. Browsing works
+  on a hidden copy of the buffer (`:wundo`/`:rundo`), so it never touches
+  the buffer, its language servers or its 'modified' flag. `p` hides or
+  shows the diff.
   `:UndoHistory` shows it.
 - **outline-panel** (`outline_panel`): the current file's symbols in the
   right dock, from the language server (`textDocument/documentSymbol`) or,

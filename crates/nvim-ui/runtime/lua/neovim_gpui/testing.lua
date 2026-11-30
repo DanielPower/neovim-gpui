@@ -427,11 +427,15 @@ function T:select(model, key)
   end
 end
 
---- Open an item, as a double-click or Enter would (on_open). via is
---- "key" (default) or "mouse".
+--- Open an item, as Enter or a click would (on_open). via is "key"
+--- (default), "click" (a single click, which opens a leaf) or
+--- "double_click"; "mouse" is taken as "click".
 function T:open(model, key, via)
   local el = list_of(self, model)
   self:select(model, key)
+  if via == "mouse" then
+    via = "click"
+  end
   if el.on_open then
     fire(self, el.on_open, { key = tostring(key), via = via or "key" })
   end

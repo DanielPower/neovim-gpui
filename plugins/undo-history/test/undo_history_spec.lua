@@ -151,7 +151,9 @@ assert(t:key(ID, "p"))
 assert(t:find(ID, { t = "buffer" }))
 
 step("a click on a row only selects it")
-t:open(tree, "2", "mouse")
+t:open(tree, "2", "click")
+assert(vim.fn.undotree(buf).seq_cur == 4)
+t:open(tree, "2", "mouse") -- the old name of a click
 assert(vim.fn.undotree(buf).seq_cur == 4)
 
 step("Enter goes back to a state on another branch")
@@ -172,6 +174,14 @@ assert(vim.fn.undotree(buf).seq_cur == 0)
 assert(vim.deep_equal(api.nvim_buf_get_lines(buf, 0, -1, false), { "one", "two", "three" }))
 settle()
 assert(t:current(tree) == "0")
+
+step("a double-click goes back")
+t:open(tree, "4", "double_click")
+assert(vim.fn.undotree(buf).seq_cur == 4)
+settle()
+t:action(tree, "0", "restore")
+assert(vim.fn.undotree(buf).seq_cur == 0)
+settle()
 
 step("menu")
 local labels = vim.tbl_map(function(e)

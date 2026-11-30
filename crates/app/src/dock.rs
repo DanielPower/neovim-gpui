@@ -248,19 +248,41 @@ fn select(host: &Entity<Host>, info: &ListInfo, key: &str, cx: &mut App) {
 }
 
 /// How an item was opened, for `on_open`: plugins usually move focus to
-/// what they opened from the keyboard but not from a click.
-#[derive(Clone, Copy)]
+/// what they opened from the keyboard but not from a click, and a
+/// destructive open can ask for a double-click.
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Via {
-    Mouse,
+    /// A single click (on a leaf, which opens on one).
+    Click,
+    /// The second click of a double-click.
+    DoubleClick,
     Key,
+}
+
+impl Via {
+    /// A click on a row. The first click of a double-click opens a leaf
+    /// too (file trees rely on it), so a double-click on a leaf calls
+    /// `on_open` twice: `"click"`, then `"double_click"`.
+    fn of_clicks(count: usize) -> Via {
+        if count >= 2 {
+            Via::DoubleClick
+        } else {
+            Via::Click
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Via::Click => "click",
+            Via::DoubleClick => "double_click",
+            Via::Key => "key",
+        }
+    }
 }
 
 fn open(host: &Entity<Host>, info: &ListInfo, key: &str, via: Via, cx: &mut App) {
     if let Some(handler) = info.on_open {
-        let via = match via {
-            Via::Mouse => "mouse",
-            Via::Key => "key",
-        };
+        let via = via.name();
         let args = Value::Map(vec![("key".into(), key.into()), ("via".into(), via.into())]);
         host.update(cx, |h, cx| h.fire(handler, args, cx));
     }
@@ -522,6 +544,9 @@ struct Menu {
     row_actions: Vec<MenuItem>,
 }
 
+/// The width of the current item's accent edge (`model:set_current`).
+const CURRENT_EDGE: f32 = 3.;
+
 #[allow(clippy::too_many_arguments)]
 fn row(
     host_entity: &Entity<Host>,
@@ -567,12 +592,22 @@ fn row(
             Some(chrome.selection_inactive_bg),
             chrome.selection_inactive_muted,
         ),
+        (false, _) if current => (
+            Some(chrome.current_bg),
+            crate::theme::readable_either(chrome.muted, chrome.current_bg, 4.5),
+        ),
         (false, _) => (None, chrome.muted),
     };
     // Rows sit 4px in from the dock's edges so selections read as rounded
     // shapes; each level of a tree indents 12px, with a guide line.
     const INDENT: f32 = 12.;
     let base_pad = if tree { 4. } else { 8. };
+    // The current item's mark is a thick accent edge on the row's left,
+    // part of its rounded shape; a focused selection has a hairline all
+    // round. The padding gives back what the edges take, so the text
+    // doesn't move as a row becomes selected or current.
+    let edge = if selected && focused { 1. } else { 0. };
+    let left_edge = if current { CURRENT_EDGE } else { edge };
     // A wrapping row grows with its text: lines of `line` height, padded
     // so the first sits where a one-line row's text would, with the icon,
     // chevron, actions and badge beside it.
@@ -598,8 +633,8 @@ fn row(
         .flex_row()
         .gap(px(6.))
         .w_full()
-        .pl(px(base_pad + INDENT * row.depth as f32))
-        .pr(px(8.))
+        .pl(px(base_pad + INDENT * row.depth as f32 - left_edge))
+        .pr(px(8. - edge))
         .rounded(crate::theme::RADIUS_ROW)
         .overflow_hidden()
         .cursor_pointer()
@@ -620,7 +655,21 @@ fn row(
                 .border_color(chrome.accent_line)
         })
         .when(selected && !focused, |d| d.bg(chrome.selection_inactive_bg))
-        .when(!selected, |d| d.hover(move |s| s.bg(chrome.hover_bg)));
+        .when(!selected && !current, |d| {
+            d.hover(move |s| s.bg(chrome.hover_bg))
+        })
+        // The current item (the symbol under the cursor, the paused
+        // frame): an accent tint and a thick accent edge at the row's
+        // left, inside its rounded shape. It's apart from the selection
+        // (a fill and a hairline, where the keyboard is) and from hover,
+        // and shows with either.
+        .when(current, |d| {
+            d.border_l(px(CURRENT_EDGE)).border_color(chrome.accent)
+        })
+        .when(current && !selected, |d| {
+            let hover = crate::theme::mix(chrome.current_bg, chrome.panel_fg, 0.06);
+            d.bg(chrome.current_bg).hover(move |s| s.bg(hover))
+        });
     if tree {
         for depth in 0..row.depth {
             el = el.child(
@@ -628,7 +677,7 @@ fn row(
                     .absolute()
                     .top_0()
                     .bottom_0()
-                    .left(px(base_pad + 7.5 + INDENT * depth as f32))
+                    .left(px(base_pad + 7.5 + INDENT * depth as f32 - left_edge))
                     .w(px(1.))
                     .bg(chrome.border),
             );
@@ -709,7 +758,10 @@ fn row(
         );
     } else {
         // The label shrinks (with an ellipsis) only once the description,
-        // which takes the space left over, is gone.
+        // which takes the space left over, is gone. Truncation measures
+        // the text in its container's font, so mono text goes in a mono
+        // container to be cut with an ellipsis in the right place.
+        let mono = crate::elements::any_mono(&text);
         el = el.child(
             div()
                 .flex_shrink(1.)
@@ -717,7 +769,12 @@ fn row(
                 .whitespace_nowrap()
                 .overflow_hidden()
                 .text_ellipsis()
-                .child(styled_on(host, &text, fill)),
+                .when_some(host.mono.clone().filter(|_| mono), |d, f| d.font(f))
+                .child(if mono {
+                    crate::elements::styled_in_mono(host, &text, fill)
+                } else {
+                    styled_on(host, &text, fill)
+                }),
         );
     }
     el = if wrap {
@@ -732,7 +789,16 @@ fn row(
                 .overflow_hidden()
                 .text_ellipsis()
                 .text_color(muted)
-                .child(styled_on(host, &item.desc, fill)),
+                .map(|d| {
+                    if crate::elements::any_mono(&item.desc)
+                        && let Some(f) = host.mono.clone()
+                    {
+                        d.font(f)
+                            .child(crate::elements::styled_in_mono(host, &item.desc, fill))
+                    } else {
+                        d.child(styled_on(host, &item.desc, fill))
+                    }
+                }),
         )
     };
     // Row actions: icon buttons on the hovered and the selected row.
@@ -807,21 +873,6 @@ fn row(
                 .into_any_element(),
         ));
     }
-    if current {
-        // The current item (the symbol under the cursor, the paused frame):
-        // an accent bar at the row's left edge, apart from the selection
-        // (a fill) and the hover, and seen with either.
-        el = el.child(
-            div()
-                .absolute()
-                .left_0()
-                .top(px(4.))
-                .bottom(px(4.))
-                .w(px(2.))
-                .rounded_full()
-                .bg(chrome.accent),
-        );
-    }
     if let Some(tip) = &item.tooltip {
         el = el.tooltip(crate::elements::tooltip(tip.clone(), chrome));
     }
@@ -843,7 +894,7 @@ fn row(
             if expandable && e.click_count() < 2 {
                 toggle(&host, model, &key, cx);
             } else {
-                open(&host, &info, &key, Via::Mouse, cx);
+                open(&host, &info, &key, Via::of_clicks(e.click_count()), cx);
             }
         });
     }

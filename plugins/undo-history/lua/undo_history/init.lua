@@ -624,10 +624,10 @@ render = function()
         update_preview()
       end,
       on_open = function(args)
-        -- A click on a row (a leaf "opens" on a single click) only selects
-        -- it: going back is Enter, the row's button or the menu, so a stray
-        -- click never changes the buffer.
-        if args.via == "mouse" then
+        -- A single click on a row (a leaf "opens" on one) only selects it:
+        -- going back is Enter, a double-click, the row's button or the
+        -- menu, so a stray click never changes the buffer.
+        if args.via ~= "key" and args.via ~= "double_click" then
           return
         end
         M.restore(tonumber(args.key))
