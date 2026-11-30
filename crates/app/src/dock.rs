@@ -129,8 +129,21 @@ pub struct DockState {
     /// Whether this frame draws a Neovim window, which then redraws with
     /// the editor.
     pub has_view: bool,
-    /// Widths of tab bars from the last frame, for their layout.
+    /// Widths of tab bars and splits from the last frame, for their layout.
     pub widths: HashMap<String, gpui::Pixels>,
+    /// The split whose divider is being dragged (its ratio's key).
+    pub split_drag: Option<String>,
+}
+
+impl DockState {
+    /// The list the keyboard drives: the last one clicked or tabbed to
+    /// (if it's drawn), else the first drawn.
+    pub fn keyboard_list(&self) -> Option<&ListInfo> {
+        self.active_list
+            .as_ref()
+            .filter(|l| self.lists.iter().any(|x| x.model == l.model))
+            .or_else(|| self.lists.first())
+    }
 }
 
 /// What a text field's events go to.
@@ -259,6 +272,7 @@ pub fn list(el: &Element, ctx: &Ctx, path: &str) -> AnyElement {
         row_actions,
         empty,
         grow,
+        max_rows,
     } = el
     else {
         return div().into_any_element();
@@ -277,11 +291,22 @@ pub fn list(el: &Element, ctx: &Ctx, path: &str) -> AnyElement {
     };
     let count = m.visible_rows().len();
     if count == 0 {
-        return div()
-            .p_2()
+        let d = div()
             .text_color(chrome.muted)
-            .child(styled(ctx.host, empty))
-            .into_any_element();
+            .child(styled(ctx.host, empty));
+        return match max_rows {
+            // Fitted to its rows: the empty state takes one row, like a row.
+            Some(_) => d
+                .flex()
+                .flex_none()
+                .items_center()
+                .h(ctx.host.ui.row)
+                .px_2()
+                .whitespace_nowrap()
+                .overflow_hidden()
+                .into_any_element(),
+            None => d.p_2().into_any_element(),
+        };
     }
     let handle = ctx
         .state
@@ -328,7 +353,11 @@ pub fn list(el: &Element, ctx: &Ctx, path: &str) -> AnyElement {
     )
     .track_scroll(&handle)
     .w_full();
-    if *grow {
+    if let Some(max) = max_rows {
+        list.flex_none()
+            .h(row_height * count.min(*max) as f32)
+            .into_any_element()
+    } else if *grow {
         list.flex_1().min_h_0().into_any_element()
     } else {
         // Not growing: as tall as its rows, up to a dozen.
@@ -375,7 +404,12 @@ fn row(
     let loading = m.is_loading(&row.key);
     let key = row.key.clone();
 
-    let focused = state.borrow().focused;
+    // With more than one list (a split), only the keyboard's list shows a
+    // focused selection, so the keyboard's place is clear.
+    let focused = {
+        let state = state.borrow();
+        state.focused && state.keyboard_list().is_none_or(|l| l.model == model)
+    };
     // Rows sit 4px in from the dock's edges so selections read as rounded
     // shapes; each level of a tree indents 12px, with a guide line.
     const INDENT: f32 = 12.;
@@ -933,7 +967,10 @@ impl DockView {
             .active(self.side)
             .and_then(|w| host.widgets.get(w))
             .and_then(|w| w.tree.as_ref())
-            .and_then(|tree| element_key(tree, &lhs, host))
+            .and_then(|tree| {
+                let keyboard = self.state.borrow().keyboard_list().map(|l| l.model);
+                element_key(tree, &lhs, host, keyboard)
+            })
         {
             self.host.update(cx, |h, cx| h.fire(handler, args, cx));
             return;
@@ -1025,14 +1062,11 @@ impl DockView {
 
     /// Vim-style movement in the focused list or tree.
     fn list_key(&mut self, lhs: &str, cx: &mut Context<Self>) {
-        let list = {
-            let state = self.state.borrow();
-            state
-                .active_list
-                .clone()
-                .filter(|l| state.lists.iter().any(|x| x.model == l.model))
-                .or_else(|| state.lists.first().cloned())
-        };
+        if matches!(lhs, "<Tab>" | "<S-Tab>") {
+            self.next_list(lhs == "<Tab>", cx);
+            return;
+        }
+        let list = self.state.borrow().keyboard_list().cloned();
         let Some(list) = list else {
             return;
         };
@@ -1114,6 +1148,51 @@ impl DockView {
             }
             _ => {}
         }
+    }
+
+    /// Tab and Shift+Tab: move the keyboard to the next (or previous) list
+    /// in the widget that has rows, selecting its first row if none is, so
+    /// the keyboard's place shows.
+    fn next_list(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let (lists, current) = {
+            let state = self.state.borrow();
+            let current = state.keyboard_list().map(|l| l.model);
+            (state.lists.clone(), current)
+        };
+        let host = self.host.read(cx);
+        let usable: Vec<&ListInfo> = lists
+            .iter()
+            .filter(|l| {
+                host.models
+                    .trees
+                    .get(&l.model)
+                    .is_some_and(|m| !m.visible_rows().is_empty())
+            })
+            .collect();
+        if usable.is_empty() {
+            return;
+        }
+        let at = current.and_then(|c| usable.iter().position(|l| l.model == c));
+        let n = usable.len();
+        let next = match at {
+            Some(i) if forward => (i + 1) % n,
+            Some(i) => (i + n - 1) % n,
+            None => 0,
+        };
+        let next = usable[next].clone();
+        let first = if host.selection.contains_key(&next.model) {
+            None
+        } else {
+            host.models
+                .trees
+                .get(&next.model)
+                .and_then(|m| m.visible_rows().first().map(|r| r.key.clone()))
+        };
+        self.state.borrow_mut().active_list = Some(next.clone());
+        if let Some(key) = first {
+            select(&self.host, &next, &key, cx);
+        }
+        cx.notify();
     }
 
     fn context_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -1261,8 +1340,14 @@ fn action_applies(action: &MenuItem, item: &gui_model::model::Item) -> bool {
 }
 
 /// The handler (and its argument) for a key a widget's button or select
-/// declared with `key`, or a list's row action on its selected row.
-fn element_key(tree: &Element, lhs: &str, host: &Host) -> Option<(HandlerId, Value)> {
+/// declared with `key`, or a list's row action on its selected row (in the
+/// keyboard's list, `keyboard`, when there's more than one).
+fn element_key(
+    tree: &Element,
+    lhs: &str,
+    host: &Host,
+    keyboard: Option<u64>,
+) -> Option<(HandlerId, Value)> {
     let mut found = None;
     tree.visit(&mut |el| {
         if found.is_some() {
@@ -1277,7 +1362,7 @@ fn element_key(tree: &Element, lhs: &str, host: &Host) -> Option<(HandlerId, Val
             } if k == lhs => found = Some((*h, via("key"))),
             Element::List {
                 model, row_actions, ..
-            } if !row_actions.is_empty() => {
+            } if !row_actions.is_empty() && keyboard.is_none_or(|k| k == *model) => {
                 let Some(selected) = host.selection.get(model) else {
                     return;
                 };

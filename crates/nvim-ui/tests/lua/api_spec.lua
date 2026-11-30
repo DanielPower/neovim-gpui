@@ -345,6 +345,55 @@ test("tab views", function()
   eq(closed, { "a" })
 end)
 
+test("splits take their panes by name or position, and keep an empty one", function()
+  local files, log = gui.list_model(), gui.log_model()
+  files:set({ { key = "a", text = "a" } })
+  local by_name = gui.split({ id = "main", ratio = 0.3, min_width = 400, vertical = false,
+    first = gui.list({ model = files, max_rows = 4 }), second = gui.log({ model = log }) })
+  gui.widget({ id = "spec.split", render = function()
+    return gui.col({ grow = true, by_name })
+  end })
+  t:show("spec.split")
+  local s = t:find("spec.split", { t = "split" })
+  eq({ s.id, s.ratio, s.min_width, s.vertical, s.first, s.second }, { "main", 0.3, 400, false, nil, nil })
+  eq(#s.c, 2)
+  eq({ s.c[1].t, s.c[1].max_rows, s.c[2].t }, { "list", 4, "log" })
+  -- The models of both panes are found, in order.
+  eq(#t:models("spec.split"), 2)
+
+  local positional = gui.split({ id = "x", gui.text("left"), gui.text("right") })
+  eq({ positional[1].t, positional[2].t, positional.t }, { "text", "text", "split" })
+  local one = gui.split({ id = "y", second = gui.text("only the second") })
+  eq({ one[1].t, one[2].t }, { "col", "text" })
+  local none = gui.split({ id = "z", false, gui.text("b") })
+  eq(none[1].t, "col")
+end)
+
+test("rows stretch, and fitted lists say how many rows", function()
+  local m = gui.tree_model()
+  m:set({})
+  gui.widget({ id = "spec.fit", render = function()
+    return gui.row({ align = "stretch",
+      gui.tree({ model = m, max_rows = 6, empty = "Nothing yet" }),
+      gui.col({ gui.text("beside") }) })
+  end })
+  t:show("spec.fit")
+  eq(t:find("spec.fit", { t = "row" }).align, "stretch")
+  local tree = t:find("spec.fit", { t = "tree" })
+  eq({ tree.max_rows, tree.empty }, { 6, "Nothing yet" })
+end)
+
+test("status items can be busy", function()
+  local item = gui.status_item({ id = "spec.build" })
+  item:set({ icon = "hammer", text = "Building", busy = true })
+  t:flush()
+  eq({ t.status["spec.build"].busy, t.status["spec.build"].icon }, { true, "hammer" })
+  item:set({ icon = "hammer", text = "Built" })
+  t:flush()
+  eq(t.status["spec.build"].busy, nil)
+  item:remove()
+end)
+
 if failures > 0 then
   os.exit(1)
 end

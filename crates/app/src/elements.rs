@@ -356,9 +356,10 @@ fn container(c: &Container, row: bool) -> gpui::Div {
         (Align::Start | Align::Between, false) => d,
         (Align::Center, _) => d.items_center(),
         (Align::End, _) => d.items_end(),
+        (Align::Stretch, _) => d.items_stretch(),
     };
     d = match c.justify {
-        Align::Start => d.justify_start(),
+        Align::Start | Align::Stretch => d.justify_start(),
         Align::Center => d.justify_center(),
         Align::End => d.justify_end(),
         Align::Between => d.justify_between(),
@@ -684,6 +685,25 @@ pub fn element(el: &Element, ctx: &Ctx, path: &str) -> AnyElement {
                 }
             }
             Element::Buffer { win } => crate::panes::buffer(*win, ctx, path),
+            Element::Split {
+                id,
+                ratio,
+                layout,
+                min_width,
+                min_size,
+                body,
+            } => crate::panes::split(
+                crate::panes::Split {
+                    id,
+                    ratio: *ratio,
+                    layout: *layout,
+                    min_width: *min_width,
+                    min_size: *min_size,
+                    body,
+                },
+                ctx,
+                path,
+            ),
             Element::Tabs {
                 items,
                 active,

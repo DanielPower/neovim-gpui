@@ -141,6 +141,25 @@ pub struct Saved {
     pub right: DockState,
     pub bottom: DockState,
     pub status: StatusOrder,
+    /// Ratios the user dragged `gui.split` dividers to, by widget and
+    /// split id ([`split_key`]).
+    pub splits: HashMap<String, f32>,
+}
+
+/// The name a split's ratio is saved under.
+pub fn split_key(widget: &str, id: &str) -> String {
+    format!("{widget}/{id}")
+}
+
+/// Where a split's divider goes: `ratio` of `total` (the space for both
+/// panes), kept so each pane is at least `min_size` when there's room for
+/// that. Returns the ratio to use.
+pub fn clamp_split(ratio: f32, total: f32, min_size: f32) -> f32 {
+    if total <= 0. {
+        return ratio.clamp(0., 1.);
+    }
+    let min = (min_size / total).min(0.5);
+    ratio.clamp(min, 1. - min)
 }
 
 impl Default for Saved {
@@ -150,6 +169,7 @@ impl Default for Saved {
             right: DockState::new(Side::Right),
             bottom: DockState::new(Side::Bottom),
             status: StatusOrder::default(),
+            splits: HashMap::new(),
         }
     }
 }
@@ -556,6 +576,33 @@ mod tests {
 
     fn w(side: Side, order: i64) -> WidgetDefaults {
         WidgetDefaults { side, order }
+    }
+
+    #[test]
+    fn split_ratios_are_saved_and_old_files_still_load() {
+        let dir = std::env::temp_dir().join(format!("gpui-split-{}", std::process::id()));
+        let path = dir.join("layout.json");
+        let mut saved = Saved::default();
+        saved.splits.insert(split_key("vcs", "main"), 0.3);
+        saved.save(&path).unwrap();
+        assert_eq!(Saved::load(&path).splits[&split_key("vcs", "main")], 0.3);
+        // A file from before splits were saved.
+        std::fs::write(&path, r#"{"left":{"open":true,"size":300}}"#).unwrap();
+        let old = Saved::load(&path);
+        assert!(old.splits.is_empty());
+        assert_eq!(old.left.size, 300.);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn split_ratios_keep_both_panes_usable() {
+        // 1000px: each pane at least 120px.
+        assert_eq!(clamp_split(0.5, 1000., 120.), 0.5);
+        assert_eq!(clamp_split(0.01, 1000., 120.), 0.12);
+        assert_eq!(clamp_split(0.99, 1000., 120.), 0.88);
+        // Too small for two minimum panes: they share it.
+        assert_eq!(clamp_split(0.1, 200., 120.), 0.5);
+        assert_eq!(clamp_split(0.3, 0., 120.), 0.3);
     }
 
     #[test]

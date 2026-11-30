@@ -590,13 +590,28 @@ impl Workspace {
                 text,
                 on_click,
                 tooltip,
+                busy,
                 ..
             } = spec;
-            if icon.is_none() && text.iter().all(|s| s.text.is_empty()) {
+            if icon.is_none() && !busy && text.iter().all(|s| s.text.is_empty()) {
                 return None;
             }
             let mut row = div().flex().flex_row().items_center().gap(px(5.));
-            if let Some(icon) = icon {
+            if *busy {
+                // Work in progress: the spinner busy rows have, in the
+                // icon's place (same width, so the text doesn't move).
+                row = row.child(
+                    div()
+                        .w(metrics.icon)
+                        .flex_none()
+                        .flex()
+                        .justify_center()
+                        .child(crate::elements::spinner(
+                            format!("status-busy-{id}"),
+                            chrome.accent,
+                        )),
+                );
+            } else if let Some(icon) = icon {
                 row = row.child(crate::elements::icon(
                     host,
                     icon,
