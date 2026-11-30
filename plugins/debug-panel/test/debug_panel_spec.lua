@@ -228,7 +228,6 @@ it("disables, enables and removes a breakpoint", function()
     return bps:get(key29) ~= nil and bps:get(key29).icon_hl == "gui.muted"
   end, 2000)
   -- Enabling it brings back its condition.
-  check(t:key(ID, "t") or true)
   t:action(bps, key29, "enable")
   local b29 = vim.tbl_filter(function(b)
     return b.line == 29
@@ -514,9 +513,11 @@ it("shows the console's buffer", function()
     return vim.bo[b].filetype == "dap-repl"
   end, api.nvim_list_bufs())
   eq(#repl, 1, "dap's REPL buffer exists, once")
-  -- It wasn't left in a split.
+  -- It wasn't left in a split (the testing module draws the panel's own
+  -- view as a hidden float).
   for _, w in ipairs(api.nvim_list_wins()) do
-    check(api.nvim_win_get_buf(w) ~= repl[1], "no window shows the REPL outside the panel")
+    local float = api.nvim_win_get_config(w).relative ~= ""
+    check(float or api.nvim_win_get_buf(w) ~= repl[1], "no window shows the REPL outside the panel")
   end
 end)
 

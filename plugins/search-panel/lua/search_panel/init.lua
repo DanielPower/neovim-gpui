@@ -34,8 +34,9 @@ local config = {
   -- Search again when a file is saved (while the panel shows), so fixed
   -- results go away.
   refresh_on_write = true,
-  -- Redraw the panel's controls only after typing pauses this long (ms).
-  typing_pause = 350,
+  -- Redraw the panel's controls only after typing pauses this long (ms);
+  -- 0 redraws at once.
+  typing_pause = 0,
   -- Sort the files by path. Off is faster in a big tree, but the order
   -- changes from search to search.
   sort = true,
@@ -1446,9 +1447,7 @@ local function body()
   })
 end
 
--- Draw the panel. While the user types, wait until they pause: drawing
--- gives the fields new handlers, and the GUI drops an input event sent to
--- the old ones (see the note in the README entry).
+-- Draw the panel, or with `typing_pause` set, wait until typing pauses.
 local draw
 render = function()
   if not widget then
@@ -1479,9 +1478,9 @@ draw = function()
       gui.row({
         gap = 4,
         field("query", { placeholder = "Search", grow = true, mono = true, autofocus = state.autofocus }),
-        gui.button({ icon = "case-sensitive", tooltip = "Match case", pressed = state.case, key = "c", on_click = set_toggle("case") }),
-        gui.button({ icon = "whole-word", tooltip = "Match whole word", pressed = state.word, key = "w", on_click = set_toggle("word") }),
-        gui.button({ icon = "regex", tooltip = "Use regular expression", pressed = state.regex, key = ".", on_click = set_toggle("regex") }),
+        gui.button({ icon = "case-sensitive", tooltip = "Match case", pressed = state.case, key = "<M-c>", on_click = set_toggle("case") }),
+        gui.button({ icon = "whole-word", tooltip = "Match whole word", pressed = state.word, key = "<M-w>", on_click = set_toggle("word") }),
+        gui.button({ icon = "regex", tooltip = "Use regular expression", pressed = state.regex, key = "<M-r>", on_click = set_toggle("regex") }),
       }),
       gui.row({
         gap = 4,

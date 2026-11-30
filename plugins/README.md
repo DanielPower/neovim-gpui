@@ -175,8 +175,8 @@ directory; in other Neovim frontends they do nothing.
   focuses it.
 - **search-panel** (`search_panel`): project-wide search and replace in the
   left dock. ripgrep searches Neovim's current directory as you type, with
-  toggles for match case (`c`), whole word (`w`) and regular expressions
-  (`.`), and files to include and exclude (globs or folder names). Results
+  toggles for match case (`Alt+c`), whole word (`Alt+w`) and regular
+  expressions (`Alt+r`), which work from the fields too, and files to include and exclude (globs or folder names). Results
   are a tree of files and their matching lines in the editor's font, with
   the matches highlighted; Enter opens one and `j`/`k` previews each. With a
   replacement, rows show the old text struck through beside the new one

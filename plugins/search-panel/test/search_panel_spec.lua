@@ -194,18 +194,18 @@ t:open(tree, "m\31b.txt\0311", "key")
 ----------------------------------------------------------------------------
 -- Match case, whole word, regex
 ----------------------------------------------------------------------------
-check(t:key(ID, "c"), "c toggles match case")
+check(t:key(ID, "<M-c>"), "Alt+c toggles match case")
 settle()
 check(t:find(ID, { t = "button", tooltip = "Match case" }).pressed, "match case pressed")
 eq(files(), { "a.lua 4", "b.txt 1", "crlf.txt 2", "sub/c.md 2", "uni.txt 1" }, "case-sensitive")
-check(t:key(ID, "w"), "w toggles whole word")
+check(t:key(ID, "<M-w>"), "Alt+w toggles whole word")
 settle()
 eq(files(), { "a.lua 3", "b.txt 1", "crlf.txt 2", "sub/c.md 2", "uni.txt 1" }, "whole word drops foobar")
 eq(marked(row("a.lua", 3)), "foobar = [foo] + 1")
 press("Match whole word")
 press("Match case")
 
-check(t:key(ID, "."), ". toggles regular expressions")
+check(t:key(ID, "<M-r>"), "Alt+r toggles regular expressions")
 settle()
 check(t:find(ID, { t = "input", placeholder = "Replace ($1 for a group)" }), "regex hint in the replace field")
 typ("Search", "fo+b")

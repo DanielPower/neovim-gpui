@@ -821,21 +821,18 @@ end
 -- Render
 ---------------------------------------------------------------------------
 
--- Rendering from a list's on_select is deferred a turn: a click on a leaf
--- sends on_select and on_open together, and rendering releases the
--- handlers the second one names.
+-- Renders asked for in one turn (on_select, then on_open for the same
+-- click) are drawn once.
 local render_pending = false
 local function render_soon()
   if render_pending then
     return
   end
   render_pending = true
-  -- A turn isn't always enough (the second event can come after it), so
-  -- wait a little.
-  vim.defer_fn(function()
+  vim.schedule(function()
     render_pending = false
     render()
-  end, 30)
+  end)
 end
 
 local function select_task(id)
