@@ -14,6 +14,7 @@ mod renderer;
 mod status;
 mod textfield;
 mod theme;
+mod titlebar;
 mod windows;
 mod workspace;
 

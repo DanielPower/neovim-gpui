@@ -102,6 +102,10 @@ pub struct Workspace {
         Option<gpui::FocusHandle>,
         gpui::Subscription,
     )>,
+    /// PROTOTYPE: the folder name and git branch shown in the title bar.
+    /// A real version would follow Neovim's cwd (DirChanged) and a git
+    /// watcher.
+    project: (String, Option<String>),
     _subscriptions: Vec<gpui::Subscription>,
 }
 
@@ -115,7 +119,11 @@ impl Workspace {
         // Before layout runs, guess how much room the frame takes so the
         // first grid is about the right size: the status bar. Docks show only
         // once widgets register, after startup.
-        let reserved = gpui::size(px(0.), crate::theme::UiMetrics::default().status);
+        let project = project_info(config.cwd.clone());
+        let reserved = gpui::size(
+            px(0.),
+            crate::theme::UiMetrics::default().status + crate::theme::UiMetrics::default().tab_bar,
+        );
         let editor = cx.new(|cx| Editor::new(config, reserved, window, cx));
         let chrome = Chrome::from_ui(editor.read(cx).ui());
         let host = cx.new(|_| Host::new(editor.downgrade(), chrome));
@@ -185,6 +193,7 @@ impl Workspace {
             hinted: None,
             remote_hint: None,
             picker: None,
+            project,
             _subscriptions: subscriptions,
         }
     }
@@ -652,6 +661,10 @@ impl Workspace {
                 tooltip.clone(),
             )
         } else if id == "layouts" {
+            // PROTOTYPE: shown in the title bar instead.
+            if id == "layouts" {
+                return None;
+            }
             let row = self.layouts(editor, host, chrome)?;
             (row, String::from("Layouts"), None, None)
         } else if id == "mode" {
@@ -855,6 +868,170 @@ impl Workspace {
         Some(row.into_any_element())
     }
 
+    /// PROTOTYPE: the title bar across the top of the window.
+    fn title_bar(&self, chrome: Chrome, editor: &Editor, window: &Window, cx: &App) -> AnyElement {
+        let host = self.host.read(cx);
+        let metrics = editor.ui_metrics();
+        let height = metrics.tab_bar - px(4.);
+        let controls = crate::titlebar::draws_controls(window);
+        let fullscreen = window.is_fullscreen();
+        let icon =
+            |name: &str, color| crate::elements::icon_sized(host, name, metrics.icon * 0.9, color);
+        let button = |id: &'static str| {
+            div()
+                .id(id)
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.))
+                .h(height - px(8.))
+                .px(px(6.))
+                .rounded(crate::theme::RADIUS_ROW)
+                .cursor_pointer()
+                .hover(move |s| s.bg(chrome.hover_bg))
+                // Buttons don't start a window drag.
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        };
+        let (name, branch) = &self.project;
+        let project = button("tb-project")
+            .text_color(chrome.panel_fg)
+            .font_weight(FontWeight::MEDIUM)
+            .child(icon("folder", chrome.muted))
+            .child(SharedString::from(name.clone()))
+            .child(icon("chevron-down", chrome.muted))
+            .on_click(|_, _, cx| cx.dispatch_action(&menu::OpenFolder));
+        let branch = branch.as_ref().map(|b| {
+            button("tb-branch")
+                .text_color(chrome.muted)
+                .child(icon("git-branch", chrome.muted))
+                .max_w(px(180.))
+                .overflow_hidden()
+                .child(div().truncate().child(SharedString::from(b.clone())))
+        });
+        let editor_entity = self.editor.clone();
+        let search = div()
+            .id("tb-search")
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.))
+            .w(px(300.))
+            .min_w(px(120.))
+            .h(height - px(10.))
+            .px(px(10.))
+            .rounded(crate::theme::RADIUS_ROW)
+            .bg(chrome.editor_bg)
+            .border_1()
+            .border_color(chrome.border)
+            .text_color(chrome.muted)
+            .text_size(metrics.small)
+            .cursor_pointer()
+            .hover(move |s| s.border_color(chrome.border_strong))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(move |_, _, cx| {
+                editor_entity.update(cx, |e, _| e.menu_command(":"));
+            })
+            .child(icon("search", chrome.muted))
+            .child(
+                div()
+                    .flex_1()
+                    .overflow_hidden()
+                    .child(SharedString::from(name.clone())),
+            )
+            .child(
+                div()
+                    .px(px(5.))
+                    .rounded(crate::theme::RADIUS_SM)
+                    .bg(chrome.badge_bg)
+                    .child(if cfg!(target_os = "macos") {
+                        "⌘P"
+                    } else {
+                        "Ctrl P"
+                    }),
+            );
+        let layout = &host.layout;
+        let dock_toggle = |id: &'static str, side: Side, icon_name: &'static str| {
+            let on = layout.visible(side);
+            let host = self.host.clone();
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(height - px(8.))
+                .rounded(crate::theme::RADIUS_ROW)
+                .cursor_pointer()
+                .hover(move |s| s.bg(chrome.hover_bg))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(move |_, _, cx| host.update(cx, |h, cx| h.toggle_dock(side, cx)))
+                .child(crate::elements::icon_sized(
+                    &self.host.read(cx),
+                    icon_name,
+                    metrics.icon * 0.9,
+                    if on { chrome.panel_fg } else { chrome.muted },
+                ))
+        };
+        let left = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(2.))
+            .flex_1()
+            .min_w_0()
+            .overflow_hidden()
+            .child(project)
+            .children(branch)
+            .children(
+                self.layouts(editor, host, chrome)
+                    .map(|l| div().ml(px(8.)).child(l)),
+            );
+        let right = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_end()
+            .gap(px(2.))
+            .flex_1()
+            .min_w_0()
+            .child(dock_toggle("tb-left", Side::Left, "panel-left"))
+            .child(dock_toggle("tb-bottom", Side::Bottom, "panel-bottom"))
+            .child(dock_toggle("tb-right", Side::Right, "panel-right"))
+            .when(!controls, |d| d.pr(px(6.)));
+        let bar = div()
+            .id("title-bar")
+            .flex()
+            .flex_row()
+            .flex_none()
+            .items_center()
+            .w_full()
+            .h(height)
+            .bg(chrome.panel_bg)
+            .border_b_1()
+            .border_color(chrome.border)
+            .text_size(metrics.text)
+            .text_color(chrome.panel_fg)
+            .map(|d| {
+                if cfg!(target_os = "macos") && !fullscreen {
+                    d.pl(crate::titlebar::TRAFFIC_LIGHTS)
+                } else {
+                    d.pl(px(6.))
+                }
+            })
+            .child(left)
+            .child(search)
+            .child(right)
+            .when(controls, |d| {
+                d.child(crate::titlebar::controls(
+                    chrome.panel_fg,
+                    chrome.hover_bg,
+                    chrome.error,
+                    crate::theme::on_color(chrome.error, chrome),
+                    height,
+                ))
+            });
+        crate::titlebar::draggable(bar).into_any_element()
+    }
+
     fn status_bar(&self, chrome: Chrome, editor: &Editor, height: Pixels, cx: &App) -> AnyElement {
         let host = self.host.read(cx);
         let half = |align: Align| -> Vec<AnyElement> {
@@ -969,6 +1146,7 @@ impl Render for Workspace {
         let font = editor.ui_font();
         let font_size = editor.ui_metrics().text;
         let status_bar = self.status_bar(chrome, editor, status_height(editor), cx);
+        let title_bar = self.title_bar(chrome, editor, window, cx);
         let layout = &self.host.read(cx).layout;
         let show = |side| layout.visible(side);
         let size = |side| px(layout.dock(side).size);
@@ -1027,7 +1205,7 @@ impl Render for Workspace {
             );
         }
 
-        div()
+        let content = div()
             .size_full()
             .flex()
             .flex_col()
@@ -1100,9 +1278,11 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &menu::ToggleBottomDock, _, cx| {
                 this.toggle_dock(Side::Bottom, cx)
             }))
+            .child(title_bar)
             .child(row)
             .child(status_bar)
-            .children(self.picker.as_ref().map(|(view, _, _)| view.clone()))
+            .children(self.picker.as_ref().map(|(view, _, _)| view.clone()));
+        crate::titlebar::frame(content.into_any_element(), chrome.border_strong, window)
     }
 }
 
@@ -1111,4 +1291,25 @@ fn map_get<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
         .iter()
         .find(|(k, _)| k.as_str() == Some(key))
         .map(|(_, v)| v)
+}
+
+/// PROTOTYPE: the folder's name and its git branch, for the title bar.
+fn project_info(cwd: Option<std::path::PathBuf>) -> (String, Option<String>) {
+    let dir = cwd
+        .or_else(|| std::env::current_dir().ok())
+        .unwrap_or_default();
+    let name = dir
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| dir.display().to_string());
+    let branch = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&dir)
+        .args(["branch", "--show-current"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|b| !b.is_empty());
+    (name, branch)
 }
