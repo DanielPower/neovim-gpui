@@ -552,3 +552,55 @@ fn sideways_limits_follow_the_cursor_line() {
     drain(&rx, &mut ui, &mut pending, 300);
     assert_eq!(ui.scroll[&grid].h.view(), Some((0, Some(79))));
 }
+
+/// Window borders are told apart by layout, not highlight: with
+/// `laststatus=3` the border between stacked windows is a `WinSeparator` row,
+/// and it still has to drag up and down.
+#[test]
+fn borders_between_windows_know_their_direction() {
+    use nvim_ui::ui::Border;
+    for laststatus in [2, 3] {
+        let Some((nvim, rx)) = spawn() else { return };
+        block_on(nvim.ui_attach(40, 10, &UiOptions::default())).expect("ui_attach");
+        let mut ui = nvim_ui::ui::UiState::default();
+        let mut pending = Vec::new();
+        drain(&rx, &mut ui, &mut pending, 300);
+        // Left column split in two, one window on the right:
+        //   rows 0-3 left top, row 4 border, rows 5-7 left bottom, col 20 border.
+        block_on(nvim.input(&format!(
+            ":set laststatus={laststatus}<CR>:vsplit<CR>:split<CR>"
+        )))
+        .unwrap();
+        drain(&rx, &mut ui, &mut pending, 800);
+        assert_eq!(
+            ui.border_at(0, 20),
+            Some(Border::Vertical),
+            "ls={laststatus}"
+        );
+        assert_eq!(
+            ui.border_at(7, 20),
+            Some(Border::Vertical),
+            "ls={laststatus}"
+        );
+        assert_eq!(
+            ui.border_at(4, 0),
+            Some(Border::Horizontal),
+            "ls={laststatus}"
+        );
+        assert_eq!(
+            ui.border_at(4, 19),
+            Some(Border::Horizontal),
+            "ls={laststatus}"
+        );
+        assert_eq!(
+            ui.border_at(4, 25),
+            None,
+            "ls={laststatus}: inside a window"
+        );
+        assert_eq!(ui.border_at(0, 5), None, "ls={laststatus}: inside a window");
+        // The bottom statusline resizes the command line, not a split.
+        for row in 8..10 {
+            assert_eq!(ui.border_at(row, 5), None, "ls={laststatus} row {row}");
+        }
+    }
+}

@@ -76,8 +76,9 @@ pub struct Workspace {
     editor: Entity<Editor>,
     host: Entity<Host>,
     docks: [Entity<DockView>; 3],
-    /// A dock edge was dragged and the new size isn't saved yet.
-    resized: bool,
+    /// The dock whose edge is being dragged; its new size is saved when the
+    /// drag ends.
+    resizing: Option<Side>,
     /// The dock (by index) that had focus when Neovim asked a question;
     /// it gets focus back once answered.
     answering_for: Option<usize>,
@@ -163,7 +164,7 @@ impl Workspace {
             editor,
             host,
             docks,
-            resized: false,
+            resizing: None,
             answering_for: None,
             pending_import: import,
             tab_drag: None,
@@ -476,7 +477,10 @@ impl Workspace {
             h.layout.set_size(side, size.into());
             cx.notify();
         });
-        self.resized = true;
+        if self.resizing != Some(side) {
+            self.resizing = Some(side);
+            cx.notify();
+        }
     }
 
     fn status_height(&self, cx: &App) -> Pixels {
@@ -492,15 +496,44 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// The draggable line between a dock and the editor.
-    fn splitter(&self, side: Side, chrome: &Chrome) -> AnyElement {
+    /// A dock edge drag ended: save the new size.
+    fn end_resize(&mut self, cx: &mut Context<Self>) {
+        if self.resizing.take().is_some() {
+            self.host.update(cx, |h, cx| h.layout_changed(cx));
+            cx.notify();
+        }
+    }
+
+    /// Put a dock back to its default size (double-clicking its edge).
+    fn reset_size(&mut self, side: Side, cx: &mut Context<Self>) {
+        self.host.update(cx, |h, cx| {
+            h.layout.set_size(side, side.default_size());
+            h.layout_changed(cx);
+        });
+    }
+
+    /// The draggable line between a dock and the editor. It lights up when
+    /// hovered or dragged, so the grab area is easy to find.
+    fn splitter(&self, side: Side, chrome: &Chrome, cx: &mut Context<Self>) -> AnyElement {
+        let active = self.resizing == Some(side);
+        let group = SharedString::from(format!("dock-edge-{}", side.name()));
+        let accent = chrome.accent;
         let grab = div()
-            .id(SharedString::from(format!("dock-edge-{}", side.name())))
+            .id(group.clone())
+            .group(group.clone())
             .flex_none()
             .on_drag(DraggedEdge(side), |_, _, _, cx| cx.new(|_| NoPreview))
             // Don't let the press reach the editor underneath.
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
-        let line = div().bg(chrome.border);
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, e: &gpui::ClickEvent, _, cx| {
+                if e.click_count() == 2 {
+                    this.reset_size(side, cx);
+                }
+            }));
+        let line = div()
+            .bg(if active { accent } else { chrome.border })
+            .group_hover(group, move |s| s.bg(accent));
+        let thick = if active { px(2.) } else { px(1.) };
         match side {
             Side::Left | Side::Right => grab
                 .w(SPLITTER)
@@ -509,7 +542,7 @@ impl Workspace {
                 .flex()
                 .flex_row()
                 .justify_center()
-                .child(line.w(px(1.)).h_full()),
+                .child(line.w(thick).h_full()),
             Side::Bottom => grab
                 .h(SPLITTER)
                 .w_full()
@@ -517,7 +550,7 @@ impl Workspace {
                 .flex()
                 .flex_col()
                 .justify_center()
-                .child(line.h(px(1.)).w_full()),
+                .child(line.h(thick).w_full()),
         }
         .into_any_element()
     }
@@ -738,13 +771,15 @@ impl Render for Workspace {
                 .child(tabs),
         );
         if bottom {
-            middle = middle.child(self.splitter(Side::Bottom, &chrome)).child(
-                div()
-                    .h(bottom_size)
-                    .w_full()
-                    .flex_none()
-                    .child(self.dock(Side::Bottom)),
-            );
+            middle = middle
+                .child(self.splitter(Side::Bottom, &chrome, cx))
+                .child(
+                    div()
+                        .h(bottom_size)
+                        .w_full()
+                        .flex_none()
+                        .child(self.dock(Side::Bottom)),
+                );
         }
         let mut row = div().flex().flex_row().flex_1().min_h_0().w_full();
         if left {
@@ -756,11 +791,11 @@ impl Render for Workspace {
                         .flex_none()
                         .child(self.dock(Side::Left)),
                 )
-                .child(self.splitter(Side::Left, &chrome));
+                .child(self.splitter(Side::Left, &chrome, cx));
         }
         row = row.child(middle);
         if right {
-            row = row.child(self.splitter(Side::Right, &chrome)).child(
+            row = row.child(self.splitter(Side::Right, &chrome, cx)).child(
                 div()
                     .w(right_size)
                     .h_full()
@@ -797,7 +832,11 @@ impl Render for Workspace {
                     move |_, _, window, _| {
                         window.on_mouse_event(move |_: &MouseUpEvent, phase, window, cx| {
                             if phase == DispatchPhase::Capture {
-                                this.update(cx, |ws, cx| ws.end_tab_drag(window, cx)).ok();
+                                this.update(cx, |ws, cx| {
+                                    ws.end_tab_drag(window, cx);
+                                    ws.end_resize(cx);
+                                })
+                                .ok();
                             }
                         });
                     },
@@ -808,11 +847,7 @@ impl Render for Workspace {
             // Save the new size once the drag ends.
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    if std::mem::take(&mut this.resized) {
-                        this.host.update(cx, |h, cx| h.layout_changed(cx));
-                    }
-                }),
+                cx.listener(|this, _, _, cx| this.end_resize(cx)),
             )
             .on_action(
                 cx.listener(|this, _: &menu::ToggleLeftDock, _, cx| {

@@ -10,13 +10,13 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AsyncWindowContext, Bounds, Context, CursorStyle, ElementInputHandler, EntityInputHandler,
-    FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
-    Point, ScrollDelta, ScrollEvent, TouchPhase, UTF16Selection, WeakEntity, Window, canvas, div,
-    prelude::*, px, rgb,
+    FocusHandle, HitboxBehavior, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, Point, ScrollDelta, ScrollEvent, TouchPhase, UTF16Selection, WeakEntity,
+    Window, canvas, div, prelude::*, px, rgb,
 };
 use nvim_ui::gesture::{Axis, Phase, ScrollRequest, Scroller};
 use nvim_ui::redraw::{GridId, Handle, RedrawEvent, decode_redraw};
-use nvim_ui::ui::{GLOBAL_GRID, UiState};
+use nvim_ui::ui::{Border, GLOBAL_GRID, UiState};
 use nvim_ui::{
     BufferState, CONFIG_NOTIFICATION, MIN_VERSION, Neovim, Notification, SCROLLED_NOTIFICATION,
     STATE_NOTIFICATION, SpawnConfig, UI_NOTIFICATION, UiOptions, VIEW_NOTIFICATION,
@@ -593,6 +593,8 @@ impl Editor {
             grid,
             last_cell: (r as i64, c as i64),
         });
+        // Keep the pointer while the drag leaves the editor.
+        cx.notify();
     }
 
     fn mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -666,30 +668,16 @@ impl Editor {
         if grid != GLOBAL_GRID {
             return CursorStyle::IBeam;
         }
-        let Some(cell) = self
-            .ui
-            .grids
-            .get(&grid)
-            .and_then(|g| g.cell(r as usize, c as usize))
-        else {
-            return CursorStyle::Arrow;
-        };
-        let is = |groups: &[&str]| {
-            groups
-                .iter()
-                .any(|g| self.ui.hl_groups.get(*g) == Some(&cell.hl))
-        };
-        if is(&["WinSeparator", "VertSplit"]) {
-            CursorStyle::ResizeLeftRight
-        } else if is(&["StatusLine", "StatusLineNC"]) {
-            CursorStyle::ResizeUpDown
-        } else {
-            CursorStyle::Arrow
+        match self.ui.border_at(r, c) {
+            Some(Border::Vertical) => CursorStyle::ResizeLeftRight,
+            Some(Border::Horizontal) => CursorStyle::ResizeUpDown,
+            None => CursorStyle::Arrow,
         }
     }
 
-    fn mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
+    fn mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         let Some(drag) = self.drag.take() else { return };
+        cx.notify();
         let (r, c) = self
             .cell_in_grid(drag.grid, self.local(event.position))
             .unwrap_or(drag.last_cell);
@@ -1154,6 +1142,7 @@ impl Render for Editor {
         let entity = cx.entity();
         let focus_handle = self.focus_handle.clone();
         let pointer = self.pointer;
+        let dragging = self.drag.is_some();
         let shared_bounds = self.bounds.clone();
         div()
             .size_full()
@@ -1211,15 +1200,24 @@ impl Render for Editor {
                             shared_bounds.set(Some(bounds));
                             window.on_next_frame(|window, _| window.refresh());
                         }
+                        window.insert_hitbox(bounds, HitboxBehavior::Normal)
                     },
-                    move |bounds, (), window, cx| {
+                    move |bounds, hitbox, window, cx| {
                         // Text typed or composed with an IME arrives through this.
                         window.handle_input(
                             &focus_handle,
                             ElementInputHandler::new(bounds, entity),
                             cx,
                         );
-                        window.set_window_cursor_style(pointer);
+                        // Only over the editor, so the docks' edges and
+                        // widgets keep their own pointers. While dragging (a
+                        // split border, a selection) keep it wherever the
+                        // mouse goes.
+                        if dragging {
+                            window.set_window_cursor_style(pointer);
+                        } else {
+                            window.set_cursor_style(pointer, &hitbox);
+                        }
                         // Floats and panels near the edge stay off the docks.
                         let mask = gpui::ContentMask { bounds };
                         window.with_content_mask(Some(mask), |window| {

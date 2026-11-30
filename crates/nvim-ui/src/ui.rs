@@ -171,6 +171,14 @@ impl Placement {
     }
 }
 
+/// A border between windows, named by the direction it runs: a vertical one
+/// sits between side-by-side windows and drags left and right.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Border {
+    Vertical,
+    Horizontal,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CursorPos {
     pub grid: GridId,
@@ -949,6 +957,42 @@ impl UiState {
             }
         }
         None
+    }
+
+    /// What kind of window border a global-grid cell is, worked out from the
+    /// window layout rather than highlights: with `laststatus=3` the borders
+    /// between stacked windows use `WinSeparator` just like side-by-side ones,
+    /// and statusline plugins paint their own highlights.
+    pub fn border_at(&self, row: u64, col: u64) -> Option<Border> {
+        let windows: Vec<(u64, u64, u64, u64)> = self
+            .placements
+            .iter()
+            .filter_map(|(grid, p)| match *p {
+                Placement::Window { row, col, .. } => {
+                    let g = self.grids.get(grid)?;
+                    Some((row, col, g.height as u64, g.width as u64))
+                }
+                _ => None,
+            })
+            .collect();
+        let vertical = windows
+            .iter()
+            .any(|&(r, c, h, w)| col == c + w && row >= r && row < r + h);
+        if vertical {
+            return Some(Border::Vertical);
+        }
+        // A statusline (or separator) row under a window, with another window
+        // below it: dragging it moves the split. The bottom one is the global
+        // or last statusline, where a drag would change 'cmdheight' instead.
+        let horizontal = windows.iter().any(|&(r, c, h, w)| {
+            row == r + h
+                && col >= c
+                && col <= c + w
+                && windows
+                    .iter()
+                    .any(|&(r2, c2, _, w2)| r2 == row + 1 && c2 <= c + w && c2 + w2 >= c)
+        });
+        horizontal.then_some(Border::Horizontal)
     }
 
     /// Where a grid's top-left corner is, in global-grid cells.

@@ -26,7 +26,7 @@ closing the window runs `:confirm qall`, so unsaved changes prompt first.
 - **Docks and status bar.** Like VS Code, the window has a left, right and
   bottom dock around the editor, for panels that plugins add. Show or hide
   them with `:Gpui toggle left|right|bottom` (Cmd+B, Cmd+Option+B and Cmd+J on
-  macOS, or the View menu) and drag their edges to resize; the layout is
+  macOS, or the View menu) and drag their edges to resize (double-click an edge for the default size); the layout is
   saved in `~/.local/state/neovim-gpui/layout.json`. The status bar along the
   bottom shows the mode (`-- INSERT --`), pending keys (`showcmd`), the search
   count and the ruler, which Neovim would otherwise put on its message line.
