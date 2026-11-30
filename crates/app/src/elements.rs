@@ -404,6 +404,89 @@ pub fn popover_shadow(chrome: Chrome) -> Vec<gpui::BoxShadow> {
     }]
 }
 
+/// A context menu's card (docs/design.md, "Context menus"): raised, with
+/// a `border_strong` hairline and the popover shadow. It takes the clicks
+/// on it; add the rows with [`menu_row`] and [`menu_separator`].
+pub fn menu_panel(id: &'static str, chrome: Chrome) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_col()
+        .p(crate::theme::SPACE_1)
+        .min_w(px(180.))
+        .rounded(crate::theme::RADIUS_POPOVER)
+        .border_1()
+        .border_color(chrome.border_strong)
+        .bg(chrome.raised_bg)
+        .text_color(chrome.panel_fg)
+        .shadow(popover_shadow(chrome))
+        // Clicks on the menu don't reach what's underneath.
+        .occlude()
+}
+
+/// A context menu row, `popup_row` tall: on `selection_bg` while the
+/// keyboard is on it (`on`) or the pointer is over it, `muted` and inert
+/// when disabled. Returns it with its text colour, for icons.
+pub fn menu_row(
+    id: impl Into<gpui::ElementId>,
+    chrome: Chrome,
+    ui: crate::theme::UiMetrics,
+    on: bool,
+    disabled: bool,
+) -> (gpui::Stateful<gpui::Div>, Hsla) {
+    let fg = if disabled {
+        chrome.muted
+    } else if on {
+        chrome.selection_fg
+    } else {
+        chrome.panel_fg
+    };
+    let row = div()
+        .id(id)
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(crate::theme::SPACE_2)
+        .h(ui.popup_row)
+        .px(crate::theme::SPACE_2)
+        .rounded(crate::theme::RADIUS_ROW)
+        .text_color(fg)
+        .when(on, |d| d.bg(chrome.selection_bg))
+        .when(!disabled, |d| {
+            d.cursor_pointer()
+                .hover(move |s| s.bg(chrome.selection_bg).text_color(chrome.selection_fg))
+        });
+    (row, fg)
+}
+
+/// A line between groups of context menu entries: `border_strong`, as
+/// `border` hardly shows on the raised surface.
+pub fn menu_separator(chrome: Chrome) -> gpui::Div {
+    div()
+        .flex_none()
+        .w_full()
+        .py(crate::theme::SPACE_1)
+        .px(crate::theme::SPACE_2)
+        .child(div().h(px(1.)).w_full().bg(chrome.border_strong))
+}
+
+/// The entry the keyboard moves to in a menu, given which entries it can
+/// stop on: the next one (`forward`) or the previous one, wrapping, or the
+/// first or last when it's on none.
+pub fn menu_step(selectable: &[bool], selected: Option<usize>, forward: bool) -> Option<usize> {
+    let stops: Vec<usize> = (0..selectable.len()).filter(|&i| selectable[i]).collect();
+    let n = stops.len();
+    let at = selected.and_then(|s| stops.iter().position(|&i| i == s));
+    let next = match (at, forward) {
+        (_, _) if n == 0 => return None,
+        (Some(p), true) => (p + 1) % n,
+        (Some(p), false) => (p + n - 1) % n,
+        (None, true) => 0,
+        (None, false) => n - 1,
+    };
+    Some(stops[next])
+}
+
 /// A tooltip: a small panel with text, and the key that does the same.
 pub struct Tooltip {
     text: SharedString,
@@ -1838,5 +1921,22 @@ impl Render for DragGhost {
             .shadow(popover_shadow(self.chrome))
             .child(self.label.clone())
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::menu_step;
+
+    #[test]
+    fn menu_keys_skip_separators_and_wrap() {
+        // Inspect, separator, Paste, Select All.
+        let stops = [true, false, true, true];
+        assert_eq!(menu_step(&stops, None, true), Some(0));
+        assert_eq!(menu_step(&stops, None, false), Some(3));
+        assert_eq!(menu_step(&stops, Some(0), true), Some(2));
+        assert_eq!(menu_step(&stops, Some(2), false), Some(0));
+        assert_eq!(menu_step(&stops, Some(3), true), Some(0));
+        assert_eq!(menu_step(&[false, false], None, true), None);
     }
 }

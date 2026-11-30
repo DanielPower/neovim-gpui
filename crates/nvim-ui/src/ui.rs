@@ -311,6 +311,28 @@ pub struct Popupmenu {
     pub anchor: PopupmenuAnchor,
 }
 
+/// The window handle of a float that belongs to no window: Neovim's own
+/// popup menu grid.
+const MENU_WIN: Handle = Handle(-1);
+
+/// Neovim's mouse menu (the `PopUp` menu `'mousemodel'` `popup` shows on a
+/// right click, or any menu `:popup` shows). Even with `ext_popupmenu`
+/// Neovim draws it itself, into a float grid that belongs to no window,
+/// and waits for a key or click on it (`pum_show_popupmenu()`): this is
+/// what that grid shows, so a GUI can draw it its own way and answer it
+/// with a click on the grid or `<Esc>`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MouseMenu {
+    pub grid: GridId,
+    /// The entries, one per grid row, in Neovim's order; `None` is a
+    /// separator. Neovim leaves out the entries that are disabled or have
+    /// nothing for the current mode.
+    pub items: Vec<Option<String>>,
+    /// Different for each menu shown, so a GUI can tell a new one (after a
+    /// right click elsewhere, say) from the one it answered.
+    pub serial: u64,
+}
+
 /// A message shown with `ext_messages`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Message {
@@ -425,6 +447,11 @@ pub struct UiState {
     /// Set once the user turns `ext_messages` off; Neovim then draws the
     /// mode, showcmd and messages in its own command line row.
     pub ext_messages_disabled: bool,
+    /// Set once the user turns `ext_popupmenu` off; Neovim then draws the
+    /// completion menu in a grid of its own too, like the mouse menu.
+    pub ext_popupmenu_disabled: bool,
+    /// Counts the mouse menus Neovim has shown (see [`UiState::mouse_menu`]).
+    mouse_menu_serial: u64,
     /// Viewport and smooth-scroll state for each window grid.
     pub scroll: HashMap<GridId, WindowScroll>,
     /// Each window's `leftcol` and its limit, as Neovim last reported them
@@ -545,6 +572,10 @@ impl UiState {
                 screen_pos: (row, col),
                 ..
             } => {
+                // A mouse menu that wasn't showing: a new one.
+                if win == MENU_WIN && !self.placements.contains_key(&grid) {
+                    self.mouse_menu_serial += 1;
+                }
                 self.placements.insert(
                     grid,
                     Placement::Float {
@@ -907,6 +938,31 @@ impl UiState {
             .map_or(row as f32, |s| s.visual_row(row))
     }
 
+    /// The mouse menu Neovim is showing, if any (see [`MouseMenu`]).
+    pub fn mouse_menu(&self) -> Option<MouseMenu> {
+        // Without `ext_popupmenu`, the completion menu is such a grid too.
+        if self.ext_popupmenu_disabled {
+            return None;
+        }
+        let (&grid, _) = self
+            .placements
+            .iter()
+            .find(|(_, p)| matches!(p, Placement::Float { win, .. } if *win == MENU_WIN))?;
+        let g = self.grids.get(&grid)?;
+        let items = (0..g.height)
+            .map(|r| {
+                let text = g.row_text(r);
+                let text = text.trim();
+                (!text.is_empty()).then(|| text.to_string())
+            })
+            .collect();
+        Some(MouseMenu {
+            grid,
+            items,
+            serial: self.mouse_menu_serial,
+        })
+    }
+
     /// Forget what an `ext_*` extension was showing once it's turned off;
     /// Neovim draws that part in the grid from then on.
     fn extension_disabled(&mut self, name: &str) {
@@ -915,7 +971,10 @@ impl UiState {
                 self.cmdlines.clear();
                 self.cmdline_block.clear();
             }
-            "ext_popupmenu" => self.popupmenu = None,
+            "ext_popupmenu" => {
+                self.popupmenu = None;
+                self.ext_popupmenu_disabled = true;
+            }
             "ext_messages" => {
                 self.ext_messages_disabled = true;
                 self.messages.clear();

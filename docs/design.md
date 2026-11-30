@@ -346,8 +346,24 @@ the frame (`renderer/floats.rs`):
   `★` characters, whose size and baseline depend on the font.
 - **Context menus:** raised, `popup_row` rows, an icon column when any
   entry has an icon (or a check), key hints right-aligned in `muted`
-  `ui.small`, disabled entries `muted` without hover. They take the
-  keyboard while open: the keyboard's entry is on `selection_bg`.
+  `ui.small`, disabled entries `muted` without hover, and a
+  `border_strong` hairline between groups (`border` hardly shows on the
+  raised surface). They take the keyboard while open: the keyboard's
+  entry is on `selection_bg`. Build them with `elements::menu_panel`,
+  `menu_row`, `menu_separator` and `menu_step`, so they all look and move
+  alike.
+- **Neovim's mouse menu** (`'mousemodel'` `popup`, `:popup`) is one of
+  these context menus. Neovim draws it itself even with `ext_popupmenu`,
+  into a float grid of no window, and waits in a loop for a key or click
+  on it; `UiState::mouse_menu` reads the entries back from that grid
+  (blank rows are separators; Neovim has already run `MenuPopup` and left
+  out entries that are disabled or not for the mode, so LSP's and the
+  user's `PopUp` entries just show up). The grid isn't drawn: the editor
+  shows the menu where Neovim placed it, and answers Neovim's loop with a
+  click on the chosen entry's row of the grid, or `<Esc>`. A click off
+  the menu closes it and goes no further, except a right click, which
+  opens it again there; letting go of the right button on an entry picks
+  it, as in Neovim.
 - **Logs:** a process's output on the sunken surface (`editor_bg`, `border`
   hairline, 6px radius and padding), in the editor's font at `ui.small`,
   one line per row with no wrapping (it scrolls sideways). ANSI colours are
