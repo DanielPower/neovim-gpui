@@ -39,7 +39,8 @@ impl Side {
         }
     }
 
-    fn index(self) -> usize {
+    /// Its place in arrays of the three docks: left, right, bottom.
+    pub fn index(self) -> usize {
         match self {
             Side::Left => 0,
             Side::Right => 1,
@@ -304,6 +305,10 @@ pub struct Layout {
     /// Registered widgets and status items (the built-in items too).
     widgets: HashSet<String>,
     status_items: HashSet<String>,
+    /// The side docks in the order they were last opened, latest last. When
+    /// the window is too small for both, the one opened longest ago is left
+    /// out.
+    opened: Vec<Side>,
 }
 
 impl Layout {
@@ -382,6 +387,72 @@ impl Layout {
             .any(|a| !self.composition.status[a.index()].is_empty())
     }
 
+    /// How big each visible dock is drawn in an area `width` × `height` (the
+    /// window above the status bar), so the editor keeps at least
+    /// `editor_min` (width, height) and nothing runs off the edge. `None` is
+    /// a dock that isn't drawn: closed, or no room for it even at
+    /// [`MIN_DOCK_SIZE`]. Side bars that don't fit at their sizes shrink in
+    /// proportion down to the floor; then the one opened longest ago goes.
+    /// The saved sizes and open states are left alone, so the docks come
+    /// back as they were when the window grows. `splitter` is the room each
+    /// drawn dock's edge takes.
+    pub fn fit(
+        &self,
+        width: f32,
+        height: f32,
+        editor_min: (f32, f32),
+        splitter: f32,
+    ) -> [Option<f32>; 3] {
+        let mut out = [None; 3];
+        // Latest opened first, so the one opened longest ago goes first.
+        // Until either is opened in this window, the left one stays.
+        let rank = |side: Side| {
+            self.opened
+                .iter()
+                .position(|&s| s == side)
+                .map_or(-(side.index() as isize), |i| i as isize + 1)
+        };
+        let mut sides: Vec<Side> = [Side::Left, Side::Right]
+            .into_iter()
+            .filter(|&s| self.visible(s))
+            .collect();
+        sides.sort_by_key(|&s| std::cmp::Reverse(rank(s)));
+        loop {
+            let room = width - editor_min.0 - splitter * sides.len() as f32;
+            let floor = MIN_DOCK_SIZE * sides.len() as f32;
+            if room >= floor {
+                let want: Vec<f32> = sides
+                    .iter()
+                    .map(|&s| self.dock(s).size.max(MIN_DOCK_SIZE))
+                    .collect();
+                let total: f32 = want.iter().sum();
+                // Shrink only the part above the floor, so each keeps its
+                // share without going under it.
+                let scale = if total <= room {
+                    1.
+                } else {
+                    (room - floor) / (total - floor)
+                };
+                for (&side, size) in sides.iter().zip(want) {
+                    let fitted = MIN_DOCK_SIZE + (size - MIN_DOCK_SIZE) * scale;
+                    out[side.index()] = Some(fitted.floor());
+                }
+                break;
+            }
+            if sides.pop().is_none() {
+                break;
+            }
+        }
+        if self.visible(Side::Bottom) {
+            let room = height - editor_min.1 - splitter;
+            let size = self.dock(Side::Bottom).size.max(MIN_DOCK_SIZE);
+            if room >= MIN_DOCK_SIZE {
+                out[Side::Bottom.index()] = Some(size.min(room).floor());
+            }
+        }
+        out
+    }
+
     /// The first dock the layout puts a widget in.
     pub fn side_of(&self, id: &str) -> Option<Side> {
         Side::ALL
@@ -411,7 +482,15 @@ impl Layout {
     pub fn set_open(&mut self, side: Side, open: bool) {
         if self.has_widgets(side) {
             self.dock_mut(side).open = open;
+            if open {
+                self.opened_now(side);
+            }
         }
+    }
+
+    fn opened_now(&mut self, side: Side) {
+        self.opened.retain(|&s| s != side);
+        self.opened.push(side);
     }
 
     pub fn set_size(&mut self, side: Side, size: f32) {
@@ -424,6 +503,7 @@ impl Layout {
         let dock = self.dock_mut(side);
         dock.active = Some(id.to_string());
         dock.open = true;
+        self.opened_now(side);
         Some(side)
     }
 
@@ -432,6 +512,7 @@ impl Layout {
         let dock = self.dock_mut(side);
         dock.active = Some(id.to_string());
         dock.open = true;
+        self.opened_now(side);
     }
 
     /// A plugin registered (or re-registered) a widget.
@@ -721,6 +802,37 @@ mod tests {
         assert!(!l.toggle(Side::Left));
         assert!(!l.visible(Side::Left));
         assert!(l.toggle(Side::Left));
+    }
+
+    #[test]
+    fn docks_fit_the_window() {
+        let mut l = Layout::new(Saved::default());
+        let mut c = composition("", &["a"], &["b"]);
+        c.docks[Side::Bottom.index()] = ids(&["c"]);
+        l.set_composition(c);
+        for id in ["a", "b", "c"] {
+            l.register_widget(id);
+        }
+        let fit = |l: &Layout, w, h| l.fit(w, h, (300., 200.), 5.);
+        // Room for everything: as saved.
+        assert_eq!(fit(&l, 1280., 800.), [Some(260.), Some(260.), Some(220.)]);
+        // Shrunk evenly above the floor.
+        assert_eq!(fit(&l, 700., 500.), [Some(195.), Some(195.), Some(220.)]);
+        l.set_size(Side::Left, 400.);
+        let [left, right, _] = fit(&l, 700., 500.);
+        assert!(left.unwrap() > right.unwrap() && right.unwrap() >= MIN_DOCK_SIZE);
+        assert!(left.unwrap() + right.unwrap() + 10. <= 400.);
+        // No room for two: the right one goes, then the left.
+        assert_eq!(fit(&l, 500., 400.), [Some(195.), None, Some(195.)]);
+        assert_eq!(fit(&l, 400., 300.), [None, None, None]);
+        // Saved sizes are untouched.
+        assert_eq!(l.dock(Side::Left).size, 400.);
+        assert_eq!(l.dock(Side::Right).size, 260.);
+        // The dock opened last wins the room.
+        l.set_open(Side::Right, true);
+        assert_eq!(fit(&l, 500., 400.), [None, Some(195.), Some(195.)]);
+        l.activate("a");
+        assert_eq!(fit(&l, 500., 400.), [Some(195.), None, Some(195.)]);
     }
 
     #[test]

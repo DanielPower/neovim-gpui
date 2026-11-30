@@ -38,6 +38,10 @@ fn status_height(editor: &Editor) -> Pixels {
 }
 /// The width of the grab area of a dock's edge.
 const SPLITTER: Pixels = px(5.);
+/// The editor's minimum size in cells: docks shrink, then hide, before the
+/// editor gets smaller than this.
+const MIN_EDITOR_COLUMNS: f32 = 32.;
+const MIN_EDITOR_ROWS: f32 = 8.;
 
 /// The value carried while a dock edge is dragged.
 #[derive(Clone, Copy)]
@@ -484,18 +488,19 @@ impl Workspace {
             Side::Right => viewport.width - position.x,
             Side::Bottom => viewport.height - status - position.y,
         };
-        let layout = &self.host.read(cx).layout;
-        // Leave the editor room for a few columns or rows.
+        // Leave the editor its minimum beside the other dock as drawn.
+        let fitted = self.fitted(window, cx);
+        let (min_width, min_height) = self.editor_min(cx);
         let max = match side {
             Side::Left | Side::Right => {
                 let other = [Side::Left, Side::Right]
                     .into_iter()
-                    .filter(|s| *s != side && layout.visible(*s))
-                    .map(|s| px(layout.dock(s).size))
+                    .filter_map(|s| if s == side { None } else { fitted[s.index()] })
+                    .map(|size| size + SPLITTER)
                     .sum::<Pixels>();
-                viewport.width - other - px(160.)
+                viewport.width - other - min_width - SPLITTER
             }
-            Side::Bottom => viewport.height - status - px(120.),
+            Side::Bottom => viewport.height - status - min_height - SPLITTER,
         };
         let size = size.min(max).max(px(MIN_DOCK_SIZE));
         self.host.update(cx, |h, cx| {
@@ -515,6 +520,38 @@ impl Workspace {
         } else {
             px(0.)
         }
+    }
+
+    /// The title bar's height (it always shows: it has the window's
+    /// controls).
+    fn title_height(&self, cx: &App) -> Pixels {
+        self.editor.read(cx).ui_metrics().tab_bar - px(4.)
+    }
+
+    /// The smallest the editor gets beside the docks.
+    fn editor_min(&self, cx: &App) -> (Pixels, Pixels) {
+        let e = self.editor.read(cx);
+        (
+            e.cell_width() * MIN_EDITOR_COLUMNS,
+            e.strips().height + e.cell_height() * MIN_EDITOR_ROWS,
+        )
+    }
+
+    /// The size each dock is drawn at in this window (left, right, bottom),
+    /// `None` for one that isn't drawn: see [`gui_model::layout::Layout::fit`].
+    fn fitted(&self, window: &Window, cx: &App) -> [Option<Pixels>; 3] {
+        let viewport = window.viewport_size();
+        let (min_width, min_height) = self.editor_min(cx);
+        self.host
+            .read(cx)
+            .layout
+            .fit(
+                viewport.width.into(),
+                (viewport.height - self.status_height(cx) - self.title_height(cx)).into(),
+                (min_width.into(), min_height.into()),
+                SPLITTER.into(),
+            )
+            .map(|size| size.map(px))
     }
 
     /// A dock, drawn again only when it or the host changes, not on every
@@ -964,7 +1001,7 @@ impl Workspace {
         };
         let controls = top && crate::titlebar::draws_controls(window);
         let height = if top {
-            metrics.tab_bar - px(4.)
+            self.title_height(cx)
         } else {
             status_height(editor)
         };
@@ -1101,12 +1138,22 @@ impl Render for Workspace {
             .has_status_bar()
             .then(|| self.bar(Bar::Bottom, chrome, editor, window, cx));
         let title_bar = self.bar(Bar::Top, chrome, editor, window, cx);
-        let layout = &self.host.read(cx).layout;
-        let show = |side| layout.visible(side);
-        let size = |side| px(layout.dock(side).size);
-        let (left, right, bottom) = (show(Side::Left), show(Side::Right), show(Side::Bottom));
-        let (left_size, right_size, bottom_size) =
-            (size(Side::Left), size(Side::Right), size(Side::Bottom));
+        let fitted = self.fitted(window, cx);
+        let [left, right, bottom] = fitted;
+        // A dock the window is too small for keeps its place in the layout,
+        // but the keyboard can't stay in it out of sight.
+        let squeezed = Side::ALL.into_iter().any(|side| {
+            fitted[side.index()].is_none()
+                && self.host.read(cx).layout.visible(side)
+                && self
+                    .dock_view(side)
+                    .read(cx)
+                    .focus_handle
+                    .contains_focused(window, cx)
+        });
+        if squeezed {
+            cx.defer_in(window, |this, window, cx| this.focus_editor(window, cx));
+        }
 
         let mut middle = div().flex().flex_col().flex_1().min_w_0().h_full().child(
             div()
@@ -1125,7 +1172,7 @@ impl Render for Workspace {
                     cx,
                 )),
         );
-        if bottom {
+        if let Some(bottom_size) = bottom {
             middle = middle
                 .child(self.splitter(Side::Bottom, &chrome, cx))
                 .child(
@@ -1137,7 +1184,7 @@ impl Render for Workspace {
                 );
         }
         let mut row = div().flex().flex_row().flex_1().min_h_0().w_full();
-        if left {
+        if let Some(left_size) = left {
             row = row
                 .child(
                     div()
@@ -1149,7 +1196,7 @@ impl Render for Workspace {
                 .child(self.splitter(Side::Left, &chrome, cx));
         }
         row = row.child(middle);
-        if right {
+        if let Some(right_size) = right {
             row = row.child(self.splitter(Side::Right, &chrome, cx)).child(
                 div()
                     .w(right_size)

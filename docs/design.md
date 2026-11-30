@@ -279,6 +279,15 @@ the frame (`renderer/floats.rs`):
   medium weight instead. Inactive tabs are `tab_fg`, the active one
   `tab_active_fg` with an underline (see Focus). Give every widget an
   `icon`.
+- **Docks in a small window:** the editor keeps at least 32 columns and 8
+  rows (plus its tab strip). Side bars that don't fit at their sizes shrink
+  in proportion, down to `MIN_DOCK_SIZE` (120); below that the right one is
+  left out, then the left; the bottom panel shrinks to the room left, then
+  is left out. This is only how they're drawn: the saved sizes and open
+  states don't change, so the docks come back as they were when the window
+  grows, and nothing is ever cut off at the window's edge. Focus in a dock
+  that's left out goes to the editor. Dragging a dock's edge stops where the
+  editor would get smaller than its minimum.
 - **Splits (`gui.split`):** two panes and a 1px `border` divider in a 5px
   grab area with the resize cursor; the line turns `accent` under the
   pointer and while dragged (2px), like a dock's edge. Side by side from
