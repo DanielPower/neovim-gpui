@@ -193,7 +193,7 @@ pub fn tabs(t: Tabs, ctx: &Ctx, path: &str) -> AnyElement {
             .items_center()
             .gap_1()
             .px_2()
-            .py(px(3.))
+            .h(ctx.host.ui.row)
             .min_w_0()
             .cursor_pointer()
             .text_color(chrome.tab_fg)
@@ -204,16 +204,14 @@ pub fn tabs(t: Tabs, ctx: &Ctx, path: &str) -> AnyElement {
                 close_middle(cx)
             });
         d = if vertical {
-            d.w_full()
-                .border_l_2()
-                .border_color(gpui::transparent_black())
+            d.mx_1()
+                .rounded(crate::theme::RADIUS_ROW)
                 .when(selected, |d| {
-                    d.bg(chrome.selection_bg)
-                        .text_color(chrome.selection_fg)
-                        .border_color(chrome.accent)
+                    d.bg(chrome.selection_bg).text_color(chrome.selection_fg)
                 })
         } else {
             d.flex_none()
+                .h(ctx.host.ui.row + px(6.))
                 .max_w(px(170.))
                 .border_b_2()
                 .border_color(gpui::transparent_black())
@@ -251,7 +249,7 @@ pub fn tabs(t: Tabs, ctx: &Ctx, path: &str) -> AnyElement {
                         cx.stop_propagation();
                         close(cx)
                     })
-                    .child("\u{f00d}"),
+                    .child("\u{ea76}"),
             );
         }
         if let Some(tip) = &item.tooltip {
@@ -324,7 +322,7 @@ pub fn tabs(t: Tabs, ctx: &Ctx, path: &str) -> AnyElement {
                     .justify_end()
                     .gap_1()
                     .px_1()
-                    .py(px(2.))
+                    .py_1()
                     .children(actions),
             )
             .child(

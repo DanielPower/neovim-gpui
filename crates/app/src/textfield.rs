@@ -45,6 +45,9 @@ pub struct TextField {
     pub placeholder: SharedString,
     pub multiline: bool,
     pub chrome: Chrome,
+    /// Drawn without its own edge and background, inside something that
+    /// has them (the quick pick).
+    pub bare: bool,
     /// The `value` a plugin last gave, so a new one replaces the text but
     /// re-renders with the same value don't.
     pub last_value: Option<String>,
@@ -68,6 +71,7 @@ impl TextField {
             placeholder: SharedString::default(),
             multiline,
             chrome,
+            bare: false,
             last_value: None,
             selected: 0..0,
             reversed: false,
@@ -594,17 +598,19 @@ impl Render for TextField {
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
             .cursor(CursorStyle::IBeam)
             .w_full()
-            .px_2()
-            .py_1()
-            .rounded_sm()
-            .border_1()
-            .border_color(if focused {
-                chrome.accent
-            } else {
-                chrome.border
-            })
-            .bg(chrome.editor_bg)
             .text_color(chrome.panel_fg)
+            .when(!self.bare, |d| {
+                d.px(px(10.))
+                    .py(px(6.))
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(if focused {
+                        chrome.accent
+                    } else {
+                        chrome.border_strong
+                    })
+                    .bg(chrome.raised_bg)
+            })
             .when(self.multiline, |d| d.max_h(px(240.)).overflow_y_scroll())
             .child(TextElement {
                 field: cx.entity(),

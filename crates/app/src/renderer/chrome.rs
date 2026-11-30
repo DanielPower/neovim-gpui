@@ -2,22 +2,31 @@
 //! them into a grid: the tabline (`ext_tabline`), command line (`ext_cmdline`),
 //! completion menu (`ext_popupmenu`) and messages (`ext_messages`).
 //!
-//! They're laid out in cells so their text lines up with the editor's, but they
-//! float freely over the grids as rounded panels, and take their colors from
-//! Neovim's own highlight groups (`Pmenu`, `NormalFloat`, `TabLineSel`, ...),
-//! so colorschemes style them.
+//! They follow docs/design.md: raised panels with the design's tokens
+//! ([`Chrome`]), labels in the UI font, and Neovim's own text (what you type,
+//! completion words, message output) in the editor's font, laid out in cells
+//! and keeping its highlight colours.
 
-use gpui::{Bounds, Pixels, Point, point, px, size};
+use gpui::{Bounds, FontWeight, Hsla, Pixels, Point, SharedString, TextRun, point, px, size};
 use nvim_ui::redraw::{HlId, StyledChunk, styled_plain};
 use nvim_ui::ui::{Cell, PopupmenuAnchor, UiState};
 
 use super::{Builder, Item, TabHit, color, is_wide_char};
+use crate::theme::{RADIUS_PALETTE, RADIUS_POPOVER, RADIUS_ROW, RADIUS_SM, UiMetrics, alpha, mix};
 
 /// Space between a panel's border and its text.
-const PAD_X: Pixels = px(8.);
-const PAD_Y: Pixels = px(4.);
+const PAD_X: Pixels = px(12.);
+const PAD_Y: Pixels = px(8.);
 /// Gap between stacked panels and the window edges.
-const MARGIN: Pixels = px(8.);
+const MARGIN: Pixels = px(12.);
+/// Codicons from the bundled icon font.
+const ICON_ERROR: &str = "\u{ea87}";
+const ICON_WARNING: &str = "\u{ea6c}";
+const ICON_QUESTION: &str = "\u{eb32}";
+const ICON_FILE: &str = "\u{ea7b}";
+const ICON_FOLDER: &str = "\u{ea83}";
+const ICON_CLOSE: &str = "\u{ea76}";
+const ICON_ADD: &str = "\u{ea60}";
 
 /// Whether the tabline should show, following 'showtabline'.
 pub fn tabline_visible(ui: &UiState) -> bool {
@@ -31,12 +40,72 @@ pub fn tabline_visible(ui: &UiState) -> bool {
     }
 }
 
-pub fn tabline_height(ui: &UiState, cell_height: Pixels) -> Pixels {
+/// The tabline is a tab strip like the docks': as tall as theirs, or taller
+/// if the editor's font needs it.
+pub fn tabline_height(ui: &UiState, cell_height: Pixels, uim: UiMetrics) -> Pixels {
     if tabline_visible(ui) {
-        cell_height + PAD_Y * 2.
+        uim.tab_bar.max(cell_height + px(8.))
     } else {
         px(0.)
     }
+}
+
+/// What the command line's label says for `firstc` (and an `input()`
+/// prompt).
+fn cmdline_label(firstc: &str, prompt: &str) -> String {
+    let prompt = prompt.trim().trim_end_matches(':').trim();
+    if !prompt.is_empty() {
+        return prompt.chars().take(48).collect();
+    }
+    match firstc {
+        ":" => "Command",
+        "/" => "Search",
+        "?" => "Search back",
+        "=" => "Expression",
+        ">" => "Debug",
+        "@" | "-" => "Input",
+        _ => "",
+    }
+    .to_string()
+}
+
+/// A codicon for an LSP completion kind, and the highlight group its colour
+/// comes from. None for kinds we don't know (Vim's own `v`, `f`, ...).
+fn kind_icon(kind: &str) -> Option<(&'static str, &'static str)> {
+    Some(match kind.trim() {
+        "Function" | "Method" | "Constructor" => ("\u{ea8c}", "Function"),
+        "Variable" => ("\u{ea88}", "Identifier"),
+        "Field" => ("\u{eb5f}", "Identifier"),
+        "Property" => ("\u{eb65}", "Identifier"),
+        "Class" => ("\u{eb5b}", "Type"),
+        "Struct" => ("\u{ea91}", "Type"),
+        "Interface" => ("\u{eb61}", "Type"),
+        "Enum" => ("\u{ea95}", "Type"),
+        "TypeParameter" => ("\u{ea92}", "Type"),
+        "EnumMember" => ("\u{eb5e}", "Constant"),
+        "Constant" => ("\u{eb5d}", "Constant"),
+        "Value" | "Unit" => ("\u{ea90}", "Constant"),
+        "Module" => ("\u{ea8b}", "Special"),
+        "Keyword" => ("\u{eb62}", "Keyword"),
+        "Operator" => ("\u{eb64}", "Operator"),
+        "Snippet" => ("\u{eb66}", "Special"),
+        "Text" => ("\u{ea93}", "Comment"),
+        "File" => (ICON_FILE, "Directory"),
+        "Folder" => (ICON_FOLDER, "Directory"),
+        "Reference" => ("\u{eb36}", "Special"),
+        "Event" => ("\u{ea86}", "Special"),
+        "Color" => ("\u{eb5c}", "Special"),
+        _ => return None,
+    })
+}
+
+/// Whether completion items look like paths (`:e src/<Tab>`), so the
+/// menu shows file and folder icons.
+fn looks_like_paths(words: &[&str]) -> bool {
+    !words.is_empty()
+        && words
+            .iter()
+            .all(|w| w.ends_with('/') || w.contains('/') || w.contains('.'))
 }
 
 /// Names for tabs: the file name, with its parent folder added where two tabs
@@ -155,74 +224,9 @@ fn row_width(row: &[Cell]) -> usize {
     row.len()
 }
 
-fn pad_rows(rows: &mut [Vec<Cell>], width: usize, hl: HlId) {
-    for row in rows {
-        while row.len() < width {
-            row.push(Cell {
-                text: " ".into(),
-                hl,
-            });
-        }
-    }
-}
-
 impl Builder<'_> {
     fn hl(&self, group: &str) -> HlId {
         self.ui.group_hl(group)
-    }
-
-    /// The first of `groups` Neovim told us about, else the last one's id (0).
-    fn hl_any(&self, groups: &[&str]) -> HlId {
-        groups
-            .iter()
-            .map(|g| self.hl(g))
-            .find(|&id| id != 0)
-            .unwrap_or(0)
-    }
-
-    /// Size of a panel holding `cols` x `rows` cells.
-    fn panel_size(&self, cols: usize, rows: usize) -> gpui::Size<Pixels> {
-        size(
-            self.m.cell_width * cols as f32 + PAD_X * 2.,
-            self.m.cell_height * rows as f32 + PAD_Y * 2.,
-        )
-    }
-
-    /// A rounded panel at `origin` filled with rows of cells. Returns the
-    /// top-left of the text area.
-    fn panel(
-        &mut self,
-        origin: Point<Pixels>,
-        rows: &[Vec<Cell>],
-        cols: usize,
-        base: HlId,
-        border: Option<HlId>,
-    ) -> Point<Pixels> {
-        let bg = color(self.ui.colors(base).bg);
-        let border = match border {
-            Some(hl) => color(self.ui.colors(hl).fg),
-            None => bg,
-        };
-        let bounds = Bounds::new(origin, self.panel_size(cols, rows.len()));
-        self.frame.items.push(Item::Panel {
-            bounds,
-            background: bg,
-            border,
-        });
-        let text_origin = origin + point(PAD_X, PAD_Y);
-        for (r, row) in rows.iter().enumerate() {
-            self.row_backgrounds(
-                row,
-                text_origin + point(px(0.), self.m.cell_height * r as f32),
-            );
-        }
-        for (r, row) in rows.iter().enumerate() {
-            self.row_text(
-                row,
-                text_origin + point(px(0.), self.m.cell_height * r as f32),
-            );
-        }
-        text_origin
     }
 
     /// Bottom edge of the grid area.
@@ -234,38 +238,149 @@ impl Builder<'_> {
         self.m.cell_width * self.cols as f32
     }
 
-    /// The tabline: a tab per tabpage with its number and file name, a dot
-    /// for unsaved changes that turns into a close button on hover (the
-    /// current tab always shows it), and a button for a new tab. When the
-    /// tabs don't fit, the strip slides to keep the current tab in view.
+    /// Shape `text` in the UI font. Returns the line and its width.
+    fn ui_line(
+        &self,
+        text: &str,
+        fg: Hsla,
+        size: Pixels,
+        weight: FontWeight,
+    ) -> (gpui::ShapedLine, Pixels) {
+        let mut font = self.ui_font.clone();
+        font.weight = weight;
+        let run = TextRun {
+            len: text.len(),
+            font,
+            color: fg,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let line = self.window.text_system().shape_line(
+            SharedString::from(text.to_string()),
+            size,
+            &[run],
+            None,
+        );
+        let width = line.width;
+        (line, width)
+    }
+
+    /// UI text, vertically centred in a box `height` tall at `top`. Returns
+    /// its width.
+    #[allow(clippy::too_many_arguments)]
+    fn ui_text(
+        &mut self,
+        text: &str,
+        fg: Hsla,
+        size: Pixels,
+        weight: FontWeight,
+        x: Pixels,
+        top: Pixels,
+        height: Pixels,
+    ) -> Pixels {
+        let (line, width) = self.ui_line(text, fg, size, weight);
+        let y = top + (height - self.m.cell_height) / 2.;
+        self.frame
+            .items
+            .push(Item::Text(point(x, y), Box::new(line)));
+        width
+    }
+
+    /// Monospace text (Neovim's, highlight colours kept), unconstrained by
+    /// the cell grid, vertically centred like [`Self::ui_text`].
+    fn mono_text(
+        &mut self,
+        text: &str,
+        fg: Hsla,
+        x: Pixels,
+        top: Pixels,
+        height: Pixels,
+    ) -> Pixels {
+        let run = TextRun {
+            len: text.len(),
+            font: self.m.font.clone(),
+            color: fg,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let line = self.window.text_system().shape_line(
+            SharedString::from(text.to_string()),
+            self.m.settings.size,
+            &[run],
+            None,
+        );
+        let width = line.width;
+        let y = top + (height - self.m.cell_height) / 2.;
+        self.frame
+            .items
+            .push(Item::Text(point(x, y), Box::new(line)));
+        width
+    }
+
+    /// A raised panel: palettes, menus, toasts.
+    fn raised(&mut self, bounds: Bounds<Pixels>, radius: Pixels) {
+        self.frame.items.push(Item::Panel {
+            bounds,
+            background: self.chrome.raised_bg,
+            border: self.chrome.border_strong,
+            radius,
+            shadow: Some(self.chrome.shadow),
+        });
+    }
+
+    /// Rows of cells (Neovim's text) at `origin`, with their highlight
+    /// backgrounds, except where they're the panel's own.
+    fn cells(&mut self, rows: &[Vec<Cell>], origin: Point<Pixels>) {
+        for (r, row) in rows.iter().enumerate() {
+            self.row_backgrounds(row, origin + point(px(0.), self.m.cell_height * r as f32));
+        }
+        for (r, row) in rows.iter().enumerate() {
+            self.row_text(row, origin + point(px(0.), self.m.cell_height * r as f32));
+        }
+    }
+
+    /// The tabline: a strip like the docks' tab bars, with a tab per tabpage
+    /// (its number and file name), a dot for unsaved changes that turns into
+    /// a close button on hover (the current tab always shows it), and a
+    /// button for a new tab. When the tabs don't fit, the strip slides to
+    /// keep the current tab in view.
     pub(super) fn tabline(&mut self, height: Pixels, hover: Option<Point<Pixels>>) {
         let Some(tabline) = &self.ui.tabline else {
             return;
         };
-        let fill = self.hl("TabLineFill");
-        let normal = self.hl("TabLine");
-        let selected = self.hl("TabLineSel");
+        let c = self.chrome;
+        let text_size = self.uim.text;
+        let small = self.uim.small;
         let width = self.area_right().max(self.full_width).max(px(1.));
         let bar = Bounds::new(point(px(0.), px(0.)), size(width, height));
-        self.frame.rect(bar, color(self.ui.colors(fill).bg));
+        self.frame.rect(bar, c.tabbar_bg);
+        self.frame.rect(
+            Bounds::new(point(px(0.), height - px(1.)), size(width, px(1.))),
+            c.border,
+        );
 
         let names = tab_names(tabline.tabs.iter().map(|t| t.name.as_str()));
-        let cw = self.m.cell_width;
-        // Each tab: " 1 name", then a slot for the dot or close button.
-        let labels: Vec<String> = names
+        let close_w = px(20.);
+        // Each tab: number, name, then the dot or close button.
+        let shaped: Vec<(String, Pixels, Pixels)> = names
             .iter()
             .enumerate()
             .map(|(i, name)| {
-                let label = format!(" {} {name}", i + 1);
-                label.chars().take(30).collect()
+                let name: String = name.chars().take(40).collect();
+                let num = format!("{}", i + 1);
+                let (_, nw) = self.ui_line(&num, c.muted, small, FontWeight::NORMAL);
+                let (_, tw) = self.ui_line(&name, c.panel_fg, text_size, FontWeight::NORMAL);
+                (name, nw, tw)
             })
             .collect();
-        let widths: Vec<Pixels> = labels
+        let widths: Vec<Pixels> = shaped
             .iter()
-            .map(|l| cw * (l.chars().count() + 4) as f32)
+            .map(|(_, nw, tw)| px(12.) + *nw + px(8.) + *tw + px(6.) + close_w + px(6.))
             .collect();
-        let new_w = cw * 3.;
-        let total: Pixels = widths.iter().fold(px(0.), |a, w| a + *w + px(1.));
+        let new_w = height;
+        let total: Pixels = widths.iter().fold(px(0.), |a, w| a + *w);
         let room = (width - new_w).max(px(0.));
         let current = tabline
             .tabs
@@ -274,7 +389,7 @@ impl Builder<'_> {
             .unwrap_or(0);
         let current_end = widths[..=current.min(widths.len().saturating_sub(1))]
             .iter()
-            .fold(px(0.), |a, w| a + *w + px(1.));
+            .fold(px(0.), |a, w| a + *w);
         let shift = if total > room {
             (current_end - room).max(px(0.))
         } else {
@@ -285,49 +400,72 @@ impl Builder<'_> {
         let mut x = -shift;
         for (i, tab) in tabline.tabs.iter().enumerate() {
             let is_current = tab.tab == tabline.current_tab;
-            let hl = if is_current { selected } else { normal };
-            let bounds = Bounds::new(point(x, px(0.)), size(widths[i], height));
+            let w = widths[i];
+            let bounds = Bounds::new(point(x, px(0.)), size(w, height));
             let hovered = hover.is_some_and(|p| bounds.contains(&p) && p.x < room);
             let modified = self.ui.modified_tabs.contains(&tab.tab.0);
-            let close = point(x + widths[i] - cw * 3.5, px(0.));
-            let close_bounds = Bounds::new(close, size(cw * 2., height));
-            let slot = if hovered || (is_current && !modified) {
-                "\u{00d7}"
-            } else if modified {
-                "\u{25cf}"
-            } else {
-                " "
-            };
-            let row: Vec<Cell> = labels[i]
-                .chars()
-                .chain([' '])
-                .chain(slot.chars())
-                .chain([' ', ' '])
-                .map(|c| Cell {
-                    text: c.to_string(),
-                    hl,
-                })
-                .collect();
-            self.frame.rect(bounds, color(self.ui.colors(hl).bg));
-            self.row_text(&row, point(x, PAD_Y));
-            // A faint divider, since many colorschemes give tabs and the bar
-            // the same background.
-            let mut divider = color(self.ui.colors(normal).fg);
-            divider.a *= 0.2;
+            if is_current {
+                // Joins the editor below, with the accent along its top.
+                self.frame
+                    .rect(Bounds::new(bounds.origin, size(w, height)), c.editor_bg);
+                self.frame
+                    .rect(Bounds::new(bounds.origin, size(w, px(2.))), c.accent);
+            } else if hovered {
+                self.frame.rect(
+                    Bounds::new(bounds.origin, size(w, height - px(1.))),
+                    c.hover_bg,
+                );
+            }
             self.frame.rect(
-                Bounds::new(
-                    point(x + widths[i], PAD_Y),
-                    size(px(1.), height - PAD_Y * 2.),
-                ),
-                divider,
+                Bounds::new(point(x + w - px(1.), px(0.)), size(px(1.), height - px(1.))),
+                c.border,
             );
+            let (name, nw, _) = &shaped[i];
+            let fg = if is_current { c.panel_fg } else { c.muted };
+            let mut tx = x + px(12.);
+            self.ui_text(
+                &format!("{}", i + 1),
+                c.muted,
+                small,
+                FontWeight::NORMAL,
+                tx,
+                px(0.),
+                height,
+            );
+            tx += *nw + px(8.);
+            self.ui_text(name, fg, text_size, FontWeight::NORMAL, tx, px(0.), height);
+            let close = point(x + w - close_w - px(6.), (height - close_w) / 2.);
+            let close_bounds = Bounds::new(close, size(close_w, close_w));
+            if hovered || (is_current && !modified) {
+                if hover.is_some_and(|p| close_bounds.contains(&p)) {
+                    self.frame
+                        .items
+                        .push(Item::Rounded(close_bounds, RADIUS_SM, c.hover_bg));
+                }
+                let (line, iw) = self.ui_line(ICON_CLOSE, c.muted, text_size, FontWeight::NORMAL);
+                let y = (height - self.m.cell_height) / 2.;
+                self.frame.items.push(Item::Text(
+                    point(close.x + (close_w - iw) / 2., y),
+                    Box::new(line),
+                ));
+            } else if modified {
+                let d = px(8.);
+                self.frame.items.push(Item::Rounded(
+                    Bounds::new(
+                        point(close.x + (close_w - d) / 2., (height - d) / 2.),
+                        size(d, d),
+                    ),
+                    d / 2.,
+                    fg,
+                ));
+            }
             if x < room {
                 let visible = |b: Bounds<Pixels>| {
                     let right = (b.origin.x + b.size.width).min(room);
                     let left = b.origin.x.max(px(0.));
                     Bounds::new(
-                        point(left, px(0.)),
-                        size((right - left).max(px(0.)), height),
+                        point(left, b.origin.y),
+                        size((right - left).max(px(0.)), b.size.height),
                     )
                 };
                 // The close button first, so it wins over the tab under it.
@@ -339,7 +477,7 @@ impl Builder<'_> {
                     .tab_hits
                     .push((visible(bounds), TabHit::Select(i + 1)));
             }
-            x += widths[i] + px(1.);
+            x += w;
         }
         let tabs = std::mem::replace(&mut self.frame.items, outer);
         self.frame.items.push(Item::Clip(
@@ -351,49 +489,72 @@ impl Builder<'_> {
         // overflow).
         let new_x = (total - shift).min(room);
         let new_bounds = Bounds::new(point(new_x, px(0.)), size(new_w, height));
-        let row: Vec<Cell> = " + "
-            .chars()
-            .map(|c| Cell {
-                text: c.to_string(),
-                hl: normal,
-            })
-            .collect();
         if hover.is_some_and(|p| new_bounds.contains(&p)) {
-            self.frame
-                .rect(new_bounds, color(self.ui.colors(normal).bg));
+            let inner = px(24.);
+            self.frame.items.push(Item::Rounded(
+                Bounds::new(
+                    point(new_x + (new_w - inner) / 2., (height - inner) / 2.),
+                    size(inner, inner),
+                ),
+                RADIUS_SM,
+                c.hover_bg,
+            ));
         }
-        self.row_text(&row, point(new_x, PAD_Y));
+        let (line, iw) = self.ui_line(ICON_ADD, c.muted, text_size, FontWeight::NORMAL);
+        self.frame.items.push(Item::Text(
+            point(
+                new_x + (new_w - iw) / 2.,
+                (height - self.m.cell_height) / 2.,
+            ),
+            Box::new(line),
+        ));
         self.frame.tab_hits.push((new_bounds, TabHit::New));
     }
 
-    /// The command line, as a panel near the top of the window. Returns where
-    /// its text starts and the column its cursor is at, for anchoring the
-    /// completion menu.
-    pub(super) fn cmdline(&mut self) -> Option<(Point<Pixels>, usize)> {
+    /// The command line, as a palette near the top of the window: a label
+    /// for what it's for (`Command`, `Search`, an `input()` prompt), then
+    /// what's typed, in the editor's font. Returns the palette's bounds and
+    /// where its text starts, for the completion menu.
+    pub(super) fn cmdline(&mut self) -> Option<CmdlineAnchor> {
         let cmdline = self.ui.active_cmdline()?.clone();
-        let base = self.hl_any(&["NormalFloat", "Pmenu"]);
+        let c = self.chrome;
+        let base = 0;
 
-        // firstc/prompt and indent come first; the cursor position is a byte
-        // offset into the content, so shift it past them.
         let mut chunks: Vec<StyledChunk> = Vec::new();
-        let prefix = format!(
-            "{}{}{}",
-            cmdline.firstc,
-            cmdline.prompt,
-            " ".repeat(cmdline.indent)
-        );
+        let indent = " ".repeat(cmdline.indent);
+        let label = cmdline_label(&cmdline.firstc, &cmdline.prompt);
+        // A firstc we have no name for stays in the text, as Neovim shows it.
+        let prefix = if label.is_empty() {
+            format!("{}{indent}", cmdline.firstc)
+        } else {
+            indent
+        };
         chunks.push(StyledChunk {
             hl: 0,
             text: prefix.clone(),
         });
         let mut content = cmdline.content.clone();
-        if let Some((c, shift)) = &cmdline.special {
-            insert_special(&mut content, cmdline.pos, c, *shift);
+        if let Some((ch, shift)) = &cmdline.special {
+            insert_special(&mut content, cmdline.pos, ch, *shift);
         }
         chunks.extend(content);
         let cursor_byte = prefix.len() + cmdline.pos;
 
-        let max_cols = self.cols.saturating_sub(4).max(10);
+        // Width: at least 560px, up to the area less margins.
+        let max_w = (self.area_right() - MARGIN * 4.).max(px(200.));
+        let (label_line, label_w) = if label.is_empty() {
+            (None, px(0.))
+        } else {
+            let (l, w) = self.ui_line(&label, c.panel_fg, self.uim.small, FontWeight::SEMIBOLD);
+            (Some(l), w + px(14.))
+        };
+        let text_x0 = PAD_X
+            + if label_line.is_some() {
+                label_w + px(10.)
+            } else {
+                px(0.)
+            };
+        let max_cols = (((max_w - text_x0 - PAD_X) / self.m.cell_width).floor() as usize).max(10);
         // A confirm question goes with its answer, above the prompt.
         let confirm = self.ui.messages.iter().filter(|m| m.is_confirm());
         let block: Vec<Vec<Cell>> = confirm
@@ -409,192 +570,317 @@ impl Builder<'_> {
             .max()
             .unwrap_or(0)
             + 1;
-        let cols = content_cols.max(60.min(max_cols)).min(max_cols);
-        let mut rows: Vec<Vec<Cell>> = block.into_iter().chain(lines).collect();
-        pad_rows(&mut rows, cols, base);
+        let width = (text_x0 + self.m.cell_width * content_cols as f32 + PAD_X)
+            .max(px(560.))
+            .min(max_w);
+        let ch = self.m.cell_height;
+        let input_h = (ch * lines.len() as f32 + px(20.)).max(self.uim.popup_row + px(14.));
+        let block_h = if block.is_empty() {
+            px(0.)
+        } else {
+            ch * block.len() as f32 + PAD_Y * 2.
+        };
+        let height = block_h + input_h;
+        let x = ((self.area_right() - width) / 2.).max(MARGIN);
+        let y = self.offset.y + px(40.).min(self.m.cell_height * 3.);
+        let bounds = Bounds::new(point(x, y), size(width, height));
+        self.raised(bounds, RADIUS_PALETTE);
 
-        let size = self.panel_size(cols, rows.len());
-        let x = ((self.area_right() - size.width) / 2.).max(MARGIN);
-        let y = self.offset.y + (self.m.cell_height * (self.rows as f32 * 0.2).floor()).max(MARGIN);
-        let border = self.hl_any(&["FloatBorder", "NormalFloat"]);
-        let text_origin = self.panel(point(x, y), &rows, cols, base, Some(border));
+        if !block.is_empty() {
+            self.cells(&block, point(x + PAD_X, y + PAD_Y));
+            self.frame.rect(
+                Bounds::new(point(x, y + block_h), size(width, px(1.))),
+                c.border,
+            );
+        }
+        let input_top = y + block_h;
+        if let Some(line) = label_line {
+            let chip_h = px(22.).min(input_h - px(8.));
+            let chip = Bounds::new(
+                point(x + PAD_X, input_top + (input_h - chip_h) / 2.),
+                size(label_w, chip_h),
+            );
+            self.frame
+                .items
+                .push(Item::Rounded(chip, RADIUS_SM, c.badge_bg));
+            let ty = input_top + (input_h - self.m.cell_height) / 2.;
+            self.frame.items.push(Item::Text(
+                point(chip.origin.x + px(7.), ty),
+                Box::new(line),
+            ));
+        }
+        let text_origin = point(
+            x + text_x0,
+            input_top + (input_h - ch * lines.len() as f32) / 2.,
+        );
+        self.cells(&lines, text_origin);
 
         // A thin bar cursor, like in insert mode.
-        let block_rows = rows.len() - layout_cells(&chunks, base, max_cols, None).0.len();
         let (cr, cc) = cursor.unwrap_or((0, 0));
-        let cursor_origin = text_origin
-            + point(
-                self.m.cell_width * cc as f32,
-                self.m.cell_height * (block_rows + cr) as f32,
-            );
-        let bar = Bounds::new(cursor_origin, gpui::size(px(2.), self.m.cell_height));
-        self.frame.rect(bar, color(self.ui.colors(base).fg));
+        let cursor_origin = text_origin + point(self.m.cell_width * cc as f32, ch * cr as f32);
+        let bar = Bounds::new(cursor_origin, gpui::size(px(2.), ch));
+        self.frame.rect(bar, c.accent);
         self.frame.ime_cursor = Some(Bounds::new(
             cursor_origin,
-            gpui::size(self.m.cell_width, self.m.cell_height),
+            gpui::size(self.m.cell_width, ch),
         ));
-        Some((
-            text_origin + point(px(0.), self.m.cell_height * rows.len() as f32 + PAD_Y),
-            prefix.chars().count(),
-        ))
+        Some(CmdlineAnchor { bounds })
     }
 
-    /// The completion menu, below its anchor (or above, if there's no room).
-    pub(super) fn popupmenu(&mut self, cmdline: Option<(Point<Pixels>, usize)>) {
+    /// The completion menu. For the command line, a list under its palette;
+    /// in the editor, below the completed word (or above, if there's no
+    /// room), with a kind icon per item.
+    pub(super) fn popupmenu(&mut self, cmdline: Option<CmdlineAnchor>) {
         let Some(pum) = &self.ui.popupmenu else {
             return;
         };
         if pum.items.is_empty() {
             return;
         }
-        let normal = self.hl("Pmenu");
-        let sel = self.hl_any(&["PmenuSel", "Pmenu"]);
-        let kind_n = self.hl_any(&["PmenuKind", "Pmenu"]);
-        let kind_s = self.hl_any(&["PmenuKindSel", "PmenuSel", "Pmenu"]);
-        let extra_n = self.hl_any(&["PmenuExtra", "Pmenu"]);
-        let extra_s = self.hl_any(&["PmenuExtraSel", "PmenuSel", "Pmenu"]);
-        let sbar = self.hl_any(&["PmenuSbar", "Pmenu"]);
-        let thumb = self.hl_any(&["PmenuThumb", "PmenuSel"]);
-
-        let clip = |s: &str, n: usize| -> String { s.chars().take(n).collect() };
-        let w_word = pum
-            .items
-            .iter()
-            .map(|i| i.word.chars().count())
-            .max()
-            .unwrap_or(0)
-            .min(40);
-        let w_kind = pum
-            .items
-            .iter()
-            .map(|i| i.kind.chars().count())
-            .max()
-            .unwrap_or(0)
-            .min(16);
-        let w_menu = pum
-            .items
-            .iter()
-            .map(|i| i.menu.chars().count())
-            .max()
-            .unwrap_or(0)
-            .min(30);
-
-        // Rows available below and above the anchor.
-        let cell_h = self.m.cell_height;
-        let (anchor, anchor_h) = match (pum.anchor, cmdline) {
-            (PopupmenuAnchor::Cmdline { col }, Some((origin, prefix_cols))) => {
-                let x = origin.x + self.m.cell_width * (prefix_cols + col as usize) as f32;
-                (point(x, origin.y - cell_h - PAD_Y), cell_h)
-            }
+        match (pum.anchor, cmdline) {
+            (PopupmenuAnchor::Cmdline { .. }, Some(anchor)) => self.wildmenu(anchor),
             (PopupmenuAnchor::Grid { grid, row, col }, _) => {
-                let Some((r0, c0)) = self.ui.grid_origin(grid) else {
-                    return;
-                };
-                (self.at(r0 + row as f64, c0 + col as f64), cell_h)
+                if let Some((r0, c0)) = self.ui.grid_origin(grid) {
+                    let at = self.at(r0 + row as f64, c0 + col as f64);
+                    self.completion(at);
+                }
             }
-            _ => return,
+            _ => {}
+        }
+    }
+
+    /// Visible rows of the menu and the first one, keeping the selection in
+    /// view.
+    fn pum_window(&self, room: usize) -> (usize, usize) {
+        let Some(pum) = &self.ui.popupmenu else {
+            return (0, 0);
         };
-        let below = ((self.area_bottom() - (anchor.y + anchor_h)) / cell_h).floor() as usize;
-        let above = ((anchor.y - self.offset.y) / cell_h).floor() as usize;
         let limit = match self.ui.option_i64("pumheight") {
             Some(h) if h > 0 => h as usize,
-            _ => 15,
+            _ => 12,
         };
-        let space = below.max(above).saturating_sub(1);
-        let visible = pum.items.len().min(limit).min(space.max(1));
-        let place_below = below.saturating_sub(1) >= visible || below >= above;
-
-        // Scroll so the selection stays in view.
+        let visible = pum.items.len().min(limit).min(room.max(1));
         let first = match pum.selected {
             Some(s) if s >= visible => s + 1 - visible,
             _ => 0,
         };
-        let scrollbar = pum.items.len() > visible;
-        let mut rows = Vec::with_capacity(visible);
-        for (i, item) in pum.items.iter().enumerate().skip(first).take(visible) {
-            let selected = pum.selected == Some(i);
-            let (h, hk, he) = if selected {
-                (sel, kind_s, extra_s)
-            } else {
-                (normal, kind_n, extra_n)
-            };
-            let mut row: Vec<Cell> = Vec::new();
-            let mut push = |text: String, width: usize, hl: HlId| {
-                let mut n = 0;
-                for c in text.chars() {
-                    row.push(Cell {
-                        text: c.to_string(),
-                        hl,
-                    });
-                    n += 1;
-                }
-                for _ in n..width {
-                    row.push(Cell {
-                        text: " ".into(),
-                        hl,
-                    });
-                }
-            };
-            push(clip(&item.word, w_word), w_word, h);
-            if w_kind > 0 {
-                push(format!(" {}", clip(&item.kind, w_kind)), w_kind + 1, hk);
-            }
-            if w_menu > 0 {
-                push(format!(" {}", clip(&item.menu, w_menu)), w_menu + 1, he);
-            }
-            push(" ".into(), 1, h);
-            rows.push(row);
-        }
-        if scrollbar {
-            let total = pum.items.len();
-            let thumb_len = (visible * visible).div_ceil(total).max(1);
-            let thumb_start = first * visible / total;
-            for (r, row) in rows.iter_mut().enumerate() {
-                let hl = if (thumb_start..thumb_start + thumb_len).contains(&r) {
-                    thumb
-                } else {
-                    sbar
-                };
-                row.push(Cell {
-                    text: " ".into(),
-                    hl,
-                });
-            }
-        }
-        let cols = rows.first().map_or(0, |r| r.len());
-
-        let size = self.panel_size(cols, rows.len());
-        // Line the item text up with the completed word.
-        let mut x = anchor.x - PAD_X;
-        x = x.min(self.area_right() - size.width - MARGIN).max(px(0.));
-        let y = if place_below {
-            anchor.y + anchor_h
-        } else {
-            anchor.y - size.height
-        };
-        let border = self.hl_any(&["PmenuBorder", "FloatBorder", "Pmenu"]);
-        self.panel(point(x, y), &rows, cols, normal, Some(border));
+        (visible, first)
     }
 
-    /// Messages, stacked in the bottom-right corner, newest at the bottom.
+    /// A thin scrollbar along a menu's right edge, when it has more items
+    /// than show.
+    fn menu_scrollbar(&mut self, list: Bounds<Pixels>, visible: usize, first: usize, total: usize) {
+        if total <= visible {
+            return;
+        }
+        let track = list.size.height;
+        let thumb_h = (track * (visible as f32 / total as f32)).max(px(16.));
+        let thumb_y = (track - thumb_h) * (first as f32 / (total - visible) as f32);
+        let bounds = Bounds::new(
+            point(
+                list.origin.x + list.size.width - px(5.),
+                list.origin.y + thumb_y,
+            ),
+            size(px(3.), thumb_h),
+        );
+        self.frame
+            .items
+            .push(Item::Pill(bounds, alpha(self.chrome.panel_fg, 0.3)));
+    }
+
+    /// Command-line completion: rows under the palette, its width.
+    fn wildmenu(&mut self, anchor: CmdlineAnchor) {
+        let Some(pum) = self.ui.popupmenu.clone() else {
+            return;
+        };
+        let c = self.chrome;
+        let row_h = self.uim.popup_row.max(self.m.cell_height + px(6.));
+        let top = anchor.bounds.origin.y + anchor.bounds.size.height + px(4.);
+        let room = ((self.area_bottom() - top - MARGIN) / row_h).floor() as usize;
+        let (visible, first) = self.pum_window(room.saturating_sub(1));
+        let x = anchor.bounds.origin.x;
+        let width = anchor.bounds.size.width;
+        let height = row_h * visible as f32 + px(8.);
+        let bounds = Bounds::new(point(x, top), size(width, height));
+        self.raised(bounds, RADIUS_POPOVER);
+        let words: Vec<&str> = pum.items.iter().map(|i| i.word.as_str()).collect();
+        let paths = looks_like_paths(&words);
+        for (i, item) in pum.items.iter().enumerate().skip(first).take(visible) {
+            let selected = pum.selected == Some(i);
+            let ry = top + px(4.) + row_h * (i - first) as f32;
+            let row = Bounds::new(point(x + px(4.), ry), size(width - px(8.), row_h));
+            if selected {
+                self.frame
+                    .items
+                    .push(Item::Rounded(row, RADIUS_ROW, c.selection_bg));
+            }
+            let fg = if selected { c.selection_fg } else { c.panel_fg };
+            let mut tx = x + PAD_X;
+            if paths {
+                let (glyph, col) = if item.word.ends_with('/') {
+                    (ICON_FOLDER, c.accent)
+                } else {
+                    (ICON_FILE, c.muted)
+                };
+                tx += self.ui_text(glyph, col, self.uim.text, FontWeight::NORMAL, tx, ry, row_h)
+                    + px(8.);
+            }
+            let w = self.mono_text(&item.word, fg, tx, ry, row_h);
+            if !item.menu.is_empty() {
+                let (line, mw) =
+                    self.ui_line(&item.menu, c.muted, self.uim.small, FontWeight::NORMAL);
+                let mx = (x + width - PAD_X - mw).max(tx + w + px(16.));
+                self.frame.items.push(Item::Text(
+                    point(mx, ry + (row_h - self.m.cell_height) / 2.),
+                    Box::new(line),
+                ));
+            }
+        }
+        let list = Bounds::new(
+            point(x, top + px(4.)),
+            size(width - px(2.), height - px(8.)),
+        );
+        self.menu_scrollbar(list, visible, first, pum.items.len());
+    }
+
+    /// Completion in the editor: kind icon, the word in the editor's font,
+    /// and the kind or menu text on the right.
+    fn completion(&mut self, anchor: Point<Pixels>) {
+        let Some(pum) = self.ui.popupmenu.clone() else {
+            return;
+        };
+        let c = self.chrome;
+        let cell_h = self.m.cell_height;
+        let row_h = (cell_h + px(6.)).max(self.uim.row);
+        let below = ((self.area_bottom() - (anchor.y + cell_h)) / row_h).floor() as usize;
+        let above = ((anchor.y - self.offset.y) / row_h).floor() as usize;
+        let (visible, first) = self.pum_window(below.max(above).saturating_sub(1));
+        let place_below = below.saturating_sub(1) >= visible || below >= above;
+
+        let icon_w = px(18.);
+        let has_icons = pum.items.iter().any(|i| kind_icon(&i.kind).is_some());
+        let lead = px(6.) + if has_icons { icon_w + px(8.) } else { px(2.) };
+        let word_w = pum
+            .items
+            .iter()
+            .map(|i| i.word.chars().take(48).count())
+            .max()
+            .unwrap_or(0) as f32
+            * self.m.cell_width;
+        // Kind text only where there's no icon for it (`[LSP]`, Vim's `v`).
+        let extra = |i: &nvim_ui::redraw::PopupmenuItem| -> String {
+            let kind = if kind_icon(&i.kind).is_some() {
+                ""
+            } else {
+                i.kind.trim()
+            };
+            [kind, i.menu.trim()]
+                .iter()
+                .filter(|s| !s.is_empty())
+                .copied()
+                .collect::<Vec<_>>()
+                .join("  ")
+                .chars()
+                .take(40)
+                .collect()
+        };
+        let extra_w = pum
+            .items
+            .iter()
+            .map(|i| {
+                let e = extra(i);
+                if e.is_empty() {
+                    px(0.)
+                } else {
+                    self.ui_line(&e, c.muted, self.uim.small, FontWeight::NORMAL)
+                        .1
+                        + px(16.)
+                }
+            })
+            .fold(px(0.), |a, b| a.max(b));
+        let width = (px(4.) + lead + word_w + extra_w + px(14.))
+            .max(px(160.))
+            .min(self.area_right() - MARGIN * 2.);
+        let height = row_h * visible as f32 + px(8.);
+        // Line the words up with the completed word.
+        let mut x = anchor.x - px(4.) - lead;
+        x = x.min(self.area_right() - width - MARGIN).max(px(0.));
+        let y = if place_below {
+            anchor.y + cell_h + px(2.)
+        } else {
+            anchor.y - height - px(2.)
+        };
+        self.raised(
+            Bounds::new(point(x, y), size(width, height)),
+            RADIUS_POPOVER,
+        );
+        for (i, item) in pum.items.iter().enumerate().skip(first).take(visible) {
+            let selected = pum.selected == Some(i);
+            let ry = y + px(4.) + row_h * (i - first) as f32;
+            let row = Bounds::new(point(x + px(4.), ry), size(width - px(8.), row_h));
+            if selected {
+                self.frame
+                    .items
+                    .push(Item::Rounded(row, RADIUS_ROW, c.selection_bg));
+            }
+            let fg = if selected { c.selection_fg } else { c.panel_fg };
+            if let Some((glyph, group)) = kind_icon(&item.kind) {
+                let id = self.hl(group);
+                let kc = if id != 0 && self.ui.colors(id).fg != self.ui.default_colors.fg {
+                    crate::theme::readable(color(self.ui.colors(id).fg), c.raised_bg, 3.)
+                } else {
+                    c.muted
+                };
+                let badge = Bounds::new(
+                    point(x + px(10.), ry + (row_h - icon_w) / 2.),
+                    size(icon_w, icon_w),
+                );
+                self.frame
+                    .items
+                    .push(Item::Rounded(badge, RADIUS_SM, alpha(kc, 0.16)));
+                let (line, gw) = self.ui_line(glyph, kc, self.uim.small, FontWeight::NORMAL);
+                self.frame.items.push(Item::Text(
+                    point(
+                        badge.origin.x + (icon_w - gw) / 2.,
+                        ry + (row_h - cell_h) / 2.,
+                    ),
+                    Box::new(line),
+                ));
+            }
+            let word: String = item.word.chars().take(48).collect();
+            let tx = x + px(4.) + lead;
+            let w = self.mono_text(&word, fg, tx, ry, row_h);
+            let e = extra(item);
+            if !e.is_empty() {
+                let (line, ew) = self.ui_line(&e, c.muted, self.uim.small, FontWeight::NORMAL);
+                let ex = (x + width - px(12.) - ew).max(tx + w + px(12.));
+                self.frame.items.push(Item::Text(
+                    point(ex, ry + (row_h - cell_h) / 2.),
+                    Box::new(line),
+                ));
+            }
+        }
+        let list = Bounds::new(point(x, y + px(4.)), size(width - px(2.), height - px(8.)));
+        self.menu_scrollbar(list, visible, first, pum.items.len());
+    }
+
+    /// Messages, as toasts stacked in the bottom-right corner, newest at the
+    /// bottom: a severity icon for errors, warnings and questions, Neovim's
+    /// text in the editor's font, and a count when repeated.
     pub(super) fn messages(&mut self) {
         let ui = self.ui;
         let prompt = ui.return_prompt;
         if ui.messages.is_empty() && !prompt {
             return;
         }
-        let base = self.hl_any(&["NormalFloat", "Pmenu"]);
-        let muted = self.hl_any(&["NonText", "Comment"]);
-        let hint_hl = self.hl_any(&["MoreMsg", "Question"]);
-        let max_cols = (self.cols * 3 / 5)
-            .clamp(20, 100)
-            .min(self.cols.saturating_sub(2).max(2));
-        let mut y = self.area_bottom() - self.m.cell_height - MARGIN;
+        let c = self.chrome;
+        let base = 0;
+        let max_w = (self.area_right() * 0.6).clamp(px(240.), px(720.));
+        let max_cols =
+            ((max_w / self.m.cell_width).floor() as usize).min(self.cols.saturating_sub(8).max(10));
+        let mut y = self.area_bottom() - MARGIN;
         let in_cmdline = ui.active_cmdline().is_some();
-        let hint = || StyledChunk {
-            hl: hint_hl,
-            text: "Press Enter to continue".into(),
-        };
+        let hint_text = "Press Enter to continue";
 
         let shown: Vec<_> = ui
             .messages
@@ -604,77 +890,131 @@ impl Builder<'_> {
             // search count in the status row.
             .filter(|m| !(in_cmdline && m.is_confirm()) && !m.is_search_count())
             .collect();
+        let ch = self.m.cell_height;
         if shown.is_empty() {
-            // Only the prompt: a small panel of its own.
-            let (rows, _) = layout_cells(&[hint()], base, max_cols, None);
-            let cols = rows[0].len();
-            let size = self.panel_size(cols, 1);
-            let x = self.area_right() - size.width - MARGIN;
-            let origin = point(x.max(px(0.)), y - size.height);
-            let border = self.hl_any(&["Question", "MoreMsg", "FloatBorder"]);
-            self.panel(origin, &rows, cols, base, Some(border));
-            self.frame
-                .message_hits
-                .push((Bounds::new(origin, size), None));
+            // Only the prompt: a small toast of its own.
+            let (line, w) = self.ui_line(hint_text, c.panel_fg, self.uim.text, FontWeight::NORMAL);
+            let h = self.uim.popup_row + px(12.);
+            let width = w + PAD_X * 2.;
+            let origin = point((self.area_right() - width - MARGIN).max(px(0.)), y - h);
+            let bounds = Bounds::new(origin, size(width, h));
+            self.raised(bounds, RADIUS_POPOVER);
+            self.frame.items.push(Item::Text(
+                point(origin.x + PAD_X, origin.y + (h - ch) / 2.),
+                Box::new(line),
+            ));
+            self.frame.message_hits.push((bounds, None));
             return;
         }
         for (i, message) in shown.into_iter().enumerate() {
-            let mut content = message.content.clone();
-            if message.count > 1 {
-                content.push(StyledChunk {
-                    hl: muted,
-                    text: format!(" (\u{00d7}{})", message.count),
-                });
-            }
-            let (mut rows, _) = layout_cells(&content, base, max_cols, None);
+            let (mut rows, _) = layout_cells(&message.content, base, max_cols, None);
             // Keep huge outputs (`:ls`, `:set all`) to their last lines, and
             // say how much was left out.
             let max_rows = (self.rows / 2).max(3);
+            let mut hidden = 0;
             if rows.len() > max_rows {
-                let hidden = rows.len() - max_rows + 1;
+                hidden = rows.len() - max_rows + 1;
                 rows.drain(..hidden);
-                let note = StyledChunk {
-                    hl: muted,
-                    text: format!("\u{2026} {hidden} more lines, see :messages"),
-                };
-                rows.insert(0, layout_cells(&[note], base, max_cols, None).0.remove(0));
             }
-            // The newest message carries the hit-enter prompt as a hint.
-            if i == 0 && prompt {
-                rows.extend(layout_cells(&[hint()], base, max_cols, None).0);
-            }
+            let (icon, icon_color) = if message.is_error() {
+                (Some(ICON_ERROR), c.error)
+            } else if message.is_warning() {
+                (Some(ICON_WARNING), c.warn)
+            } else if message.is_prompt() || (i == 0 && prompt) {
+                (Some(ICON_QUESTION), c.accent)
+            } else {
+                (None, c.muted)
+            };
+            let icon_w = if icon.is_some() { px(24.) } else { px(0.) };
+            let count = (message.count > 1).then(|| format!("\u{00d7}{}", message.count));
+            let count_w = count.as_ref().map_or(px(0.), |t| {
+                self.ui_line(t, c.panel_fg, self.uim.small, FontWeight::MEDIUM)
+                    .1
+                    + px(22.)
+            });
+            let hint = i == 0 && prompt;
+            let note = (hidden > 0).then(|| format!("\u{2026} {hidden} more lines, see :messages"));
+            let extra_lines = note.is_some() as usize + hint as usize;
+            let line_h = self.uim.small + px(8.);
             let cols = rows.iter().map(|r| row_width(r)).max().unwrap_or(1).max(1);
-            pad_rows(&mut rows, cols, base);
-            let size = self.panel_size(cols, rows.len());
-            if y - size.height < self.offset.y {
+            let text_w = self.m.cell_width * cols as f32;
+            let width = (PAD_X * 2. + icon_w + text_w + count_w).max(px(160.));
+            let height = PAD_Y * 2. + ch * rows.len() as f32 + line_h * extra_lines as f32 + px(2.);
+            if y - height < self.offset.y {
                 break;
             }
-            y -= size.height;
-            let x = self.area_right() - size.width - MARGIN;
-            let border = if message.is_error() {
-                self.hl_any(&["ErrorMsg", "FloatBorder"])
-            } else if message.is_warning() {
-                self.hl_any(&["WarningMsg", "FloatBorder"])
-            } else if message.is_prompt() || (i == 0 && prompt) {
-                self.hl_any(&["Question", "MoreMsg", "FloatBorder"])
-            } else {
-                self.hl_any(&["FloatBorder", "NormalFloat"])
-            };
-            let origin = point(x.max(px(0.)), y);
-            self.panel(origin, &rows, cols, base, Some(border));
-            self.frame
-                .message_hits
-                .push((Bounds::new(origin, size), Some(message.serial)));
-            y -= MARGIN / 2.;
+            y -= height;
+            let x = (self.area_right() - width - MARGIN).max(px(0.));
+            let origin = point(x, y);
+            let bounds = Bounds::new(origin, size(width, height));
+            self.raised(bounds, RADIUS_POPOVER);
+            let mut ty = y + PAD_Y + px(1.);
+            if let Some(glyph) = icon {
+                self.ui_text(
+                    glyph,
+                    icon_color,
+                    self.uim.icon,
+                    FontWeight::NORMAL,
+                    x + PAD_X,
+                    ty,
+                    ch,
+                );
+            }
+            let tx = x + PAD_X + icon_w;
+            if let Some(note) = &note {
+                self.ui_text(
+                    note,
+                    c.muted,
+                    self.uim.small,
+                    FontWeight::NORMAL,
+                    tx,
+                    ty,
+                    line_h,
+                );
+                ty += line_h;
+            }
+            self.cells(&rows, point(tx, ty));
+            ty += ch * rows.len() as f32;
+            if hint {
+                self.ui_text(
+                    hint_text,
+                    c.muted,
+                    self.uim.small,
+                    FontWeight::NORMAL,
+                    tx,
+                    ty,
+                    line_h,
+                );
+            }
+            if let Some(count) = &count {
+                let (line, w) = self.ui_line(count, c.panel_fg, self.uim.small, FontWeight::MEDIUM);
+                let pill_h = px(18.);
+                let pill = Bounds::new(
+                    point(
+                        x + width - PAD_X - w - px(12.),
+                        y + PAD_Y + (ch - pill_h) / 2. + px(1.),
+                    ),
+                    size(w + px(12.), pill_h),
+                );
+                self.frame.items.push(Item::Pill(pill, c.badge_bg));
+                self.frame.items.push(Item::Text(
+                    point(pill.origin.x + px(6.), pill.origin.y + (pill_h - ch) / 2.),
+                    Box::new(line),
+                ));
+            }
+            self.frame.message_hits.push((bounds, Some(message.serial)));
+            y -= px(8.);
         }
     }
 
-    /// `:messages` output, in a large panel in the middle of the window.
+    /// `:messages` output, in a large panel in the middle of the window,
+    /// under a title.
     pub(super) fn message_history(&mut self) {
         let Some(entries) = &self.ui.message_history else {
             return;
         };
-        let base = self.hl_any(&["NormalFloat", "Pmenu"]);
+        let c = self.chrome;
+        let base = 0;
         let cols = self.cols.saturating_sub(8).clamp(10, 120);
         let mut rows: Vec<Vec<Cell>> = entries
             .iter()
@@ -687,14 +1027,36 @@ impl Builder<'_> {
         if rows.len() > max_rows {
             rows.drain(..rows.len() - max_rows);
         }
-        pad_rows(&mut rows, cols, base);
-        let size = self.panel_size(cols, rows.len());
-        let x = ((self.area_right() - size.width) / 2.).max(px(0.));
-        let y =
-            self.offset.y + ((self.area_bottom() - self.offset.y - size.height) / 2.).max(px(0.));
-        let border = self.hl_any(&["FloatBorder", "NormalFloat"]);
-        self.panel(point(x, y), &rows, cols, base, Some(border));
+        let title_h = self.uim.popup_row + px(8.);
+        let width = self.m.cell_width * cols as f32 + PAD_X * 2.;
+        let height = title_h + self.m.cell_height * rows.len() as f32 + PAD_Y * 2.;
+        let x = ((self.area_right() - width) / 2.).max(px(0.));
+        let y = self.offset.y + ((self.area_bottom() - self.offset.y - height) / 2.).max(px(0.));
+        self.raised(
+            Bounds::new(point(x, y), size(width, height)),
+            RADIUS_PALETTE,
+        );
+        self.ui_text(
+            "Messages",
+            c.panel_fg,
+            self.uim.text,
+            FontWeight::SEMIBOLD,
+            x + PAD_X,
+            y,
+            title_h,
+        );
+        self.frame.rect(
+            Bounds::new(point(x, y + title_h), size(width, px(1.))),
+            mix(c.border_strong, c.raised_bg, 0.3),
+        );
+        self.cells(&rows, point(x + PAD_X, y + title_h + PAD_Y));
     }
+}
+
+/// Where the command line palette is, for the completion menu under it.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct CmdlineAnchor {
+    pub bounds: Bounds<Pixels>,
 }
 
 /// Show a pending special character (after `<C-v>` etc.) at byte `pos`.

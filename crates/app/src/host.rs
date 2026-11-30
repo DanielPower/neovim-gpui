@@ -16,7 +16,7 @@ use rmpv::Value;
 
 use crate::editor::Editor;
 use crate::status;
-use crate::theme::Chrome;
+use crate::theme::{Chrome, UiMetrics};
 
 pub struct WidgetState {
     pub spec: WidgetSpec,
@@ -44,10 +44,16 @@ pub struct Host {
     pub status: HashMap<String, StatusSpec>,
     pub theme: HashMap<String, Style>,
     pub models: Models,
-    /// Colours and font for the frame, from the editor.
+    /// Colours and fonts for the frame, from the editor.
     pub chrome: Chrome,
+    /// The UI font, and its size (`ui.text`).
     pub font: Option<Font>,
     pub font_size: Pixels,
+    /// The editor's font, for code and data in widgets.
+    pub mono: Option<Font>,
+    pub mono_size: Pixels,
+    /// Sizes for the current zoom and density.
+    pub ui: UiMetrics,
     pub line_height: Pixels,
     /// Selected item of each list or tree, by model id.
     pub selection: HashMap<u64, String>,
@@ -78,7 +84,10 @@ impl Host {
             models: Models::default(),
             chrome,
             font: None,
-            font_size: px(14.),
+            font_size: px(crate::theme::UI_TEXT),
+            mono: None,
+            mono_size: px(14.),
+            ui: UiMetrics::default(),
             line_height: px(17.),
             selection: HashMap::new(),
             collapsed: HashMap::new(),
@@ -274,26 +283,37 @@ impl Host {
         self.layout_changed(cx);
     }
 
-    /// Update the frame's colours and font from the editor, redrawing only if
-    /// they changed.
-    pub fn set_appearance(
-        &mut self,
-        chrome: Chrome,
-        font: Font,
-        font_size: Pixels,
-        line_height: Pixels,
-        cx: &mut Context<Self>,
-    ) {
-        let same = self.font.as_ref() == Some(&font)
-            && self.font_size == font_size
-            && self.line_height == line_height
-            && self.chrome == chrome;
+    /// Update the frame's colours, fonts and sizes from the editor,
+    /// redrawing only if they changed.
+    pub fn set_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
+        let same = self.font.as_ref() == Some(&appearance.font)
+            && self.mono.as_ref() == Some(&appearance.mono)
+            && self.mono_size == appearance.mono_size
+            && self.ui == appearance.ui
+            && self.line_height == appearance.line_height
+            && self.chrome == appearance.chrome;
         if !same {
-            self.chrome = chrome;
-            self.font = Some(font);
-            self.font_size = font_size;
-            self.line_height = line_height;
+            self.chrome = appearance.chrome;
+            self.font = Some(appearance.font);
+            self.mono = Some(appearance.mono);
+            self.mono_size = appearance.mono_size;
+            self.font_size = appearance.ui.text;
+            self.ui = appearance.ui;
+            self.line_height = appearance.line_height;
             cx.notify();
         }
     }
+}
+
+/// How the frame looks: see [`Host::set_appearance`].
+pub struct Appearance {
+    pub chrome: Chrome,
+    /// The UI font.
+    pub font: Font,
+    /// The editor's font, for code and data.
+    pub mono: Font,
+    pub mono_size: Pixels,
+    pub ui: UiMetrics,
+    /// The editor's cell height.
+    pub line_height: Pixels,
 }

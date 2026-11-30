@@ -75,6 +75,8 @@ pub struct Editor {
     warned_guifont: Option<String>,
     /// Font size change from zooming, in points.
     zoom: i32,
+    /// The UI font and density from `g:neovim_gpui`.
+    pub ui_settings: crate::theme::UiSettings,
     /// Whether the window has keyboard focus.
     focused: bool,
     /// Last time the cursor moved or a key was pressed; blinking restarts.
@@ -217,6 +219,7 @@ impl Editor {
             attached: false,
             queued_keys: Vec::new(),
             zoom: 0,
+            ui_settings: Default::default(),
             warned_guifont: None,
             focused: true,
             cursor_on: true,
@@ -493,9 +496,10 @@ impl Editor {
         &self.ui
     }
 
-    /// The font for text around the editor (docks, status bar): the editor's
-    /// own, so icons and sizes match.
-    pub fn ui_font(&self) -> gpui::Font {
+    /// The editor's own (monospace) font, with the icon font the grid uses
+    /// first among its fallbacks: for code and data in the UI (see
+    /// docs/design.md).
+    pub fn mono_font(&self) -> gpui::Font {
         let mut font = self.metrics.font.clone();
         // Plugins use Nerd Font icons freely; route them to the icon font
         // the grid uses, which the main font's fallbacks may not include.
@@ -513,7 +517,35 @@ impl Editor {
         font
     }
 
-    pub fn ui_font_size(&self) -> Pixels {
+    /// The proportional font for everything around the editor: tabs, docks,
+    /// the status bar, popups. Icons go to the grid's icon font, and anything
+    /// else it lacks to the editor's fonts.
+    pub fn ui_font(&self) -> gpui::Font {
+        let mono = self.mono_font();
+        let mut list = vec![];
+        if let Some(icon) = &self.metrics.icon_font {
+            list.push(icon.family.to_string());
+        }
+        list.push(mono.family.to_string());
+        if let Some(f) = &mono.fallbacks {
+            list.extend(f.fallback_list().iter().cloned());
+        }
+        list.dedup();
+        gpui::Font {
+            family: self.ui_settings.family().into(),
+            features: gpui::FontFeatures::default(),
+            fallbacks: Some(gpui::FontFallbacks::from_fonts(list)),
+            weight: gpui::FontWeight::NORMAL,
+            style: gpui::FontStyle::Normal,
+        }
+    }
+
+    /// UI sizes for the current zoom and density.
+    pub fn ui_metrics(&self) -> crate::theme::UiMetrics {
+        self.ui_settings.metrics(self.zoom)
+    }
+
+    pub fn mono_font_size(&self) -> Pixels {
         self.metrics.settings.size
     }
 
@@ -959,6 +991,8 @@ impl Editor {
             cursor_on: self.cursor_on,
             mouse: None,
             scrollbars: self.scrollbars.clone(),
+            ui_font: self.ui_font(),
+            ui_metrics: self.ui_metrics(),
         };
         let frame = build_grid_frame(&self.ui, &self.metrics, grid, &layout, window)?;
         Some((grid, frame))
@@ -1170,7 +1204,11 @@ async fn run(
             CONFIG_NOTIFICATION => {
                 if let Some(config) = note.params.first().cloned()
                     && this
-                        .update(cx, |_, cx| cx.emit(EditorEvent::Config(config)))
+                        .update(cx, |editor, cx| {
+                            editor.ui_settings = crate::theme::UiSettings::from_config(&config);
+                            cx.emit(EditorEvent::Config(config));
+                            cx.notify();
+                        })
                         .is_err()
                 {
                     return;
@@ -1253,7 +1291,7 @@ impl Render for Editor {
         if self.attached {
             self.sync_title(window);
         }
-        self.tabline_height = tabline_height(&self.ui, self.metrics.cell_height);
+        self.tabline_height = tabline_height(&self.ui, self.metrics.cell_height, self.ui_metrics());
         let mut area = self.bounds.get().map_or(self.initial_area, |b| b.size);
         area.height = (area.height - self.tabline_height).max(px(0.));
         self.sync_size(area, cx);
@@ -1275,6 +1313,8 @@ impl Render for Editor {
             cursor_on,
             mouse: Some(self.local(window.mouse_position())),
             scrollbars,
+            ui_font: self.ui_font(),
+            ui_metrics: self.ui_metrics(),
         };
         let mut frame = build_frame(
             &self.ui,

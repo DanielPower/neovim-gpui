@@ -50,28 +50,74 @@ fn highlight(style: &Style) -> HighlightStyle {
     }
 }
 
-/// Text in highlight groups.
+/// The colour of a design token named like a highlight group: `gui.muted`,
+/// `gui.accent`, `gui.ok`, `gui.warn`, `gui.error`, `gui.info`,
+/// `gui.added`, `gui.changed`, `gui.removed` (docs/design.md). Plugins use
+/// these for UI text, where a colorscheme's groups (an italic `Comment`)
+/// would look like code.
+pub fn token(chrome: &Chrome, hl: Option<&str>) -> Option<Hsla> {
+    Some(match hl?.strip_prefix("gui.")? {
+        "muted" => chrome.muted,
+        "accent" => chrome.accent,
+        "ok" => chrome.ok,
+        "warn" => chrome.warn,
+        "error" => chrome.error,
+        "info" => chrome.info,
+        "added" => chrome.added,
+        "changed" => chrome.changed,
+        "removed" => chrome.removed,
+        "fg" => chrome.panel_fg,
+        _ => return None,
+    })
+}
+
+/// Text in highlight groups (or design tokens, see [`token`]).
 pub fn styled(host: &Host, spans: &[Span]) -> StyledText {
     let mut text = String::new();
     let mut highlights = Vec::new();
     for span in spans {
         let start = text.len();
         text.push_str(&span.text);
-        if let Some(style) = host.style(span.hl.as_deref()) {
+        if let Some(c) = token(&host.chrome, span.hl.as_deref()) {
+            highlights.push((
+                start..text.len(),
+                HighlightStyle {
+                    color: Some(c),
+                    ..Default::default()
+                },
+            ));
+        } else if let Some(style) = host.style(span.hl.as_deref()) {
             highlights.push((start..text.len(), highlight(style)));
         }
     }
     StyledText::new(SharedString::from(text)).with_highlights(highlights)
 }
 
-/// A glyph in a highlight group's colour.
+/// A glyph in a highlight group's (or token's) colour.
 pub fn icon(host: &Host, glyph: &str, hl: Option<&str>, fallback: Hsla) -> AnyElement {
-    let fg = host.style(hl).and_then(|s| s.fg).map_or(fallback, color);
+    let fg = token(&host.chrome, hl)
+        .or_else(|| host.style(hl).and_then(|s| s.fg).map(color))
+        .unwrap_or(fallback);
     div()
         .flex_none()
         .text_color(fg)
         .child(SharedString::from(glyph.to_string()))
         .into_any_element()
+}
+
+/// Codicon chevrons (from the bundled icon font), for trees and sections.
+pub const CHEVRON_DOWN: &str = "\u{eab4}";
+pub const CHEVRON_RIGHT: &str = "\u{eab6}";
+
+/// The shadow under raised surfaces: palettes, menus, tooltips, toasts.
+pub fn popover_shadow(chrome: Chrome) -> Vec<gpui::BoxShadow> {
+    vec![gpui::BoxShadow {
+        color: chrome.shadow,
+        offset: gpui::point(px(0.), px(8.)),
+        blur_radius: px(24.),
+        spread_radius: px(-4.),
+        inset: false,
+    }]
 }
 
 /// A tooltip: a small panel with text.
@@ -83,13 +129,14 @@ pub struct Tooltip {
 impl Render for Tooltip {
     fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
         div()
-            .px_2()
-            .py_1()
-            .rounded_md()
-            .bg(self.chrome.panel_bg)
+            .px(px(8.))
+            .py(px(4.))
+            .rounded(px(6.))
+            .bg(self.chrome.raised_bg)
             .text_color(self.chrome.panel_fg)
             .border_1()
-            .border_color(self.chrome.border)
+            .border_color(self.chrome.border_strong)
+            .shadow(popover_shadow(self.chrome))
             .child(self.text.clone())
     }
 }
@@ -105,6 +152,27 @@ pub fn tooltip(
             chrome,
         })
         .into()
+    }
+}
+
+/// A container's `surface`: a card, an edge, or the editor's background.
+fn surface(d: gpui::Div, surface: Option<&str>, chrome: Chrome) -> gpui::Div {
+    match surface {
+        Some("raised") => d
+            .bg(chrome.raised_bg)
+            .border_1()
+            .border_color(chrome.border_strong)
+            .rounded(crate::theme::RADIUS_POPOVER),
+        Some("outline") => d
+            .border_1()
+            .border_color(chrome.border_strong)
+            .rounded(crate::theme::RADIUS_POPOVER),
+        Some("sunken") => d
+            .bg(chrome.editor_bg)
+            .border_1()
+            .border_color(chrome.border)
+            .rounded(px(6.)),
+        _ => d,
     }
 }
 
@@ -149,7 +217,7 @@ pub fn element(el: &Element, ctx: &Ctx, path: &str) -> AnyElement {
                     .enumerate()
                     .map(|(i, child)| element(child, ctx, &format!("{path}.{i}")))
                     .collect();
-                let d = container(c, row).children(children);
+                let d = surface(container(c, row), c.surface.as_deref(), chrome).children(children);
                 if c.scroll && !row {
                     let id = format!("{}:{path}", ctx.widget);
                     let d = d.id(SharedString::from(id.clone())).overflow_y_scroll();
@@ -167,9 +235,23 @@ pub fn element(el: &Element, ctx: &Ctx, path: &str) -> AnyElement {
                     d.into_any_element()
                 }
             }
-            Element::Text { spans, wrap, grow } => {
+            Element::Text {
+                spans,
+                wrap,
+                grow,
+                mono,
+                small,
+            } => {
                 let text = styled(ctx.host, spans);
-                let d = div().min_w_0().child(text);
+                let ui = ctx.host.ui;
+                let d = div()
+                    .min_w_0()
+                    .when(*mono, |d| {
+                        d.when_some(ctx.host.mono.clone(), |d, f| d.font(f))
+                            .text_size(if *small { ui.small } else { ui.text })
+                    })
+                    .when(*small && !*mono, |d| d.text_size(ui.small))
+                    .child(text);
                 let d = if *wrap {
                     d
                 } else {
@@ -188,21 +270,34 @@ pub fn element(el: &Element, ctx: &Ctx, path: &str) -> AnyElement {
             } => {
                 let id = SharedString::from(format!("{}:{path}", ctx.widget));
                 let icon_only = label.is_empty();
+                let ui = ctx.host.ui;
+                // Icon buttons are quiet until hovered; text buttons sit on
+                // the raised surface with an edge.
                 let mut b = div()
                     .id(id)
                     .flex()
                     .flex_row()
                     .flex_none()
                     .items_center()
-                    .gap_1()
-                    .rounded_sm()
+                    .justify_center()
+                    .gap(px(6.))
+                    .h(ui.row)
+                    .rounded(crate::theme::RADIUS_SM)
                     .when(!icon_only, |b| {
-                        b.px_2().py(px(2.)).border_1().border_color(chrome.border)
+                        b.px(px(10.))
+                            .bg(chrome.raised_bg)
+                            .border_1()
+                            .border_color(chrome.border_strong)
                     })
-                    .when(icon_only, |b| b.px_1());
-                if let Some(style) = ctx.host.style(hl.as_deref()) {
+                    .when(icon_only, |b| b.w(ui.row).text_color(chrome.muted));
+                if hl.as_deref() == Some("gui.primary") {
+                    b = b
+                        .bg(chrome.accent)
+                        .border_color(chrome.accent)
+                        .text_color(chrome.on_accent);
+                } else if let Some(style) = ctx.host.style(hl.as_deref()) {
                     if let Some(bg) = style.bg {
-                        b = b.bg(color(bg));
+                        b = b.bg(color(bg)).border_color(color(bg));
                     }
                     if let Some(fg) = style.fg {
                         b = b.text_color(color(fg));
@@ -218,12 +313,12 @@ pub fn element(el: &Element, ctx: &Ctx, path: &str) -> AnyElement {
                     b = b.tooltip(tooltip(tip.clone(), chrome));
                 }
                 if *disabled {
-                    b = b.opacity(0.5);
+                    b = b.opacity(0.45);
                 } else if let Some(handler) = *on_click {
                     let host = ctx.entity.clone();
                     b = b
                         .cursor_pointer()
-                        .hover(move |s| s.bg(chrome.hover_bg))
+                        .hover(move |s| s.bg(chrome.hover_bg).text_color(chrome.panel_fg))
                         .on_click(move |_, _, cx| {
                             cx.stop_propagation();
                             host.update(cx, |h, cx| h.fire(handler, Value::Nil, cx));
@@ -250,15 +345,22 @@ pub fn element(el: &Element, ctx: &Ctx, path: &str) -> AnyElement {
             ),
             Element::Badge { text, hl } => {
                 let style = ctx.host.style(hl.as_deref());
-                let bg = style.and_then(|s| s.bg).map_or(chrome.hover_bg, color);
-                let fg = style.and_then(|s| s.fg).map_or(chrome.panel_fg, color);
+                let tok = token(&chrome, hl.as_deref());
+                let bg = match tok {
+                    Some(c) => crate::theme::alpha(c, 0.16),
+                    None => style.and_then(|s| s.bg).map_or(chrome.badge_bg, color),
+                };
+                let fg = tok
+                    .or_else(|| style.and_then(|s| s.fg).map(color))
+                    .unwrap_or(chrome.panel_fg);
                 div()
                     .flex_none()
-                    .px(px(5.))
-                    .rounded_md()
+                    .px(px(6.))
+                    .rounded_full()
                     .bg(bg)
                     .text_color(fg)
-                    .text_size(ctx.host.font_size * 0.85)
+                    .text_size(ctx.host.ui.small)
+                    .font_weight(FontWeight::MEDIUM)
                     .child(styled(ctx.host, text))
                     .into_any_element()
             }
@@ -292,10 +394,16 @@ pub fn element(el: &Element, ctx: &Ctx, path: &str) -> AnyElement {
                     }
                     None => Rc::new(Vec::new()),
                 };
+                let style = crate::markdown::MdStyle {
+                    chrome,
+                    mono: ctx.host.mono.clone(),
+                    text: ctx.host.ui.text,
+                    small: ctx.host.ui.small,
+                };
                 let d = div().min_w_0().child(crate::markdown::render(
                     &blocks,
                     &format!("{}:{path}", ctx.widget),
-                    chrome,
+                    &style,
                 ));
                 if *grow { d.flex_1() } else { d }.into_any_element()
             }
@@ -366,7 +474,11 @@ fn section(
         .get(&state_key)
         .copied()
         .unwrap_or(default_collapsed);
-    let chevron = if collapsed { "\u{f0da}" } else { "\u{f0d7}" };
+    let chevron = if collapsed {
+        CHEVRON_RIGHT
+    } else {
+        CHEVRON_DOWN
+    };
     let action_els: Vec<AnyElement> = actions
         .iter()
         .enumerate()
@@ -379,12 +491,15 @@ fn section(
         .flex_row()
         .flex_none()
         .items_center()
-        .gap_1()
-        .px_1()
+        .gap(px(4.))
+        .h(ctx.host.ui.row + px(4.))
+        .pl(px(2.))
+        .pr(px(2.))
         .w_full()
+        .rounded(crate::theme::RADIUS_ROW)
         .cursor_pointer()
         .text_color(chrome.panel_fg)
-        .font_weight(FontWeight::BOLD)
+        .font_weight(FontWeight::SEMIBOLD)
         .hover(move |s| s.bg(chrome.hover_bg))
         .on_click(move |_, _, cx| {
             host.update(cx, |h, cx| {
@@ -395,7 +510,15 @@ fn section(
                 cx.notify();
             })
         })
-        .child(div().w(px(12.)).flex_none().child(chevron))
+        .child(
+            div()
+                .w(px(16.))
+                .flex_none()
+                .flex()
+                .justify_center()
+                .text_color(chrome.muted)
+                .child(chevron),
+        )
         .child(
             div()
                 .flex_1()
@@ -472,12 +595,14 @@ impl Render for DragGhost {
             return gpui::Empty.into_any_element();
         }
         div()
-            .px_2()
-            .rounded_sm()
-            .bg(self.chrome.panel_bg)
+            .px(px(8.))
+            .py(px(3.))
+            .rounded(crate::theme::RADIUS_SM)
+            .bg(self.chrome.raised_bg)
             .text_color(self.chrome.panel_fg)
             .border_1()
             .border_color(self.chrome.accent)
+            .shadow(popover_shadow(self.chrome))
             .child(self.label.clone())
             .into_any_element()
     }

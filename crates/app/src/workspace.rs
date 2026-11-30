@@ -28,8 +28,14 @@ use crate::status;
 use crate::theme::Chrome;
 use crate::windows;
 
-/// Room between the status bar's text and its edges, top and bottom.
-const STATUS_PAD_Y: Pixels = px(3.);
+/// The status bar's height: the design's, or taller if the editor's font
+/// needs it (the ruler and search count are in it).
+fn status_height(editor: &Editor) -> Pixels {
+    editor
+        .ui_metrics()
+        .status
+        .max(editor.cell_height() + px(4.))
+}
 /// The width of the grab area of a dock's edge.
 const SPLITTER: Pixels = px(5.);
 
@@ -109,7 +115,7 @@ impl Workspace {
         // Before layout runs, guess how much room the frame takes so the
         // first grid is about the right size: the status bar. Docks show only
         // once widgets register, after startup.
-        let reserved = gpui::size(px(0.), px(20.) + STATUS_PAD_Y * 2.);
+        let reserved = gpui::size(px(0.), crate::theme::UiMetrics::default().status);
         let editor = cx.new(|cx| Editor::new(config, reserved, window, cx));
         let chrome = Chrome::from_ui(editor.read(cx).ui());
         let host = cx.new(|_| Host::new(editor.downgrade(), chrome));
@@ -122,7 +128,14 @@ impl Workspace {
             cx.observe_in(&editor, window, |this, editor, window, cx| {
                 let e = editor.read(cx);
                 let chrome = Chrome::from_ui(e.ui());
-                let (font, size, line) = (e.ui_font(), e.ui_font_size(), e.cell_height());
+                let appearance = crate::host::Appearance {
+                    chrome,
+                    font: e.ui_font(),
+                    mono: e.mono_font(),
+                    mono_size: e.mono_font_size(),
+                    ui: e.ui_metrics(),
+                    line_height: e.cell_height(),
+                };
                 // Neovim wants an answer (a plugin's vim.ui.input(), a
                 // confirm(), "Press ENTER"): typing goes to it, even if a
                 // dock has focus.
@@ -138,7 +151,7 @@ impl Workspace {
                 });
                 let editor_focused = e.focus_handle().is_focused(window);
                 this.host
-                    .update(cx, |h, cx| h.set_appearance(chrome, font, size, line, cx));
+                    .update(cx, |h, cx| h.set_appearance(appearance, cx));
                 if asking && let Some(i) = focused_dock {
                     this.answering_for = Some(i);
                     this.focus_editor(window, cx);
@@ -234,9 +247,9 @@ impl Workspace {
                     });
                     before = old_before;
                 }
-                let chrome = self.host.read(cx).chrome;
+                let (chrome, ui) = (self.host.read(cx).chrome, self.host.read(cx).ui);
                 let spec = spec.clone();
-                let view = cx.new(|cx| PickerView::new(spec, chrome, window, cx));
+                let view = cx.new(|cx| PickerView::new(spec, chrome, ui, window, cx));
                 let sub =
                     cx.subscribe_in(&view, window, |this, _, event: &PickerEvent, window, cx| {
                         let PickerEvent::Done(id, answer) = event;
@@ -484,7 +497,7 @@ impl Workspace {
     }
 
     fn status_height(&self, cx: &App) -> Pixels {
-        self.editor.read(cx).cell_height() + STATUS_PAD_Y * 2.
+        status_height(self.editor.read(cx))
     }
 
     /// A dock, drawn again only when it or the host changes, not on every
@@ -563,10 +576,13 @@ impl Workspace {
         id: &str,
         align: Align,
         index: usize,
-        ui: &UiState,
+        editor: &Editor,
         host: &Host,
         chrome: Chrome,
     ) -> Option<AnyElement> {
+        let ui = editor.ui();
+        let mono = editor.mono_font();
+        let metrics = editor.ui_metrics();
         let (content, text, on_click, tooltip) = if let Some(spec) = host.status.get(id) {
             let StatusSpec {
                 icon,
@@ -579,7 +595,7 @@ impl Workspace {
             if icon.is_none() && text.iter().all(|s| s.text.is_empty()) {
                 return None;
             }
-            let mut row = div().flex().flex_row().items_center().gap_1();
+            let mut row = div().flex().flex_row().items_center().gap(px(5.));
             if let Some(icon) = icon {
                 row = row.child(crate::elements::icon(
                     host,
@@ -595,14 +611,69 @@ impl Workspace {
                 *on_click,
                 tooltip.clone(),
             )
+        } else if id == "mode" {
+            let (label, rest) = status::mode_label(ui);
+            if label.is_empty() && rest.is_empty() {
+                return None;
+            }
+            let bg = match status::mode_kind(ui) {
+                status::ModeKind::Insert => chrome.ok,
+                status::ModeKind::Visual => chrome.warn,
+                status::ModeKind::Replace => chrome.error,
+                status::ModeKind::Command => chrome.info,
+                status::ModeKind::Normal => chrome.accent,
+            };
+            let fg = crate::theme::on_color(bg, chrome);
+            let row = div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.))
+                .when(!label.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .px(px(7.))
+                            .rounded(crate::theme::RADIUS_SM)
+                            .bg(bg)
+                            .text_color(fg)
+                            .text_size(metrics.small)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(SharedString::from(label.clone())),
+                    )
+                })
+                .when(!rest.is_empty(), |d| {
+                    // Recording a macro gets a red dot, like a recorder.
+                    let recording = rest.starts_with("recording");
+                    d.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(5.))
+                            .when(recording, |d| {
+                                d.child(div().size(px(7.)).rounded_full().bg(chrome.error))
+                            })
+                            .child(SharedString::from(rest.clone())),
+                    )
+                });
+            (
+                row.into_any_element(),
+                format!("{label} {rest}"),
+                None,
+                None,
+            )
         } else {
             let chunks = status::builtin(ui, id);
             if chunks.is_empty() {
                 return None;
             }
             let text: String = chunks.iter().map(|c| c.text.as_str()).collect();
+            // The ruler, search count and pending keys are data: monospace.
             (
-                chunks_text(ui, &chunks).into_any_element(),
+                div()
+                    .font(mono.clone())
+                    .text_size(metrics.small)
+                    .child(chunks_text(ui, &chunks, chrome))
+                    .into_any_element(),
                 text,
                 None,
                 None,
@@ -612,9 +683,12 @@ impl Workspace {
         let drop_id = id.to_string();
         let mut item = div()
             .id(SharedString::from(format!("status-{id}")))
+            .flex()
             .flex_none()
-            .px_1()
-            .rounded_sm()
+            .items_center()
+            .h(metrics.status - px(6.))
+            .px(px(6.))
+            .rounded(crate::theme::RADIUS_SM)
             .whitespace_nowrap()
             .child(content)
             .on_drag(
@@ -636,7 +710,7 @@ impl Workspace {
             let host = self.host.clone();
             item = item
                 .cursor_pointer()
-                .hover(move |s| s.bg(chrome.hover_bg))
+                .hover(move |s| s.bg(chrome.hover_bg).text_color(chrome.panel_fg))
                 .on_click(move |_, _, cx| host.update(cx, |h, cx| h.fire(handler, Value::Nil, cx)));
         }
         if let Some(tip) = tooltip {
@@ -645,14 +719,14 @@ impl Workspace {
         Some(item.into_any_element())
     }
 
-    fn status_bar(&self, chrome: Chrome, ui: &UiState, height: Pixels, cx: &App) -> AnyElement {
+    fn status_bar(&self, chrome: Chrome, editor: &Editor, height: Pixels, cx: &App) -> AnyElement {
         let host = self.host.read(cx);
         let half = |align: Align| -> Vec<AnyElement> {
             host.layout
                 .status(align)
                 .into_iter()
                 .enumerate()
-                .filter_map(|(i, id)| self.status_item(id, align, i, ui, host, chrome))
+                .filter_map(|(i, id)| self.status_item(id, align, i, editor, host, chrome))
                 .collect()
         };
         let (left, right) = (half(Align::Left), half(Align::Right));
@@ -682,10 +756,11 @@ impl Workspace {
             .w_full()
             .h(height)
             .overflow_hidden()
-            .px_2()
-            .gap_3()
+            .px(px(4.))
+            .gap(px(2.))
             .bg(chrome.status_bg)
             .text_color(chrome.status_fg)
+            .text_size(editor.ui_metrics().small)
             .border_t_1()
             .border_color(chrome.border)
             .children(left)
@@ -698,7 +773,7 @@ impl Workspace {
             .child(
                 div()
                     .id("status-end")
-                    .w(px(8.))
+                    .w(px(4.))
                     .h_full()
                     .on_drop(drop_at(Align::Right, right_count)),
             )
@@ -707,7 +782,7 @@ impl Workspace {
 }
 
 /// Styled text for Neovim chunks (`[hl, text]` runs).
-fn chunks_text(ui: &UiState, chunks: &[StyledChunk]) -> StyledText {
+fn chunks_text(ui: &UiState, chunks: &[StyledChunk], chrome: Chrome) -> StyledText {
     let mut text = String::new();
     let mut highlights = Vec::new();
     for chunk in chunks {
@@ -721,7 +796,13 @@ fn chunks_text(ui: &UiState, chunks: &[StyledChunk]) -> StyledText {
         highlights.push((
             start..text.len(),
             HighlightStyle {
-                color: Some(color(colors.fg)),
+                // Neovim's colours are meant for the editor background; keep
+                // them readable on the status bar.
+                color: Some(crate::theme::readable(
+                    color(colors.fg),
+                    chrome.status_bg,
+                    4.5,
+                )),
                 font_weight: attrs.filter(|a| a.bold).map(|_| FontWeight::BOLD),
                 ..Default::default()
             },
@@ -746,13 +827,8 @@ impl Render for Workspace {
         );
         let chrome = Chrome::from_ui(editor.ui());
         let font = editor.ui_font();
-        let font_size = editor.ui_font_size();
-        let status_bar = self.status_bar(
-            chrome,
-            editor.ui(),
-            editor.cell_height() + STATUS_PAD_Y * 2.,
-            cx,
-        );
+        let font_size = editor.ui_metrics().text;
+        let status_bar = self.status_bar(chrome, editor, status_height(editor), cx);
         let layout = &self.host.read(cx).layout;
         let show = |side| layout.visible(side);
         let size = |side| px(layout.dock(side).size);

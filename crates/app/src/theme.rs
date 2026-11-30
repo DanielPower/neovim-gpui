@@ -1,34 +1,182 @@
-//! Colours for the parts of the window around the editor (docks, tab bars,
-//! status bar), taken from the colorscheme's built-in UI highlight groups so
-//! they match it with no setup.
+//! Design tokens for the parts of the window around the editor (docks, tab
+//! bars, status bar, popups): colours derived from the colorscheme, and the
+//! type, spacing and size scale. See `docs/design.md` for how to use them.
+//!
+//! Colours come only from highlight groups whose foreground and background
+//! are meant to be used together (`Normal`, `NormalFloat`, `Visual`,
+//! `CursorLine`), plus foreground-only accents (`Function`, `Comment`,
+//! diagnostics, `Added`/`Changed`/`Removed`). Everything else is mixed from
+//! those, and text is nudged until it's readable on its surface. Groups like
+//! `TabLineSel` are not used: their foreground is only readable on their own
+//! background, which the GUI doesn't draw.
 
-use gpui::{Hsla, Rgba, rgb};
+use gpui::{Hsla, Pixels, Rgba, px, rgb};
 use nvim_ui::ui::UiState;
+
+/// The family name of the bundled UI font (Inter; see
+/// `scripts/build-ui-font.py`).
+pub const UI_FAMILY: &str = "Neovim GPUI Sans";
+/// The bundled UI font's styles.
+pub const BUNDLED_UI_FONTS: [&[u8]; 6] = [
+    include_bytes!("../assets/fonts/NeovimGPUISans-Regular.ttf"),
+    include_bytes!("../assets/fonts/NeovimGPUISans-Italic.ttf"),
+    include_bytes!("../assets/fonts/NeovimGPUISans-Medium.ttf"),
+    include_bytes!("../assets/fonts/NeovimGPUISans-SemiBold.ttf"),
+    include_bytes!("../assets/fonts/NeovimGPUISans-Bold.ttf"),
+    include_bytes!("../assets/fonts/NeovimGPUISans-BoldItalic.ttf"),
+];
+/// UI text size at zoom 0, in pixels.
+pub const UI_TEXT: f32 = 13.;
+
+/// Corner radii.
+pub const RADIUS_SM: Pixels = px(4.);
+pub const RADIUS_ROW: Pixels = px(5.);
+pub const RADIUS_POPOVER: Pixels = px(8.);
+pub const RADIUS_PALETTE: Pixels = px(10.);
+
+/// The spacing scale (docs/design.md). Prefer these over other values.
+#[allow(dead_code)]
+pub const SPACE_1: Pixels = px(4.);
+#[allow(dead_code)]
+pub const SPACE_2: Pixels = px(8.);
+#[allow(dead_code)]
+pub const SPACE_3: Pixels = px(12.);
+#[allow(dead_code)]
+pub const SPACE_4: Pixels = px(16.);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Chrome {
-    /// The editor's own background, for the area behind everything.
+    pub dark: bool,
+    /// The editor's own background: the base surface, behind everything.
     pub editor_bg: Hsla,
-    /// Dock panels.
+    pub editor_fg: Hsla,
+    /// The side surface: docks, tab strips, the status bar.
     pub panel_bg: Hsla,
     pub panel_fg: Hsla,
-    /// Less important text: descriptions, hints, inactive tabs.
+    /// The raised surface: palettes, menus, popups, toasts, text fields.
+    pub raised_bg: Hsla,
+    /// Secondary text: descriptions, hints, inactive tabs. At least 4.5:1 on
+    /// the side surface.
     pub muted: Hsla,
-    /// Lines between docks and the editor.
+    /// Hairlines between surfaces.
     pub border: Hsla,
-    /// Dock tab bars.
+    /// Hairlines around raised surfaces, and focused text fields.
+    pub border_strong: Hsla,
+    /// Dock tab bars (the side surface).
     pub tabbar_bg: Hsla,
     pub tab_fg: Hsla,
     pub tab_active_bg: Hsla,
     pub tab_active_fg: Hsla,
-    /// The selected tab's underline, drop indicators, focus rings.
+    /// The focus colour: the active tab's underline, focused selections,
+    /// drop indicators, the mode pill, primary buttons.
     pub accent: Hsla,
-    /// Selected rows in lists and hovered buttons.
+    /// Text and icons on the accent.
+    pub on_accent: Hsla,
+    /// The edge of a focused selection.
+    pub accent_line: Hsla,
+    /// Selected rows where the keyboard is.
     pub selection_bg: Hsla,
     pub selection_fg: Hsla,
+    /// Selected rows elsewhere.
+    pub selection_inactive_bg: Hsla,
     pub hover_bg: Hsla,
+    /// Badges, chips and inline code.
+    pub badge_bg: Hsla,
     pub status_bg: Hsla,
     pub status_fg: Hsla,
+    pub ok: Hsla,
+    pub warn: Hsla,
+    pub error: Hsla,
+    pub info: Hsla,
+    pub added: Hsla,
+    pub changed: Hsla,
+    pub removed: Hsla,
+    /// Shadow under raised surfaces.
+    pub shadow: Hsla,
+}
+
+/// Sizes for the current zoom and density.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct UiMetrics {
+    /// Body text.
+    pub text: Pixels,
+    /// Secondary text: badges, key hints, sources.
+    pub small: Pixels,
+    /// List and tree rows.
+    pub row: Pixels,
+    /// Dock tab bars and the Neovim tabline.
+    pub tab_bar: Pixels,
+    /// The status bar.
+    pub status: Pixels,
+    /// Rows in palettes and menus.
+    pub popup_row: Pixels,
+    /// Icons beside text.
+    pub icon: Pixels,
+    pub compact: bool,
+}
+
+impl UiMetrics {
+    /// `size` is the UI text size in pixels; `compact` the density.
+    pub fn new(size: f32, compact: bool) -> Self {
+        let s = size / UI_TEXT;
+        let r = |comfortable: f32, compact_px: f32| {
+            px((if compact { compact_px } else { comfortable } * s).round())
+        };
+        UiMetrics {
+            text: px(size),
+            small: px((size * 0.885).max(9.)),
+            row: r(24., 22.),
+            tab_bar: r(36., 30.),
+            status: r(26., 24.),
+            popup_row: r(28., 24.),
+            icon: px((size * 1.15).round()),
+            compact,
+        }
+    }
+}
+
+impl Default for UiMetrics {
+    fn default() -> Self {
+        UiMetrics::new(UI_TEXT, false)
+    }
+}
+
+/// What the user set in `g:neovim_gpui` for the UI's look.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct UiSettings {
+    /// `ui_font`: a family name; the bundled one when unset.
+    pub font: Option<String>,
+    /// `ui_font_size`, in pixels.
+    pub size: Option<f32>,
+    /// `density = "compact"`.
+    pub compact: bool,
+}
+
+impl UiSettings {
+    pub fn from_config(config: &rmpv::Value) -> Self {
+        let get = |k: &str| gui_model::protocol::get(config, k);
+        UiSettings {
+            font: get("ui_font")
+                .and_then(rmpv::Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
+            size: get("ui_font_size")
+                .and_then(|v| v.as_f64().or_else(|| v.as_i64().map(|i| i as f64)))
+                .map(|v| v as f32)
+                .filter(|v| *v >= 6.),
+            compact: get("density").and_then(rmpv::Value::as_str) == Some("compact"),
+        }
+    }
+
+    /// Sizes at `zoom` (points added by Cmd+= / Cmd+-).
+    pub fn metrics(&self, zoom: i32) -> UiMetrics {
+        let size = (self.size.unwrap_or(UI_TEXT) + zoom as f32).max(8.);
+        UiMetrics::new(size, self.compact)
+    }
+
+    pub fn family(&self) -> String {
+        self.font.clone().unwrap_or_else(|| UI_FAMILY.to_string())
+    }
 }
 
 fn hsla(c: u32) -> Hsla {
@@ -47,60 +195,291 @@ pub fn mix(a: Hsla, b: Hsla, t: f32) -> Hsla {
     .into()
 }
 
+/// `c` with its opacity multiplied by `a`.
+pub fn alpha(mut c: Hsla, a: f32) -> Hsla {
+    c.a *= a;
+    c
+}
+
+/// WCAG relative luminance.
+pub fn luminance(c: Hsla) -> f32 {
+    let c: Rgba = c.into();
+    let lin = |v: f32| {
+        if v <= 0.03928 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b)
+}
+
+/// WCAG contrast ratio between two opaque colours.
+pub fn contrast(a: Hsla, b: Hsla) -> f32 {
+    let (x, y) = (luminance(a), luminance(b));
+    (x.max(y) + 0.05) / (x.min(y) + 0.05)
+}
+
+/// `fg`, moved toward white or black (away from `bg`) until it has at least
+/// `min` contrast on `bg`.
+pub fn readable(fg: Hsla, bg: Hsla, min: f32) -> Hsla {
+    let target = if luminance(bg) < 0.4 {
+        hsla(0xffffff)
+    } else {
+        hsla(0x000000)
+    };
+    let mut c = fg;
+    for _ in 0..24 {
+        if contrast(c, bg) >= min {
+            break;
+        }
+        c = mix(c, target, 0.12);
+    }
+    c
+}
+
+/// Text for a filled background `bg` (a pill, a badge, a button): the
+/// editor's background when it reads well on it, else black or white.
+pub fn on_color(bg: Hsla, chrome: Chrome) -> Hsla {
+    let (black, white) = (hsla(0x000000), hsla(0xffffff));
+    if contrast(chrome.editor_bg, bg) >= 4.5 {
+        chrome.editor_bg
+    } else if contrast(black, bg) > contrast(white, bg) {
+        black
+    } else {
+        white
+    }
+}
+
 impl Chrome {
     pub fn from_ui(ui: &UiState) -> Self {
         let defaults = ui.colors(0);
-        let editor_bg = hsla(defaults.bg);
-        let editor_fg = hsla(defaults.fg);
         // A group's colours if the colorscheme defines it (Neovim tells us
         // about the built-in groups it uses), else None.
         let group = |name: &str| {
             let id = ui.group_hl(name);
             (id != 0).then(|| ui.colors(id))
         };
-        let float = group("NormalFloat").unwrap_or(defaults);
-        let panel_bg = hsla(float.bg);
-        let panel_fg = hsla(float.fg);
-        let muted = mix(panel_fg, panel_bg, 0.45);
-        let border = group("WinSeparator").or_else(|| group("VertSplit")).map_or(
-            mix(editor_fg, editor_bg, 0.75),
-            |c| {
-                // Softer than a split line, since it runs the window's length.
-                mix(hsla(c.fg), editor_bg, 0.55)
-            },
+        let fg_of = |names: &[&str]| {
+            names.iter().find_map(|n| {
+                let id = ui.group_hl(n);
+                (id != 0)
+                    .then(|| ui.colors(id))
+                    .filter(|c| c.fg != defaults.fg)
+                    .map(|c| hsla(c.fg))
+            })
+        };
+        let bg_of = |name: &str| {
+            group(name)
+                .map(|c| hsla(c.bg))
+                .filter(|&c| c != hsla(defaults.bg))
+        };
+        Chrome::derive(Source {
+            fg: hsla(defaults.fg),
+            bg: hsla(defaults.bg),
+            float_bg: bg_of("NormalFloat"),
+            visual_bg: bg_of("Visual"),
+            cursorline_bg: bg_of("CursorLine"),
+            accent: fg_of(&["Function", "Directory", "Title", "Special"]),
+            comment: fg_of(&["Comment", "NonText"]),
+            ok: fg_of(&["DiagnosticOk", "DiagnosticHint", "String"]),
+            warn: fg_of(&["DiagnosticWarn", "WarningMsg"]),
+            error: fg_of(&["DiagnosticError", "ErrorMsg"]),
+            info: fg_of(&["DiagnosticInfo", "Function"]),
+            added: fg_of(&["Added", "diffAdded", "GitSignsAdd", "String"]),
+            changed: fg_of(&["Changed", "diffChanged", "GitSignsChange", "Type"]),
+            removed: fg_of(&["Removed", "diffRemoved", "GitSignsDelete", "ErrorMsg"]),
+        })
+    }
+
+    /// The tokens for a colorscheme, from the few colours we trust.
+    pub fn derive(s: Source) -> Self {
+        let (fg, bg) = (s.fg, s.bg);
+        let dark = luminance(bg) < 0.4;
+        let black = hsla(0x000000);
+        let white = hsla(0xffffff);
+        // The side surface: NormalFloat when it's a close neighbour of the
+        // editor's background (as most schemes make it), else a small step
+        // from the editor toward it, or darker/lighter.
+        let panel_bg = match s.float_bg {
+            Some(f) if (luminance(f) - luminance(bg)).abs() < 0.06 => f,
+            Some(f) => mix(bg, f, 0.35),
+            None => mix(
+                bg,
+                if dark { black } else { white },
+                if dark { 0.18 } else { 0.35 },
+            ),
+        };
+        let raised_bg = if dark {
+            mix(bg, fg, 0.07)
+        } else {
+            mix(bg, white, 0.75)
+        };
+        let panel_fg = readable(fg, panel_bg, 7.);
+        let muted = readable(
+            s.comment.unwrap_or_else(|| mix(fg, panel_bg, 0.45)),
+            panel_bg,
+            4.5,
         );
-        let tab = group("TabLine").unwrap_or(float);
-        let fill = group("TabLineFill").unwrap_or(tab);
-        let sel = group("TabLineSel").unwrap_or(float);
-        let accent = group("PmenuSel")
-            .map(|c| hsla(c.bg))
-            .filter(|c| *c != panel_bg)
-            .unwrap_or(mix(panel_fg, panel_bg, 0.3));
-        // Visual, like a selection in the editor: usually a quiet background
-        // that keeps the text and icon colours readable.
-        let selection = group("Visual").or_else(|| group("PmenuSel"));
-        // Not StatusLine: items keep Neovim's colours (ModeMsg, the ruler),
-        // which are meant to be read on the editor background.
-        let status = group("MsgArea").unwrap_or(defaults);
+        let accent = readable(s.accent.unwrap_or(fg), panel_bg, 3.);
+        let on_accent = if contrast(bg, accent) >= 4.5 {
+            bg
+        } else if contrast(black, accent) > contrast(white, accent) {
+            black
+        } else {
+            white
+        };
+        let visual = s.visual_bg.unwrap_or_else(|| mix(panel_bg, accent, 0.25));
+        let selection_bg = mix(visual, accent, 0.12);
+        let signal =
+            |c: Option<Hsla>, fallback: u32| readable(c.unwrap_or(hsla(fallback)), panel_bg, 3.);
         Chrome {
-            editor_bg,
+            dark,
+            editor_bg: bg,
+            editor_fg: fg,
             panel_bg,
             panel_fg,
+            raised_bg,
             muted,
-            border,
-            tabbar_bg: hsla(fill.bg),
-            tab_fg: mix(hsla(tab.fg), hsla(tab.bg), 0.2),
-            tab_active_bg: panel_bg,
-            tab_active_fg: hsla(sel.fg),
+            border: mix(panel_bg, fg, if dark { 0.1 } else { 0.14 }),
+            border_strong: mix(panel_bg, fg, if dark { 0.2 } else { 0.24 }),
+            tabbar_bg: panel_bg,
+            tab_fg: muted,
+            tab_active_bg: bg,
+            tab_active_fg: panel_fg,
             accent,
-            selection_bg: selection.map_or(mix(panel_fg, panel_bg, 0.8), |c| hsla(c.bg)),
-            selection_fg: selection
-                .map(|c| hsla(c.fg))
-                .filter(|&fg| fg != editor_fg)
-                .unwrap_or(panel_fg),
-            hover_bg: mix(panel_fg, panel_bg, 0.9),
-            status_bg: hsla(status.bg),
-            status_fg: hsla(status.fg),
+            on_accent,
+            accent_line: mix(visual, accent, 0.55),
+            selection_bg,
+            selection_fg: readable(fg, selection_bg, 4.5),
+            selection_inactive_bg: s
+                .cursorline_bg
+                .map_or_else(|| mix(panel_bg, fg, 0.1), |c| mix(panel_bg, c, 0.85)),
+            hover_bg: mix(panel_bg, fg, 0.07),
+            badge_bg: mix(raised_bg, fg, 0.12),
+            status_bg: panel_bg,
+            status_fg: muted,
+            ok: signal(s.ok, 0x3fb950),
+            warn: signal(s.warn, 0xd29922),
+            error: signal(s.error, 0xf85149),
+            info: signal(s.info, 0x58a6ff),
+            added: signal(s.added, 0x3fb950),
+            changed: signal(s.changed, 0xd29922),
+            removed: signal(s.removed, 0xf85149),
+            shadow: alpha(black, if dark { 0.45 } else { 0.16 }),
         }
+    }
+}
+
+/// The colorscheme colours [`Chrome`] is derived from.
+#[derive(Debug, Clone, Copy)]
+pub struct Source {
+    pub fg: Hsla,
+    pub bg: Hsla,
+    pub float_bg: Option<Hsla>,
+    pub visual_bg: Option<Hsla>,
+    pub cursorline_bg: Option<Hsla>,
+    pub accent: Option<Hsla>,
+    pub comment: Option<Hsla>,
+    pub ok: Option<Hsla>,
+    pub warn: Option<Hsla>,
+    pub error: Option<Hsla>,
+    pub info: Option<Hsla>,
+    pub added: Option<Hsla>,
+    pub changed: Option<Hsla>,
+    pub removed: Option<Hsla>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn h(c: u32) -> Option<Hsla> {
+        Some(hsla(c))
+    }
+
+    fn scheme(fg: u32, bg: u32, float: u32, visual: u32, accent: u32, comment: u32) -> Source {
+        Source {
+            fg: hsla(fg),
+            bg: hsla(bg),
+            float_bg: h(float),
+            visual_bg: h(visual),
+            cursorline_bg: None,
+            accent: h(accent),
+            comment: h(comment),
+            ok: None,
+            warn: None,
+            error: None,
+            info: None,
+            added: None,
+            changed: None,
+            removed: None,
+        }
+    }
+
+    /// tokyonight (moon), tokyonight-day and Neovim's default scheme.
+    fn schemes() -> Vec<Source> {
+        vec![
+            scheme(0xc8d3f5, 0x222436, 0x1e2030, 0x2d3f76, 0x82aaff, 0x636da6),
+            scheme(0x3760bf, 0xe1e2e7, 0xd0d5e3, 0xb7c1e3, 0x2e7de9, 0x848cb5),
+            scheme(0xe0e2ea, 0x14161b, 0x07080d, 0x4f5258, 0x8cf8f7, 0x9b9ea4),
+            // A scheme that sets almost nothing.
+            Source {
+                float_bg: None,
+                visual_bg: None,
+                accent: None,
+                comment: None,
+                ..scheme(0x000000, 0xffffff, 0, 0, 0, 0)
+            },
+        ]
+    }
+
+    #[test]
+    fn text_is_readable_on_its_surface() {
+        for s in schemes() {
+            let c = Chrome::derive(s);
+            assert!(contrast(c.panel_fg, c.panel_bg) >= 7., "{s:?}");
+            assert!(contrast(c.tab_active_fg, c.tabbar_bg) >= 4.5, "{s:?}");
+            assert!(contrast(c.muted, c.panel_bg) >= 4.5, "{s:?}");
+            assert!(contrast(c.muted, c.tabbar_bg) >= 4.5, "{s:?}");
+            assert!(contrast(c.selection_fg, c.selection_bg) >= 4.5, "{s:?}");
+            assert!(contrast(c.on_accent, c.accent) >= 3., "{s:?}");
+            assert!(contrast(c.accent, c.panel_bg) >= 3., "{s:?}");
+        }
+    }
+
+    #[test]
+    fn surfaces_stay_close_to_the_editor() {
+        for s in schemes() {
+            let c = Chrome::derive(s);
+            assert!(
+                (luminance(c.panel_bg) - luminance(c.editor_bg)).abs() < 0.12,
+                "{s:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn readable_moves_away_from_the_background() {
+        let bg = hsla(0x1e2030);
+        // tokyonight's TabLineSel foreground, which used to vanish.
+        let fixed = readable(hsla(0x1b1d2b), bg, 4.5);
+        assert!(contrast(fixed, bg) >= 4.5);
+        assert!(luminance(fixed) > luminance(bg));
+    }
+
+    #[test]
+    fn settings_from_config() {
+        let v = rmpv::Value::Map(vec![
+            ("ui_font".into(), "Inter".into()),
+            ("ui_font_size".into(), 14.into()),
+            ("density".into(), "compact".into()),
+        ]);
+        let s = UiSettings::from_config(&v);
+        assert_eq!(s.family(), "Inter");
+        let m = s.metrics(2);
+        assert_eq!(m.text, px(16.));
+        assert!(m.compact);
+        assert_eq!(UiSettings::default().family(), UI_FAMILY);
     }
 }

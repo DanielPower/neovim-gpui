@@ -207,6 +207,9 @@ pub fn overlay(
     layer.into_any_element()
 }
 
+/// The codicon close glyph.
+const CLOSE: &str = "\u{ea76}";
+
 fn translucent(c: Hsla, a: f32) -> Hsla {
     Hsla { a, ..c }
 }
@@ -236,6 +239,9 @@ fn strip(
         .overflow_x_scroll()
         .bg(chrome.tabbar_bg)
         .text_color(chrome.tab_fg)
+        .text_size(host.ui.small)
+        .border_b_1()
+        .border_color(chrome.border)
         // Neovim's winbar is under here: clicks stop at the strip.
         .occlude()
         // Dropping past the last tab puts it at the end.
@@ -262,7 +268,6 @@ fn strip(
             tab,
             tab.buf == tabs.active,
             current,
-            geo,
             chrome,
         ));
     }
@@ -278,7 +283,6 @@ fn tab_element(
     tab: &BufTab,
     active: bool,
     current: bool,
-    geo: &Geometry,
     chrome: Chrome,
 ) -> AnyElement {
     let buf = tab.buf;
@@ -288,24 +292,46 @@ fn tab_element(
     } else {
         chrome.tab_fg
     };
+    // The active tab takes the editor's colour so it joins its buffer;
+    // the current split's active tab carries the accent along its top.
     let mut el = div()
         .id(SharedString::from(format!("buftab-{win}-{buf}")))
         .group(group.clone())
+        .relative()
         .flex()
         .flex_row()
         .flex_none()
         .items_center()
-        .gap(geo.cell_width * 0.5)
+        .gap(px(6.))
         .h_full()
-        .pl(geo.cell_width)
-        .pr(geo.cell_width * 0.5)
+        .pl(px(10.))
+        .pr(px(4.))
         .border_r_1()
         .border_color(chrome.border)
         .text_color(fg)
         .cursor_pointer()
-        .when(active, |d| d.bg(chrome.editor_bg))
+        .when(active, |d| {
+            // Cover the strip's bottom edge so the tab and buffer join.
+            d.bg(chrome.editor_bg).child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom(px(-1.))
+                    .h(px(1.))
+                    .bg(chrome.editor_bg),
+            )
+        })
         .when(active && current, |d| {
-            d.border_t_1().border_color(chrome.accent)
+            d.child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .top_0()
+                    .h(px(2.))
+                    .bg(chrome.accent),
+            )
         })
         .when(!active, |d| d.hover(move |s| s.bg(chrome.hover_bg)));
     if let Some(icon) = &tab.icon {
@@ -341,10 +367,11 @@ fn tab_element(
     let close = div()
         .id(SharedString::from(format!("buftab-close-{win}-{buf}")))
         .flex_none()
-        .w(geo.cell_width * 2.)
+        .size(px(18.))
         .flex()
+        .items_center()
         .justify_center()
-        .rounded_sm()
+        .rounded(crate::theme::RADIUS_SM)
         .hover(move |s| s.bg(chrome.hover_bg))
         .on_click(move |_, _, cx| {
             cx.stop_propagation();
@@ -354,17 +381,32 @@ fn tab_element(
                 cx,
             );
         });
+    // Unsaved: a dot that turns into × on hover.
     let close = if tab.modified {
+        let dot_group = group.clone();
         close
-            .child("\u{25cf}")
-            .group_hover(group.clone(), |s| s.text_color(fg))
+            .child(
+                div()
+                    .size(px(8.))
+                    .rounded_full()
+                    .bg(fg)
+                    .group_hover(dot_group, |s| s.bg(translucent(fg, 0.))),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .text_color(translucent(fg, 0.))
+                    .group_hover(group.clone(), |s| s.text_color(fg))
+                    .child(CLOSE),
+            )
+            .relative()
     } else if active {
-        close.child("\u{00d7}")
+        close.text_color(chrome.muted).child(CLOSE)
     } else {
         close
-            .child("\u{00d7}")
+            .child(CLOSE)
             .text_color(translucent(fg, 0.))
-            .group_hover(group.clone(), |s| s.text_color(fg))
+            .group_hover(group.clone(), |s| s.text_color(chrome.muted))
     };
     el = el.child(close);
 

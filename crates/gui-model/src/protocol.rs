@@ -148,6 +148,10 @@ pub struct Container {
     pub scroll: bool,
     /// While scrolled to the bottom, stay there as content grows (a chat).
     pub follow: bool,
+    /// A background and edge from the design's surfaces: `"raised"` (a
+    /// card above the panel), `"outline"` (an edge only) or `"sunken"` (the
+    /// editor's background, for output).
+    pub surface: Option<String>,
 }
 
 /// An entry in a context menu.
@@ -166,6 +170,10 @@ pub enum Element {
         spans: Vec<Span>,
         wrap: bool,
         grow: bool,
+        /// In the editor's monospace font: code, paths, hashes.
+        mono: bool,
+        /// `size = "small"`: secondary text.
+        small: bool,
     },
     Icon {
         glyph: String,
@@ -284,6 +292,7 @@ fn decode_container(v: &Value) -> Container {
         grow: get_bool(v, "grow"),
         scroll: get_bool(v, "scroll"),
         follow: get_bool(v, "follow"),
+        surface: get_str(v, "surface"),
     }
 }
 
@@ -310,6 +319,8 @@ impl Element {
                 spans: decode_spans(get(v, "text")),
                 wrap: get(v, "wrap").and_then(Value::as_bool).unwrap_or(true),
                 grow: get_bool(v, "grow"),
+                mono: get_bool(v, "mono"),
+                small: get_str(v, "size").as_deref() == Some("small"),
             },
             "icon" => Element::Icon {
                 glyph: get_str(v, "glyph").unwrap_or_default(),
@@ -733,6 +744,8 @@ mod tests {
                 ],
                 wrap: true,
                 grow: false,
+                mono: false,
+                small: false,
             }
         );
         assert!(matches!(

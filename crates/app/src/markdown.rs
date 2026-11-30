@@ -13,7 +13,7 @@ use gpui::{
 };
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
-use crate::theme::{Chrome, mix};
+use crate::theme::Chrome;
 
 /// A block of a parsed document.
 #[derive(Debug, Clone, PartialEq)]
@@ -275,7 +275,17 @@ impl Builder {
 }
 
 /// Draw parsed blocks. `id` makes element ids unique.
-pub fn render(blocks: &Rc<Vec<Block>>, id: &str, chrome: Chrome) -> AnyElement {
+/// What Markdown is drawn with: prose in the UI font, code in the
+/// editor's.
+#[derive(Clone)]
+pub struct MdStyle {
+    pub chrome: Chrome,
+    pub mono: Option<gpui::Font>,
+    pub text: gpui::Pixels,
+    pub small: gpui::Pixels,
+}
+
+pub fn render(blocks: &Rc<Vec<Block>>, id: &str, st: &MdStyle) -> AnyElement {
     div()
         .flex()
         .flex_col()
@@ -286,25 +296,25 @@ pub fn render(blocks: &Rc<Vec<Block>>, id: &str, chrome: Chrome) -> AnyElement {
             blocks
                 .iter()
                 .enumerate()
-                .map(|(i, b)| block(b, &format!("{id}.{i}"), chrome)),
+                .map(|(i, b)| block(b, &format!("{id}.{i}"), st)),
         )
         .into_any_element()
 }
 
-fn blocks_col(blocks: &[Block], id: &str, chrome: Chrome) -> gpui::Div {
+fn blocks_col(blocks: &[Block], id: &str, st: &MdStyle) -> gpui::Div {
     div().flex().flex_col().gap_1().min_w_0().children(
         blocks
             .iter()
             .enumerate()
-            .map(|(i, b)| block(b, &format!("{id}.{i}"), chrome)),
+            .map(|(i, b)| block(b, &format!("{id}.{i}"), st)),
     )
 }
 
-fn block(b: &Block, id: &str, chrome: Chrome) -> AnyElement {
+fn block(b: &Block, id: &str, st: &MdStyle) -> AnyElement {
     match b {
         Block::Paragraph(inline) => div()
             .min_w_0()
-            .child(inline_text(inline, id, chrome))
+            .child(inline_text(inline, id, st))
             .into_any_element(),
         Block::Heading(level, inline) => {
             let scale = match level {
@@ -314,19 +324,23 @@ fn block(b: &Block, id: &str, chrome: Chrome) -> AnyElement {
             };
             div()
                 .min_w_0()
-                .font_weight(FontWeight::BOLD)
-                .text_color(chrome.tab_active_fg)
-                .when(*level <= 2, |d| d.text_size(rems_of(scale)))
-                .child(inline_text(inline, id, chrome))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(st.chrome.panel_fg)
+                .text_size(st.text * scale)
+                .child(inline_text(inline, id, st))
                 .into_any_element()
         }
         Block::Code { text, .. } => div()
             .id(SharedString::from(format!("md-code-{id}")))
             .w_full()
-            .px_2()
-            .py_1()
-            .rounded_sm()
-            .bg(code_bg(chrome))
+            .px(px(10.))
+            .py(px(8.))
+            .rounded(px(6.))
+            .border_1()
+            .border_color(st.chrome.border)
+            .bg(st.chrome.editor_bg)
+            .when_some(st.mono.clone(), |d, f| d.font(f))
+            .text_size(st.small)
             .overflow_x_scroll()
             .child(
                 div()
@@ -354,39 +368,41 @@ fn block(b: &Block, id: &str, chrome: Chrome) -> AnyElement {
                     .flex_row()
                     .gap_1()
                     .min_w_0()
-                    .child(div().flex_none().text_color(chrome.muted).child(marker))
-                    .child(blocks_col(item, &format!("{id}.{i}"), chrome).flex_1())
+                    .child(div().flex_none().text_color(st.chrome.muted).child(marker))
+                    .child(blocks_col(item, &format!("{id}.{i}"), st).flex_1())
             }))
             .into_any_element(),
         Block::Quote(inner) => div()
             .flex()
             .flex_row()
             .min_w_0()
-            .child(div().flex_none().w(px(3.)).rounded_sm().bg(chrome.border))
             .child(
-                blocks_col(inner, id, chrome)
+                div()
+                    .flex_none()
+                    .w(px(3.))
+                    .rounded_sm()
+                    .bg(st.chrome.border),
+            )
+            .child(
+                blocks_col(inner, id, st)
                     .flex_1()
                     .pl_2()
-                    .text_color(chrome.muted),
+                    .text_color(st.chrome.muted),
             )
             .into_any_element(),
         Block::Rule => div()
             .h(px(1.))
             .w_full()
-            .bg(chrome.border)
+            .bg(st.chrome.border)
             .into_any_element(),
     }
 }
 
-fn rems_of(scale: f32) -> gpui::Rems {
-    gpui::rems(scale)
+fn code_bg(st: &MdStyle) -> gpui::Hsla {
+    st.chrome.badge_bg
 }
 
-fn code_bg(chrome: Chrome) -> gpui::Hsla {
-    mix(chrome.panel_bg, chrome.panel_fg, 0.08)
-}
-
-fn inline_text(inline: &Inline, id: &str, chrome: Chrome) -> AnyElement {
+fn inline_text(inline: &Inline, id: &str, st: &MdStyle) -> AnyElement {
     let mut highlights: Vec<(Range<usize>, HighlightStyle)> = inline
         .runs
         .iter()
@@ -401,8 +417,8 @@ fn inline_text(inline: &Inline, id: &str, chrome: Chrome) -> AnyElement {
                     ..Default::default()
                 },
                 Mark::Code => HighlightStyle {
-                    background_color: Some(code_bg(chrome)),
-                    color: Some(chrome.tab_active_fg),
+                    background_color: Some(code_bg(st)),
+                    color: Some(st.chrome.tab_active_fg),
                     ..Default::default()
                 },
                 Mark::Strike => HighlightStyle {
@@ -413,7 +429,7 @@ fn inline_text(inline: &Inline, id: &str, chrome: Chrome) -> AnyElement {
                     ..Default::default()
                 },
                 Mark::Link => HighlightStyle {
-                    color: Some(chrome.accent),
+                    color: Some(st.chrome.accent),
                     underline: Some(UnderlineStyle {
                         thickness: px(1.),
                         color: None,

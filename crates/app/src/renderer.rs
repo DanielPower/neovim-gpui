@@ -21,6 +21,8 @@ use nvim_ui::redraw::GridId;
 use nvim_ui::scroll::Drawn;
 use nvim_ui::ui::{Cell, GLOBAL_GRID, Grid, UiState};
 
+use crate::theme::{Chrome, UiMetrics};
+
 mod boxdraw;
 mod chrome;
 pub use chrome::tabline_height;
@@ -372,12 +374,16 @@ pub struct Frame {
 
 enum Item {
     Rect(Bounds<Pixels>, Hsla),
-    /// A rounded, bordered panel.
+    /// A rounded, bordered panel, with a drop shadow when it's raised.
     Panel {
         bounds: Bounds<Pixels>,
         background: Hsla,
         border: Hsla,
+        radius: Pixels,
+        shadow: Option<Hsla>,
     },
+    /// A filled rounded rectangle.
+    Rounded(Bounds<Pixels>, Pixels, Hsla),
     Text(Point<Pixels>, Box<ShapedLine>),
     /// A filled shape with fully rounded ends.
     Pill(Bounds<Pixels>, Hsla),
@@ -412,14 +418,34 @@ fn paint_items(
                     bounds,
                     background,
                     border,
-                } => window.paint_quad(quad(
-                    bounds + origin,
-                    Corners::all(PANEL_RADIUS),
-                    background,
-                    Edges::all(px(1.)),
-                    border,
-                    BorderStyle::Solid,
-                )),
+                    radius,
+                    shadow,
+                } => {
+                    if let Some(shadow) = shadow {
+                        window.paint_drop_shadows(
+                            bounds + origin,
+                            Corners::all(radius),
+                            &[gpui::BoxShadow {
+                                color: shadow,
+                                offset: point(px(0.), px(8.)),
+                                blur_radius: px(24.),
+                                spread_radius: px(-4.),
+                                inset: false,
+                            }],
+                        );
+                    }
+                    window.paint_quad(quad(
+                        bounds + origin,
+                        Corners::all(radius),
+                        background,
+                        Edges::all(px(1.)),
+                        border,
+                        BorderStyle::Solid,
+                    ))
+                }
+                Item::Rounded(bounds, radius, color) => {
+                    window.paint_quad(fill(bounds + origin, color).corner_radii(radius))
+                }
                 Item::Pill(bounds, color) => {
                     let radius = bounds.size.width.min(bounds.size.height) / 2.;
                     window.paint_quad(fill(bounds + origin, color).corner_radii(radius))
@@ -461,12 +487,15 @@ fn color(c: u32) -> Hsla {
     rgb(c).into()
 }
 
-const PANEL_RADIUS: Pixels = px(6.);
-
 struct Builder<'a> {
     ui: &'a UiState,
     m: &'a Metrics,
     window: &'a Window,
+    /// Design tokens, the UI font and sizes, for the parts we draw
+    /// ourselves (command line, completion menu, messages, tabline).
+    chrome: Chrome,
+    ui_font: Font,
+    uim: UiMetrics,
     frame: Frame,
     /// Top-left of the grid area (below the tabline).
     offset: Point<Pixels>,
@@ -491,6 +520,9 @@ pub struct Layout {
     pub cursor_on: bool,
     /// Opacity of each window's scrollbar; windows not listed have none showing.
     pub scrollbars: HashMap<GridId, f32>,
+    /// The UI font and sizes, for the command line, menus and messages.
+    pub ui_font: Font,
+    pub ui_metrics: UiMetrics,
 }
 
 /// Build the frame for the current UI state.
@@ -509,6 +541,9 @@ pub fn build_frame(
         ui,
         m: metrics,
         window,
+        chrome: Chrome::from_ui(ui),
+        ui_font: layout.ui_font.clone(),
+        uim: layout.ui_metrics,
         frame: Frame {
             background: color(ui.default_colors.bg),
             items: Vec::new(),
@@ -572,6 +607,9 @@ pub fn build_grid_frame(
         ui,
         m: metrics,
         window,
+        chrome: Chrome::from_ui(ui),
+        ui_font: layout.ui_font.clone(),
+        uim: layout.ui_metrics,
         frame: Frame {
             background: color(ui.default_colors.bg),
             items: Vec::new(),

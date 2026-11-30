@@ -36,6 +36,15 @@ fn main() {
         )]) {
             log::error!("failed to load the bundled icon font: {err:#}");
         }
+        // The UI font for everything around the editor (docs/design.md).
+        if let Err(err) = cx.text_system().add_fonts(
+            theme::BUNDLED_UI_FONTS
+                .iter()
+                .map(|f| std::borrow::Cow::Borrowed(*f))
+                .collect(),
+        ) {
+            log::error!("failed to load the bundled UI font: {err:#}");
+        }
 
         menu::install(cx);
 

@@ -13,7 +13,7 @@ use gui_model::protocol::PickerSpec;
 use rmpv::Value;
 
 use crate::textfield::{FieldEvent, TextField};
-use crate::theme::Chrome;
+use crate::theme::{Chrome, UiMetrics};
 
 /// The most rows shown before the list scrolls.
 const MAX_ROWS: usize = 12;
@@ -33,6 +33,7 @@ pub struct PickerView {
     /// Matching items: their index and the matched character positions.
     matches: Vec<(usize, Vec<usize>)>,
     selected: usize,
+    ui: UiMetrics,
     scroll: UniformListScrollHandle,
     done: bool,
     _subscription: gpui::Subscription,
@@ -42,11 +43,13 @@ impl PickerView {
     pub fn new(
         spec: PickerSpec,
         chrome: Chrome,
+        ui: UiMetrics,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let field = cx.new(|cx| {
             let mut f = TextField::new(false, chrome, cx);
+            f.bare = true;
             f.placeholder = if spec.input {
                 SharedString::default()
             } else {
@@ -83,6 +86,7 @@ impl PickerView {
         let mut this = PickerView {
             spec,
             chrome,
+            ui,
             field,
             matches: Vec::new(),
             selected: 0,
@@ -225,41 +229,88 @@ fn highlighted(text: &str, positions: &[usize], chrome: Chrome) -> StyledText {
 }
 
 impl Render for PickerView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let chrome = self.chrome;
-        let line = window.line_height() + px(4.);
+        let ui = self.ui;
+        let row_h = ui.popup_row;
+        let prompt = self
+            .spec
+            .prompt
+            .as_ref()
+            .map(|p| p.trim().trim_end_matches(':').trim().to_string())
+            .filter(|p| !p.is_empty());
+        // The palette: the prompt as a label beside what's typed, the
+        // matches, and the keys that work.
+        let input_row = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(10.))
+            .h(row_h + px(16.))
+            .px(px(12.))
+            .when_some(prompt, |d, p| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .px(px(7.))
+                        .py(px(2.))
+                        .rounded(crate::theme::RADIUS_SM)
+                        .bg(chrome.badge_bg)
+                        .text_size(ui.small)
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child(SharedString::from(p)),
+                )
+            })
+            .child(div().flex_1().min_w_0().child(self.field.clone()));
         let mut panel = div()
             .id("picker")
             .flex()
             .flex_col()
-            .gap_1()
-            .p_1()
             .w(px(560.))
             .max_w_full()
-            .rounded_md()
+            .rounded(crate::theme::RADIUS_PALETTE)
             .border_1()
-            .border_color(chrome.border)
-            .bg(chrome.panel_bg)
+            .border_color(chrome.border_strong)
+            .bg(chrome.raised_bg)
             .text_color(chrome.panel_fg)
-            .shadow_lg()
+            .shadow(crate::elements::popover_shadow(chrome))
+            .overflow_hidden()
             .occlude()
             .capture_key_down(cx.listener(Self::key_down))
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| this.finish(Value::Nil, cx)));
-        if let Some(prompt) = self.spec.prompt.as_ref().filter(|p| !p.trim().is_empty()) {
-            panel = panel.child(
-                div()
-                    .px_1()
-                    .text_color(chrome.muted)
-                    .child(SharedString::from(
-                        prompt.trim().trim_end_matches(':').to_string(),
-                    )),
-            );
-        }
-        panel = panel.child(self.field.clone());
-        if !self.spec.input {
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| this.finish(Value::Nil, cx)))
+            .child(input_row);
+        let footer = |hints: &[&str], count: Option<String>| {
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(14.))
+                .h(px(28.))
+                .px(px(12.))
+                .border_t_1()
+                .border_color(chrome.border)
+                .text_size(ui.small)
+                .text_color(chrome.muted)
+                .children(hints.iter().map(|h| SharedString::from(h.to_string())))
+                .child(div().flex_1())
+                .children(count.map(SharedString::from))
+        };
+        if self.spec.input {
+            panel = panel.child(footer(&["\u{23ce} confirm", "Esc cancel"], None));
+        } else {
             let count = self.matches.len();
+            let total = self.spec.items.len();
+            panel = panel.child(div().h(px(1.)).bg(chrome.border));
             if count == 0 {
-                panel = panel.child(div().px_1().text_color(chrome.muted).child("No matches"));
+                panel = panel.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .h(row_h + px(8.))
+                        .px(px(12.))
+                        .text_color(chrome.muted)
+                        .child("No matches"),
+                );
             } else {
                 let rows = count.min(MAX_ROWS);
                 let picker = cx.entity();
@@ -274,11 +325,11 @@ impl Render for PickerView {
                             div()
                                 .id(("picker-item", ix))
                                 .w_full()
-                                .h(line)
-                                .px_2()
+                                .h(row_h)
+                                .px(px(8.))
                                 .flex()
                                 .items_center()
-                                .rounded_sm()
+                                .rounded(crate::theme::RADIUS_ROW)
                                 .whitespace_nowrap()
                                 .overflow_hidden()
                                 .cursor_pointer()
@@ -300,9 +351,17 @@ impl Render for PickerView {
                 })
                 .track_scroll(&self.scroll)
                 .w_full()
-                .h(line * rows as f32);
-                panel = panel.child(list);
+                .h(row_h * rows as f32);
+                panel = panel.child(div().p(px(4.)).child(list));
             }
+            panel = panel.child(footer(
+                &["\u{2191}\u{2193} move", "\u{23ce} pick", "Esc cancel"],
+                Some(if count == total {
+                    format!("{total}")
+                } else {
+                    format!("{count} of {total}")
+                }),
+            ));
         }
         // Centred near the top of the window.
         div()
@@ -313,7 +372,7 @@ impl Render for PickerView {
             .flex()
             .flex_col()
             .items_center()
-            .pt(px(48.))
+            .pt(px(40.))
             .child(panel)
     }
 }

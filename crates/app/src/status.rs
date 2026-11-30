@@ -41,6 +41,66 @@ pub fn builtin(ui: &UiState, id: &str) -> Vec<StyledChunk> {
     trim(chunks)
 }
 
+/// What kind of mode Neovim is in, for the mode pill's colour.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ModeKind {
+    Normal,
+    Insert,
+    Visual,
+    Replace,
+    Command,
+}
+
+pub fn mode_kind(ui: &UiState) -> ModeKind {
+    let m = ui.mode.as_str();
+    if m.starts_with("cmdline") {
+        ModeKind::Command
+    } else if m.starts_with("insert") {
+        ModeKind::Insert
+    } else if m.starts_with("visual") || m == "select" {
+        ModeKind::Visual
+    } else if m.starts_with("replace") {
+        ModeKind::Replace
+    } else {
+        ModeKind::Normal
+    }
+}
+
+/// The mode pill's label (`NORMAL`, `INSERT`, `VISUAL LINE`, ...) and what
+/// else 'showmode' says (`recording @q`). Neovim's own words win, since
+/// they tell visual line from block; the mode name fills in when it says
+/// nothing (normal mode). Both are empty when 'showmode' is off or
+/// `ext_messages` is.
+pub fn mode_label(ui: &UiState) -> (String, String) {
+    if ui.ext_messages_disabled {
+        return (String::new(), String::new());
+    }
+    let text = styled_plain(&ui.showmode);
+    let text = text.lines().next().unwrap_or("");
+    let (mut label, mut rest) = (String::new(), text.trim().to_string());
+    if let Some(start) = text.find("--")
+        && let Some(len) = text[start + 2..].find("--")
+    {
+        label = text[start + 2..start + 2 + len].trim().to_string();
+        rest = format!("{}{}", &text[..start], &text[start + 4 + len..])
+            .trim()
+            .to_string();
+    }
+    if label.is_empty() {
+        label = match mode_kind(ui) {
+            ModeKind::Command => "COMMAND",
+            ModeKind::Insert => "INSERT",
+            ModeKind::Visual => "VISUAL",
+            ModeKind::Replace => "REPLACE",
+            ModeKind::Normal if ui.mode == "operator" => "PENDING",
+            ModeKind::Normal if ui.mode.is_empty() => "",
+            ModeKind::Normal => "NORMAL",
+        }
+        .to_string();
+    }
+    (label, rest)
+}
+
 /// Drop the padding Neovim adds for its own fixed-width columns, and
 /// anything that's only spaces.
 fn trim(chunks: &[StyledChunk]) -> Vec<StyledChunk> {
@@ -73,6 +133,33 @@ mod tests {
             hl: 0,
             text: text.into(),
         }
+    }
+
+    fn ui_with(mode: &str, showmode: &str) -> UiState {
+        let mut ui = UiState::new();
+        ui.mode = mode.into();
+        ui.showmode = vec![chunk(showmode)];
+        ui
+    }
+
+    #[test]
+    fn mode_labels() {
+        let l = |m, s| mode_label(&ui_with(m, s));
+        assert_eq!(l("normal", ""), ("NORMAL".into(), "".into()));
+        assert_eq!(l("insert", "-- INSERT --"), ("INSERT".into(), "".into()));
+        assert_eq!(
+            l("visual", "-- VISUAL LINE --"),
+            ("VISUAL LINE".into(), "".into())
+        );
+        assert_eq!(
+            l("insert", "-- INSERT --recording @q"),
+            ("INSERT".into(), "recording @q".into())
+        );
+        assert_eq!(
+            l("normal", "recording @q"),
+            ("NORMAL".into(), "recording @q".into())
+        );
+        assert_eq!(l("cmdline_normal", ""), ("COMMAND".into(), "".into()));
     }
 
     #[test]

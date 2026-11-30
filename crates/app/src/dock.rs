@@ -57,6 +57,9 @@ pub struct ListInfo {
 /// A dock's view state that drawing code (including list row closures) needs.
 #[derive(Default)]
 pub struct DockState {
+    /// Whether the dock has the keyboard (its own focus, or the cursor in a
+    /// Neovim window it shows), for focused vs unfocused selections.
+    pub focused: bool,
     scroll: HashMap<u64, UniformListScrollHandle>,
     /// Row count at which `on_near_end` last fired, per model, so it fires
     /// once per page.
@@ -220,7 +223,7 @@ pub fn list(el: &Element, ctx: &Ctx, path: &str) -> AnyElement {
     let tree = *tree;
     let menu = menu.clone();
     let on_near_end = *on_near_end;
-    let line_height = ctx.host.line_height;
+    let row_height = ctx.host.ui.row;
     let host = ctx.entity.clone();
     let dock = ctx.dock.clone();
     let state = ctx.state.clone();
@@ -237,19 +240,7 @@ pub fn list(el: &Element, ctx: &Ctx, path: &str) -> AnyElement {
                 cx.defer(move |cx| host.update(cx, |h, cx| h.fire(handler, Value::Nil, cx)));
             }
             range
-                .map(|ix| {
-                    row(
-                        &host,
-                        &dock,
-                        &state,
-                        &info,
-                        tree,
-                        &menu,
-                        ix,
-                        line_height,
-                        cx,
-                    )
-                })
+                .map(|ix| row(&host, &dock, &state, &info, tree, &menu, ix, row_height, cx))
                 .collect::<Vec<_>>()
         },
     )
@@ -259,8 +250,7 @@ pub fn list(el: &Element, ctx: &Ctx, path: &str) -> AnyElement {
         list.flex_1().min_h_0().into_any_element()
     } else {
         // Not growing: as tall as its rows, up to a dozen.
-        list.h((line_height + px(4.)) * count.min(12) as f32)
-            .into_any_element()
+        list.h(row_height * count.min(12) as f32).into_any_element()
     }
 }
 
@@ -273,7 +263,7 @@ fn row(
     tree: bool,
     menu: &[MenuItem],
     ix: usize,
-    line_height: Pixels,
+    row_height: Pixels,
     cx: &App,
 ) -> AnyElement {
     let host = host_entity.read(cx);
@@ -294,35 +284,59 @@ fn row(
     let loading = m.is_loading(&row.key);
     let key = row.key.clone();
 
+    let focused = state.borrow().focused;
+    // Rows sit 4px in from the dock's edges so selections read as rounded
+    // shapes; each level of a tree indents 12px, with a guide line.
+    const INDENT: f32 = 12.;
+    let base_pad = if tree { 4. } else { 8. };
     let mut el = div()
         .id(SharedString::from(format!("row-{model}-{key}")))
+        .relative()
         .flex()
         .flex_row()
         .items_center()
-        .gap_1()
-        .h(line_height + px(4.))
+        .gap(px(6.))
+        .h(row_height)
         .w_full()
-        .pl(px(6. + 12. * row.depth as f32))
-        .pr_2()
+        .pl(px(base_pad + INDENT * row.depth as f32))
+        .pr(px(8.))
+        .rounded(crate::theme::RADIUS_ROW)
         .whitespace_nowrap()
         .overflow_hidden()
         .cursor_pointer()
-        .when(selected, |d| {
-            d.bg(chrome.selection_bg).text_color(chrome.selection_fg)
+        .when(selected && focused, |d| {
+            d.bg(chrome.selection_bg)
+                .text_color(chrome.selection_fg)
+                .border_1()
+                .border_color(chrome.accent_line)
         })
+        .when(selected && !focused, |d| d.bg(chrome.selection_inactive_bg))
         .when(!selected, |d| d.hover(move |s| s.bg(chrome.hover_bg)));
     if tree {
+        for depth in 0..row.depth {
+            el = el.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left(px(base_pad + 7.5 + INDENT * depth as f32))
+                    .w(px(1.))
+                    .bg(chrome.border),
+            );
+        }
         let chevron = if !expandable {
             " "
         } else if expanded {
-            "\u{f0d7}"
+            crate::elements::CHEVRON_DOWN
         } else {
-            "\u{f0da}"
+            crate::elements::CHEVRON_RIGHT
         };
         el = el.child(
             div()
-                .w(px(10.))
+                .w(px(16.))
                 .flex_none()
+                .flex()
+                .justify_center()
                 .text_color(chrome.muted)
                 .when(loading, |d| d.opacity(0.5))
                 .child(chevron),
@@ -353,7 +367,15 @@ fn row(
         )
     };
     if !item.badge.is_empty() {
-        el = el.child(div().flex_none().child(styled(host, &item.badge)));
+        // Badges are short codes (git status letters, counts): monospace.
+        el = el.child(
+            div()
+                .flex_none()
+                .when_some(host.mono.clone(), |d, f| d.font(f))
+                .text_size(host.ui.small)
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child(styled(host, &item.badge)),
+        );
     }
     if let Some(tip) = &item.tooltip {
         el = el.tooltip(crate::elements::tooltip(tip.clone(), chrome));
@@ -549,9 +571,10 @@ impl DockView {
         }
     }
 
-    fn tab_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn tab_bar(&self, focused: bool, cx: &mut Context<Self>) -> AnyElement {
         let host = self.host.read(cx);
         let chrome = host.chrome;
+        let ui = host.ui;
         let side = self.side;
         let ids: Vec<String> = host
             .layout
@@ -560,15 +583,22 @@ impl DockView {
             .map(str::to_string)
             .collect();
         let active = host.layout.active(side).map(str::to_string);
+        // The active tab's underline is the accent while the dock has the
+        // keyboard, and quiet otherwise.
+        let underline = if focused {
+            chrome.accent
+        } else {
+            chrome.border_strong
+        };
         let mut bar = div()
             .id(SharedString::from(format!("tabbar-{}", side.name())))
             .flex()
             .flex_row()
             .flex_none()
-            .items_end()
-            .h(host.line_height + px(12.))
-            .px_1()
-            .gap_1()
+            .items_stretch()
+            .h(ui.tab_bar)
+            .px(px(6.))
+            .gap(px(2.))
             .bg(chrome.tabbar_bg)
             .text_color(chrome.tab_fg)
             .border_b_1()
@@ -577,9 +607,10 @@ impl DockView {
         if ids.is_empty() {
             bar = bar.child(
                 div()
-                    .px_2()
-                    .pb(px(5.))
-                    .text_color(chrome.tab_active_fg)
+                    .flex()
+                    .items_center()
+                    .px(px(8.))
+                    .text_color(chrome.tab_fg)
                     .child(format!("{} panel", capitalize(side.name()))),
             );
         }
@@ -598,19 +629,27 @@ impl DockView {
             };
             let mut tab = div()
                 .id(SharedString::from(format!("tab-{id}")))
+                .relative()
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap_1()
-                .px_2()
-                .py(px(4.))
+                .gap(px(6.))
+                .px(px(10.))
                 .flex_none()
+                .whitespace_nowrap()
                 .cursor_pointer()
-                .border_b_2()
-                .border_color(gpui::transparent_black())
+                .font_weight(gpui::FontWeight::MEDIUM)
                 .when(selected, |t| {
-                    t.text_color(chrome.tab_active_fg)
-                        .border_color(chrome.accent)
+                    t.text_color(chrome.tab_active_fg).child(
+                        div()
+                            .absolute()
+                            .bottom(px(-1.))
+                            .left(px(8.))
+                            .right(px(8.))
+                            .h(px(2.))
+                            .rounded(px(1.))
+                            .bg(underline),
+                    )
                 })
                 .hover(move |s| s.text_color(chrome.tab_active_fg))
                 .on_click(move |_, _, cx| {
@@ -625,7 +664,12 @@ impl DockView {
                     drop_host.update(cx, |h, cx| h.move_widget(&tab, side, index, cx));
                 });
             if let Some(glyph) = &w.spec.icon {
-                tab = tab.child(SharedString::from(glyph.clone()));
+                tab = tab.child(
+                    div()
+                        .flex_none()
+                        .text_size(ui.icon)
+                        .child(SharedString::from(glyph.clone())),
+                );
             }
             bar = bar.child(tab.child(title));
         }
@@ -791,14 +835,14 @@ impl DockView {
             .id("context-menu")
             .flex()
             .flex_col()
-            .py_1()
-            .min_w(px(160.))
-            .rounded_md()
+            .p(px(4.))
+            .min_w(px(180.))
+            .rounded(crate::theme::RADIUS_POPOVER)
             .border_1()
-            .border_color(chrome.border)
-            .bg(chrome.panel_bg)
+            .border_color(chrome.border_strong)
+            .bg(chrome.raised_bg)
             .text_color(chrome.panel_fg)
-            .shadow_md()
+            .shadow(crate::elements::popover_shadow(chrome))
             // Clicks on the menu don't reach what's underneath.
             .occlude()
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
@@ -811,8 +855,11 @@ impl DockView {
             panel = panel.child(
                 div()
                     .id(("menu-item", i))
-                    .px_3()
-                    .py(px(2.))
+                    .flex()
+                    .items_center()
+                    .h(host.ui.popup_row)
+                    .px(px(8.))
+                    .rounded(crate::theme::RADIUS_ROW)
                     .cursor_pointer()
                     .hover(move |s| s.bg(chrome.selection_bg).text_color(chrome.selection_fg))
                     .child(styled(host, &item.label))
@@ -862,7 +909,28 @@ impl Render for DockView {
         } else if lost {
             self.focus_handle.focus(window, cx);
         }
-        let tab_bar = self.tab_bar(cx);
+        let focused = self.focus_handle.contains_focused(window, cx) || {
+            // Or the cursor is in a Neovim window this dock shows (a
+            // terminal): the editor has the keyboard, but it types here.
+            let host = self.host.read(cx);
+            host.layout
+                .active(self.side)
+                .and_then(|id| host.widgets.get(id))
+                .and_then(|w| w.tree.as_ref())
+                .is_some_and(|tree| {
+                    let mut found = false;
+                    tree.visit(&mut |el| {
+                        if let Element::Buffer { win: Some(w) } = el
+                            && *w == host.current_win
+                        {
+                            found = true;
+                        }
+                    });
+                    found
+                })
+        };
+        self.state.borrow_mut().focused = focused;
+        let tab_bar = self.tab_bar(focused, cx);
         let menu = self.context_menu(cx);
         let dock = cx.weak_entity();
         let host = self.host.read(cx);
@@ -886,15 +954,16 @@ impl Render for DockView {
             }
             (Some(_), None) => div().into_any_element(),
             (None, _) => div()
-                .p_3()
+                .size_full()
                 .flex()
                 .flex_col()
-                .gap_2()
+                .items_center()
+                .justify_center()
+                .gap(px(8.))
+                .p(px(16.))
                 .text_color(chrome.muted)
-                .child("Nothing here yet.")
-                .child(
-                    "Plugins add panels with require(\"neovim_gpui\").widget(), and you can drag any panel's tab here.",
-                )
+                .child(div().text_size(host.ui.icon * 2.).child("\u{eb7f}"))
+                .child("Drag a panel's tab here")
                 .into_any_element(),
         };
         let drop_host = self.host.clone();
@@ -911,7 +980,7 @@ impl Render for DockView {
             .bg(chrome.panel_bg)
             .text_color(chrome.panel_fg)
             .when_some(host.font.clone(), |d, f| d.font(f))
-            .text_size(host.font_size)
+            .text_size(host.ui.text)
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| this.focus_handle.focus(window, cx)),
@@ -930,7 +999,7 @@ impl Render for DockView {
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .p_1()
+                    .p(px(4.))
                     .child(body),
             )
             .children(menu)
