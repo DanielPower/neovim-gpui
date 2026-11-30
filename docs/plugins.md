@@ -42,10 +42,25 @@ w = gui.widget({
 })
 ```
 
+Other props: `order`, the widget's place among the dock's widgets when it's
+first added (100 by default, lower first).
+
 A widget has `:render()` (call its render function again), `:set(tree)` (show
 an element tree), `:update{ title, icon }`, `:show()`, `:focus()`, `:hide()`
-(close its dock if it's the tab showing there), `:remove()` and a `visible`
-field.
+(close its dock if it's the tab showing there), `:move(side)` (to another
+dock, as if the user dragged its tab there), `:remove()` and a `visible`
+field. `gui.get_widget(id)` finds a widget by id and `gui.widget_ids()`
+lists them all.
+
+`gui.focus_editor()` gives the keyboard back to the editor, which a panel
+usually wants after opening a file from the keyboard:
+
+```lua
+on_open = function(args)
+  vim.cmd.edit(args.key)
+  if args.via == "key" then gui.focus_editor() end
+end
+```
 
 Changes are sent to the window once per event-loop turn, so building a tree
 and updating models in the same function costs one message.
@@ -57,24 +72,59 @@ Containers take their children in the list part of the table. A `nil` or
 
 | Element | Props |
 | --- | --- |
-| `gui.col{...}`, `gui.row{...}` | `surface` (`"raised"`: a card, `"outline"`: a bordered box, `"sunken"`: a well for output or code), `gap`, `pad`, `align` (`"center"` or `"end"`; by default a column stretches its children across and a row centres them), `justify` (rows, also `"between"`), `grow` (fill the space left), `scroll` (columns), `follow` (with `scroll`: stay at the bottom as content is added, unless the user scrolled up) |
+| `gui.col{...}`, `gui.row{...}` | `surface` (`"raised"`: a card, `"outline"`: a bordered box, `"sunken"`: a well for output or code), `gap`, `pad`, `align` (`"center"` or `"end"`; by default a column stretches its children across and a row centres them), `justify` (rows, also `"between"`), `grow` (fill the space left), `scroll` (columns), `follow` (with `scroll`: stay at the bottom as content is added, unless the user scrolled up), `wrap` (rows: see below) |
 | `gui.text(text, hl, opts)` | `text` is a string or chunks `{ { "M ", "gui.changed" }, { "main.rs" } }`; opts `wrap = false` truncates instead of wrapping, `mono = true` sets it in the editor's font (paths, code, hashes), `size = "small"` for secondary text, `grow` |
 | `gui.icon(icon, hl)` | an icon in a highlight group's colour. Put icons here or in an `icon` prop rather than inside text, so they're drawn right on every platform |
-| `gui.button{...}` | `label`, `icon`, `tooltip`, `on_click`, `disabled`, `hl` (`"gui.primary"` for the one main action) |
+| `gui.button{...}` | `label`, `icon`, `tooltip`, `on_click`, `disabled`, `hl` (`"gui.primary"` for the one main action), `pressed` (a toggle that's on), `key` (see below) |
+| `gui.select{...}` | a choice of one value: `items` (`{ value, label, icon, tooltip }`; `label` defaults to the value), `value`, `on_change(value)` (the value as given, number or string), `placeholder`, `tooltip`, `disabled`, `key` (moves to the next choice), `segmented = true` for a row of segments instead of a dropdown, for two to four short choices |
 | `gui.section{...}` | a collapsible header like VS Code's side bar views: `title`, `collapsed`, `actions` (buttons in the header), `on_toggle(collapsed)`, `grow`, `id` (keeps it collapsed or open when the title changes) |
-| `gui.badge{...}` | `text`, `hl`: a small label such as a count |
+| `gui.badge{...}` | `text`, `hl`: a small label such as a count. `text` can hold icons and dots (see below) |
 | `gui.spacer()`, `gui.divider()`, `gui.spinner()` | |
 | `gui.list{...}`, `gui.tree{...}` | see below |
+| `gui.log{...}` | a process's output from a `gui.log_model()`, see below |
 | `gui.markdown{...}` | `model` (a `gui.text_model()`), `grow`: headings, emphasis, code, lists, quotes and links |
 | `gui.tab_view{...}` | tabs over its children: `items` (`{ key, label, icon, icon_hl, tooltip }`), `active` (a key), `on_select(args)` and `on_close(args)` (`args.key`), `actions` (buttons beside the tabs). The tabs go down the right side when the element is at least `min_width` pixels wide (560 by default) and along the top when it's narrower; `vertical = true` or `false` fixes it |
 | `gui.buffer{...}` | a Neovim window, see below |
 | `gui.input{...}` | a text field: `key` (keeps what's typed across re-renders), `value` (a new value replaces it), `placeholder`, `multiline` (wraps; Enter submits, Shift+Enter adds a line), `on_change(text)`, `on_submit(text)` (the field then clears), `autofocus` (takes the keyboard when the dock gets focus; Escape goes back to the editor), `grow` |
 
+**Text** is a string, or a list of chunks: `{ { "text", "hl_group" }, ... }`,
+where a chunk can also be a plain string (in the element's `hl`). That's
+also what the GUI gets, and what `neovim_gpui.testing` shows you. In a
+badge (`gui.badge{ text }` or an item's `badge`), a chunk can be an icon,
+`{ icon = "circle-check", hl = "gui.ok" }` (or `gui.icon("circle-check",
+"gui.ok")`), or a status dot, `gui.dot("gui.error")`, which line up at any
+size where a `●` character wouldn't:
+
+```lua
+badge = { gui.dot(part1_ok and "gui.ok" or "gui.muted"), gui.dot(part2_ok and "gui.ok" or "gui.muted") }
+```
+
+**Rows** don't wrap or shrink their buttons: what doesn't fit is cut off at
+the dock's edge (text in a row truncates first if it has `wrap = false`).
+In a narrow dock, give a row of actions `wrap = true` to let them flow onto
+more lines.
+
+**Keys.** A button or select with `key = "t"` (Neovim notation: `"<C-r>"`,
+`"<CR>"`) gets that key while its widget has focus, and shows it in its
+tooltip; you don't also list it in the widget's `keys`. A widget's own
+`keys` win over its buttons', and both over list movement (`j`, `k`, ...),
+so don't take those for a widget with a list. Toggle buttons say they're on
+with `pressed = true`, not with a colour.
+
 Wherever an element takes an `icon`, give it the name of one of the bundled
-[Lucide](https://lucide.dev) icons (`"folder"`, `"git-branch"`, `"refresh-cw"`;
-the list is in [`scripts/build-icons.py`](../scripts/build-icons.py)) to match
-the app's own icons, or a Nerd Font glyph (`"\u{e7a8}"`) for anything else,
-such as file type icons. Nerd Font glyphs work without a font install.
+[Lucide](https://lucide.dev) icons (`"folder"`, `"git-branch"`, `"refresh-cw"`)
+to match the app's own icons, or a Nerd Font glyph (`"\u{e7a8}"`) for
+anything else, such as file type icons. Nerd Font glyphs work without a font
+install, but they look different beside Lucide's, so use a bundled icon
+where there is one. If you need one that isn't bundled, ask for it to be
+added to [`scripts/build-icons.py`](../scripts/build-icons.py).
+
+<details>
+<summary>The bundled icons</summary>
+
+`activity`, `archive`, `arrow-down`, `arrow-down-up`, `arrow-down-wide-narrow`, `arrow-left`, `arrow-right`, `arrow-right-left`, `arrow-up`, `arrow-up-down`, `at-sign`, `ban`, `bell`, `binary`, `book`, `book-open`, `bookmark`, `bot`, `box`, `boxes`, `braces`, `bug`, `bug-play`, `calendar`, `calendar-days`, `case-sensitive`, `chart-bar`, `chart-line`, `chart-no-axes-column`, `check`, `chevron-down`, `chevron-left`, `chevron-right`, `chevron-up`, `chevrons-down-up`, `chevrons-up-down`, `circle`, `circle-alert`, `circle-check`, `circle-dot`, `circle-help`, `circle-minus`, `circle-pause`, `circle-play`, `circle-plus`, `circle-stop`, `circle-x`, `clipboard`, `clipboard-check`, `clipboard-copy`, `clock`, `cloud`, `code`, `code-xml`, `cog`, `columns-2`, `command`, `component`, `container`, `copy`, `cpu`, `crosshair`, `database`, `diff`, `download`, `ellipsis`, `ellipsis-vertical`, `external-link`, `eye`, `fast-forward`, `file`, `file-code`, `file-diff`, `file-plus`, `file-search`, `file-text`, `files`, `filter`, `flag`, `flask-conical`, `folder`, `folder-git-2`, `folder-open`, `folder-plus`, `folder-tree`, `gauge`, `gift`, `git-branch`, `git-commit-horizontal`, `git-compare`, `git-fork`, `git-graph`, `git-merge`, `git-pull-request`, `globe`, `grip-vertical`, `hammer`, `hash`, `heart`, `history`, `hourglass`, `house`, `inbox`, `info`, `key`, `keyboard`, `laptop`, `layers`, `layout-grid`, `lightbulb`, `link`, `list`, `list-checks`, `list-filter`, `list-ordered`, `list-todo`, `list-tree`, `loader-circle`, `lock`, `mail`, `map-pin`, `maximize-2`, `menu`, `merge`, `message-square`, `minimize-2`, `minus`, `monitor`, `moon`, `move`, `notebook-pen`, `octagon-alert`, `package`, `palette`, `panels-top-left`, `pause`, `pencil`, `pin`, `pin-off`, `play`, `plug`, `plus`, `power`, `puzzle`, `refresh-cw`, `regex`, `repeat`, `replace`, `rocket`, `rotate-ccw`, `rotate-cw`, `rows-2`, `save`, `scissors`, `scroll-text`, `search`, `send`, `send-horizontal`, `server`, `settings`, `share`, `share-2`, `shield`, `shield-check`, `shuffle`, `sigma`, `skip-back`, `skip-forward`, `sliders-horizontal`, `smartphone`, `sparkle`, `sparkles`, `split`, `square`, `square-check`, `square-dashed`, `square-function`, `square-play`, `square-terminal`, `star`, `step-forward`, `sun`, `tag`, `tags`, `target`, `terminal`, `test-tube`, `test-tube-diagonal`, `text`, `text-search`, `timer`, `toggle-left`, `toggle-right`, `trash-2`, `tree-pine`, `triangle-alert`, `trophy`, `type`, `undo-2`, `unplug`, `upload`, `user`, `users`, `variable`, `wand-sparkles`, `whole-word`, `workflow`, `wrench`, `x`, `zap`
+
+</details>
 
 Colours come from highlight groups, so widgets follow the colorscheme. For
 UI meaning rather than syntax, use the design tokens below instead of groups
@@ -144,25 +194,79 @@ files:set({
 
 w:set(gui.list({
   model = files,
-  on_open = function(item) vim.cmd.edit(item.key) end,   -- click or Enter
-  on_select = function(item) end,
+  on_open = function(args) vim.cmd.edit(args.key) end,    -- click or Enter
+  on_select = function(args) end,
   on_near_end = function() end,                           -- load the next page
-  menu = { { label = "Delete", on_click = function(item) end } },  -- right click
+  menu = { { label = "Delete", on_click = function(args) end } },  -- right click
   empty = "No files",
 }))
 ```
 
 An item has a `key` (unique in the model) and `text`, and optionally `icon`,
-`icon_hl`, `desc` (dimmed text after it), `badge`, `tooltip`, `has_children`
-and `expanded`.
+`icon_hl`, `desc` (dimmed text after it), `badge` (text, icons or dots at the
+right), `tooltip`, `has_children`, `expanded` and `children`.
+
+### What handlers get
+
+| Handler | Called | `args` |
+| --- | --- | --- |
+| `on_open(args)` | double-click (or click on a leaf), Enter, `o`, `l` | `key`, `item`, `via` (`"mouse"` or `"key"`: from the keyboard you usually move focus too) |
+| `on_select(args)` | the user selects a row: a click, `j`/`k`, ... (not `model:reveal()`, which you called yourself) | `key`, `item` |
+| a menu entry's `on_click(args)` | its entry is picked | `key`, `item` |
+| `menu(args)` | an item is right-clicked (see below) | `key`, `item` |
+| `on_near_end()` | the list is scrolled near its end | none |
+| the tree model's `on_expand(args)` | the user (or a reveal) opens or closes a node | `key`, `item`, `expanded`, `via` (`"user"` or `"reveal"`) |
+
+`key` is always a string, even if the item's key was a number. `item` is
+the table you gave the model, tree children included, so you don't need a
+`by_key` table of your own; `model:get(key)` gives it too.
+
+### Changing a model
 
 `model:set(items)` compares keys with what the window has and sends only the
 items that changed when the keys are the same; otherwise it replaces the
 list. For bigger lists, edit in place: `model:append(items)`,
 `model:splice(at, delete, items)`, `model:update(item)`, `model:remove(key)`,
 `model:reveal(key)` (select and scroll to it) and `model:drop()`.
+`model:get(key)` and `model:parent(key)` read it back.
 
-Trees load children when a node is first expanded:
+### Trees
+
+A small tree can be given whole, with `children`, and given again whenever
+anything in it changes. Nodes keep what the user did with them, by key:
+
+```lua
+local tree = gui.tree_model()
+local function refresh()
+  tree:set(vim.tbl_map(function(year)
+    return {
+      key = year.name, text = year.name, icon = "calendar",
+      expanded = year.latest,   -- open when it first appears
+      children = vim.tbl_map(function(day)
+        return { key = year.name .. "/" .. day.n, text = "Day " .. day.n,
+                 badge = { gui.dot(day.ok and "gui.ok" or "gui.muted") } }
+      end, year.days),
+    }
+  end, years))
+end
+```
+
+**Expansion.** `expanded` is where a node starts: it's only read when its
+key first appears. After that the user's choice is kept, whether or not the
+item brings its own `children`, so refreshing a tree never folds it up or
+opens what the user closed. `tree:expand(key, expanded)` opens or closes a
+node yourself, `tree:is_expanded(key)` tells you whether it's open, and
+`on_expand` on the model tells you when the user opens or closes one, say
+to save it for next time:
+
+```lua
+local tree = gui.tree_model({
+  on_expand = function(args) state.open[args.key] = args.expanded or nil end,
+})
+```
+
+**Loading children lazily.** For a big tree, give nodes `has_children = true`
+and a `load` function, called when a node is first expanded:
 
 ```lua
 local tree = gui.tree_model({
@@ -171,15 +275,78 @@ local tree = gui.tree_model({
   end,
 })
 tree:set({ { key = root, text = "project", has_children = true, expanded = true } })
-w:set(gui.tree({ model = tree, on_open = function(item) vim.cmd.edit(item.key) end }))
+w:set(gui.tree({ model = tree, on_open = function(args) vim.cmd.edit(args.key) end }))
 ```
 
 `tree:children(key, items)` replaces a node's children (after a file watcher
-fires, say) and `tree:expand(key, expanded)` opens or closes one.
+fires, say). Children that were there before keep their expansion and what
+was loaded under them.
+
+**Revealing.** `tree:reveal(key)` selects a node and scrolls to it, opening
+its parents. If the node isn't loaded yet, because its parents were never
+expanded, give its ancestors, top down: `tree:reveal(key, { path = { "2025",
+"2025/3" } })`. Each is expanded and loaded in turn (with `load`) and the
+node is revealed when it arrives; if it never does, nothing happens. For a
+node the model already has, the path is worked out for you. A reveal
+doesn't call `on_select`, but it does call `on_expand` for the parents it
+opens.
+
+### Context menus
+
+`menu` is a list of entries, `{ label, icon, on_click, disabled, key }`
+(`key` is only a hint shown at the right). When the entries depend on the
+item, make `menu` a function: it gets `{ key, item }` when an item is
+right-clicked and returns that item's entries (an empty list shows no
+menu):
+
+```lua
+menu = function(args)
+  if args.item.kind ~= "day" then return {} end
+  return {
+    { label = "Test", icon = "flask-conical", on_click = function(a) test(a.key) end },
+    { label = "Run", icon = "play", on_click = function(a) run(a.key) end },
+  }
+end
+```
+
+Menus have the keyboard while they're open: `j`/`k` or the arrows move,
+Enter picks, Escape closes.
+
+### Keys
 
 Lists and trees have Vim keys when focused: `j`/`k`, `gg`/`G`, `<C-d>`/`<C-u>`,
 `<CR>` or `o` to open, `l`/`h` to expand and collapse, and `<Esc>` to go back
 to the editor.
+
+## Logs
+
+`gui.log{ model = log }` shows a process's output: in the editor's font, on
+the sunken surface, with its ANSI colours, drawing only the lines in view
+and staying at the end as lines come in, unless the user scrolls up. A
+carriage return starts its line again, so progress bars update in place.
+Only the last `max_lines` lines are kept (10,000 by default; 0 keeps them
+all):
+
+```lua
+local log = gui.log_model({ max_lines = 2000 })
+w:set(gui.col{ grow = true, gui.log{ model = log, empty = "Nothing run yet" } })
+
+log:clear()
+vim.system({ "cargo", "test", "--color=always" }, {
+  stdout = function(_, data) if data then vim.schedule(function() log:append(data) end) end end,
+  stderr = function(_, data) if data then vim.schedule(function() log:append(data) end) end end,
+})
+```
+
+`log:append(text)` adds output (it needn't end in a newline: the next
+append continues the line), `log:clear()` drops it and `log:set(text)` does
+both. The colours are the colorscheme's terminal colours
+(`g:terminal_color_0` to `15`), or the design's status colours where it
+doesn't set them, kept readable on the log's background. Props: `model`,
+`follow` (default `true`), `grow` (default `true`; otherwise it's as tall as
+its lines, up to twelve) and `empty`. The log only shows the output: to act
+on it (to update a badge when a test fails), read it yourself where you
+append it.
 
 ## Status bar items
 
@@ -275,3 +442,49 @@ vim.g.neovim_gpui = {
 Widgets named in the config lead their dock and stay there; others follow
 where the user last put them. The built-in status items are `mode`,
 `layouts`, `showcmd`, `search` and `ruler`.
+
+## Testing
+
+`require("neovim_gpui.testing")` stands in for the window, so a plugin can
+be tested in `nvim --headless` without the GUI. It records what the plugin
+sends and acts as the user would:
+
+```lua
+-- test/panel_spec.lua: nvim --headless -l test/panel_spec.lua
+vim.opt.rtp:prepend("path/to/neovim-gpui/crates/nvim-ui/runtime")
+vim.opt.rtp:prepend(".")
+local t = require("neovim_gpui.testing").start() -- before loading the plugin
+local panel = require("my_plugin")
+panel.setup()
+
+t:show("my-plugin.panel")                       -- on_show
+t:click("my-plugin.panel", { label = "Run" })   -- or { tooltip = "Run" }, { icon = "play" }
+assert(t:key("my-plugin.panel", "t"))           -- a widget key, or a button's `key`
+t:expand(panel.tree, "2025")                    -- loads children, calls on_expand
+assert(vim.deep_equal(t:outline(panel.tree), { "2025", "  2025/1", "  2025/2", "2024" }))
+t:open(panel.tree, "2025/1")                    -- on_select, then on_open (via = "key")
+assert(t:find("my-plugin.panel", { t = "text", text = "Day 1" }))
+```
+
+| Method | Does |
+| --- | --- |
+| `testing.start()` | starts recording (and sets `vim.g.neovim_gpui_running`): call it before loading the plugin |
+| `t:show(id, visible)` | the widget's tab is shown (or hidden, with `false`) |
+| `t:tree(id)` | the widget's element tree as the GUI got it: text props are chunks, functions `{ ["$fn"] = id }` |
+| `t:find(id, want)`, `t:find_all(id, want)` | elements whose props match `want` (text props as plain text), or for which `want(el)` is true |
+| `t:click(id, want)` | click the element that matches (a string matches a `label`) |
+| `t:choose(id, want, value)` | pick a value in a `gui.select` |
+| `t:type(id, key, text, submit)` | type in a `gui.input` (by its `key`): `on_change`, and `on_submit` if `submit` |
+| `t:key(id, lhs)` | press a key in the widget; returns whether anything took it |
+| `t:select(model, key)`, `t:open(model, key, via)` | select or open a list or tree item |
+| `t:expand(model, key, expanded)` | open (or close, with `false`) a tree node as the user would |
+| `t:rows(model)`, `t:outline(model)` | the visible rows (`{ key, depth, item }`), or their keys indented two spaces a level |
+| `t:menu(model, key)`, `t:menu_click(model, key, label)` | an item's context menu (fixed or from a function), and picking from it |
+| `t:answer(answer)` | answer the oldest `vim.ui.select` (an index) or `vim.ui.input` (text) waiting, or cancel it with `nil` |
+| `t:models(id)` | the models of the widget's lists, trees and logs, in order, for a plugin that keeps them to itself |
+| `t:wait(cond, ms)` | run the event loop until `cond()` is true, for async work (fails after `ms`, 5000 by default) |
+| `t:ops(kind)` | every op sent so far (of one kind: `"widget"`, `"tree"`, `"model"`, `"status"`) |
+| `t:flush()` | send what's queued now (the others do this first) |
+
+Status items are in `t.status[id]`. [`plugins/git-explorer/test`](../plugins/git-explorer/test)
+tests a plugin this way.

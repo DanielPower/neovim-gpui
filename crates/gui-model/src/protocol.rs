@@ -43,23 +43,42 @@ fn get_handler(value: &Value, key: &str) -> Option<HandlerId> {
         .and_then(Value::as_u64)
 }
 
-/// A run of text in one highlight group.
+/// A run of text in one highlight group, or (in badges) an icon or a
+/// status dot in the group's colour.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Span {
     pub text: String,
     pub hl: Option<String>,
+    /// A bundled icon's name (or a Nerd Font glyph) instead of text.
+    pub icon: Option<String>,
+    /// A filled dot instead of text.
+    pub dot: bool,
 }
 
 impl Span {
     pub fn plain(text: impl Into<String>) -> Self {
         Span {
             text: text.into(),
-            hl: None,
+            ..Default::default()
         }
+    }
+
+    pub fn styled(text: impl Into<String>, hl: impl Into<String>) -> Self {
+        Span {
+            text: text.into(),
+            hl: Some(hl.into()),
+            ..Default::default()
+        }
+    }
+
+    /// Whether it's an icon or a dot rather than text.
+    pub fn is_symbol(&self) -> bool {
+        self.icon.is_some() || self.dot
     }
 }
 
-/// `{ { text, hl }, ... }` chunks.
+/// `{ { text, hl }, ... }` chunks. A chunk can also be a map,
+/// `{ icon = name, hl = group }` or `{ dot = true, hl = group }`.
 pub fn decode_spans(value: Option<&Value>) -> Vec<Span> {
     let Some(Value::Array(chunks)) = value else {
         return match value.and_then(Value::as_str) {
@@ -70,10 +89,21 @@ pub fn decode_spans(value: Option<&Value>) -> Vec<Span> {
     chunks
         .iter()
         .filter_map(|c| {
+            if c.is_map() {
+                let icon = get_str(c, "icon");
+                let dot = get_bool(c, "dot");
+                return (icon.is_some() || dot).then(|| Span {
+                    text: String::new(),
+                    hl: get_str(c, "hl"),
+                    icon,
+                    dot,
+                });
+            }
             let parts = c.as_array()?;
             Some(Span {
                 text: parts.first()?.as_str()?.to_string(),
                 hl: parts.get(1).and_then(Value::as_str).map(str::to_string),
+                ..Default::default()
             })
         })
         .collect()
@@ -148,6 +178,8 @@ pub struct Container {
     pub scroll: bool,
     /// While scrolled to the bottom, stay there as content grows (a chat).
     pub follow: bool,
+    /// Rows: children that don't fit go onto another line.
+    pub wrap: bool,
     /// A background and edge from the design's surfaces: `"raised"` (a
     /// card above the panel), `"outline"` (an edge only) or `"sunken"` (the
     /// editor's background, for output).
@@ -158,7 +190,20 @@ pub struct Container {
 #[derive(Debug, Clone, PartialEq)]
 pub struct MenuItem {
     pub label: Vec<Span>,
+    pub icon: Option<String>,
     pub on_click: Option<HandlerId>,
+    pub disabled: bool,
+    /// A key hint shown at the right (`key` on a button or a widget key).
+    pub key: Option<String>,
+}
+
+/// One choice of a [`Element::Select`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct Choice {
+    pub value: String,
+    pub label: Vec<Span>,
+    pub icon: Option<String>,
+    pub tooltip: Option<String>,
 }
 
 /// A widget's content: a tree of these.
@@ -186,6 +231,31 @@ pub enum Element {
         on_click: Option<HandlerId>,
         disabled: bool,
         hl: Option<String>,
+        /// A toggle that's on.
+        pressed: bool,
+        /// A key (Neovim notation) that clicks it while the widget has
+        /// focus, shown in its tooltip.
+        key: Option<String>,
+    },
+    /// A choice of one value: a dropdown, or a segmented control.
+    Select {
+        items: Vec<Choice>,
+        value: Option<String>,
+        on_change: Option<HandlerId>,
+        segmented: bool,
+        placeholder: Vec<Span>,
+        tooltip: Option<String>,
+        disabled: bool,
+        /// A key that moves to the next choice while the widget has focus.
+        key: Option<String>,
+    },
+    /// Lines of a process's output from a log model, in the editor's font.
+    Log {
+        model: u64,
+        grow: bool,
+        /// Stay at the end as lines are added, unless scrolled up.
+        follow: bool,
+        empty: Vec<Span>,
     },
     Section {
         /// Names the section for remembering whether it's collapsed, when
@@ -212,6 +282,9 @@ pub enum Element {
         on_select: Option<HandlerId>,
         on_near_end: Option<HandlerId>,
         menu: Vec<MenuItem>,
+        /// A Lua function that makes the menu for the item right-clicked;
+        /// it answers with [`Op::Menu`].
+        menu_fn: Option<HandlerId>,
         empty: Vec<Span>,
         grow: bool,
     },
@@ -292,20 +365,33 @@ fn decode_container(v: &Value) -> Container {
         grow: get_bool(v, "grow"),
         scroll: get_bool(v, "scroll"),
         follow: get_bool(v, "follow"),
+        wrap: get_bool(v, "wrap"),
         surface: get_str(v, "surface"),
     }
 }
 
-fn decode_menu(v: &Value) -> Vec<MenuItem> {
-    match get(v, "menu") {
+fn decode_menu(v: &Value, key: &str) -> Vec<MenuItem> {
+    match get(v, key) {
         Some(Value::Array(items)) => items
             .iter()
             .map(|item| MenuItem {
                 label: decode_spans(get(item, "label")),
+                icon: get_str(item, "icon"),
                 on_click: get_handler(item, "on_click"),
+                disabled: get_bool(item, "disabled"),
+                key: get_str(item, "key"),
             })
             .collect(),
         _ => Vec::new(),
+    }
+}
+
+/// A key: a string, or a number given as one.
+fn get_key(v: &Value, key: &str) -> Option<String> {
+    match get(v, key)? {
+        Value::String(s) => s.as_str().map(str::to_string),
+        Value::Nil => None,
+        other => Some(other.to_string()),
     }
 }
 
@@ -333,6 +419,44 @@ impl Element {
                 on_click: get_handler(v, "on_click"),
                 disabled: get_bool(v, "disabled"),
                 hl: get_str(v, "hl"),
+                pressed: get_bool(v, "pressed"),
+                key: get_str(v, "key"),
+            },
+            "select" => Element::Select {
+                items: match get(v, "items") {
+                    Some(Value::Array(items)) => items
+                        .iter()
+                        .filter_map(|item| {
+                            let value = get_key(item, "value")?;
+                            let label = decode_spans(get(item, "label"));
+                            Some(Choice {
+                                label: if label.is_empty() {
+                                    vec![Span::plain(value.clone())]
+                                } else {
+                                    label
+                                },
+                                value,
+                                icon: get_str(item, "icon"),
+                                tooltip: get(item, "tooltip")
+                                    .map(|t| spans_text(&decode_spans(Some(t)))),
+                            })
+                        })
+                        .collect(),
+                    _ => Vec::new(),
+                },
+                value: get_key(v, "value"),
+                on_change: get_handler(v, "on_change"),
+                segmented: get_bool(v, "segmented"),
+                placeholder: decode_spans(get(v, "placeholder")),
+                tooltip: get(v, "tooltip").map(|t| spans_text(&decode_spans(Some(t)))),
+                disabled: get_bool(v, "disabled"),
+                key: get_str(v, "key"),
+            },
+            "log" => Element::Log {
+                model: get(v, "model").and_then(Value::as_u64).unwrap_or(0),
+                grow: get(v, "grow").and_then(Value::as_bool).unwrap_or(true),
+                follow: get(v, "follow").and_then(Value::as_bool).unwrap_or(true),
+                empty: decode_spans(get(v, "empty")),
             },
             "section" => Element::Section {
                 id: get_str(v, "id"),
@@ -358,7 +482,8 @@ impl Element {
                 on_open: get_handler(v, "on_open"),
                 on_select: get_handler(v, "on_select"),
                 on_near_end: get_handler(v, "on_near_end"),
-                menu: decode_menu(v),
+                menu: decode_menu(v, "menu"),
+                menu_fn: get_handler(v, "menu"),
                 empty: decode_spans(get(v, "empty")),
                 grow: get(v, "grow").and_then(Value::as_bool).unwrap_or(true),
             },
@@ -510,6 +635,8 @@ pub struct StatusSpec {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Op {
     Theme(HashMap<String, Style>),
+    /// The colorscheme's 16 terminal colours (`None` where unset).
+    TerminalColors(Vec<Option<u32>>),
     Widget(WidgetSpec),
     Unwidget(String),
     Tree {
@@ -546,6 +673,12 @@ pub enum Op {
     },
     /// Changes to a list, tree or text model.
     Model(crate::model::ModelOp),
+    /// The context menu a list's `menu` function made for an item.
+    Menu {
+        widget: String,
+        key: String,
+        items: Vec<MenuItem>,
+    },
     Unknown(String),
 }
 
@@ -564,6 +697,10 @@ impl Op {
                     })
                     .unwrap_or_default(),
             ),
+            "terminal_colors" => Op::TerminalColors(match get(v, "colors") {
+                Some(Value::Array(c)) => c.iter().map(|c| c.as_u64().map(|c| c as u32)).collect(),
+                _ => Vec::new(),
+            }),
             "widget" => Op::Widget(WidgetSpec {
                 id: id()?,
                 title: decode_spans(get(v, "title")),
@@ -636,6 +773,11 @@ impl Op {
                 cwd: get_str(v, "cwd"),
             },
             "model" => Op::Model(crate::model::ModelOp::decode(v)?),
+            "menu" => Op::Menu {
+                widget: get_str(v, "widget")?,
+                key: get_key(v, "key")?,
+                items: decode_menu(v, "items"),
+            },
             other => Op::Unknown(other.to_string()),
         })
     }
@@ -756,13 +898,7 @@ mod tests {
         assert_eq!(
             col.children[0],
             Element::Text {
-                spans: vec![
-                    Span {
-                        text: "M ".into(),
-                        hl: Some("DiffChange".into())
-                    },
-                    Span::plain("a.rs")
-                ],
+                spans: vec![Span::styled("M ", "DiffChange"), Span::plain("a.rs")],
                 wrap: true,
                 grow: false,
                 mono: false,
@@ -817,6 +953,87 @@ mod tests {
             Op::decode(&map(vec![("op", "later".into())])),
             Some(Op::Unknown("later".into()))
         );
+    }
+
+    #[test]
+    fn chunks_can_be_icons_and_dots() {
+        let v = Value::Array(vec![
+            Value::Array(vec!["2".into(), "gui.muted".into()]),
+            map(vec![("icon", "star".into()), ("hl", "gui.warn".into())]),
+            map(vec![("dot", true.into()), ("hl", "gui.ok".into())]),
+            map(vec![("nonsense", true.into())]),
+        ]);
+        let spans = decode_spans(Some(&v));
+        assert_eq!(spans.len(), 3);
+        assert_eq!(spans[1].icon.as_deref(), Some("star"));
+        assert!(spans[2].dot && spans[2].is_symbol());
+        assert_eq!(spans_text(&spans), "2");
+    }
+
+    #[test]
+    fn decodes_selects_logs_and_toggle_buttons() {
+        let tree = map(vec![
+            ("t", "row".into()),
+            ("wrap", true.into()),
+            (
+                "c",
+                Value::Array(vec![
+                    map(vec![
+                        ("t", "select".into()),
+                        ("value", 2.into()),
+                        ("segmented", true.into()),
+                        (
+                            "items",
+                            Value::Array(vec![
+                                map(vec![
+                                    ("value", 1.into()),
+                                    ("label", chunks(&[("One", None)])),
+                                ]),
+                                map(vec![("value", 2.into())]),
+                            ]),
+                        ),
+                        ("on_change", handler(3)),
+                    ]),
+                    map(vec![
+                        ("t", "button".into()),
+                        ("pressed", true.into()),
+                        ("key", "t".into()),
+                    ]),
+                    map(vec![("t", "log".into()), ("model", 4.into())]),
+                ]),
+            ),
+        ]);
+        let Element::Row(row) = Element::decode(&tree) else {
+            panic!()
+        };
+        assert!(row.wrap);
+        let Element::Select {
+            items,
+            value,
+            segmented,
+            on_change,
+            ..
+        } = &row.children[0]
+        else {
+            panic!()
+        };
+        assert_eq!(value.as_deref(), Some("2"));
+        assert!(segmented);
+        assert_eq!(*on_change, Some(3));
+        assert_eq!(spans_text(&items[1].label), "2");
+        assert!(matches!(
+            &row.children[1],
+            Element::Button { pressed: true, key: Some(k), .. } if k == "t"
+        ));
+        assert!(matches!(
+            row.children[2],
+            Element::Log {
+                model: 4,
+                follow: true,
+                grow: true,
+                ..
+            }
+        ));
     }
 
     #[test]

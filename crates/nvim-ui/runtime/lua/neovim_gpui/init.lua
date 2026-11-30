@@ -10,6 +10,9 @@
 local M = {}
 
 local chan, ui_method
+-- Instead of a channel: a function that takes each batch of ops (see
+-- neovim_gpui.testing).
+local transport
 local queue = {}
 local flush_scheduled = false
 
@@ -24,6 +27,8 @@ local next_handler = 1
 -- again after a colorscheme change).
 local sent_groups = {}
 local pending_groups = {}
+-- The colorscheme's terminal colours (for ANSI colours in logs) need sending.
+local pending_terminal = true
 
 local widgets = {}
 local status_items = {}
@@ -31,7 +36,7 @@ local report -- (defined with the functions the GUI calls)
 
 local function flush()
   flush_scheduled = false
-  if not chan then
+  if not chan and not transport then
     return
   end
   if next(pending_groups) then
@@ -54,12 +59,25 @@ local function flush()
     -- Ahead of the ops that use them.
     table.insert(queue, 1, { op = "theme", groups = groups })
   end
+  if pending_terminal then
+    pending_terminal = false
+    local colors = {}
+    for i = 0, 15 do
+      local c = vim.g["terminal_color_" .. i]
+      colors[i + 1] = type(c) == "string" and tonumber(c:gsub("^#", ""), 16) or vim.NIL
+    end
+    table.insert(queue, 1, { op = "terminal_colors", colors = colors })
+  end
   if #queue == 0 then
     return
   end
   local ops = queue
   queue = {}
-  vim.rpcnotify(chan, ui_method, ops)
+  if transport then
+    transport(ops)
+  else
+    vim.rpcnotify(chan, ui_method, ops)
+  end
 end
 
 --- Queue an operation for the GUI. Internal, but plugins extending the GUI
@@ -101,7 +119,9 @@ local function handler(owner, fn)
   return { ["$fn"] = id }
 end
 
--- Text: a string, or a list of { text, hl_group } chunks.
+-- Text: a string, or a list of { text, hl_group } chunks. In badges a
+-- chunk can also be an icon or a dot: { icon = "star", hl = "gui.warn" },
+-- gui.icon("star", "gui.warn") or gui.dot("gui.ok").
 local function spans(text, hl)
   if text == nil then
     return nil
@@ -115,9 +135,18 @@ local function spans(text, hl)
     if type(chunk) == "string" then
       chunk = { chunk, hl }
     end
-    local group = chunk[2] or hl
-    use_group(group)
-    out[#out + 1] = { tostring(chunk[1] or ""), group }
+    if type(chunk) == "table" and chunk.t == "icon" then
+      chunk = { icon = chunk.glyph, hl = chunk.hl }
+    end
+    if type(chunk) == "table" and (chunk.icon or chunk.dot) then
+      local group = chunk.hl or hl
+      use_group(group)
+      out[#out + 1] = { icon = chunk.icon, dot = chunk.dot and true or nil, hl = group }
+    else
+      local group = chunk[2] or hl
+      use_group(group)
+      out[#out + 1] = { tostring(chunk[1] or ""), group }
+    end
   end
   return out
 end
@@ -214,9 +243,109 @@ local function view_win(w, el)
   return v.win
 end
 
+local serialize
+
+-- A list's or tree's handlers get the item (args.item) as well as its key,
+-- and a `menu` function is called on right-click to make that item's menu.
+local function with_items(owner, el)
+  local model = el.model
+  local function wrap(fn)
+    if type(fn) ~= "function" then
+      return fn
+    end
+    return function(args)
+      if type(args) == "table" and args.key ~= nil then
+        args.item = model:get(args.key)
+      end
+      return fn(args)
+    end
+  end
+  local copy = {}
+  for k, v in pairs(el) do
+    copy[k] = v
+  end
+  copy.on_open = wrap(el.on_open)
+  copy.on_select = wrap(el.on_select)
+  if type(el.menu) == "table" then
+    local menu = {}
+    for i = 1, table.maxn(el.menu) do
+      local entry = el.menu[i]
+      if entry then
+        local e = {}
+        for k, v in pairs(entry) do
+          e[k] = v
+        end
+        e.on_click = wrap(entry.on_click)
+        menu[#menu + 1] = e
+      end
+    end
+    copy.menu = menu
+  elseif type(el.menu) == "function" then
+    local make = el.menu
+    copy.menu = function(args)
+      -- The entries' handlers live until the next menu opens.
+      local menu_owner = owner._menu_owner or {}
+      owner._menu_owner = menu_owner
+      release(menu_owner)
+      local item = model:get(args.key)
+      local entries = make({ key = args.key, item = item }) or {}
+      local list = {}
+      for i = 1, table.maxn(entries) do
+        local entry = entries[i]
+        if entry then
+          local e = {}
+          for k, v in pairs(entry) do
+            e[k] = v
+          end
+          e.on_click = wrap(entry.on_click)
+          list[#list + 1] = serialize(menu_owner, e)
+        end
+      end
+      M._send({ op = "menu", widget = owner.id, key = args.key, items = list })
+    end
+  end
+  return copy
+end
+
+-- A select's values go to the GUI as strings; on_change gets back the value
+-- the plugin gave (a number stays a number).
+local function with_choices(el)
+  local copy, by_string, items = {}, {}, {}
+  for k, v in pairs(el) do
+    copy[k] = v
+  end
+  for i, item in ipairs(el.items or {}) do
+    local c = {}
+    for k, v in pairs(item) do
+      c[k] = v
+    end
+    if c.value == nil then
+      c.value = c.label
+    end
+    by_string[tostring(c.value)] = c.value
+    c.value = tostring(c.value)
+    items[i] = c
+  end
+  copy.items = items
+  if el.value ~= nil then
+    copy.value = tostring(el.value)
+  end
+  if type(el.on_change) == "function" then
+    local fn = el.on_change
+    copy.on_change = function(value)
+      local v = by_string[value]
+      if v == nil then
+        v = value
+      end
+      return fn(v)
+    end
+  end
+  return copy
+end
+
 -- Turn an element tree into what the GUI reads: functions become handler
 -- ids, text becomes chunks, highlight groups are noted for the theme.
-local function serialize(owner, el)
+serialize = function(owner, el)
   if type(el) == "string" then
     return { t = "text", text = spans(el) }
   end
@@ -229,6 +358,11 @@ local function serialize(owner, el)
       return { t = "buffer", win = view_win(owner, el) }
     end
     return { t = "buffer" }
+  end
+  if (el.t == "list" or el.t == "tree") and type(el.model) == "table" then
+    el = with_items(owner, el)
+  elseif el.t == "select" then
+    el = with_choices(el)
   end
   local out = {}
   local children = {}
@@ -299,8 +433,19 @@ M.row = element("row")
 --- changes; defaults to the title).
 M.section = element("section")
 --- A clickable label or icon. Props: label, icon, on_click, tooltip, disabled,
---- hl.
+--- hl, pressed (a toggle that's on), key (a key that clicks it while the
+--- widget has focus; shown in the tooltip).
 M.button = element("button")
+--- A choice of one value: a dropdown, or with segmented = true a row of
+--- toggles. Props: items ({ value, label, icon, tooltip }), value,
+--- on_change(value), placeholder, tooltip, disabled, key (a key that moves
+--- to the next choice while the widget has focus).
+M.select = element("select")
+--- A process's output from a log_model, in the editor's font, with its
+--- ANSI colours; only the lines in view are drawn. Props: model, follow
+--- (default true: stay at the end unless scrolled up), grow (default true),
+--- empty (text while there's nothing).
+M.log = element("log")
 --- Fills the space left in a row or column.
 M.spacer = element("spacer")
 --- A thin line between things.
@@ -365,8 +510,15 @@ function M.buffer(props)
 end
 
 --- One glyph (a Nerd Font icon works without installing a Nerd Font).
+--- Also works as a badge chunk.
 function M.icon(glyph, hl)
   return { t = "icon", glyph = glyph, hl = hl }
+end
+
+--- A status dot in a highlight group's colour, for a badge:
+--- badge = { gui.dot("gui.ok"), gui.dot("gui.error") }.
+function M.dot(hl)
+  return { dot = true, hl = hl }
 end
 
 ---------------------------------------------------------------------------
@@ -505,6 +657,9 @@ function Widget:remove()
   close_views(self)
   views[self] = nil
   release(self)
+  if self._menu_owner then
+    release(self._menu_owner)
+  end
   owner_handlers[self] = nil
   if widgets[self.id] == self then
     widgets[self.id] = nil
@@ -615,7 +770,7 @@ local function change(model, c)
   local last = queue[#queue]
   if last and last.op == "model" and last.id == model.id then
     local prev = last.changes[#last.changes]
-    if c.k == "append" and prev.k == "append" then
+    if (c.k == "append" or c.k == "log") and prev.k == c.k then
       -- A streamed answer: one append per loop turn, not per chunk.
       prev.text = prev.text .. c.text
       return
@@ -667,11 +822,80 @@ local function new_model(kind, opts)
     id = next_model,
     kind = kind,
     load = opts.load,
-    _items = {},
+    on_expand = opts.on_expand,
+    _items = {}, -- the top level, normalized, as last sent
+    -- What the window has, mirrored: every item by key (the plugin's own
+    -- table), its parent and children's keys, and which nodes are open.
+    _nodes = {},
+    _kids = {},
+    _expanded = {},
   }, Model)
   next_model = next_model + 1
   models[m.id] = m
   return m
+end
+
+local ROOT = {} -- the key of the top level in _kids
+
+-- Forget a node and everything under it (it left the window's tree).
+local function forget(m, key)
+  for _, k in ipairs(m._kids[key] or {}) do
+    if m._nodes[k] and m._nodes[k].parent == key then
+      forget(m, k)
+    end
+  end
+  m._kids[key] = nil
+  m._nodes[key] = nil
+  m._expanded[key] = nil
+end
+
+-- Record `items` as the children of `parent` (ROOT for the top level),
+-- the way the window's tree takes them: a key that was there keeps its
+-- state, and its loaded children unless it brings its own.
+local function record(m, parent, items)
+  local keep = {}
+  for _, item in ipairs(items) do
+    keep[tostring(item.key)] = true
+  end
+  for _, k in ipairs(m._kids[parent] or {}) do
+    if not keep[k] and m._nodes[k] and m._nodes[k].parent == parent then
+      forget(m, k)
+    end
+  end
+  local keys = {}
+  for i, item in ipairs(items) do
+    local key = tostring(item.key)
+    keys[i] = key
+    local old = m._nodes[key]
+    if old and old.parent ~= parent then
+      -- Moved here from elsewhere: it starts again.
+      forget(m, key)
+      old = nil
+    end
+    m._nodes[key] = { item = item, parent = parent }
+    local can_expand = item.has_children or (item.children and #item.children > 0)
+    if not old then
+      m._expanded[key] = (item.expanded and can_expand) and true or nil
+    elseif not can_expand then
+      m._expanded[key] = nil
+    end
+    if item.children then
+      record(m, key, item.children)
+    elseif not item.has_children then
+      for _, k in ipairs(m._kids[key] or {}) do
+        forget(m, k)
+      end
+      m._kids[key] = nil
+    end
+  end
+  m._kids[parent] = keys
+end
+
+local function parent_key(parent)
+  if parent == nil then
+    return ROOT
+  end
+  return tostring(parent)
 end
 
 --- A list's data. Items are tables:
@@ -680,7 +904,8 @@ end
 ---   hl         highlight group for a plain-string text
 ---   icon       a glyph; icon_hl its highlight group
 ---   desc       quieter text after it (desc_hl, default "Comment")
----   badge      short text at the right edge (badge_hl)
+---   badge      short text at the right edge (badge_hl); chunks can be
+---              icons ({ icon = "star", hl = ... }) or dots (gui.dot(hl))
 ---   tooltip    text shown on hover
 function M.list_model()
   return new_model("list")
@@ -688,10 +913,13 @@ end
 
 --- A tree's data. Items take the list fields plus:
 ---   has_children   can be expanded; children are loaded on first expand
----   expanded       start expanded
+---   expanded       start expanded (only when the key first appears: after
+---                  that the user's choice is kept; use :expand() to change it)
 ---   children       children given up front (small trees)
 --- opts.load(key, done) loads a node's children: call done(items), now or
---- later (after async work).
+--- later (after async work). opts.on_expand(args) is called when the user
+--- (or a reveal) opens or closes a node: args.key, args.expanded, args.item,
+--- args.via ("user" or "reveal").
 function M.tree_model(opts)
   return new_model("tree", opts)
 end
@@ -701,11 +929,28 @@ function M.text_model()
   return new_model("text")
 end
 
+--- A process's output for gui.log{}: :append(text) as it streams (ANSI
+--- colours and carriage returns work), :clear(). opts.max_lines (10000 by
+--- default, 0 for no limit) drops lines from the top.
+function M.log_model(opts)
+  local m = new_model("log")
+  local max = (opts or {}).max_lines
+  if max then
+    m.max_lines = max
+    change(m, { k = "log_max", max = max })
+  end
+  return m
+end
+
 --- Replace the items. When only some items changed (same keys in the same
 --- order), only those are sent.
 function Model:set(items)
   if self.kind == "text" then
     return self:set_text(items)
+  end
+  if self.kind == "log" then
+    self:clear()
+    return self:append(items)
   end
   local new = norm_items(items)
   local old = self._items
@@ -731,11 +976,13 @@ function Model:set(items)
     change(self, { k = "set", items = new })
   end
   self._items = new
+  record(self, ROOT, items or {})
 end
 
 --- Remove `delete` items at index `at` (0-based) and insert `items` there.
 --- `parent` is a tree node's key, or nil for the top level.
 function Model:splice(at, delete, items, parent)
+  items = items or {}
   local n = norm_items(items)
   if parent == nil then
     for _ = 1, delete do
@@ -745,6 +992,22 @@ function Model:splice(at, delete, items, parent)
       table.insert(self._items, at + i, item)
     end
   end
+  -- The mirror: the parent's new list of children.
+  local pk = parent_key(parent)
+  local list = {}
+  for _, k in ipairs(self._kids[pk] or {}) do
+    if self._nodes[k] then
+      list[#list + 1] = self._nodes[k].item
+    end
+  end
+  at = math.min(at, #list)
+  for _ = 1, math.min(delete, #list - at) do
+    table.remove(list, at + 1)
+  end
+  for i, item in ipairs(items) do
+    table.insert(list, at + i, item)
+  end
+  record(self, pk, list)
   change(self, { k = "splice", at = at, delete = delete, items = n, parent = parent and tostring(parent) })
 end
 
@@ -753,20 +1016,31 @@ function Model:append(items, parent)
   if self.kind == "text" then
     return self:append_text(items)
   end
-  if parent == nil then
-    self:splice(#self._items, 0, items)
-  else
-    change(self, { k = "splice", at = 2147483647, delete = 0, items = norm_items(items), parent = tostring(parent) })
+  if self.kind == "log" then
+    if items == nil or items == "" then
+      return
+    end
+    return change(self, { k = "log", text = tostring(items) })
   end
+  self:splice(#(self._kids[parent_key(parent)] or {}), 0, items, parent)
 end
 
---- Change one item, found by its key.
+--- Log models: drop all the lines.
+function Model:clear()
+  change(self, { k = "log_clear" })
+end
+
+--- Change one item, found by its key. It keeps its children and expansion.
 function Model:update(item)
   local n = norm_item(item)
   for i, old in ipairs(self._items) do
     if old.key == n.key then
       self._items[i] = n
     end
+  end
+  local node = self._nodes[n.key]
+  if node then
+    node.item = item
   end
   change(self, { k = "update", item = n })
 end
@@ -779,6 +1053,17 @@ function Model:remove(key)
       break
     end
   end
+  local node = self._nodes[key]
+  if node then
+    local kids = self._kids[node.parent] or {}
+    for i, k in ipairs(kids) do
+      if k == key then
+        table.remove(kids, i)
+        break
+      end
+    end
+    forget(self, key)
+  end
   change(self, { k = "remove", key = key })
 end
 
@@ -786,16 +1071,62 @@ end
 --- expansion and what was loaded under them (as do top-level items with
 --- :set()), so refreshing a folder doesn't fold up the ones inside it.
 function Model:children(parent, items)
+  items = items or {}
+  record(self, tostring(parent), items)
   change(self, { k = "children", parent = tostring(parent), items = norm_items(items) })
 end
 
+--- Open or close a node.
 function Model:expand(key, expanded)
-  change(self, { k = "expand", key = tostring(key), expanded = expanded ~= false })
+  key = tostring(key)
+  expanded = expanded ~= false
+  self._expanded[key] = expanded or nil
+  change(self, { k = "expand", key = key, expanded = expanded })
 end
 
---- Select an item and scroll to it, expanding its parents.
-function Model:reveal(key)
-  change(self, { k = "reveal", key = tostring(key) })
+--- Whether a node is open (by the user, :expand(), `expanded` or a reveal).
+function Model:is_expanded(key)
+  return self._expanded[tostring(key)] == true
+end
+
+--- The item with this key, as the plugin gave it (including tree children
+--- given with :children() or `children`), or nil.
+function Model:get(key)
+  local node = self._nodes[tostring(key)]
+  return node and node.item
+end
+
+--- A tree node's parent's key, or nil at the top level (or if unknown).
+function Model:parent(key)
+  local node = self._nodes[tostring(key)]
+  if node and node.parent ~= ROOT then
+    return node.parent
+  end
+end
+
+--- Select an item and scroll to it, expanding its parents. If it isn't in
+--- the tree yet (its parents never loaded), give its ancestors, top down,
+--- as opts.path: each is expanded and loaded in turn, and the item is
+--- revealed when it arrives. For an item the model already has, the path
+--- is worked out. on_select isn't called.
+function Model:reveal(key, opts)
+  key = tostring(key)
+  local path = opts and opts.path
+  if path then
+    local p = {}
+    for i, k in ipairs(path) do
+      p[i] = tostring(k)
+    end
+    path = p
+  else
+    path = {}
+    local at = self:parent(key)
+    while at do
+      table.insert(path, 1, at)
+      at = self:parent(at)
+    end
+  end
+  change(self, { k = "reveal", key = key, path = path })
 end
 
 --- Text models: replace the text (also :set(text)).
@@ -830,7 +1161,7 @@ local function leave_views(owner)
   local cur = vim.api.nvim_get_current_win()
   for w, list in pairs(views) do
     for _, v in pairs(list) do
-      if v.win == cur and w ~= owner then
+      if v.win == cur and w ~= owner and w._menu_owner ~= owner then
         local function is_split(win)
           return win ~= 0
             and vim.api.nvim_win_is_valid(win)
@@ -905,6 +1236,21 @@ function M._load(model_id, key)
   end
 end
 
+--- The user (or a reveal) opened or closed a tree node.
+function M._expanded(model_id, key, expanded, via)
+  local m = models[model_id]
+  if not m then
+    return
+  end
+  key = tostring(key)
+  m._expanded[key] = expanded and true or nil
+  if m.on_expand then
+    xpcall(m.on_expand, function(e)
+      report(debug.traceback(e, 2))
+    end, { key = key, expanded = expanded, via = via or "user", item = m:get(key) })
+  end
+end
+
 --- A widget's tab was shown or hidden.
 function M._visible(widget_id, visible)
   local w = widgets[widget_id]
@@ -964,8 +1310,35 @@ local function view_closed(win)
   end
 end
 
---- Connect to the GUI. Called once by neovim-gpui at startup.
 M._use_group = use_group
+
+--- For neovim_gpui.testing: a model by id, and a tree model's visible rows
+--- as Lua has them ({ key, depth, item }).
+function M._model(id)
+  return models[id]
+end
+
+function Model:_rows()
+  local rows = {}
+  local function walk(parent, depth)
+    for _, key in ipairs(self._kids[parent] or {}) do
+      local node = self._nodes[key]
+      if node then
+        rows[#rows + 1] = { key = key, depth = depth, item = node.item }
+        if self._expanded[key] then
+          walk(key, depth + 1)
+        end
+      end
+    end
+  end
+  walk(ROOT, 0)
+  return rows
+end
+
+--- For neovim_gpui.testing: whether a node's children were given or loaded.
+function Model:_loaded(key)
+  return self._kids[tostring(key)] ~= nil
+end
 
 --- Buffer tabs: see neovim_gpui/tabs.lua. (Loaded on first use.)
 M.tabs = setmetatable({}, {
@@ -1054,10 +1427,16 @@ function M._picked(id, answer)
   end
 end
 
-function M._setup(channel, method)
-  builtin_select, builtin_input = vim.ui.select, vim.ui.input
+--- Connect to the GUI. Called once by neovim-gpui at startup, or by
+--- neovim_gpui.testing with opts.transport, a function that gets each batch
+--- of ops instead of the GUI.
+function M._setup(channel, method, opts)
+  if not builtin_select then
+    builtin_select, builtin_input = vim.ui.select, vim.ui.input
+  end
   vim.ui.select, vim.ui.input = select, input
   chan, ui_method = channel, method
+  transport = opts and opts.transport
   vim.api.nvim_create_autocmd("WinClosed", {
     group = vim.api.nvim_create_augroup("neovim_gpui_views", { clear = true }),
     callback = function(args)
@@ -1072,6 +1451,7 @@ function M._setup(channel, method)
         pending_groups[name] = true
       end
       sent_groups = {}
+      pending_terminal = true
       if not flush_scheduled then
         flush_scheduled = true
         vim.schedule(flush)

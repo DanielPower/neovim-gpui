@@ -28,7 +28,8 @@ pub struct Item {
     /// For trees: whether expanding it can show children. Children are asked
     /// for the first time it's expanded unless given up front.
     pub has_children: bool,
-    /// For trees: start expanded.
+    /// For trees: start expanded. Only read when the key first appears;
+    /// after that the user's choice (or [`Change::Expand`]) decides.
     pub expanded: bool,
     /// Children given up front, for small trees.
     pub children: Option<Vec<Item>>,
@@ -100,11 +101,20 @@ pub enum Change {
         key: String,
         expanded: bool,
     },
-    /// Select (and scroll to) an item.
-    Reveal(String),
+    /// Select (and scroll to) an item. If it isn't in the tree yet, `path`
+    /// (its ancestors, top down) is expanded, loading each as needed, and
+    /// the item is revealed when it arrives.
+    Reveal {
+        key: String,
+        path: Vec<String>,
+    },
     /// Text models: replace or add to the text.
     SetText(String),
     Append(String),
+    /// Log models: add output, drop it all, or keep only so many lines.
+    LogAppend(String),
+    LogClear,
+    LogMaxLines(usize),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -152,23 +162,35 @@ fn decode_change(v: &Value) -> Option<Change> {
             key: key()?,
             expanded: get(v, "expanded").and_then(Value::as_bool).unwrap_or(true),
         },
-        "reveal" => Change::Reveal(key()?),
+        "reveal" => Change::Reveal {
+            key: key()?,
+            path: match get(v, "path") {
+                Some(Value::Array(p)) => p.iter().filter_map(key_of).collect(),
+                _ => Vec::new(),
+            },
+        },
         "set_text" => Change::SetText(get(v, "text")?.as_str()?.to_string()),
         "append" => Change::Append(get(v, "text")?.as_str()?.to_string()),
+        "log" => Change::LogAppend(get(v, "text")?.as_str()?.to_string()),
+        "log_clear" => Change::LogClear,
+        "log_max" => {
+            Change::LogMaxLines(get(v, "max").and_then(Value::as_u64).unwrap_or(0) as usize)
+        }
         _ => return None,
     })
 }
 
-/// `item`, given again, with the expansion and loaded children its node had
-/// before (in `old`, nodes taken out of the tree), unless it brings its own
-/// children or can't have any now.
-fn keep_state(old: &mut HashMap<String, Node>, mut item: Item) -> Item {
-    if let Some(o) = old.get(&item.key)
-        && item.children.is_none()
-        && item.has_children
-    {
-        item.expanded |= o.expanded;
-        item.children = rebuild_children(old, o);
+/// `item`, given again, with the state its node had before (in `old`, nodes
+/// taken out of the tree): the user's expansion, whatever the item says,
+/// and the children loaded under it unless it brings its own. Children it
+/// brings keep their state the same way (see [`TreeModel::insert`]).
+fn keep_state(old: &HashMap<String, Node>, mut item: Item) -> Item {
+    if let Some(o) = old.get(&item.key) {
+        let can_expand = item.has_children || item.children.as_ref().is_some_and(|c| !c.is_empty());
+        item.expanded = o.expanded && can_expand;
+        if item.children.is_none() && item.has_children {
+            item.children = rebuild_children(old, o);
+        }
     }
     item
 }
@@ -218,14 +240,34 @@ pub struct TreeModel {
     rows_dirty: bool,
     /// Bumped on every change, so views know to redraw.
     pub version: u64,
-    /// An item to scroll to and select, set by [`Change::Reveal`].
+    /// The item last revealed by [`Change::Reveal`], to scroll to and
+    /// select, and a count of reveals so views scroll once for each.
+    pub reveal: Option<String>,
+    pub reveal_seq: u64,
+    /// A reveal waiting for its item to load: the key and its ancestors.
+    pending_reveal: Option<(String, Vec<String>)>,
+}
+
+/// What the GUI should do after a change.
+#[derive(Debug, Default, PartialEq)]
+pub struct Effects {
+    /// Ask Lua for these nodes' children.
+    pub load: Vec<String>,
+    /// Nodes the GUI expanded or collapsed itself (for a reveal), to tell
+    /// Lua about.
+    pub expanded: Vec<(String, bool)>,
+    /// An item was revealed: select it.
     pub reveal: Option<String>,
 }
 
-/// What the GUI should do after a change: ask Lua for children it needs.
-#[derive(Debug, Default, PartialEq)]
-pub struct Effects {
-    pub load: Vec<String>,
+impl Effects {
+    fn extend(&mut self, other: Effects) {
+        self.load.extend(other.load);
+        self.expanded.extend(other.expanded);
+        if other.reveal.is_some() {
+            self.reveal = other.reveal;
+        }
+    }
 }
 
 impl TreeModel {
@@ -258,13 +300,20 @@ impl TreeModel {
     }
 
     /// Insert an item (and any children it carries) under `parent`. Returns
-    /// its key. A key already present elsewhere is moved.
-    fn insert(&mut self, item: Item, parent: Option<&str>, effects: &mut Effects) -> String {
+    /// its key. A key already present elsewhere is moved. Children it
+    /// carries that were in the tree before (in `old`) keep their state.
+    fn insert(
+        &mut self,
+        item: Item,
+        parent: Option<&str>,
+        old: &HashMap<String, Node>,
+        effects: &mut Effects,
+    ) -> String {
         let key = item.key.clone();
         if self.nodes.contains_key(&key) {
             self.remove_subtree(&key);
         }
-        let mut item = item;
+        let mut item = keep_state(old, item);
         let given = item.children.take();
         let mut node = Node {
             expanded: item.expanded,
@@ -276,7 +325,7 @@ impl TreeModel {
         if let Some(given) = given {
             let keys = given
                 .into_iter()
-                .map(|c| self.insert(c, Some(&key), effects))
+                .map(|c| self.insert(c, Some(&key), old, effects))
                 .collect();
             node.children = Some(keys);
         }
@@ -346,11 +395,10 @@ impl TreeModel {
             Change::Set(items) => {
                 // Items that are still there keep their state and what was
                 // loaded under them, so a refresh doesn't fold the tree up.
-                let mut old = std::mem::take(&mut self.nodes);
+                let old = std::mem::take(&mut self.nodes);
                 self.roots.clear();
                 for item in items {
-                    let item = keep_state(&mut old, item);
-                    let k = self.insert(item, None, &mut effects);
+                    let k = self.insert(item, None, &old, &mut effects);
                     self.roots.push(k);
                 }
                 self.rows_dirty = true;
@@ -367,12 +415,14 @@ impl TreeModel {
                 let at = at.min(list.len());
                 let end = (at + delete).min(list.len());
                 let removed: Vec<String> = list.drain(at..end).collect();
+                // An item spliced back in keeps its state.
+                let mut old = HashMap::new();
                 for key in removed {
-                    self.drop_nodes(&key);
+                    self.take_nodes(&key, &mut old);
                 }
                 let mut keys = Vec::new();
                 for item in items {
-                    keys.push(self.insert(item, parent.as_deref(), &mut effects));
+                    keys.push(self.insert(item, parent.as_deref(), &old, &mut effects));
                 }
                 if let Some(list) = self.children_mut(parent.as_deref()) {
                     let at = at.min(list.len());
@@ -410,10 +460,7 @@ impl TreeModel {
                 }
                 let keys: Vec<String> = items
                     .into_iter()
-                    .map(|item| {
-                        let item = keep_state(&mut old, item);
-                        self.insert(item, Some(&parent), &mut effects)
-                    })
+                    .map(|item| self.insert(item, Some(&parent), &old, &mut effects))
                     .collect();
                 if let Some(node) = self.nodes.get_mut(&parent) {
                     node.item.has_children = !keys.is_empty() || node.item.has_children;
@@ -424,21 +471,69 @@ impl TreeModel {
             Change::Expand { key, expanded } => {
                 return self.set_expanded(&key, expanded);
             }
-            Change::Reveal(key) => {
-                // Expand the way down to it.
-                let mut at = self.parent(&key).map(str::to_string);
-                while let Some(p) = at {
-                    if let Some(node) = self.nodes.get_mut(&p) {
-                        node.expanded = true;
-                    }
-                    at = self.parent(&p).map(str::to_string);
-                }
-                self.reveal = Some(key);
-                self.rows_dirty = true;
+            Change::Reveal { key, path } => {
+                self.pending_reveal = Some((key, path));
             }
-            Change::SetText(_) | Change::Append(_) => {}
+            Change::SetText(_)
+            | Change::Append(_)
+            | Change::LogAppend(_)
+            | Change::LogClear
+            | Change::LogMaxLines(_) => {}
+        }
+        if self.pending_reveal.is_some() {
+            self.try_reveal(&mut effects);
         }
         effects
+    }
+
+    /// Carry on with a pending reveal: reveal the item if it's here, else
+    /// expand the next ancestor on its path that's here, loading it.
+    fn try_reveal(&mut self, effects: &mut Effects) {
+        let Some((key, path)) = self.pending_reveal.clone() else {
+            return;
+        };
+        if self.nodes.contains_key(&key) {
+            // Expand the way down to it.
+            let mut at = self.parent(&key).map(str::to_string);
+            while let Some(p) = at {
+                if let Some(node) = self.nodes.get_mut(&p)
+                    && !node.expanded
+                {
+                    node.expanded = true;
+                    effects.expanded.push((p.clone(), true));
+                }
+                at = self.parent(&p).map(str::to_string);
+            }
+            self.pending_reveal = None;
+            self.reveal = Some(key.clone());
+            self.reveal_seq += 1;
+            effects.reveal = Some(key);
+            self.rows_dirty = true;
+            return;
+        }
+        for p in &path {
+            let Some(node) = self.nodes.get_mut(p) else {
+                // Not here yet: wait for its parent's children.
+                return;
+            };
+            if !node.expanded {
+                node.expanded = true;
+                effects.expanded.push((p.clone(), true));
+                self.rows_dirty = true;
+            }
+            if node.children.is_none() {
+                if !node.loading {
+                    node.loading = true;
+                    effects.load.push(p.clone());
+                }
+                return;
+            }
+            if node.loading {
+                return;
+            }
+        }
+        // Everything on the way is loaded and the item isn't there.
+        self.pending_reveal = None;
     }
 
     /// Expand or collapse a node. Expanding one whose children haven't been
@@ -510,17 +605,20 @@ pub struct TextModel {
 pub struct Models {
     pub trees: HashMap<u64, TreeModel>,
     pub texts: HashMap<u64, TextModel>,
+    pub logs: HashMap<u64, crate::log::LogModel>,
 }
 
 impl Models {
-    /// Apply an op. Returns the keys whose children the GUI should ask for.
-    pub fn apply(&mut self, op: ModelOp) -> Vec<String> {
+    /// Apply an op. Returns what the GUI should do: the keys whose children
+    /// to ask for, and so on.
+    pub fn apply(&mut self, op: ModelOp) -> Effects {
+        let mut load = Effects::default();
         if op.drop {
             self.trees.remove(&op.model);
             self.texts.remove(&op.model);
-            return Vec::new();
+            self.logs.remove(&op.model);
+            return load;
         }
-        let mut load = Vec::new();
         for change in op.changes {
             match change {
                 Change::SetText(text) => {
@@ -533,9 +631,14 @@ impl Models {
                     m.text.push_str(&text);
                     m.version += 1;
                 }
+                Change::LogAppend(text) => self.logs.entry(op.model).or_default().append(&text),
+                Change::LogClear => self.logs.entry(op.model).or_default().clear(),
+                Change::LogMaxLines(max) => {
+                    self.logs.entry(op.model).or_default().set_max_lines(max)
+                }
                 change => {
                     let effects = self.trees.entry(op.model).or_default().apply(change);
-                    load.extend(effects.load);
+                    load.extend(effects);
                 }
             }
         }
@@ -710,9 +813,137 @@ mod tests {
             ..dir("a")
         }]));
         assert_eq!(keys(&mut m), ["a"]);
-        m.apply(Change::Reveal("a/b/c".into()));
+        let e = m.apply(Change::Reveal {
+            key: "a/b/c".into(),
+            path: vec![],
+        });
         assert_eq!(keys(&mut m), ["a", "  a/b", "    a/b/c"]);
         assert_eq!(m.reveal.as_deref(), Some("a/b/c"));
+        assert_eq!(e.reveal.as_deref(), Some("a/b/c"));
+        assert_eq!(e.expanded, [("a/b".into(), true), ("a".into(), true)]);
+    }
+
+    #[test]
+    fn reveal_loads_the_way_to_a_node_that_isnt_there_yet() {
+        let mut m = TreeModel::new();
+        m.apply(Change::Set(vec![dir("2024"), dir("2025")]));
+        let e = m.apply(Change::Reveal {
+            key: "2025/day3/part1".into(),
+            path: vec!["2025".into(), "2025/day3".into()],
+        });
+        assert_eq!(e.load, ["2025"]);
+        assert_eq!(e.reveal, None);
+        assert_eq!(e.expanded, [("2025".into(), true)]);
+        let e = m.apply(Change::Children {
+            parent: "2025".into(),
+            items: vec![dir("2025/day1"), dir("2025/day3")],
+        });
+        assert_eq!(e.load, ["2025/day3"]);
+        let e = m.apply(Change::Children {
+            parent: "2025/day3".into(),
+            items: vec![item("2025/day3/part1"), item("2025/day3/part2")],
+        });
+        assert_eq!(e.reveal.as_deref(), Some("2025/day3/part1"));
+        assert_eq!(
+            keys(&mut m),
+            [
+                "2024",
+                "2025",
+                "  2025/day1",
+                "  2025/day3",
+                "    2025/day3/part1",
+                "    2025/day3/part2"
+            ]
+        );
+        // A key that never turns up stops waiting once its path is loaded.
+        let e = m.apply(Change::Reveal {
+            key: "2025/day9".into(),
+            path: vec!["2025".into()],
+        });
+        assert_eq!(e.reveal, None);
+        assert!(m.pending_reveal.is_none());
+    }
+
+    /// A small tree given whole on every refresh, as a plugin with all its
+    /// data in memory does: what the user opened stays open.
+    #[test]
+    fn whole_trees_given_again_keep_what_the_user_opened() {
+        let tree = |badge: &str| {
+            vec![Item {
+                expanded: true,
+                children: Some(vec![
+                    Item {
+                        children: Some(vec![Item {
+                            badge: vec![Span::plain(badge)],
+                            ..item("2025/1/a")
+                        }]),
+                        ..dir("2025/1")
+                    },
+                    Item {
+                        children: Some(vec![item("2025/2/a")]),
+                        ..dir("2025/2")
+                    },
+                ]),
+                ..dir("2025")
+            }]
+        };
+        let mut m = TreeModel::new();
+        m.apply(Change::Set(tree("old")));
+        // `expanded` is where it starts.
+        assert_eq!(keys(&mut m), ["2025", "  2025/1", "  2025/2"]);
+        m.set_expanded("2025/1", true);
+        m.apply(Change::Set(tree("new")));
+        assert_eq!(
+            keys(&mut m),
+            ["2025", "  2025/1", "    2025/1/a", "  2025/2"]
+        );
+        assert_eq!(m.item("2025/1/a").unwrap().badge, vec![Span::plain("new")]);
+        // The user closes the top: giving it again with `expanded = true`
+        // doesn't open it.
+        m.set_expanded("2025", false);
+        m.apply(Change::Set(tree("newer")));
+        assert_eq!(keys(&mut m), ["2025"]);
+        // The plugin can still open and close nodes itself.
+        m.apply(Change::Expand {
+            key: "2025".into(),
+            expanded: true,
+        });
+        assert_eq!(
+            keys(&mut m),
+            ["2025", "  2025/1", "    2025/1/a", "  2025/2"]
+        );
+        // And Children with their own children keep state the same way.
+        m.apply(Change::Children {
+            parent: "2025".into(),
+            items: tree("x").remove(0).children.unwrap(),
+        });
+        assert_eq!(
+            keys(&mut m),
+            ["2025", "  2025/1", "    2025/1/a", "  2025/2"]
+        );
+    }
+
+    #[test]
+    fn updates_and_splices_keep_expansion() {
+        let mut m = TreeModel::new();
+        m.apply(Change::Set(vec![Item {
+            children: Some(vec![item("d/x")]),
+            ..dir("d")
+        }]));
+        m.set_expanded("d", true);
+        m.apply(Change::Update(Item {
+            expanded: false,
+            desc: vec![Span::plain("2")],
+            ..dir("d")
+        }));
+        assert_eq!(keys(&mut m), ["d", "  d/x"]);
+        m.apply(Change::Splice {
+            parent: None,
+            at: 0,
+            delete: 1,
+            items: vec![dir("d")],
+        });
+        assert_eq!(keys(&mut m), ["d", "  d/x"]);
     }
 
     #[test]
@@ -790,6 +1021,7 @@ mod tests {
         assert!(items[0].has_children);
         let mut models = Models::default();
         models.apply(op);
+        assert_eq!(models.texts[&3].text, "hi");
         assert_eq!(models.texts[&3].text, "hi");
         assert_eq!(models.trees[&3].len(), 1);
     }

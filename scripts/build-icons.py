@@ -33,13 +33,50 @@ ICONS = [
     "square-function", "variable", "tag", "box", "component", "list", "type",
     "hash", "package", "key", "sigma", "scissors", "text", "link", "zap",
     "palette",
-    # For plugins
+    # For plugins (and listed in docs/plugins.md; a test checks it)
     "arrow-left", "arrow-right", "arrow-right-left", "at-sign", "book-open",
     "bot", "copy", "download", "eye", "file-diff", "file-plus", "folder-tree",
     "git-branch", "git-commit-horizontal", "globe", "history", "lightbulb",
     "lock", "message-square", "pencil", "refresh-cw", "search", "send",
     "settings", "sparkles", "square", "square-terminal", "terminal",
     "trash-2", "undo-2", "wrench",
+    # Running, testing, debugging
+    "play", "pause", "square-play", "circle-play", "circle-pause",
+    "circle-stop", "skip-forward", "skip-back", "fast-forward",
+    "step-forward", "repeat", "shuffle", "rotate-ccw", "rotate-cw",
+    "loader-circle", "flask-conical", "test-tube", "test-tube-diagonal",
+    "bug", "bug-play", "activity", "gauge", "target", "crosshair", "rocket",
+    "hammer", "cog", "command", "workflow", "power", "plug", "unplug",
+    # Status
+    "circle", "circle-dot", "circle-alert", "circle-minus", "circle-plus",
+    "octagon-alert", "square-check", "square-dashed", "ban", "shield",
+    "shield-check", "star", "heart", "flag", "bookmark", "pin", "pin-off",
+    "bell", "trophy", "gift", "sparkle", "wand-sparkles", "sun", "moon",
+    # Time
+    "calendar", "calendar-days", "clock", "timer", "hourglass",
+    # Lists, sorting, filtering
+    "filter", "list-filter", "arrow-up-down", "arrow-down-up",
+    "arrow-down-wide-narrow", "list-checks", "list-todo", "list-ordered",
+    "list-tree", "text-search", "file-search", "replace", "whole-word",
+    "case-sensitive", "regex", "chevron-up", "chevron-left",
+    "chevrons-up-down", "arrow-up", "arrow-down", "grip-vertical", "move",
+    "menu", "ellipsis-vertical", "sliders-horizontal", "toggle-left",
+    "toggle-right", "maximize-2", "minimize-2", "layers", "layout-grid",
+    "columns-2", "rows-2",
+    # Files and code
+    "save", "folder-open", "folder-plus", "folder-git-2", "file-code",
+    "file-text", "files", "external-link", "code", "code-xml", "braces",
+    "binary", "scroll-text", "notebook-pen", "book", "clipboard",
+    "clipboard-check", "clipboard-copy", "archive", "inbox", "boxes",
+    "puzzle", "tags", "tree-pine",
+    # Version control
+    "git-pull-request", "git-merge", "git-compare", "git-fork", "git-graph",
+    "diff", "split", "merge",
+    # Places and things
+    "cloud", "database", "server", "cpu", "container", "monitor",
+    "smartphone", "laptop", "keyboard", "house", "map-pin", "user", "users",
+    "mail", "send-horizontal", "share", "share-2", "upload",
+    "chart-bar", "chart-line", "chart-no-axes-column",
 ]
 
 

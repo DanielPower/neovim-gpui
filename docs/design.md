@@ -237,8 +237,34 @@ the frame (`renderer/floats.rs`):
   `hover_bg`. Text buttons are raised with a `border_strong` hairline.
   `gui.primary` is filled with the accent: use it for at most one button in
   a group, for the action the user most likely wants.
+- **Toggle buttons** (`pressed = true`): on `selection_bg` with a
+  `border_strong` hairline and `selection_fg` text and icon, so "on" reads
+  as selected. Never show a toggle's state with the accent, which is for focus.
+- **Key hints:** a button or select with a `key` shows it after its tooltip
+  text, in a `badge_bg` chip in `muted` (`elements::key_label` turns
+  Neovim's notation into symbols: ⏎, ⎋, ⌃R or Ctrl+R).
+- **Selects:** a dropdown is a text button (raised, `border_strong`
+  hairline) with the current choice and a `muted` chevron; its menu is a
+  context menu with the current choice checked in the accent. A segmented
+  control is a `badge_bg` track, `row` tall, with `ui.small` segments; the
+  chosen one is raised with a `border_strong` hairline and medium weight,
+  the others `muted` with `hover_bg`.
 - **Badges:** fully round pills in `ui.small`. A coloured badge uses its
-  colour at 16% opacity behind the coloured text.
+  colour at 16% opacity behind the coloured text. Badges (and list rows'
+  badges) can hold icons, `ui.small + 2` big, and status dots, 7px filled
+  circles, each in its chunk's token colour. Use them instead of `●` or
+  `★` characters, whose size and baseline depend on the font.
+- **Context menus:** raised, `popup_row` rows, an icon column when any
+  entry has an icon (or a check), key hints right-aligned in `muted`
+  `ui.small`, disabled entries `muted` without hover. They take the
+  keyboard while open: the keyboard's entry is on `selection_bg`.
+- **Logs:** a process's output on the sunken surface (`editor_bg`, `border`
+  hairline, 6px radius and padding), in the editor's font at `ui.small`,
+  one line per row with no wrapping (it scrolls sideways). ANSI colours are
+  the colorscheme's terminal colours, or `muted`, `error`, `ok`, `warn`,
+  `info` and mixes of them where it has none, always passed through
+  `readable(…, editor_bg, 4.5)`. Bold is bold; dim mixes toward the
+  background.
 - **Buffer tabs:** a `tab_bar`-tall strip above each split, `ui.small` text,
   on `tabbar_bg`. The GUI makes the room by moving windows down
   (`renderer/strips.rs`); Neovim's winbar is left to the user. Splits that

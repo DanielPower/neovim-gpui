@@ -18,6 +18,13 @@ use crate::editor::Editor;
 use crate::status;
 use crate::theme::{Chrome, UiMetrics};
 
+/// The context menu a list's `menu` function made, for the dock that asked.
+pub struct MenuReply {
+    pub widget: String,
+    pub key: String,
+    pub items: Vec<gui_model::protocol::MenuItem>,
+}
+
 pub struct WidgetState {
     pub spec: WidgetSpec,
     pub tree: Option<Element>,
@@ -64,6 +71,11 @@ pub struct Host {
     pub current_win: u64,
     /// Sections the user collapsed or expanded, by widget and title.
     pub collapsed: HashMap<(String, String), bool>,
+    /// The colorscheme's terminal colours (`g:terminal_color_0` to 15),
+    /// for ANSI colours in logs.
+    pub terminal_colors: Vec<Option<u32>>,
+    /// The last menu a `menu` function answered with.
+    pub menu_reply: Option<MenuReply>,
     editor: WeakEntity<Editor>,
     /// Widgets last reported visible to Lua.
     visible: HashSet<String>,
@@ -94,6 +106,8 @@ impl Host {
             line_height: px(17.),
             selection: HashMap::new(),
             collapsed: HashMap::new(),
+            menu_reply: None,
+            terminal_colors: Vec::new(),
             tabs: Vec::new(),
             current_win: 0,
             editor,
@@ -137,6 +151,7 @@ impl Host {
             };
             match op {
                 Op::Theme(groups) => self.theme.extend(groups),
+                Op::TerminalColors(colors) => self.terminal_colors = colors,
                 Op::Widget(spec) => {
                     self.layout.register_widget(
                         &spec.id,
@@ -219,13 +234,23 @@ impl Host {
                 }
                 Op::Model(op) => {
                     let model = op.model;
-                    for key in self.models.apply(op) {
+                    let effects = self.models.apply(op);
+                    for key in effects.load {
                         self.call("_load", vec![model.into(), key.into()], cx);
                     }
-                    if let Some(key) = self.models.trees.get(&model).and_then(|m| m.reveal.clone())
-                    {
+                    for (key, expanded) in effects.expanded {
+                        self.call(
+                            "_expanded",
+                            vec![model.into(), key.into(), expanded.into(), "reveal".into()],
+                            cx,
+                        );
+                    }
+                    if let Some(key) = effects.reveal {
                         self.selection.insert(model, key);
                     }
+                }
+                Op::Menu { widget, key, items } => {
+                    self.menu_reply = Some(MenuReply { widget, key, items });
                 }
                 Op::Unknown(name) => log::debug!("ignoring ui op {name:?}"),
             }

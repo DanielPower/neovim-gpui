@@ -53,4 +53,16 @@ mod tests {
         assert!(get("\u{f07b}").is_none());
         assert!(Assets.load("icons/x.svg").unwrap().is_some());
     }
+
+    /// Plugins find the icons in docs/plugins.md: keep its list whole.
+    #[test]
+    fn every_icon_is_listed_for_plugins() {
+        let docs = include_str!("../../../docs/plugins.md");
+        let missing: Vec<&str> = ICONS
+            .iter()
+            .map(|(n, _)| *n)
+            .filter(|n| !docs.contains(&format!("`{n}`")))
+            .collect();
+        assert!(missing.is_empty(), "add to docs/plugins.md: {missing:?}");
+    }
 }

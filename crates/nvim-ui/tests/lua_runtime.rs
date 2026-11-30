@@ -454,7 +454,7 @@ fn file_tree_plugin_loads_watches_and_reveals() {
                         for op in raw.iter().filter_map(Op::decode) {
                             if let Op::Model(m) = op {
                                 let id = m.model;
-                                for key in models.apply(m) {
+                                for key in models.apply(m).load {
                                     gui.call("_load", vec![id.into(), key.into()]);
                                 }
                             }
@@ -1351,4 +1351,104 @@ fn handlers_leave_other_widgets_windows() {
     let (_, handler) = find_button(tree_of(&ops, "other").unwrap()).unwrap();
     gui.call("_event", vec![handler.into(), Value::Nil]);
     assert_eq!(gui.lua("return seen == editor_win"), true.into());
+}
+
+/// Run a Lua spec with `nvim --headless -l`; it prints "ok" when it passes.
+fn run_spec(path: &str) {
+    let out = match std::process::Command::new("nvim")
+        .args(["--headless", "--clean", "-l", path])
+        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+        .output()
+    {
+        Ok(out) => out,
+        Err(err) => {
+            eprintln!("skipping: {err}");
+            return;
+        }
+    };
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    // `print` in `nvim -l` goes to stderr.
+    assert!(
+        out.status.success()
+            && (stdout.trim_end().ends_with("ok") || stderr.trim_end().ends_with("ok")),
+        "{path} failed:\n{stdout}\n{stderr}"
+    );
+}
+
+#[test]
+fn the_lua_api_works_through_the_testing_module() {
+    run_spec("crates/nvim-ui/tests/lua/api_spec.lua");
+}
+
+#[test]
+fn the_git_explorer_passes_its_own_tests() {
+    run_spec("plugins/git-explorer/test/git_explorer_spec.lua");
+}
+
+#[test]
+fn whole_trees_keep_expansion_and_reveal_paths_load_through_the_gui() {
+    let Some(gui) = start() else { return };
+    gui.lua(
+        r#"
+        local gui = require("neovim_gpui")
+        _G.tree = gui.tree_model({
+          load = function(key, done)
+            done({ { key = key .. "/1", has_children = true }, { key = key .. "/2" } })
+          end,
+          on_expand = function(a) _G.expanded = (_G.expanded or "") .. a.key .. ":" .. a.via .. " " end,
+        })
+        tree:set({ { key = "a", has_children = true }, { key = "b", expanded = true, children = { { key = "b/x" } } } })
+        tree:reveal("a/1/2", { path = { "a", "a/1" } })
+        "#,
+    );
+    let mut models = Models::default();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let rows = loop {
+        assert!(Instant::now() < deadline, "timed out");
+        for op in gui.ops_for(100) {
+            if let Op::Model(m) = op {
+                let id = m.model;
+                let effects = models.apply(m);
+                for key in effects.load {
+                    gui.call("_load", vec![id.into(), key.into()]);
+                }
+                for (key, expanded) in effects.expanded {
+                    gui.call(
+                        "_expanded",
+                        vec![id.into(), key.into(), expanded.into(), "reveal".into()],
+                    );
+                }
+            }
+        }
+        if let Some(tree) = models.trees.values_mut().next()
+            && tree.reveal.is_some()
+        {
+            break tree
+                .rows()
+                .iter()
+                .map(|r| format!("{}{}", "  ".repeat(r.depth), r.key))
+                .collect::<Vec<_>>();
+        }
+    };
+    assert_eq!(
+        rows,
+        [
+            "a",
+            "  a/1",
+            "    a/1/1",
+            "    a/1/2",
+            "  a/2",
+            "b",
+            "  b/x"
+        ]
+    );
+    assert_eq!(
+        gui.lua("return _G.expanded"),
+        Value::from("a:reveal a/1:reveal ")
+    );
+    assert_eq!(
+        gui.lua("return { tree:is_expanded('a'), tree:is_expanded('a/1'), tree:is_expanded('b') }"),
+        Value::Array(vec![true.into(), true.into(), true.into()])
+    );
 }

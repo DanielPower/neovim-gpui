@@ -51,7 +51,9 @@ closing the window runs `:confirm qall`, so unsaved changes prompt first.
   terminal panel, and an agent panel for coding agents that speak the Agent
   Client Protocol, which installs agents from the ACP Registry in a click.
   Panels can also hold a real Neovim window (`gui.buffer`), which is how the
-  terminal panel shows Neovim's own `:terminal`.
+  terminal panel shows Neovim's own `:terminal`, or a log of a command's
+  output with its colours (`gui.log`). `require("neovim_gpui.testing")`
+  tests a plugin in `nvim --headless` without the GUI.
 - **Hover docs** (`K`), signature help and diagnostic floats use a smaller
   font than the editor, on the same card as other floats. They're still
   Neovim windows, so highlighting, `K` again to jump in, scrolling, clicking

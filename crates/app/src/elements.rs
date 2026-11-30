@@ -10,7 +10,8 @@ use gpui::{
     SharedString, StrikethroughStyle, StyledText, UnderlineStyle, WeakEntity, Window, div,
     prelude::*, px, rgb,
 };
-use gui_model::protocol::{Align, Container, Element, Span, Style};
+use gui_model::log::{AnsiColor, LogLine};
+use gui_model::protocol::{Align, Choice, Container, Element, HandlerId, Span, Style};
 use rmpv::Value;
 
 use crate::dock::{DockState, DockView, list};
@@ -71,11 +72,12 @@ pub fn token(chrome: &Chrome, hl: Option<&str>) -> Option<Hsla> {
     })
 }
 
-/// Text in highlight groups (or design tokens, see [`token`]).
+/// Text in highlight groups (or design tokens, see [`token`]). Icons and
+/// dots in the spans are left out: see [`rich`].
 pub fn styled(host: &Host, spans: &[Span]) -> StyledText {
     let mut text = String::new();
     let mut highlights = Vec::new();
-    for span in spans {
+    for span in spans.iter().filter(|s| !s.is_symbol()) {
         let start = text.len();
         text.push_str(&span.text);
         if let Some(c) = token(&host.chrome, span.hl.as_deref()) {
@@ -91,6 +93,85 @@ pub fn styled(host: &Host, spans: &[Span]) -> StyledText {
         }
     }
     StyledText::new(SharedString::from(text)).with_highlights(highlights)
+}
+
+/// The colour of a highlight group or token's foreground.
+fn fg_of(host: &Host, hl: Option<&str>, fallback: Hsla) -> Hsla {
+    token(&host.chrome, hl)
+        .or_else(|| host.style(hl).and_then(|s| s.fg).map(color))
+        .unwrap_or(fallback)
+}
+
+/// Spans that may hold icons and status dots (badges): text runs, icons
+/// and dots in a row, each in its group's colour.
+pub fn rich(host: &Host, spans: &[Span], fallback: Hsla) -> AnyElement {
+    if !spans.iter().any(Span::is_symbol) {
+        return div().child(styled(host, spans)).into_any_element();
+    }
+    let size = host.ui.small + px(2.);
+    let mut row = div().flex().flex_row().items_center().gap(px(3.));
+    let mut run: Vec<Span> = Vec::new();
+    for span in spans {
+        if !span.is_symbol() {
+            run.push(span.clone());
+            continue;
+        }
+        if !run.is_empty() {
+            row = row.child(styled(host, &std::mem::take(&mut run)));
+        }
+        let fg = fg_of(host, span.hl.as_deref(), fallback);
+        row = row.child(match &span.icon {
+            Some(name) => icon_sized(host, name, size, fg),
+            None => div()
+                .flex_none()
+                .size(px(7.))
+                .mx(px(1.))
+                .rounded_full()
+                .bg(fg)
+                .into_any_element(),
+        });
+    }
+    if !run.is_empty() {
+        row = row.child(styled(host, &run));
+    }
+    row.into_any_element()
+}
+
+/// A key in Neovim's notation as a hint: `<CR>` is ⏎, `<C-r>` is Ctrl+R.
+pub fn key_label(lhs: &str) -> String {
+    let Some(inner) = lhs.strip_prefix('<').and_then(|k| k.strip_suffix('>')) else {
+        return lhs.to_string();
+    };
+    let mut parts: Vec<&str> = inner.split('-').collect();
+    let key = parts.pop().unwrap_or_default();
+    let mac = cfg!(target_os = "macos");
+    let mut out = String::new();
+    for m in parts {
+        out.push_str(match (m, mac) {
+            ("C", true) => "⌃",
+            ("C", false) => "Ctrl+",
+            ("S", true) => "⇧",
+            ("S", false) => "Shift+",
+            ("A" | "M", true) => "⌥",
+            ("A" | "M", false) => "Alt+",
+            ("D", _) => "⌘",
+            _ => m,
+        });
+    }
+    out.push_str(&match key.to_ascii_lowercase().as_str() {
+        "cr" | "enter" | "return" => "⏎".to_string(),
+        "esc" => "⎋".to_string(),
+        "tab" => "⇥".to_string(),
+        "bs" => "⌫".to_string(),
+        "space" => "Space".to_string(),
+        "up" => "↑".to_string(),
+        "down" => "↓".to_string(),
+        "left" => "←".to_string(),
+        "right" => "→".to_string(),
+        k if k.len() == 1 => key.to_uppercase(),
+        _ => key.to_string(),
+    });
+    out
 }
 
 /// A glyph in a highlight group's (or token's) colour.
@@ -164,24 +245,40 @@ pub fn popover_shadow(chrome: Chrome) -> Vec<gpui::BoxShadow> {
     }]
 }
 
-/// A tooltip: a small panel with text.
+/// A tooltip: a small panel with text, and the key that does the same.
 pub struct Tooltip {
     text: SharedString,
+    key: Option<SharedString>,
     chrome: Chrome,
 }
 
 impl Render for Tooltip {
     fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        let chrome = self.chrome;
         div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.))
             .px(px(8.))
             .py(px(4.))
             .rounded(px(6.))
-            .bg(self.chrome.raised_bg)
-            .text_color(self.chrome.panel_fg)
+            .bg(chrome.raised_bg)
+            .text_color(chrome.panel_fg)
             .border_1()
-            .border_color(self.chrome.border_strong)
-            .shadow(popover_shadow(self.chrome))
-            .child(self.text.clone())
+            .border_color(chrome.border_strong)
+            .shadow(popover_shadow(chrome))
+            .when(!self.text.is_empty(), |d| d.child(self.text.clone()))
+            .when_some(self.key.clone(), |d, key| {
+                d.child(
+                    div()
+                        .px(px(5.))
+                        .rounded(crate::theme::RADIUS_SM)
+                        .bg(chrome.badge_bg)
+                        .text_color(chrome.muted)
+                        .child(key),
+                )
+            })
     }
 }
 
@@ -189,10 +286,21 @@ pub fn tooltip(
     text: String,
     chrome: Chrome,
 ) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {
+    tooltip_with_key(text, None, chrome)
+}
+
+/// A tooltip with a key hint (Neovim notation) after the text.
+pub fn tooltip_with_key(
+    text: String,
+    key: Option<&str>,
+    chrome: Chrome,
+) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {
     let text = SharedString::from(text);
+    let key = key.map(|k| SharedString::from(key_label(k)));
     move |_, cx| {
         cx.new(|_| Tooltip {
             text: text.clone(),
+            key: key.clone(),
             chrome,
         })
         .into()
@@ -223,6 +331,9 @@ fn surface(d: gpui::Div, surface: Option<&str>, chrome: Chrome) -> gpui::Div {
 fn container(c: &Container, row: bool) -> gpui::Div {
     let mut d = div().flex().gap(px(c.gap)).p(px(c.pad));
     d = if row { d.flex_row() } else { d.flex_col() };
+    if row && c.wrap {
+        d = d.flex_wrap().min_w_0();
+    }
     d = match (c.align, row) {
         // Rows of items line up on their centres unless asked otherwise.
         (Align::Start | Align::Between, true) => d.items_center(),
@@ -311,6 +422,8 @@ pub fn element(el: &Element, ctx: &Ctx, path: &str) -> AnyElement {
                 on_click,
                 disabled,
                 hl,
+                pressed,
+                key,
             } => {
                 let id = SharedString::from(format!("{}:{path}", ctx.widget));
                 let icon_only = label.is_empty();
@@ -335,6 +448,7 @@ pub fn element(el: &Element, ctx: &Ctx, path: &str) -> AnyElement {
                     })
                     .when(icon_only, |b| b.w(ui.row).text_color(chrome.muted));
                 let primary = hl.as_deref() == Some("gui.primary");
+                let pressed = *pressed;
                 // SVG icons don't inherit the text colour, so track it.
                 let mut fg = if icon_only {
                     chrome.muted
@@ -342,6 +456,15 @@ pub fn element(el: &Element, ctx: &Ctx, path: &str) -> AnyElement {
                     chrome.panel_fg
                 };
                 let mut hover_fg = chrome.panel_fg;
+                if pressed && !primary {
+                    // A toggle that's on: the selected look, not the
+                    // accent (which is for focus).
+                    fg = chrome.selection_fg;
+                    b = b
+                        .bg(chrome.selection_bg)
+                        .border_color(chrome.border_strong)
+                        .text_color(fg);
+                }
                 if primary {
                     fg = chrome.on_accent;
                     hover_fg = chrome.on_accent;
@@ -378,8 +501,11 @@ pub fn element(el: &Element, ctx: &Ctx, path: &str) -> AnyElement {
                 if !icon_only {
                     b = b.child(styled(ctx.host, label));
                 }
-                if let Some(tip) = tip {
-                    b = b.tooltip(tooltip(tip.clone(), chrome));
+                if tip.is_some() || key.is_some() {
+                    let text = tip
+                        .clone()
+                        .unwrap_or_else(|| gui_model::protocol::spans_text(label));
+                    b = b.tooltip(tooltip_with_key(text, key.as_deref(), chrome));
                 }
                 if *disabled {
                     b = b.opacity(0.45);
@@ -390,6 +516,8 @@ pub fn element(el: &Element, ctx: &Ctx, path: &str) -> AnyElement {
                         .hover(move |s| {
                             if primary {
                                 s.opacity(0.88)
+                            } else if pressed {
+                                s.bg(crate::theme::mix(chrome.selection_bg, chrome.hover_bg, 0.3))
                             } else {
                                 s.bg(chrome.hover_bg).text_color(chrome.panel_fg)
                             }
@@ -436,9 +564,38 @@ pub fn element(el: &Element, ctx: &Ctx, path: &str) -> AnyElement {
                     .text_color(fg)
                     .text_size(ctx.host.ui.small)
                     .font_weight(FontWeight::MEDIUM)
-                    .child(styled(ctx.host, text))
+                    .child(rich(ctx.host, text, fg))
                     .into_any_element()
             }
+            Element::Select {
+                items,
+                value,
+                on_change,
+                segmented,
+                placeholder,
+                tooltip: tip,
+                disabled,
+                key,
+            } => select(
+                ctx,
+                path,
+                Select {
+                    items,
+                    value: value.as_deref(),
+                    on_change: *on_change,
+                    segmented: *segmented,
+                    placeholder,
+                    tooltip: tip.as_deref(),
+                    disabled: *disabled,
+                    key: key.as_deref(),
+                },
+            ),
+            Element::Log {
+                model,
+                grow,
+                follow,
+                empty,
+            } => log_view(ctx, path, *model, *grow, *follow, empty),
             Element::Spacer => div().flex_1().into_any_element(),
             Element::Divider => div()
                 .flex_none()
@@ -625,6 +782,338 @@ fn section(
         out = out.flex_none();
     }
     out.into_any_element()
+}
+
+/// A select's props.
+struct Select<'a> {
+    items: &'a [Choice],
+    value: Option<&'a str>,
+    on_change: Option<HandlerId>,
+    segmented: bool,
+    placeholder: &'a [Span],
+    tooltip: Option<&'a str>,
+    disabled: bool,
+    key: Option<&'a str>,
+}
+
+/// A choice of one value: a dropdown that opens a menu of the choices, or
+/// a segmented control.
+fn select(ctx: &Ctx, path: &str, s: Select) -> AnyElement {
+    let chrome = ctx.chrome;
+    let ui = ctx.host.ui;
+    let id = format!("{}:{path}", ctx.widget);
+    let fire = |value: String| {
+        let host = ctx.entity.clone();
+        let handler = s.on_change;
+        move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
+            cx.stop_propagation();
+            if let Some(handler) = handler {
+                host.update(cx, |h, cx| h.fire(handler, value.clone().into(), cx));
+            }
+        }
+    };
+    let tip = s.tooltip.map(str::to_string);
+    if s.segmented {
+        let mut group = div()
+            .id(SharedString::from(id.clone()))
+            .flex()
+            .flex_row()
+            .flex_none()
+            .items_center()
+            .gap(px(2.))
+            .p(px(2.))
+            .h(ui.row)
+            .rounded(crate::theme::RADIUS_ROW)
+            .bg(chrome.badge_bg)
+            .when(s.disabled, |d| d.opacity(0.45));
+        if tip.is_some() || s.key.is_some() {
+            group = group.tooltip(tooltip_with_key(tip.unwrap_or_default(), s.key, chrome));
+        }
+        for (i, choice) in s.items.iter().enumerate() {
+            let on = s.value == Some(choice.value.as_str());
+            let fg = if on { chrome.panel_fg } else { chrome.muted };
+            let mut seg = div()
+                .id(SharedString::from(format!("{id}:{i}")))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(4.))
+                .h_full()
+                .px(px(8.))
+                .rounded(crate::theme::RADIUS_SM)
+                .text_size(ui.small)
+                .text_color(fg)
+                .when(on, |d| {
+                    d.bg(chrome.raised_bg)
+                        .border_1()
+                        .border_color(chrome.border_strong)
+                        .font_weight(FontWeight::MEDIUM)
+                })
+                .when_some(choice.icon.as_deref(), |d, g| {
+                    d.child(icon_sized(ctx.host, g, ui.small + px(2.), fg))
+                })
+                .when(!choice.label.is_empty(), |d| {
+                    d.child(styled(ctx.host, &choice.label))
+                });
+            if let Some(t) = &choice.tooltip {
+                seg = seg.tooltip(tooltip(t.clone(), chrome));
+            }
+            if !s.disabled && !on {
+                seg = seg
+                    .cursor_pointer()
+                    .hover(move |d| d.bg(chrome.hover_bg))
+                    .on_click(fire(choice.value.clone()));
+            }
+            group = group.child(seg);
+        }
+        return group.into_any_element();
+    }
+    // A dropdown.
+    let current = s.value.and_then(|v| s.items.iter().find(|c| c.value == v));
+    let label = match current {
+        Some(c) => div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(6.))
+            .when_some(c.icon.as_deref(), |d, g| {
+                d.child(icon_view(ctx.host, g, chrome.panel_fg))
+            })
+            .child(styled(ctx.host, &c.label)),
+        None => div()
+            .text_color(chrome.muted)
+            .child(styled(ctx.host, s.placeholder)),
+    };
+    let mut b = div()
+        .id(SharedString::from(id))
+        .flex()
+        .flex_row()
+        .flex_shrink(1.)
+        .items_center()
+        .gap(px(6.))
+        .h(ui.row)
+        .pl(px(10.))
+        .pr(px(6.))
+        // Shrinks in a narrow row, but not past a few letters.
+        .min_w(px(80.))
+        .rounded(crate::theme::RADIUS_SM)
+        .bg(chrome.raised_bg)
+        .border_1()
+        .border_color(chrome.border_strong)
+        .child(
+            label
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis(),
+        )
+        .child(icon_sized(ctx.host, CHEVRON_DOWN, px(14.), chrome.muted));
+    if tip.is_some() || s.key.is_some() {
+        b = b.tooltip(tooltip_with_key(tip.unwrap_or_default(), s.key, chrome));
+    }
+    if s.disabled {
+        return b.opacity(0.45).into_any_element();
+    }
+    let entries: Vec<crate::dock::MenuEntry> = s
+        .items
+        .iter()
+        .map(|c| crate::dock::MenuEntry {
+            label: c.label.clone(),
+            icon: c.icon.clone(),
+            disabled: false,
+            key: None,
+            checked: s.value == Some(c.value.as_str()),
+            fire: s.on_change.map(|h| (h, c.value.clone().into())),
+        })
+        .collect();
+    let (state, dock) = (ctx.state.clone(), ctx.dock.clone());
+    b.cursor_pointer()
+        .hover(move |d| d.bg(chrome.hover_bg))
+        .on_click(move |e, _, cx| {
+            cx.stop_propagation();
+            let at = e.position() + gpui::point(px(-8.), px(12.));
+            crate::dock::open_menu(&state, &dock, at, entries.clone(), cx);
+        })
+        .into_any_element()
+}
+
+/// The colour of an ANSI colour in a log. The first 16 are the
+/// colorscheme's terminal colours, or the design's status colours where it
+/// has none.
+fn ansi_color(host: &Host, c: AnsiColor) -> Hsla {
+    let chrome = &host.chrome;
+    match c {
+        AnsiColor::Index(n) if n < 16 => {
+            if let Some(Some(rgb)) = host.terminal_colors.get(n as usize) {
+                return color(*rgb);
+            }
+            match n % 8 {
+                0 => chrome.muted,
+                1 => chrome.error,
+                2 => chrome.ok,
+                3 => chrome.warn,
+                4 => chrome.info,
+                5 => crate::theme::mix(chrome.error, chrome.info, 0.5),
+                6 => crate::theme::mix(chrome.ok, chrome.info, 0.5),
+                _ => chrome.panel_fg,
+            }
+        }
+        AnsiColor::Index(n) if n < 232 => {
+            let n = n - 16;
+            let level = |v: u8| if v == 0 { 0 } else { 55 + v as u32 * 40 };
+            color((level(n / 36) << 16) | (level(n / 6 % 6) << 8) | level(n % 6))
+        }
+        AnsiColor::Index(n) => {
+            let g = 8 + (n as u32 - 232) * 10;
+            color((g << 16) | (g << 8) | g)
+        }
+        AnsiColor::Rgb(rgb) => color(rgb),
+    }
+}
+
+/// One line of a log, its colours kept readable on the log's background.
+fn log_line(host: &Host, line: &LogLine) -> StyledText {
+    let bg = host.chrome.editor_bg;
+    let mut text = String::new();
+    let mut highlights = Vec::new();
+    for span in &line.spans {
+        let start = text.len();
+        text.push_str(&span.text);
+        let st = span.style;
+        let mut fg = st.fg.map(|c| ansi_color(host, c));
+        let mut back = st.bg.map(|c| ansi_color(host, c));
+        if st.inverse {
+            let f = fg.unwrap_or(host.chrome.editor_fg);
+            fg = Some(back.unwrap_or(bg));
+            back = Some(f);
+        }
+        let surface = back.unwrap_or(bg);
+        let fg = fg.map(|c| crate::theme::readable(c, surface, 4.5));
+        let fg = if st.dim {
+            Some(crate::theme::mix(
+                fg.unwrap_or(host.chrome.editor_fg),
+                surface,
+                0.4,
+            ))
+        } else {
+            fg
+        };
+        if fg.is_none() && back.is_none() && st == Default::default() {
+            continue;
+        }
+        highlights.push((
+            start..text.len(),
+            HighlightStyle {
+                color: fg,
+                background_color: back,
+                font_weight: st.bold.then_some(FontWeight::BOLD),
+                font_style: st.italic.then_some(FontStyle::Italic),
+                underline: st.underline.then(|| UnderlineStyle {
+                    thickness: px(1.),
+                    color: None,
+                    wavy: false,
+                }),
+                strikethrough: st.strikethrough.then(|| StrikethroughStyle {
+                    thickness: px(1.),
+                    color: None,
+                }),
+                ..Default::default()
+            },
+        ));
+    }
+    if text.is_empty() {
+        // An empty line still takes its row.
+        text.push(' ');
+    }
+    StyledText::new(SharedString::from(text)).with_highlights(highlights)
+}
+
+/// A log: a process's output in the editor's font on the sunken surface,
+/// drawing only the lines in view, staying at the end while it's there.
+fn log_view(
+    ctx: &Ctx,
+    path: &str,
+    model: u64,
+    grow: bool,
+    follow: bool,
+    empty: &[Span],
+) -> AnyElement {
+    let chrome = ctx.chrome;
+    let ui = ctx.host.ui;
+    let well = div()
+        .flex()
+        .flex_col()
+        .w_full()
+        .min_w_0()
+        .p(px(6.))
+        .bg(chrome.editor_bg)
+        .text_color(chrome.editor_fg)
+        .border_1()
+        .border_color(chrome.border)
+        .rounded(px(6.))
+        .when(grow, |d| d.flex_1().min_h_0());
+    let count = ctx.host.models.logs.get(&model).map_or(0, |m| m.len());
+    let Some(m) = ctx.host.models.logs.get(&model).filter(|_| count > 0) else {
+        return well
+            .text_color(chrome.muted)
+            .child(styled(ctx.host, empty))
+            .into_any_element();
+    };
+    let row_h = px((f32::from(ui.small) * 1.5).round());
+    let (handle, dropped_before) = {
+        let mut state = ctx.state.borrow_mut();
+        let entry = state
+            .logs
+            .entry(model)
+            .or_insert_with(|| (gpui::UniformListScrollHandle::new(), m.dropped));
+        let before = entry.1;
+        entry.1 = m.dropped;
+        (entry.0.clone(), before)
+    };
+    let at_end = handle.is_scrolled_to_end().unwrap_or(true);
+    if follow && at_end {
+        handle.scroll_to_bottom();
+    } else if m.dropped > dropped_before {
+        // Lines went from the top: keep the ones in view still.
+        let base = handle.0.borrow().base_handle.clone();
+        let shift = row_h * (m.dropped - dropped_before) as f32;
+        let mut offset = base.offset();
+        offset.y = (offset.y + shift).min(px(0.));
+        base.set_offset(offset);
+    }
+    let host = ctx.entity.clone();
+    let list = gpui::uniform_list(
+        SharedString::from(format!("{}:{path}:log", ctx.widget)),
+        count,
+        move |range: std::ops::Range<usize>, _, cx: &mut App| {
+            let host = host.read(cx);
+            let Some(m) = host.models.logs.get(&model) else {
+                return Vec::new();
+            };
+            range
+                .map(|ix| {
+                    let line = m.line(ix).map(|l| log_line(host, l));
+                    div()
+                        .h(row_h)
+                        .whitespace_nowrap()
+                        .children(line)
+                        .into_any_element()
+                })
+                .collect()
+        },
+    )
+    .with_horizontal_sizing_behavior(gpui::ListHorizontalSizingBehavior::Unconstrained)
+    .track_scroll(&handle)
+    .w_full()
+    .when_some(ctx.host.mono.clone(), |d, f| d.font(f))
+    .text_size(ui.small);
+    let list = if grow {
+        list.flex_1().min_h_0()
+    } else {
+        list.h(row_h * count.min(12) as f32)
+    };
+    well.child(list).into_any_element()
 }
 
 /// A small pulsing dot, for work in progress.

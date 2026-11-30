@@ -2,5 +2,6 @@
 //! GPUI so it can be tested on its own.
 
 pub mod layout;
+pub mod log;
 pub mod model;
 pub mod protocol;

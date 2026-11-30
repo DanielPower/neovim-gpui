@@ -15,7 +15,7 @@ use gpui::{
     anchored, deferred, div, prelude::*, px, uniform_list,
 };
 use gui_model::layout::Side;
-use gui_model::protocol::{Element, HandlerId, MenuItem, spans_text};
+use gui_model::protocol::{Element, HandlerId, MenuItem, Span, spans_text};
 use rmpv::Value;
 
 use crate::elements::{Ctx, DragGhost, element, icon, styled};
@@ -39,17 +39,54 @@ pub enum DockEvent {
 
 impl gpui::EventEmitter<DockEvent> for DockView {}
 
-/// An open context menu.
-struct OpenMenu {
-    position: Point<Pixels>,
+/// One entry of an open menu.
+#[derive(Clone)]
+pub struct MenuEntry {
+    pub label: Vec<Span>,
+    pub icon: Option<String>,
+    pub disabled: bool,
+    /// A key hint at the right.
+    pub key: Option<String>,
+    /// Shown with a check (a select's current value).
+    pub checked: bool,
+    /// The handler to call, and what with.
+    pub fire: Option<(HandlerId, Value)>,
+}
+
+impl MenuEntry {
+    /// A list's menu entry, called with the item's key.
+    fn of_item(item: &MenuItem, key: &str) -> Self {
+        MenuEntry {
+            label: item.label.clone(),
+            icon: item.icon.clone(),
+            disabled: item.disabled,
+            key: item.key.clone(),
+            checked: false,
+            fire: item.on_click.map(|h| (h, args_key(key))),
+        }
+    }
+}
+
+/// An open menu: a list's context menu or a select's choices.
+pub struct OpenMenu {
+    pub position: Point<Pixels>,
+    pub entries: Vec<MenuEntry>,
+    /// The entry the keyboard is on.
+    pub selected: Option<usize>,
+}
+
+/// A right-click waiting for a list's `menu` function to answer.
+struct PendingMenu {
+    widget: String,
     key: String,
-    items: Vec<MenuItem>,
+    position: Point<Pixels>,
 }
 
 /// A list or tree's handlers, for keyboard use.
 #[derive(Clone)]
 pub struct ListInfo {
     model: u64,
+    widget: String,
     on_open: Option<HandlerId>,
     on_select: Option<HandlerId>,
 }
@@ -64,16 +101,19 @@ pub struct DockState {
     /// Row count at which `on_near_end` last fired, per model, so it fires
     /// once per page.
     near_end: HashMap<u64, usize>,
-    menu: Option<OpenMenu>,
+    pub menu: Option<OpenMenu>,
+    pending_menu: Option<PendingMenu>,
     /// The list the keyboard drives: the last one clicked, else the first.
     active_list: Option<ListInfo>,
     /// Lists drawn this frame, in order.
     lists: Vec<ListInfo>,
     /// The first key of a two-key sequence (`gg`).
     pending_g: bool,
-    /// The last item scrolled to for each model's `reveal`, and the model
-    /// version then.
-    revealed: HashMap<u64, (String, u64)>,
+    /// The last reveal scrolled to, per model (`TreeModel::reveal_seq`).
+    revealed: HashMap<u64, u64>,
+    /// Log views: their scroll handles, and how many lines were dropped from
+    /// the top when last drawn (to keep the view still as lines go).
+    pub logs: HashMap<u64, (UniformListScrollHandle, u64)>,
     /// Parsed Markdown per text model, and the model version parsed.
     pub markdown: HashMap<u64, (u64, Rc<Vec<crate::markdown::Block>>)>,
     /// Text fields by widget and key, kept across renders.
@@ -153,7 +193,8 @@ fn open(host: &Entity<Host>, info: &ListInfo, key: &str, via: Via, cx: &mut App)
     }
 }
 
-/// Expand or collapse a tree node, loading its children if needed.
+/// Expand or collapse a tree node, loading its children if needed, and
+/// tell Lua.
 fn toggle(host: &Entity<Host>, model: u64, key: &str, cx: &mut App) {
     host.update(cx, |h, cx| {
         let Some(m) = h.models.trees.get_mut(&model) else {
@@ -161,11 +202,37 @@ fn toggle(host: &Entity<Host>, model: u64, key: &str, cx: &mut App) {
         };
         let expanded = !m.is_expanded(key);
         let effects = m.set_expanded(key, expanded);
+        if m.is_expanded(key) == expanded {
+            h.call(
+                "_expanded",
+                vec![model.into(), key.into(), expanded.into(), "user".into()],
+                cx,
+            );
+        }
         for k in effects.load {
             h.call("_load", vec![model.into(), k.into()], cx);
         }
         cx.notify();
     });
+}
+
+/// Open a menu at `position`.
+pub fn open_menu(
+    state: &Rc<RefCell<DockState>>,
+    dock: &WeakEntity<DockView>,
+    position: Point<Pixels>,
+    entries: Vec<MenuEntry>,
+    cx: &mut App,
+) {
+    let selected = entries.iter().position(|e| e.checked);
+    state.borrow_mut().menu = Some(OpenMenu {
+        position,
+        entries,
+        selected,
+    });
+    if let Some(dock) = dock.upgrade() {
+        dock.update(cx, |_, cx| cx.notify());
+    }
 }
 
 /// A list or tree bound to a model.
@@ -177,6 +244,7 @@ pub fn list(el: &Element, ctx: &Ctx, path: &str) -> AnyElement {
         on_select,
         on_near_end,
         menu,
+        menu_fn,
         empty,
         grow,
     } = el
@@ -186,6 +254,7 @@ pub fn list(el: &Element, ctx: &Ctx, path: &str) -> AnyElement {
     let model = *model;
     let info = ListInfo {
         model,
+        widget: ctx.widget.to_string(),
         on_open: *on_open,
         on_select: *on_select,
     };
@@ -211,17 +280,17 @@ pub fn list(el: &Element, ctx: &Ctx, path: &str) -> AnyElement {
         .clone();
     // Scroll to an item Lua revealed (the host selected it), once.
     if let Some(key) = &m.reveal
-        && ctx.state.borrow().revealed.get(&model) != Some(&(key.clone(), m.version))
+        && ctx.state.borrow().revealed.get(&model) != Some(&m.reveal_seq)
         && let Some(ix) = m.visible_rows().iter().position(|r| &r.key == key)
     {
         handle.scroll_to_item(ix, ScrollStrategy::Center);
-        ctx.state
-            .borrow_mut()
-            .revealed
-            .insert(model, (key.clone(), m.version));
+        ctx.state.borrow_mut().revealed.insert(model, m.reveal_seq);
     }
     let tree = *tree;
-    let menu = menu.clone();
+    let menu = Menu {
+        items: menu.clone(),
+        function: *menu_fn,
+    };
     let on_near_end = *on_near_end;
     let row_height = ctx.host.ui.row;
     let host = ctx.entity.clone();
@@ -254,6 +323,13 @@ pub fn list(el: &Element, ctx: &Ctx, path: &str) -> AnyElement {
     }
 }
 
+/// A list's context menu: fixed entries, or a Lua function that makes them.
+#[derive(Clone)]
+struct Menu {
+    items: Vec<MenuItem>,
+    function: Option<HandlerId>,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn row(
     host_entity: &Entity<Host>,
@@ -261,7 +337,7 @@ fn row(
     state: &Rc<RefCell<DockState>>,
     info: &ListInfo,
     tree: bool,
-    menu: &[MenuItem],
+    menu: &Menu,
     ix: usize,
     row_height: Pixels,
     cx: &App,
@@ -372,13 +448,14 @@ fn row(
     };
     if !item.badge.is_empty() {
         // Badges are short codes (git status letters, counts): monospace.
+        // They can hold icons and status dots too.
         el = el.child(
             div()
                 .flex_none()
                 .when_some(host.mono.clone(), |d, f| d.font(f))
                 .text_size(host.ui.small)
                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                .child(styled(host, &item.badge)),
+                .child(crate::elements::rich(host, &item.badge, chrome.panel_fg)),
         );
     }
     if let Some(tip) = &item.tooltip {
@@ -406,24 +483,36 @@ fn row(
             }
         });
     }
-    if !menu.is_empty() {
-        let (host, dock, state, info, items) = (
+    if !menu.items.is_empty() || menu.function.is_some() {
+        let (host, dock, state, info, menu) = (
             host_entity.clone(),
             dock.clone(),
             state.clone(),
             info.clone(),
-            menu.to_vec(),
+            menu.clone(),
         );
         el = el.on_mouse_down(MouseButton::Right, move |e: &MouseDownEvent, _, cx| {
             select(&host, &info, &key, cx);
-            state.borrow_mut().menu = Some(OpenMenu {
-                position: e.position,
-                key: key.clone(),
-                items: items.clone(),
-            });
-            if let Some(dock) = dock.upgrade() {
-                dock.update(cx, |_, cx| cx.notify());
+            if let Some(function) = menu.function {
+                // Ask Lua for this item's menu; it opens when the answer
+                // comes (see DockView::render).
+                state.borrow_mut().pending_menu = Some(PendingMenu {
+                    widget: info.widget.clone(),
+                    key: key.clone(),
+                    position: e.position,
+                });
+                host.update(cx, |h, cx| {
+                    h.menu_reply = None;
+                    h.fire(function, args_key(&key), cx);
+                });
+                return;
             }
+            let entries = menu
+                .items
+                .iter()
+                .map(|i| MenuEntry::of_item(i, &key))
+                .collect();
+            open_menu(&state, &dock, e.position, entries, cx);
         });
     }
     el.into_any_element()
@@ -729,7 +818,11 @@ impl DockView {
             return;
         };
         cx.stop_propagation();
-        if self.state.borrow_mut().menu.take().is_some() {
+        if self.state.borrow().menu.is_some() {
+            if self.menu_key(&lhs, cx) {
+                return;
+            }
+            self.state.borrow_mut().menu = None;
             cx.notify();
             if lhs == "<Esc>" {
                 return;
@@ -749,11 +842,66 @@ impl DockView {
             });
             return;
         }
+        // Then the keys of its buttons and selects.
+        if let Some((handler, args)) = host
+            .layout
+            .active(self.side)
+            .and_then(|w| host.widgets.get(w))
+            .and_then(|w| w.tree.as_ref())
+            .and_then(|tree| element_key(tree, &lhs))
+        {
+            self.host.update(cx, |h, cx| h.fire(handler, args, cx));
+            return;
+        }
         if lhs == "<Esc>" {
             cx.emit(DockEvent::FocusEditor);
             return;
         }
         self.list_key(&lhs, cx);
+    }
+
+    /// Keys while a menu is open: move, pick, close. Returns whether the key
+    /// was the menu's.
+    fn menu_key(&mut self, lhs: &str, cx: &mut Context<Self>) -> bool {
+        let mut state = self.state.borrow_mut();
+        let Some(menu) = state.menu.as_mut() else {
+            return false;
+        };
+        let enabled: Vec<usize> = (0..menu.entries.len())
+            .filter(|&i| !menu.entries[i].disabled)
+            .collect();
+        let pos = menu
+            .selected
+            .and_then(|s| enabled.iter().position(|&i| i == s));
+        match lhs {
+            "j" | "<Down>" | "<C-n>" | "<Tab>" => {
+                menu.selected = match pos {
+                    Some(p) => enabled.get((p + 1) % enabled.len().max(1)).copied(),
+                    None => enabled.first().copied(),
+                };
+            }
+            "k" | "<Up>" | "<C-p>" | "<S-Tab>" => {
+                menu.selected = match pos {
+                    Some(0) | None => enabled.last().copied(),
+                    Some(p) => enabled.get(p - 1).copied(),
+                };
+            }
+            "<CR>" | "<Space>" => {
+                let fire = menu
+                    .selected
+                    .and_then(|i| menu.entries.get(i))
+                    .filter(|e| !e.disabled)
+                    .and_then(|e| e.fire.clone());
+                state.menu = None;
+                drop(state);
+                if let Some((handler, args)) = fire {
+                    self.host.update(cx, |h, cx| h.fire(handler, args, cx));
+                }
+            }
+            _ => return false,
+        }
+        cx.notify();
+        true
     }
 
     /// Vim-style movement in the focused list or tree.
@@ -854,6 +1002,7 @@ impl DockView {
         let menu = state.menu.as_ref()?;
         let host = self.host.read(cx);
         let chrome = host.chrome;
+        let ui = host.ui;
         let mut panel = div()
             .id("context-menu")
             .flex()
@@ -872,29 +1021,75 @@ impl DockView {
                 this.state.borrow_mut().menu = None;
                 cx.notify();
             }));
-        for (i, item) in menu.items.iter().enumerate() {
-            let handler = item.on_click;
-            let key = menu.key.clone();
-            panel = panel.child(
-                div()
-                    .id(("menu-item", i))
-                    .flex()
-                    .items_center()
-                    .h(host.ui.popup_row)
-                    .px(px(8.))
-                    .rounded(crate::theme::RADIUS_ROW)
+        let any_icon = menu.entries.iter().any(|e| e.icon.is_some() || e.checked);
+        for (i, entry) in menu.entries.iter().enumerate() {
+            let fire = entry.fire.clone();
+            let on = menu.selected == Some(i);
+            let disabled = entry.disabled;
+            let fg = if disabled {
+                chrome.muted
+            } else if on {
+                chrome.selection_fg
+            } else {
+                chrome.panel_fg
+            };
+            let mut row = div()
+                .id(("menu-item", i))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(8.))
+                .h(ui.popup_row)
+                .px(px(8.))
+                .rounded(crate::theme::RADIUS_ROW)
+                .text_color(fg)
+                .when(on, |d| d.bg(chrome.selection_bg));
+            if any_icon {
+                let glyph = if entry.checked {
+                    Some("check")
+                } else {
+                    entry.icon.as_deref()
+                };
+                row = row.child(div().w(ui.icon).flex_none().when_some(glyph, |d, g| {
+                    d.child(crate::elements::icon_view(
+                        host,
+                        g,
+                        if entry.checked { chrome.accent } else { fg },
+                    ))
+                }));
+            }
+            row = row.child(div().flex_1().child(styled(host, &entry.label)));
+            if let Some(key) = &entry.key {
+                row = row.child(
+                    div()
+                        .text_size(ui.small)
+                        .text_color(chrome.muted)
+                        .child(crate::elements::key_label(key)),
+                );
+            }
+            if !disabled {
+                row = row
                     .cursor_pointer()
                     .hover(move |s| s.bg(chrome.selection_bg).text_color(chrome.selection_fg))
-                    .child(styled(host, &item.label))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.state.borrow_mut().menu = None;
-                        if let Some(handler) = handler {
-                            let key = key.clone();
-                            this.host
-                                .update(cx, |h, cx| h.fire(handler, args_key(&key), cx));
+                        if let Some((handler, args)) = fire.clone() {
+                            this.host.update(cx, |h, cx| h.fire(handler, args, cx));
                         }
                         cx.notify();
-                    })),
+                    }));
+            }
+            panel = panel.child(row);
+        }
+        if menu.entries.is_empty() {
+            panel = panel.child(
+                div()
+                    .h(ui.popup_row)
+                    .px(px(8.))
+                    .flex()
+                    .items_center()
+                    .text_color(chrome.muted)
+                    .child("Nothing to do here"),
             );
         }
         Some(
@@ -903,6 +1098,72 @@ impl DockView {
                 .into_any_element(),
         )
     }
+
+    /// Open the menu a list's `menu` function answered with, if it's the
+    /// one this dock asked for.
+    fn take_menu_reply(&mut self, cx: &mut Context<Self>) {
+        let host = self.host.read(cx);
+        let Some(reply) = &host.menu_reply else {
+            return;
+        };
+        let mut state = self.state.borrow_mut();
+        let Some(pending) = &state.pending_menu else {
+            return;
+        };
+        if pending.widget != reply.widget || pending.key != reply.key {
+            return;
+        }
+        let entries: Vec<MenuEntry> = reply
+            .items
+            .iter()
+            .map(|i| MenuEntry::of_item(i, &reply.key))
+            .collect();
+        let position = pending.position;
+        state.pending_menu = None;
+        // An empty menu: nothing to show.
+        if !entries.is_empty() {
+            state.menu = Some(OpenMenu {
+                position,
+                entries,
+                selected: None,
+            });
+        }
+    }
+}
+
+/// The handler (and its argument) for a key a widget's button or select
+/// declared with `key`.
+fn element_key(tree: &Element, lhs: &str) -> Option<(HandlerId, Value)> {
+    let mut found = None;
+    tree.visit(&mut |el| {
+        if found.is_some() {
+            return;
+        }
+        match el {
+            Element::Button {
+                key: Some(k),
+                on_click: Some(h),
+                disabled: false,
+                ..
+            } if k == lhs => found = Some((*h, Value::Nil)),
+            Element::Select {
+                key: Some(k),
+                on_change: Some(h),
+                disabled: false,
+                items,
+                value,
+                ..
+            } if k == lhs && !items.is_empty() => {
+                let at = value
+                    .as_ref()
+                    .and_then(|v| items.iter().position(|c| &c.value == v));
+                let next = at.map_or(0, |i| (i + 1) % items.len());
+                found = Some((*h, items[next].value.clone().into()));
+            }
+            _ => {}
+        }
+    });
+    found
 }
 
 impl Render for DockView {
@@ -919,6 +1180,7 @@ impl Render for DockView {
                 .then(|| name.clone())
         });
         self.sync_fields(cx);
+        self.take_menu_reply(cx);
         // The keyboard was in a field that's gone (the widget changed views)
         // or on the dock itself: it goes to the field that asks for it.
         let lost = focused_field

@@ -259,6 +259,10 @@ pub const RUNTIME: &[(&str, &str)] = &[
         "neovim_gpui.tabs",
         include_str!("../runtime/lua/neovim_gpui/tabs.lua"),
     ),
+    (
+        "neovim_gpui.testing",
+        include_str!("../runtime/lua/neovim_gpui/testing.lua"),
+    ),
 ];
 
 /// Notification naming a floating window that shows hover docs (or another
