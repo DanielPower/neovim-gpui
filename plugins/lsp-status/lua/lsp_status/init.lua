@@ -20,6 +20,9 @@ local config = {
   status_priority = 80,
   -- Redraw at most this often (ms) while servers report progress.
   throttle = 100,
+  -- The servers' share of the panel, beside the log when the dock is wide
+  -- and above it when it's narrow (until you drag the divider).
+  split_ratio = 0.4,
   -- The log file to show, by default vim.lsp.get_log_path().
   log_path = nil,
   -- Lines of the log kept in the panel, and how much of the file's end is
@@ -603,7 +606,7 @@ local function row_for(s)
   end
   local c = live_client(s)
   if c and c.server_info and c.server_info.version then
-    item.badge = { { tostring(c.server_info.version), "gui.muted" } }
+    item.badge = { { tostring(c.server_info.version), "gui.muted", mono = true } }
   end
   item.tooltip = s.name .. (s.id and (" (client " .. s.id .. ")") or "") .. "\n" .. (s.root and short_path(s.root) or "No root folder")
   return item
@@ -678,7 +681,7 @@ local function status_content()
     if #working > 1 then
       text = text .. " (+" .. (#working - 1) .. ")"
     end
-    content.icon, content.icon_hl = "loader-circle", "gui.accent"
+    content.icon, content.busy = "server", true
     content.text = text
   elseif #failed > 0 then
     content.icon, content.icon_hl = "circle-x", "gui.error"
@@ -806,45 +809,51 @@ render = function()
       gui.log({ model = log, empty = "Nothing logged at this level yet (" .. short_path(log_path()) .. ")" }),
     })
   end
-  widget:set(gui.col({
-    grow = true,
-    list,
-    gui.divider(),
-    gui.row({
-      pad = 4,
-      gap = 6,
-      wrap = true,
-      gui.select({
-        segmented = true,
-        value = view,
-        key = "v",
-        tooltip = "Show the log or the selected server's details",
-        items = {
-          { value = "log", label = "Log" },
-          { value = "details", label = "Details" },
-        },
-        on_change = function(v)
-          view = v
-          if v == "details" then
-            details:set(details_md(servers[selected or ""]))
-          else
-            poll_log()
-          end
-          render()
-        end,
+  -- Servers beside the log (or above it in a narrow dock): a split, so a
+  -- couple of servers don't take half the panel, and the user can resize it.
+  widget:set(gui.split({
+    id = "servers",
+    ratio = config.split_ratio,
+    min_size = 160,
+    first = list,
+    second = gui.col({
+      grow = true,
+      gui.row({
+        pad = 4,
+        gap = 6,
+        wrap = true,
+        gui.select({
+          segmented = true,
+          value = view,
+          key = "v",
+          tooltip = "Show the log or the selected server's details",
+          items = {
+            { value = "log", label = "Log" },
+            { value = "details", label = "Details" },
+          },
+          on_change = function(v)
+            view = v
+            if v == "details" then
+              details:set(details_md(servers[selected or ""]))
+            else
+              poll_log()
+            end
+            render()
+          end,
+        }),
+        gui.spacer(),
+        view == "log" and level_select(),
+        view == "log" and gui.button({
+          icon = "file-text",
+          tooltip = "Open the log file",
+          key = "O",
+          on_click = function()
+            gui.open_location(log_path(), math.huge)
+          end,
+        }),
       }),
-      gui.spacer(),
-      view == "log" and level_select(),
-      view == "log" and gui.button({
-        icon = "file-text",
-        tooltip = "Open the log file",
-        key = "O",
-        on_click = function()
-          gui.open_location(log_path(), math.huge)
-        end,
-      }),
+      lower,
     }),
-    lower,
   }))
 end
 

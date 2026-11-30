@@ -21,13 +21,16 @@ local config = {
   -- to each one, keeping the keyboard in the panel. Enter also gives the
   -- editor the keyboard.
   jump_on_select = true,
+  -- Mark the problem under the editor's cursor in the panel, this long (ms)
+  -- after the cursor stops.
+  cursor_debounce = 150,
   -- The severity filter at startup: "all", "error", "warn" or "info"
   -- (info and hints).
   severity = "all",
   -- Show only the current file's problems at startup.
   current_file = false,
-  -- The status bar items with the error and warning counts (false for
-  -- none), and where they go.
+  -- The status bar item with the error and warning counts (false for
+  -- none), and where it goes.
   status = true,
   status_align = "left",
   status_priority = 60,
@@ -36,7 +39,7 @@ local config = {
 local gui -- require("neovim_gpui")
 local widget
 local tree -- tree model
-local status, status_warn -- status items: errors, warnings
+local status -- status item: error and warning counts
 local timer
 local stale = true -- the tree is out of date (changed while hidden)
 local cur_buf -- the editor's current file buffer, for the "Current file" filter
@@ -47,6 +50,7 @@ local state = {
   shown = 0, -- problems in the tree after filtering
   files = {}, -- keys of the file rows, in order
   lsp_clients = 0,
+  spots = {}, -- buf -> { { d, key } } of the problems in the tree
 }
 
 -- How each severity looks.
@@ -117,24 +121,33 @@ local function buf_label(buf)
   return vim.fs.basename(rel), (dir ~= "." and dir or ""), name
 end
 
-local function first_line(msg)
-  msg = vim.trim(msg or "")
-  local line = msg:match("^[^\n]*")
-  if #line < #msg then
-    return line .. " \u{2026}"
-  end
-  return line
+-- A diagnostic's source ("rustc", without lua_ls's trailing full stop) and
+-- code ("E0308"), either of which may be missing.
+local function source_of(d)
+  local src = d.source and tostring(d.source):gsub("%.$", "") or ""
+  local code = (d.code ~= nil and d.code ~= vim.NIL) and tostring(d.code) or ""
+  return src, code
 end
 
-local function source_of(d)
-  local parts = {}
-  if d.source and d.source ~= "" then
-    parts[#parts + 1] = tostring(d.source):gsub("%.$", "")
+-- The two as plain text, and as the row's desc (the code in the editor's
+-- font: it's an identifier you might search for).
+local function source_text(src, code)
+  return vim.trim(src .. " " .. code)
+end
+
+local function source_desc(src, code)
+  if src == "" and code == "" then
+    return nil
   end
-  if d.code ~= nil and d.code ~= vim.NIL and tostring(d.code) ~= "" then
-    parts[#parts + 1] = tostring(d.code)
+  local out = {}
+  if src ~= "" then
+    out[#out + 1] = { src }
   end
-  return table.concat(parts, " ")
+  if code ~= "" then
+    out[#out + 1] = { (src ~= "" and " " or "") }
+    out[#out + 1] = { code, mono = true }
+  end
+  return out
 end
 
 local function count_badge(counts)
@@ -204,16 +217,23 @@ local function diag_items(buf, list)
     local id = table.concat({ buf, d.namespace or 0, d.severity, (d.message or ""):sub(1, 200) }, "\31")
     seen[id] = (seen[id] or 0) + 1
     local pos = ("%d:%d"):format(d.lnum + 1, d.col + 1)
-    local src = source_of(d)
+    local src, code = source_of(d)
+    local src_text = source_text(src, code)
     local l = look[d.severity] or look[sev.INFO]
+    local key = "d\31" .. id .. "\31" .. seen[id]
+    -- For the "current" mark: where this problem is.
+    state.spots[buf] = state.spots[buf] or {}
+    table.insert(state.spots[buf], { d = d, key = key })
     items[#items + 1] = {
-      key = "d\31" .. id .. "\31" .. seen[id],
-      text = first_line(d.message),
+      key = key,
+      -- The whole message, wrapped: rustc's and others' run to several lines.
+      text = vim.trim(d.message or ""),
+      wrap = true,
       icon = l.icon,
       icon_hl = l.hl,
-      desc = src ~= "" and src or nil,
-      badge = { { pos, "gui.muted" } },
-      tooltip = vim.trim(d.message or "") .. "\n\n" .. l.one:gsub("^%l", string.upper) .. (src ~= "" and (" from " .. src) or "") .. " at line " .. (d.lnum + 1) .. ", column " .. (d.col + 1),
+      desc = source_desc(src, code),
+      badge = { { pos, "gui.muted", mono = true } },
+      tooltip = l.one:gsub("^%l", string.upper) .. (src_text ~= "" and (" from " .. src_text) or "") .. " at line " .. (d.lnum + 1) .. ", column " .. (d.col + 1),
       actions = fix and { "fix", "copy" } or { "copy" },
       kind = "diag",
       buf = buf,
@@ -224,6 +244,7 @@ local function diag_items(buf, list)
 end
 
 local function build()
+  state.spots = {}
   local by_buf, counts = collect()
   local bufs = vim.tbl_keys(by_buf)
   local labels = {}
@@ -297,7 +318,9 @@ local function jump(item, focus)
     local last = api.nvim_buf_line_count(item.buf)
     local row = math.max(1, math.min(d.lnum + 1, last))
     local text = api.nvim_buf_get_lines(item.buf, row - 1, row, false)[1] or ""
-    pcall(api.nvim_win_set_cursor, win, { row, math.max(0, math.min(d.col, #text)) })
+    local col = math.max(0, math.min(d.col, #text))
+    pcall(api.nvim_win_set_cursor, win, { row, col })
+    state.jumped = { buf = item.buf, row = row, col = col, key = item.key }
     api.nvim_win_call(win, function()
       vim.cmd("normal! zv")
       local top, bot = vim.fn.line("w0"), vim.fn.line("w$")
@@ -365,6 +388,56 @@ end
 local render
 
 -- Rebuild the tree from vim.diagnostic (only while the panel shows).
+-- The problem under the editor's cursor: on the cursor's line, the last
+-- one starting at or before the cursor (else the line's first).
+local function problem_at_cursor()
+  local win = api.nvim_get_current_win()
+  if not is_split(win) then
+    return nil, false
+  end
+  local buf = api.nvim_win_get_buf(win)
+  local spots = state.spots[buf]
+  if not spots then
+    return nil, true
+  end
+  local row, col = unpack(api.nvim_win_get_cursor(win))
+  -- Several problems at one spot: the one we just went to, if it's there.
+  local j = state.jumped
+  if j and j.buf == buf and j.row == row and j.col == col then
+    for _, sp in ipairs(spots) do
+      if sp.key == j.key then
+        return j.key, true
+      end
+    end
+  end
+  local best, first
+  for _, sp in ipairs(spots) do
+    local d = sp.d
+    if row - 1 >= d.lnum and row - 1 <= (d.end_lnum or d.lnum) then
+      first = first or sp.key
+      if d.lnum < row - 1 or d.col <= col then
+        best = sp.key
+      end
+    end
+  end
+  return best or first, true
+end
+
+-- Mark it as current in the tree. It never moves the selection; the view
+-- scrolls just enough to show it when it changes.
+local function follow_cursor()
+  if not tree or not widget or not widget.visible then
+    return
+  end
+  local key, in_editor = problem_at_cursor()
+  if not in_editor then
+    return -- the cursor is in a panel's own window: keep the mark
+  end
+  if key ~= tree:current() then
+    tree:set_current(key, key and { scroll = true } or nil)
+  end
+end
+
 local function rebuild()
   if not widget or not widget.visible then
     stale = true
@@ -376,6 +449,7 @@ local function rebuild()
   state.lsp_clients = #vim.lsp.get_clients()
   tree:set(items)
   render()
+  follow_cursor()
 end
 
 local function update_status()
@@ -398,24 +472,21 @@ local function update_status()
     tip = table.concat(parts, ", ")
   end
   tip = tip .. "\nClick to " .. ((widget and widget.visible) and "hide" or "show") .. " Problems"
-  local function toggle()
-    M.toggle()
+  -- One item like VS Code's: an icon for errors and one for warnings, each
+  -- with its count. Zeros are muted.
+  local function part(n, l)
+    local active = n > 0
+    return gui.icon(l.icon, active and l.hl or "gui.muted", { tooltip = plural(n, l) }),
+      { " " .. n, (not active) and "gui.muted" or nil }
   end
-  -- Two items, like VS Code's "(x) 1 /!\ 4": a status item has one icon,
-  -- and colour alone wouldn't say which count is which. Zeros are muted.
+  local ei, en = part(e, look[sev.ERROR])
+  local wi, wn = part(w, look[sev.WARN])
   status:set({
-    icon = "circle-x",
-    icon_hl = e > 0 and "gui.error" or "gui.muted",
-    text = { { tostring(e), e == 0 and "gui.muted" or nil } },
+    text = { ei, en, { "  " }, wi, wn },
     tooltip = tip,
-    on_click = toggle,
-  })
-  status_warn:set({
-    icon = "triangle-alert",
-    icon_hl = w > 0 and "gui.warn" or "gui.muted",
-    text = { { tostring(w), w == 0 and "gui.muted" or nil } },
-    tooltip = tip,
-    on_click = toggle,
+    on_click = function()
+      M.toggle()
+    end,
   })
 end
 
@@ -658,11 +729,6 @@ function M.setup(opts)
   })
   if config.status then
     status = gui.status_item({ id = "problems", align = config.status_align, priority = config.status_priority })
-    status_warn = gui.status_item({
-      id = "problems.warnings",
-      align = config.status_align,
-      priority = config.status_priority + 1,
-    })
   end
   local cur = api.nvim_get_current_buf()
   if is_file_buf(cur) then
@@ -683,6 +749,18 @@ function M.setup(opts)
     group = group,
     callback = function(args)
       track_buffer(args.buf)
+    end,
+  })
+  -- The problem under the cursor, once the cursor rests a moment.
+  local cursor_timer = vim.uv.new_timer()
+  api.nvim_create_autocmd({ "CursorMoved", "CursorMovedI", "BufEnter" }, {
+    group = group,
+    callback = function()
+      if not widget.visible then
+        return
+      end
+      cursor_timer:stop()
+      cursor_timer:start(config.cursor_debounce, 0, vim.schedule_wrap(follow_cursor))
     end,
   })
 

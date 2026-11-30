@@ -53,10 +53,10 @@ local function status()
   return t.status[ID]
 end
 
--- Both items' counts: "errors warnings".
+-- The item's counts: "errors warnings".
 local function status_text()
   local plain = require("neovim_gpui.testing").plain
-  return plain(status().text or {}) .. "  " .. plain(t.status["problems.warnings"].text or {})
+  return vim.trim((plain(status().text or {}):gsub("%s+", " ")))
 end
 
 ----------------------------------------------------------------------------
@@ -67,12 +67,20 @@ settle()
 check(t:find(ID, { t = "text", text = "No problems in the open files" }), "empty state", t:tree(ID))
 check(t:find(ID, { t = "icon", glyph = "unplug" }), "the no-language-server note")
 check(not t:find(ID, { t = "tree" }), "no tree while empty")
-eq(status().icon, "circle-x", "status icons with nothing wrong")
-eq(status().icon_hl, "gui.muted", "muted with nothing wrong")
-eq(t.status["problems.warnings"].icon, "triangle-alert")
-eq(t.status["problems.warnings"].icon_hl, "gui.muted")
-eq(status_text(), "0  0", "zeros")
-eq(status().text[1][2], "gui.muted", "zeros are muted")
+-- One item: icon, count, icon, count; zeros muted, each icon with a tooltip.
+local function sym(i)
+  return status().text[i]
+end
+eq(sym(1).icon, "circle-x", "error icon in the text")
+eq(sym(1).hl, "gui.muted", "muted with nothing wrong")
+eq(sym(1).tooltip, "0 errors")
+eq(sym(4).icon, "triangle-alert")
+eq(sym(4).hl, "gui.muted")
+eq(sym(4).tooltip, "0 warnings")
+eq(status_text(), "0 0", "zeros")
+eq(sym(2)[2], "gui.muted", "zero counts are muted")
+check(status().icon == nil, "no separate icon")
+check(t.status["problems.warnings"] == nil, "no second item")
 check(t:find(ID, { t = "button", tooltip = "Expand all" }).disabled, "collapse all disabled with no files")
 
 ----------------------------------------------------------------------------
@@ -103,10 +111,15 @@ eq(rows[4].item.desc, "src")
 check(rows[2].key ~= rows[3].key, "duplicate messages get different keys")
 -- b.lua's problems by position: info at 1, error at 3, warning at 10
 eq(rows[5].item.badge[1][1], "1:1")
-eq(rows[6].item.text, "mismatched types \u{2026}", "first line of a multi-line message")
-check(rows[6].item.tooltip:find("expected `Pixels`", 1, true), "full message in the tooltip", rows[6].item.tooltip)
-eq(rows[6].item.desc, "rustc E0308", "source and code")
-eq(rows[5].item.desc, "tests", "a trailing full stop in the source goes")
+eq(rows[6].item.text, "mismatched types\nexpected `Pixels`, found `f32`", "the whole message")
+eq(rows[6].item.wrap, true, "wrapped")
+eq(rows[6].item.tooltip, "Error from rustc E0308 at line 3, column 1")
+local plain = require("neovim_gpui.testing").plain
+eq(plain(rows[6].item.desc), "rustc E0308", "source and code")
+eq(rows[6].item.desc[3].mono, true, "the code in mono")
+check(not rows[6].item.desc[1].mono, "the source in the UI font")
+eq(rows[6].item.badge[1].mono, true, "position in mono")
+eq(plain(rows[5].item.desc), "tests", "a trailing full stop in the source goes")
 eq(rows[6].item.icon, "circle-x")
 eq(rows[7].item.icon, "triangle-alert")
 eq(rows[2].item.icon, "circle-dot")
@@ -129,11 +142,11 @@ eq(vim.tbl_map(function(i)
 end, sel.items), { "All 5", "Errors 1", "Warnings 1", "Info 3" })
 
 -- The status item: errors then warnings.
-eq(status().icon, "circle-x")
-eq(status().icon_hl, "gui.error")
-eq(t.status["problems.warnings"].icon_hl, "gui.warn")
-eq(status_text(), "1  1")
-check(status().text[1][2] == nil, "counts in the normal colour")
+eq(sym(1).hl, "gui.error")
+eq(sym(1).tooltip, "1 error")
+eq(sym(4).hl, "gui.warn")
+eq(status_text(), "1 1")
+check(sym(2)[2] == nil, "counts in the normal colour")
 check(status().tooltip:find("1 error, 1 warning, 1 info, 2 hints", 1, true), "status tooltip", status().tooltip)
 
 ----------------------------------------------------------------------------
@@ -215,6 +228,49 @@ t:open(tree, "f\31" .. b2, "key")
 eq(api.nvim_get_current_buf(), b2)
 eq(api.nvim_win_get_cursor(0), { 5, 2 })
 
+-- The problem under the editor's cursor is marked current, without
+-- moving the selection.
+local function rest_cursor(buf, row, col)
+  api.nvim_win_set_buf(0, buf)
+  api.nvim_win_set_cursor(0, { row, col })
+  vim.cmd("doautocmd CursorMoved")
+  vim.wait(250, function()
+    return false
+  end)
+end
+t:select(tree, warn_key)
+rest_cursor(b1, 13, 0)
+eq(t:current(tree), err_key, "the error under the cursor is current")
+eq(t:selected(tree), warn_key, "the selection stays")
+rest_cursor(b1, 20, 10)
+eq(t:current(tree), warn_key, "follows the cursor")
+rest_cursor(b1, 5, 0)
+eq(t:current(tree), nil, "no problem on the line: no mark")
+t:choose(ID, {}, "error")
+rest_cursor(b1, 20, 4)
+eq(t:current(tree), nil, "a filtered-out problem isn't marked")
+t:choose(ID, {}, "all")
+eq(t:current(tree), warn_key, "and is once it shows again")
+-- Two problems at one spot: going to the second marks the second.
+vim.diagnostic.set(ns2, b1, { d(19, 4, S.INFO, "same spot") })
+settle()
+local same
+for _, r in ipairs(t:rows(tree)) do
+  if r.item.text == "same spot" then
+    same = r.key
+  end
+end
+t:select(tree, warn_key)
+vim.cmd("doautocmd CursorMoved")
+vim.wait(250, function() return false end)
+eq(t:current(tree), warn_key, "the one gone to")
+t:select(tree, same)
+vim.cmd("doautocmd CursorMoved")
+vim.wait(250, function() return false end)
+eq(t:current(tree), same, "the other one gone to")
+vim.diagnostic.reset(ns2, b1)
+settle()
+
 -- A diagnostic past the end of the buffer doesn't break the jump.
 vim.diagnostic.set(ns2, b2, { d(500, 80, S.ERROR, "past the end") })
 settle()
@@ -246,7 +302,7 @@ local model_ops = #t:ops("model")
 vim.diagnostic.set(ns, b2, { d(0, 0, S.ERROR, "new error") })
 settle()
 eq(#t:ops("model"), model_ops, "no model updates while hidden")
-eq(status_text(), "2  1", "status counts while hidden")
+eq(status_text(), "2 1", "status counts while hidden")
 check(status().tooltip:find("Click to show", 1, true), "status says it shows", status().tooltip)
 t:show(ID)
 settle()
@@ -350,7 +406,7 @@ fake.servers.fake.publish(vim.uri_from_bufnr(b2), {
 settle()
 found = false
 for _, r in ipairs(t:rows(tree)) do
-  found = found or (r.item.text == "from the server" and r.item.desc == "fake")
+  found = found or (r.item.text == "from the server" and plain(r.item.desc) == "fake")
 end
 check(found, "server diagnostics show")
 vim.lsp.stop_client(client_id, true)
