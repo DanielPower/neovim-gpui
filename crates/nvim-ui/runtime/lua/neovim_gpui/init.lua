@@ -418,9 +418,14 @@ serialize = function(owner, el)
       out[k] = list
     elseif k == "model" and type(v) == "table" then
       out[k] = v.id
+    elseif k == "base" and el.t == "markdown" then
+      out[k] = vim.fn.fnamemodify(vim.fn.expand(v), ":p")
     else
       out[k] = v
     end
+  end
+  if el.t == "markdown" and out.base == nil then
+    out.base = vim.fn.getcwd()
   end
   if n > 0 then
     local c = {}
@@ -456,7 +461,8 @@ end
 --- grow (fill the space left), scroll (scroll when too tall), follow (with
 --- scroll: while at the bottom, stay there as content is added).
 M.col = element("col")
---- A row of children. Props: gap, pad, align, justify ("start"|"center"|
+--- A row of children. Props: gap, pad, align ("center" by default, "start",
+--- "end", or "stretch": as tall as the row), justify ("start"|"center"|
 --- "end"|"between"), grow.
 M.row = element("row")
 --- A collapsible section with a header, like the views in VS Code's side bar.
@@ -490,15 +496,50 @@ M.spinner = element("spinner")
 --- model, on_open(item) (click or Enter), on_select(item), on_near_end()
 --- (scrolled near the bottom: load more), menu (right-click items:
 --- { { label = "Stage", on_click = function(item) end } }), empty (text when
---- there are no items), grow (default true: fill the space left).
+--- there are no items), grow (default true: fill the space left), max_rows
+--- (as tall as its rows up to this many, then it scrolls; doesn't grow).
 --- Handlers get { key = item_key }; on_open also gets via = "mouse" or
 --- "key", since opening from the keyboard usually moves focus too.
 M.list = element("list")
 --- A tree showing a tree_model. Same props as gui.list; clicking a node
 --- with children expands it, double-clicking opens it.
 M.tree = element("tree")
---- Rendered Markdown from a text_model. Props: model, grow.
-M.markdown = element("markdown")
+--- Rendered Markdown from a text_model. Props: model, grow, scroll (fill
+--- the space left and scroll by itself), scroll_to_line (scroll so the
+--- block from that line of the text, 1-based, is at the top: applied when
+--- it changes and when the text does), base (the folder relative image
+--- paths are in; Neovim's current directory by default).
+function M.markdown(props)
+  props = props or {}
+  props.t = "markdown"
+  return props
+end
+
+--- Two panes with a divider the user can drag: side by side when the
+--- element is at least min_width pixels wide (560 by default), stacked
+--- when it's narrower; vertical = true (side by side) or false (stacked)
+--- fixes it. Props: id (remembers the dragged ratio), first, second (or
+--- the two children in the list part), ratio (the first pane's share, 0.5
+--- by default), min_size (the smallest a pane can be dragged to, 120).
+function M.split(props)
+  props = props or {}
+  assert(type(props) == "table", "gui.split takes a table of props")
+  local first, second = props.first, props.second
+  if first == nil and second == nil then
+    first, second = props[1], props[2]
+  end
+  local out = {}
+  for k, v in pairs(props) do
+    if type(k) ~= "number" and k ~= "first" and k ~= "second" then
+      out[k] = v
+    end
+  end
+  out.t = "split"
+  -- An empty pane stays a pane, so the other doesn't take its place.
+  out[1] = first or { t = "col" }
+  out[2] = second or { t = "col" }
+  return out
+end
 --- A text field. Props: key (keeps its text across re-renders), value (a
 --- new value replaces what's typed), placeholder, multiline (wraps; Enter
 --- submits, Shift+Enter adds a line), on_change(text), on_submit(text) (the
@@ -850,8 +891,9 @@ StatusItem.__index = StatusItem
 --- spec: id, align ("left"|"right", default "left"), priority (lower sits
 --- further out; default 100).
 ---
---- Returns an item with :set{ icon, text, hl, icon_hl, tooltip, on_click }
---- and :remove().
+--- Returns an item with :set{ icon, text, hl, icon_hl, tooltip, on_click,
+--- busy } (busy: a spinner in place of the icon; text: chunks, icons and
+--- dots as in a badge) and :remove().
 function M.status_item(spec)
   assert(type(spec) == "table" and type(spec.id) == "string", "status item needs an id")
   local old = status_items[spec.id]
@@ -884,6 +926,7 @@ function StatusItem:set(content)
     text = spans(content.text, content.hl),
     tooltip = content.tooltip,
     on_click = content.on_click and handler(self, content.on_click) or nil,
+    busy = content.busy and true or nil,
   })
 end
 

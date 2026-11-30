@@ -26,4 +26,5 @@ rmpv.workspace = true
 serde_json.workspace = true
 gui-model.workspace = true
 pulldown-cmark.workspace = true
+image.workspace = true
 unicode-segmentation.workspace = true

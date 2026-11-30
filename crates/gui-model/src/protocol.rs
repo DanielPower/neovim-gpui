@@ -178,6 +178,8 @@ pub enum Align {
     Center,
     End,
     Between,
+    /// Rows: children as tall as the row (`align = "stretch"`).
+    Stretch,
 }
 
 impl Align {
@@ -186,6 +188,7 @@ impl Align {
             Some("center") => Align::Center,
             Some("end") => Align::End,
             Some("between") => Align::Between,
+            Some("stretch") => Align::Stretch,
             _ => Align::Start,
         }
     }
@@ -317,11 +320,40 @@ pub enum Element {
         row_actions: Vec<MenuItem>,
         empty: Vec<Span>,
         grow: bool,
+        /// As tall as its rows up to this many, then it scrolls (and doesn't
+        /// grow). An empty list is one row tall.
+        max_rows: Option<usize>,
     },
     /// Rendered Markdown from a text model.
     Markdown {
         model: u64,
         grow: bool,
+        /// Fill the space left and scroll by itself.
+        scroll: bool,
+        /// Scroll (this element, or the scrolling column it's in) so the
+        /// block from this source line (1-based) is at the top. Applied
+        /// when it changes, and again when the text does.
+        scroll_to_line: Option<u64>,
+        /// The folder relative image paths are found in.
+        base: Option<String>,
+    },
+    /// Two panes with a divider the user drags: side by side when the
+    /// element is wide enough, stacked when it isn't.
+    Split {
+        /// Names the split, so the dragged ratio is remembered.
+        id: String,
+        /// The first pane's share of the space, before the user drags it.
+        ratio: f32,
+        /// `Vertical`: side by side (a vertical divider); `Horizontal`:
+        /// stacked.
+        layout: TabsLayout,
+        /// With `TabsLayout::Auto`, the narrowest the element can be to
+        /// put the panes side by side, in pixels.
+        min_width: f32,
+        /// The smallest either pane can be dragged to, in pixels.
+        min_size: f32,
+        /// The panes: the first two children.
+        body: Container,
     },
     /// A text field.
     Input {
@@ -523,10 +555,26 @@ impl Element {
                 row_actions: decode_menu(v, "row_actions"),
                 empty: decode_spans(get(v, "empty")),
                 grow: get(v, "grow").and_then(Value::as_bool).unwrap_or(true),
+                max_rows: get_f32(v, "max_rows").map(|n| n.max(1.) as usize),
             },
             "markdown" => Element::Markdown {
                 model: get(v, "model").and_then(Value::as_u64).unwrap_or(0),
                 grow: get_bool(v, "grow"),
+                scroll: get_bool(v, "scroll"),
+                scroll_to_line: get_f32(v, "scroll_to_line").map(|n| n.max(1.) as u64),
+                base: get_str(v, "base"),
+            },
+            "split" => Element::Split {
+                id: get_key(v, "id").unwrap_or_default(),
+                ratio: get_f32(v, "ratio").unwrap_or(0.5).clamp(0.05, 0.95),
+                layout: match get(v, "vertical") {
+                    Some(Value::Boolean(true)) => TabsLayout::Vertical,
+                    Some(Value::Boolean(false)) => TabsLayout::Horizontal,
+                    _ => TabsLayout::Auto,
+                },
+                min_width: get_f32(v, "min_width").unwrap_or(560.),
+                min_size: get_f32(v, "min_size").unwrap_or(120.).max(0.),
+                body: decode_container(v),
             },
             "input" => Element::Input {
                 key: get_str(v, "key").unwrap_or_default(),
@@ -684,6 +732,8 @@ pub struct StatusSpec {
     pub text: Vec<Span>,
     pub tooltip: Option<String>,
     pub on_click: Option<HandlerId>,
+    /// Work in progress: a spinner in place of the icon.
+    pub busy: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -803,6 +853,7 @@ impl Op {
                 text: decode_spans(get(v, "text")),
                 tooltip: get_str(v, "tooltip"),
                 on_click: get_handler(v, "on_click"),
+                busy: get_bool(v, "busy"),
             }),
             "unstatus" => Op::Unstatus(id()?),
             "dock" => Op::Dock {
@@ -867,6 +918,7 @@ impl Element {
                 actions.iter().for_each(|e| e.visit(f));
                 body.children.iter().for_each(|e| e.visit(f));
             }
+            Element::Split { body, .. } => body.children.iter().for_each(|e| e.visit(f)),
             _ => {}
         }
     }
@@ -1221,5 +1273,112 @@ mod tests {
             decode_spans(Some(&Value::from("hi"))),
             vec![Span::plain("hi")]
         );
+    }
+
+    #[test]
+    fn decodes_splits_fitted_lists_and_stretched_rows() {
+        let list = |extra: Vec<(&str, Value)>| {
+            let mut pairs = vec![("t", "list".into()), ("model", 3.into())];
+            pairs.extend(extra);
+            map(pairs)
+        };
+        let tree = map(vec![
+            ("t", "split".into()),
+            ("id", "main".into()),
+            ("ratio", 0.3.into()),
+            ("vertical", false.into()),
+            (
+                "c",
+                Value::Array(vec![
+                    list(vec![("max_rows", 5.into())]),
+                    map(vec![
+                        ("t", "row".into()),
+                        ("align", "stretch".into()),
+                        ("c", Value::Array(vec![list(vec![])])),
+                    ]),
+                ]),
+            ),
+        ]);
+        let Element::Split {
+            id,
+            ratio,
+            layout,
+            min_width,
+            min_size,
+            body,
+        } = Element::decode(&tree)
+        else {
+            panic!()
+        };
+        assert_eq!(id, "main");
+        assert!((ratio - 0.3).abs() < 1e-6);
+        assert_eq!(layout, TabsLayout::Horizontal);
+        assert_eq!((min_width, min_size), (560., 120.));
+        assert!(matches!(
+            body.children[0],
+            Element::List {
+                max_rows: Some(5),
+                grow: true,
+                ..
+            }
+        ));
+        let Element::Row(row) = &body.children[1] else {
+            panic!()
+        };
+        assert_eq!(row.align, Align::Stretch);
+        assert!(matches!(
+            row.children[0],
+            Element::List { max_rows: None, .. }
+        ));
+        // Defaults, and a ratio out of range.
+        let Element::Split {
+            ratio, layout, id, ..
+        } = Element::decode(&map(vec![("t", "split".into()), ("ratio", 3.into())]))
+        else {
+            panic!()
+        };
+        assert_eq!((ratio, layout, id.as_str()), (0.95, TabsLayout::Auto, ""));
+        let decode = |v| match Element::decode(&list(vec![("max_rows", v)])) {
+            Element::List { max_rows, .. } => max_rows,
+            _ => panic!(),
+        };
+        assert_eq!(decode(0.into()), Some(1));
+        assert_eq!(decode(4.0.into()), Some(4));
+    }
+
+    #[test]
+    fn decodes_markdown_scrolling_and_busy_status_items() {
+        let md = map(vec![
+            ("t", "markdown".into()),
+            ("model", 2.into()),
+            ("scroll", true.into()),
+            ("scroll_to_line", 12.into()),
+            ("base", "/notes/".into()),
+        ]);
+        assert_eq!(
+            Element::decode(&md),
+            Element::Markdown {
+                model: 2,
+                grow: false,
+                scroll: true,
+                scroll_to_line: Some(12),
+                base: Some("/notes/".into()),
+            }
+        );
+        let op = map(vec![
+            ("op", "status".into()),
+            ("id", "build".into()),
+            ("icon", "hammer".into()),
+            ("busy", true.into()),
+        ]);
+        let Some(Op::Status(s)) = Op::decode(&op) else {
+            panic!()
+        };
+        assert!(s.busy);
+        let op = map(vec![("op", "status".into()), ("id", "build".into())]);
+        let Some(Op::Status(s)) = Op::decode(&op) else {
+            panic!()
+        };
+        assert!(!s.busy);
     }
 }

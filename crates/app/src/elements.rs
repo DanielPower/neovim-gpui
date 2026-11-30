@@ -26,6 +26,24 @@ pub struct Ctx<'a> {
     pub state: Rc<RefCell<DockState>>,
     pub widget: &'a str,
     pub chrome: Chrome,
+    /// The scrolling column this element is in, if any (for Markdown's
+    /// `scroll_to_line`).
+    pub scroller: Option<gpui::ScrollHandle>,
+}
+
+impl Ctx<'_> {
+    /// The same context, inside a scrolling column.
+    fn inside(&self, scroller: gpui::ScrollHandle) -> Self {
+        Ctx {
+            host: self.host,
+            entity: self.entity.clone(),
+            dock: self.dock.clone(),
+            state: self.state.clone(),
+            widget: self.widget,
+            chrome: self.chrome,
+            scroller: Some(scroller),
+        }
+    }
 }
 
 pub fn color(c: u32) -> Hsla {
@@ -436,9 +454,10 @@ fn container(c: &Container, row: bool) -> gpui::Div {
         (Align::Start | Align::Between, false) => d,
         (Align::Center, _) => d.items_center(),
         (Align::End, _) => d.items_end(),
+        (Align::Stretch, _) => d.items_stretch(),
     };
     d = match c.justify {
-        Align::Start => d.justify_start(),
+        Align::Start | Align::Stretch => d.justify_start(),
         Align::Center => d.justify_center(),
         Align::End => d.justify_end(),
         Align::Between => d.justify_between(),
@@ -460,28 +479,38 @@ pub fn element(el: &Element, ctx: &Ctx, path: &str) -> AnyElement {
         match el {
             Element::Col(c) | Element::Row(c) => {
                 let row = matches!(el, Element::Row(_));
+                let scrolls = c.scroll && !row;
+                let id = format!("{}:{path}", ctx.widget);
+                let handle = scrolls.then(|| {
+                    ctx.state
+                        .borrow_mut()
+                        .follow
+                        .entry(id.clone())
+                        .or_default()
+                        .clone()
+                });
+                let inner = handle.clone().map(|h| ctx.inside(h));
                 let children: Vec<AnyElement> = c
                     .children
                     .iter()
                     .enumerate()
-                    .map(|(i, child)| element(child, ctx, &format!("{path}.{i}")))
+                    .map(|(i, child)| {
+                        element(child, inner.as_ref().unwrap_or(ctx), &format!("{path}.{i}"))
+                    })
                     .collect();
                 let d = surface(container(c, row), c.surface.as_deref(), chrome).children(children);
-                if c.scroll && !row {
-                    let id = format!("{}:{path}", ctx.widget);
-                    let d = d.id(SharedString::from(id.clone())).overflow_y_scroll();
-                    if c.follow {
-                        let handle = ctx.state.borrow_mut().follow.entry(id).or_default().clone();
-                        let at_end = handle.offset().y <= -handle.max_offset().y + px(4.);
-                        if at_end {
-                            handle.scroll_to_bottom();
+                match handle {
+                    Some(handle) => {
+                        let d = d.id(SharedString::from(id)).overflow_y_scroll();
+                        if c.follow {
+                            let at_end = handle.offset().y <= -handle.max_offset().y + px(4.);
+                            if at_end {
+                                handle.scroll_to_bottom();
+                            }
                         }
                         d.track_scroll(&handle).into_any_element()
-                    } else {
-                        d.into_any_element()
                     }
-                } else {
-                    d.into_any_element()
+                    None => d.into_any_element(),
                 }
             }
             Element::Text {
@@ -714,7 +743,13 @@ pub fn element(el: &Element, ctx: &Ctx, path: &str) -> AnyElement {
                 .into_any_element(),
             Element::Spinner => spinner(format!("{}:{path}", ctx.widget), chrome.muted),
             Element::List { .. } => list(el, ctx, path),
-            Element::Markdown { model, grow } => {
+            Element::Markdown {
+                model,
+                grow,
+                scroll,
+                scroll_to_line,
+                base,
+            } => {
                 let blocks = match ctx.host.models.texts.get(model) {
                     Some(text) => {
                         let mut state = ctx.state.borrow_mut();
@@ -735,18 +770,66 @@ pub fn element(el: &Element, ctx: &Ctx, path: &str) -> AnyElement {
                     }
                     None => Rc::new(Vec::new()),
                 };
+                let id = format!("{}:{path}", ctx.widget);
+                let version = ctx.host.models.texts.get(model).map_or(0, |t| t.version);
+                // Its own scroll handle, or the scrolling column's it's in.
+                let own = scroll.then(|| {
+                    ctx.state
+                        .borrow_mut()
+                        .follow
+                        .entry(id.clone())
+                        .or_default()
+                        .clone()
+                });
+                let scroll_to = scroll_to_line.and_then(|line| {
+                    let handle = own.clone().or_else(|| ctx.scroller.clone())?;
+                    Some(crate::markdown::ScrollTo {
+                        line,
+                        version,
+                        handle,
+                        state: ctx.state.clone(),
+                        dock: ctx.dock.clone(),
+                        key: id.clone(),
+                    })
+                });
+                let anchors = scroll_to.as_ref().map(|_| {
+                    let mut state = ctx.state.borrow_mut();
+                    let anchors = state
+                        .md_scroll
+                        .entry(id.clone())
+                        .or_default()
+                        .anchors
+                        .clone();
+                    anchors.borrow_mut().clear();
+                    anchors
+                });
                 let style = crate::markdown::MdStyle {
                     chrome,
                     mono: ctx.host.mono.clone(),
                     text: ctx.host.ui.text,
                     small: ctx.host.ui.small,
+                    icon: ctx.host.ui.icon,
+                    base: base.as_ref().map(std::path::PathBuf::from),
+                    anchors,
                 };
-                let d = div().min_w_0().child(crate::markdown::render(
-                    &blocks,
-                    &format!("{}:{path}", ctx.widget),
-                    &style,
-                ));
-                if *grow { d.flex_1() } else { d }.into_any_element()
+                let content = crate::markdown::render(&blocks, &id, &style, scroll_to);
+                match own {
+                    Some(handle) => div()
+                        .id(SharedString::from(id))
+                        .flex_1()
+                        .min_h_0()
+                        .min_w_0()
+                        .w_full()
+                        .p(crate::theme::SPACE_2)
+                        .overflow_y_scroll()
+                        .track_scroll(&handle)
+                        .child(content)
+                        .into_any_element(),
+                    None => {
+                        let d = div().min_w_0().child(content);
+                        if *grow { d.flex_1() } else { d }.into_any_element()
+                    }
+                }
             }
             Element::Input { key, grow, .. } => {
                 let field = ctx
@@ -764,6 +847,25 @@ pub fn element(el: &Element, ctx: &Ctx, path: &str) -> AnyElement {
                 }
             }
             Element::Buffer { win } => crate::panes::buffer(*win, ctx, path),
+            Element::Split {
+                id,
+                ratio,
+                layout,
+                min_width,
+                min_size,
+                body,
+            } => crate::panes::split(
+                crate::panes::Split {
+                    id,
+                    ratio: *ratio,
+                    layout: *layout,
+                    min_width: *min_width,
+                    min_size: *min_size,
+                    body,
+                },
+                ctx,
+                path,
+            ),
             Element::Tabs {
                 items,
                 active,

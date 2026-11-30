@@ -474,6 +474,85 @@ test("tab views", function()
   eq(closed, { "a" })
 end)
 
+test("splits take their panes by name or position, and keep an empty one", function()
+  local files, log = gui.list_model(), gui.log_model()
+  files:set({ { key = "a", text = "a" } })
+  local by_name = gui.split({ id = "main", ratio = 0.3, min_width = 400, vertical = false,
+    first = gui.list({ model = files, max_rows = 4 }), second = gui.log({ model = log }) })
+  gui.widget({ id = "spec.split", render = function()
+    return gui.col({ grow = true, by_name })
+  end })
+  t:show("spec.split")
+  local s = t:find("spec.split", { t = "split" })
+  eq({ s.id, s.ratio, s.min_width, s.vertical, s.first, s.second }, { "main", 0.3, 400, false, nil, nil })
+  eq(#s.c, 2)
+  eq({ s.c[1].t, s.c[1].max_rows, s.c[2].t }, { "list", 4, "log" })
+  -- The models of both panes are found, in order.
+  eq(#t:models("spec.split"), 2)
+
+  local positional = gui.split({ id = "x", gui.text("left"), gui.text("right") })
+  eq({ positional[1].t, positional[2].t, positional.t }, { "text", "text", "split" })
+  local one = gui.split({ id = "y", second = gui.text("only the second") })
+  eq({ one[1].t, one[2].t }, { "col", "text" })
+  local none = gui.split({ id = "z", false, gui.text("b") })
+  eq(none[1].t, "col")
+end)
+
+test("rows stretch, and fitted lists say how many rows", function()
+  local m = gui.tree_model()
+  m:set({})
+  gui.widget({ id = "spec.fit", render = function()
+    return gui.row({ align = "stretch",
+      gui.tree({ model = m, max_rows = 6, empty = "Nothing yet" }),
+      gui.col({ gui.text("beside") }) })
+  end })
+  t:show("spec.fit")
+  eq(t:find("spec.fit", { t = "row" }).align, "stretch")
+  local tree = t:find("spec.fit", { t = "tree" })
+  eq({ tree.max_rows, tree.empty }, { 6, "Nothing yet" })
+end)
+
+test("status items can be busy", function()
+  local item = gui.status_item({ id = "spec.build" })
+  item:set({ icon = "hammer", text = "Building", busy = true })
+  t:flush()
+  eq({ t.status["spec.build"].busy, t.status["spec.build"].icon }, { true, "hammer" })
+  item:set({ icon = "hammer", text = "Built" })
+  t:flush()
+  eq(t.status["spec.build"].busy, nil)
+  -- Icons and dots in the text, as in a badge.
+  item:set({ text = { gui.icon("circle-x", "gui.error"), { " 1 " }, gui.icon("triangle-alert", "gui.warn"), { " 4" }, gui.dot("gui.ok") } })
+  t:flush()
+  eq(t.status["spec.build"].text, {
+    { icon = "circle-x", hl = "gui.error" }, { " 1 " },
+    { icon = "triangle-alert", hl = "gui.warn" }, { " 4" }, { dot = true, hl = "gui.ok" },
+  })
+  item:remove()
+end)
+
+test("markdown scrolls to a line and finds images from a base folder", function()
+  local doc = gui.text_model()
+  doc:set("# A\n\n| x | y |\n|---|--:|\n| 1 | 2 |\n\n- [ ] task\n")
+  local line = 3
+  local w
+  w = gui.widget({ id = "spec.md", render = function()
+    return gui.markdown({ model = doc, scroll = true, scroll_to_line = line, base = "~/notes" })
+  end })
+  t:show("spec.md")
+  local md = t:find("spec.md", { t = "markdown" })
+  eq({ md.scroll, md.scroll_to_line, md.model }, { true, 3, doc.id })
+  eq(md.base, vim.fn.fnamemodify(vim.fn.expand("~/notes"), ":p"))
+  line = 7
+  w:render()
+  eq(t:find("spec.md", { t = "markdown" }).scroll_to_line, 7)
+  -- Without a base, images are found from Neovim's current directory.
+  gui.widget({ id = "spec.md2", render = function()
+    return gui.markdown({ model = doc })
+  end })
+  t:show("spec.md2")
+  eq(t:find("spec.md2", { t = "markdown" }).base, vim.fn.getcwd())
+end)
+
 if failures > 0 then
   os.exit(1)
 end

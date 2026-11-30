@@ -236,6 +236,15 @@ the frame (`renderer/floats.rs`):
   medium weight instead. Inactive tabs are `tab_fg`, the active one
   `tab_active_fg` with an underline (see Focus). Give every widget an
   `icon`.
+- **Splits (`gui.split`):** two panes and a 1px `border` divider in a 5px
+  grab area with the resize cursor; the line turns `accent` under the
+  pointer and while dragged (2px), like a dock's edge. Side by side from
+  `min_width` (560), stacked below it, so a widget reads the same in a side
+  bar and in the bottom panel. No padding of their own: the panes' content
+  brings it.
+- **Fitted lists (`max_rows`):** as tall as their rows, then scrolling; the
+  empty state is one `row` tall, `muted`. Use them for several short lists
+  in a column, so there are no gaps between them.
 - **List and tree rows:** `row` tall, rounded selection inset 4px from the
   edges, indent guides as hairlines, Lucide chevrons, `desc` in
   `muted`, badges at the right in `ui.small`. A `busy` row shows the
@@ -313,7 +322,10 @@ the frame (`renderer/floats.rs`):
   the mouse there, so a click on it goes to Neovim, not to a tab.
 - **Status bar:** `status` tall on `panel_bg`. The mode is a pill in the mode's
   colour; recording adds a red dot. Data items (position, search count,
-  pending keys) are `ui.small` mono. Plugins' items are UI font.
+  pending keys) are `ui.small` mono. Plugins' items are UI font, and their text can hold icons and dots
+  like a badge's (`ui.small + 2` icons, 7px dots, each in its token). A busy
+  item shows the accent spinner in its icon's place (the icon's width, so
+  the text doesn't move).
 - **Command palette:** a raised panel at least 560px wide near the top, a
   label chip ("Command", "Search", the prompt), the typed text in mono with a
   bar cursor in the accent. Its completions sit directly under it, with file
@@ -333,6 +345,16 @@ the frame (`renderer/floats.rs`):
   raised text buttons, so there's one obvious choice.
 - **Markdown:** UI font for prose, semibold headings at most 1.3× the text
   size, code blocks in mono on `editor_bg` with a hairline.
+  - Tables: UI font, a `border` hairline round the table (6px radius) and
+    between rows and columns, cells padded 8 by 4, the header row `muted`
+    in medium weight (no fill). Cells don't wrap: a wide table scrolls
+    sideways.
+  - Task items: a `square` icon (`muted`) or `square-check` (`ok`), `ui.icon`
+    big, in the bullet's place.
+  - Images at their own size, never wider than the text; one that can't be
+    read is a `muted` file icon with its alt text and path.
+  - A markdown that scrolls by itself (`scroll = true`) has `SPACE_2` of
+    padding, and `scroll_to_line` puts its block `SPACE_2` below the top.
 
 ## Writing
 

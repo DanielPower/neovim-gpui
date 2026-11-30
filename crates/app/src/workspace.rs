@@ -20,7 +20,7 @@ use rmpv::Value;
 use crate::buftabs::{self, DraggedBufTab, DropAction, DropTarget};
 use crate::dock::{DockEvent, DockView};
 use crate::editor::{Editor, EditorEvent};
-use crate::elements::{DragGhost, color, styled};
+use crate::elements::{DragGhost, color};
 use crate::host::{Host, HostEvent};
 use crate::menu;
 use crate::picker::{PickerEvent, PickerView};
@@ -590,13 +590,28 @@ impl Workspace {
                 text,
                 on_click,
                 tooltip,
+                busy,
                 ..
             } = spec;
-            if icon.is_none() && text.iter().all(|s| s.text.is_empty()) {
+            if icon.is_none() && !busy && text.iter().all(|s| s.text.is_empty() && !s.is_symbol()) {
                 return None;
             }
             let mut row = div().flex().flex_row().items_center().gap(px(5.));
-            if let Some(icon) = icon {
+            if *busy {
+                // Work in progress: the spinner busy rows have, in the
+                // icon's place (same width, so the text doesn't move).
+                row = row.child(
+                    div()
+                        .w(metrics.icon)
+                        .flex_none()
+                        .flex()
+                        .justify_center()
+                        .child(crate::elements::spinner(
+                            format!("status-busy-{id}"),
+                            chrome.accent,
+                        )),
+                );
+            } else if let Some(icon) = icon {
                 row = row.child(crate::elements::icon(
                     host,
                     icon,
@@ -604,7 +619,13 @@ impl Workspace {
                     chrome.status_fg,
                 ));
             }
-            row = row.child(styled(host, text));
+            // Text, icons and dots, as in a badge.
+            row = row.child(crate::elements::rich(
+                host,
+                text,
+                chrome.status_fg,
+                &format!("status:{id}"),
+            ));
             (
                 row.into_any_element(),
                 gui_model::protocol::spans_text(text),

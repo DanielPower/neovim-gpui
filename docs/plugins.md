@@ -72,7 +72,7 @@ Containers take their children in the list part of the table. A `nil` or
 
 | Element | Props |
 | --- | --- |
-| `gui.col{...}`, `gui.row{...}` | `surface` (`"raised"`: a card, `"outline"`: a bordered box, `"sunken"`: a well for output or code), `gap`, `pad`, `align` (`"center"` or `"end"`; by default a column stretches its children across and a row centres them), `justify` (rows, also `"between"`), `grow` (fill the space left), `scroll` (columns), `follow` (with `scroll`: stay at the bottom as content is added, unless the user scrolled up), `wrap` (rows: see below) |
+| `gui.col{...}`, `gui.row{...}` | `surface` (`"raised"`: a card, `"outline"`: a bordered box, `"sunken"`: a well for output or code), `gap`, `pad`, `align` (`"center"` or `"end"`; by default a column stretches its children across and a row centres them; `"stretch"` makes a row's children as tall as the row), `justify` (rows, also `"between"`), `grow` (fill the space left), `scroll` (columns), `follow` (with `scroll`: stay at the bottom as content is added, unless the user scrolled up), `wrap` (rows: see below) |
 | `gui.text(text, hl, opts)` | `text` is a string or chunks `{ { "M ", "gui.changed" }, { "main.rs" } }`; opts `wrap = false` truncates instead of wrapping, `mono = true` sets it in the editor's font (paths, code, hashes), `size = "small"` for secondary text, `grow` |
 | `gui.icon(icon, hl, opts)` | an icon in a highlight group's colour, with `opts.tooltip`. Put icons here or in an `icon` prop rather than inside text, so they're drawn right on every platform |
 | `gui.button{...}` | `label`, `icon`, `tooltip`, `on_click(args)` (`args.via` is `"mouse"` or `"key"`), `disabled`, `hl` (`"gui.primary"` for the one main action), `pressed` (a toggle that's on), `key` (see below) |
@@ -82,7 +82,8 @@ Containers take their children in the list part of the table. A `nil` or
 | `gui.spacer()`, `gui.divider()`, `gui.spinner()` | |
 | `gui.list{...}`, `gui.tree{...}` | see below |
 | `gui.log{...}` | a process's output from a `gui.log_model()`, see below |
-| `gui.markdown{...}` | `model` (a `gui.text_model()`), `grow`: headings, emphasis, code, lists, quotes and links |
+| `gui.markdown{...}` | `model` (a `gui.text_model()`), `grow`, `scroll`, `scroll_to_line`, `base`: see [Markdown](#markdown) |
+| `gui.split{...}` | two panes with a divider the user drags: `id`, `first`, `second`, `ratio`, `min_width`, `vertical`, `min_size`; see [Splits](#splits) |
 | `gui.tab_view{...}` | tabs over its children: `items` (`{ key, label, icon, icon_hl, tooltip }`), `active` (a key), `on_select(args)` and `on_close(args)` (`args.key`), `actions` (buttons beside the tabs). The tabs go down the right side when the element is at least `min_width` pixels wide (560 by default) and along the top when it's narrower; `vertical = true` or `false` fixes it |
 | `gui.buffer{...}` | a Neovim window, see below |
 | `gui.input{...}` | a text field: `key` (keeps what's typed across re-renders), `value` (a new value replaces it), `placeholder`, `multiline` (wraps; Enter submits, Shift+Enter adds a line), `on_change(text)`, `on_submit(text)` (the field then clears, unless `clear_on_submit = false`), `autofocus` (takes the keyboard when the dock gets focus; Escape goes back to the editor), `grow`, `mono` (the typed text is in the editor's font: for keys and code; the placeholder stays in the UI font) |
@@ -117,7 +118,14 @@ text = { { "let " }, { "count", "gui.match", mono = true }, { " = 0" } }
 desc = { { "count", "gui.removed", strike = true }, { " total", "gui.added" } }
 ```
 
-**Rows** don't wrap or shrink their buttons: what doesn't fit is cut off at
+**Rows** centre their children on the row's middle. With `align =
+"stretch"` they're as tall as the row instead, so a list beside a log
+fills the row's height; give the children `grow = true` to share its
+width (`gui.row{ align = "stretch", grow = true, gui.col{ grow = true,
+gui.tree{...} }, gui.log{...} }`). For two panes the user can resize, use
+[`gui.split`](#splits).
+
+Rows don't wrap or shrink their buttons: what doesn't fit is cut off at
 the dock's edge (text in a row truncates first if it has `wrap = false`).
 In a narrow dock, give a row of actions `wrap = true` to let them flow onto
 more lines.
@@ -181,6 +189,8 @@ theme.
 
 See [design.md](design.md) for when to use which.
 
+## Markdown
+
 A text model holds Markdown that can be streamed in, which only sends what
 was added:
 
@@ -190,6 +200,48 @@ w:set(gui.col{ scroll = true, follow = true, grow = true, gui.markdown{ model = 
 answer:set("# Result\n\n")
 answer:append("some **streamed** text")
 ```
+
+`gui.markdown{ model }` draws headings, emphasis, inline code, code blocks,
+lists, quotes, rules and links, and GitHub's additions:
+
+- **Tables**, with the header row, column alignment (`|:--|--:|:-:|`) and
+  inline styles in cells. A table wider than the panel scrolls sideways.
+- **Task items** (`- [ ] todo`, `- [x] done`) get a checkbox in place of
+  the bullet. It's only drawn: clicking it doesn't change the text.
+- **Images** from local files: `![alt](path)`, with a relative path (to
+  `base`), an absolute one or a `file://` URL. They're drawn at their own
+  size, or the panel's width if that's less. One that can't be read shows
+  its alt text and path; images on the web stay links.
+
+| Prop | |
+| --- | --- |
+| `model` | the `gui.text_model()` |
+| `grow` | fill the space left (in a column that scrolls) |
+| `scroll` | fill the space left and scroll by itself, with a little padding |
+| `scroll_to_line` | scroll so the block from this line of the text (1-based) is at the top. It's applied when the value changes, when the text does, and when the panel's width does; in between, the user scrolls freely. It scrolls the markdown itself (with `scroll = true`) or the scrolling column it's in |
+| `base` | the folder relative image paths are in (`~` works); Neovim's current directory by default |
+
+A preview that follows the cursor sets `scroll_to_line` from the source
+window and renders again when the cursor moves:
+
+```lua
+local doc = gui.text_model()
+local line = 1
+local w = gui.widget({ id = "my-plugin.preview", title = "Preview", icon = "book-open",
+  render = function()
+    return gui.markdown({ model = doc, scroll = true, scroll_to_line = line,
+                          base = vim.fs.dirname(vim.api.nvim_buf_get_name(buf)) })
+  end })
+vim.api.nvim_create_autocmd({ "CursorMoved", "TextChanged" }, { buffer = buf, callback = function()
+  doc:set(table.concat(vim.api.nvim_buf_get_lines(buf, 0, -1, false), "\n"))
+  line = vim.fn.line(".")
+  w:render()
+end })
+```
+
+A line inside a block (a long code block, a table) scrolls to the start of
+that block; list items, quotes and their paragraphs are blocks of their
+own.
 
 ## Neovim windows
 
@@ -417,11 +469,60 @@ run in progress is a `busy` field:
 tree:update({ key = "2025/3", text = "Day 3", busy = true, actions = {} })
 ```
 
+### Fitting a list to its rows
+
+A list or tree fills the space left in its column (`grow`, `true` by
+default), which suits one big list. For several short ones in a column
+(staged and unstaged changes, say), give each `max_rows = n`: it's as tall
+as its rows up to `n`, then it scrolls, and its `empty` text takes one
+row. Lists with `max_rows` don't grow, so they sit one under the other
+without gaps, and something else (a tree with `grow`, a spacer) can take
+the rest:
+
+```lua
+gui.col({ grow = true,
+  gui.section({ title = "Staged", gui.list({ model = staged, max_rows = 8, empty = "Nothing staged" }) }),
+  gui.section({ title = "Changes", gui.list({ model = changes, max_rows = 12 }) }),
+  gui.section({ title = "Files", grow = true, gui.tree({ model = files }) }),
+})
+```
+
 ### Keys
 
 Lists and trees have Vim keys when focused: `j`/`k`, `gg`/`G`, `<C-d>`/`<C-u>`,
 `<CR>` or `o` to open, `l`/`h` to expand and collapse, and `<Esc>` to go back
-to the editor.
+to the editor. With more than one list in a widget, the keys go to the one
+last clicked; `<Tab>` and `<S-Tab>` move the keyboard to the next or
+previous list (selecting its first row if none is), and only that list's
+selection shows in the accent. A row action's `key` acts on that list's
+selected row.
+
+## Splits
+
+`gui.split` shows two panes with a 1px divider between them that the user
+drags to resize (double-click it to go back to `ratio`). The panes sit side
+by side when the element is at least `min_width` pixels wide, so the
+same widget works in a side bar and in the bottom panel:
+
+```lua
+gui.split({
+  id = "main",           -- remembers where the user dragged the divider
+  ratio = 0.4,           -- the first pane's share, before any drag (0.5)
+  min_width = 560,       -- side by side from this width, stacked below it (560)
+  vertical = nil,        -- true: always side by side; false: always stacked
+  min_size = 120,        -- neither pane can be dragged smaller than this (120)
+  first = gui.tree({ model = files }),
+  second = gui.log({ model = log }),
+})
+-- or with the panes in the list part: gui.split{ id = "main", files_tree, log_view }
+```
+
+A split fills the space left, like a list: put it in a column, not in one
+that scrolls. Each pane is a column as big as its share, so a list or log
+in it gets the pane's whole height, and a pane that should scroll is a
+`gui.col{ scroll = true, ... }`. A missing pane (`first = nil`) is left
+empty. The dragged ratio is kept by `id` (per widget, so two plugins can
+both use `"main"`) and saved with the layout, so it survives a restart.
 
 ## Logs
 
@@ -511,6 +612,27 @@ item:set({
   on_click = function() ... end,
 })
 item:remove()
+```
+
+`text` takes the same chunks as a badge, so one item can hold icons and
+status dots between its words, each in its own colour (and with its own
+`tooltip`):
+
+```lua
+diagnostics:set({
+  text = { gui.icon("circle-x", "gui.error"), { " 1 " }, gui.icon("triangle-alert", "gui.warn"), { " 4" } },
+  tooltip = "1 error, 4 warnings",
+  on_click = function() gui.get_widget("problems"):show() end,
+})
+```
+
+While work runs, `busy = true` shows a spinner in place of the icon (the
+same as a busy list row), with the text beside it:
+
+```lua
+item:set({ icon = "hammer", text = "Building", busy = true })
+-- later
+item:set({ icon = "circle-check", icon_hl = "gui.ok", text = "Built" })
 ```
 
 `align` is the half of the bar it starts in and `priority` its place there:

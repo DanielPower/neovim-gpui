@@ -3022,6 +3022,7 @@ dependencies = [
  "gpui",
  "gpui_platform",
  "gui-model",
+ "image",
  "log",
  "nvim-ui",
  "pulldown-cmark",

@@ -1,5 +1,6 @@
 //! Elements that hold other content in a widget: a Neovim window
-//! (`gui.buffer{}`) and a tab bar (`gui.tabs{}`).
+//! (`gui.buffer{}`), a tab bar (`gui.tab_view{}`) and two panes with a
+//! divider (`gui.split{}`).
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -291,31 +292,7 @@ pub fn tabs(t: Tabs, ctx: &Ctx, path: &str) -> AnyElement {
         .map(|(i, it)| tab(it, i))
         .collect();
 
-    // Measure the element each frame; when the layout should flip, draw
-    // again (the width is only known after layout).
-    let measure = {
-        let state = ctx.state.clone();
-        let dock = ctx.dock.clone();
-        let id = id.clone();
-        let auto = t.layout == TabsLayout::Auto;
-        let min_width = t.min_width;
-        canvas(
-            move |bounds, window, _| {
-                let before = state.borrow_mut().widths.insert(id, bounds.size.width);
-                let flips = auto
-                    && before.map(|w| w >= px(min_width))
-                        != Some(bounds.size.width >= px(min_width));
-                if flips {
-                    window.on_next_frame(move |_, cx| {
-                        dock.update(cx, |_, cx| cx.notify()).ok();
-                    });
-                }
-            },
-            |_, _, _, _| {},
-        )
-        .absolute()
-        .size_full()
-    };
+    let measure = measure(ctx, &id, t.layout == TabsLayout::Auto, t.min_width);
 
     let root = div()
         .relative()
@@ -387,4 +364,228 @@ pub fn tabs(t: Tabs, ctx: &Ctx, path: &str) -> AnyElement {
             );
         root.flex_col().child(bar).child(body).into_any_element()
     }
+}
+
+/// Measure an element each frame, into [`crate::dock::DockState::widths`]
+/// under `id`; when its width crosses `min_width` (and the layout is
+/// automatic), draw again, since the width is only known after layout.
+fn measure(ctx: &Ctx, id: &str, auto: bool, min_width: f32) -> impl IntoElement + use<> {
+    let state = ctx.state.clone();
+    let dock = ctx.dock.clone();
+    let id = id.to_string();
+    canvas(
+        move |bounds, window, _| {
+            let before = state.borrow_mut().widths.insert(id, bounds.size.width);
+            let flips = auto
+                && before.map(|w| w >= px(min_width)) != Some(bounds.size.width >= px(min_width));
+            if flips {
+                window.on_next_frame(move |_, cx| {
+                    dock.update(cx, |_, cx| cx.notify()).ok();
+                });
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .size_full()
+}
+
+/// What a [`Element::Split`] is made of.
+pub struct Split<'a> {
+    pub id: &'a str,
+    pub ratio: f32,
+    pub layout: TabsLayout,
+    pub min_width: f32,
+    pub min_size: f32,
+    pub body: &'a Container,
+}
+
+/// The grab area of a split's divider; the line in it is 1px.
+const DIVIDER: Pixels = px(5.);
+
+/// A split's divider being dragged: the ratio's key.
+#[derive(Clone)]
+struct DraggedSplit(String);
+
+/// Drawn under the pointer while dragging a divider: nothing.
+struct NoPreview;
+
+impl gpui::Render for NoPreview {
+    fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        gpui::Empty
+    }
+}
+
+/// Two panes and a divider between them that the user drags. Side by side
+/// once the element is `min_width` wide (or always/never, by `layout`),
+/// stacked otherwise. Each pane is a column filling its share, so a list in
+/// it gets the pane's whole height. The dragged ratio is kept by the host
+/// (saved with the layout) under the widget's and split's names.
+pub fn split(s: Split, ctx: &Ctx, path: &str) -> AnyElement {
+    let chrome = ctx.chrome;
+    let el_id = format!("{}:{path}", ctx.widget);
+    let key = gui_model::layout::split_key(ctx.widget, if s.id.is_empty() { path } else { s.id });
+    let width = ctx.state.borrow().widths.get(&el_id).copied();
+    let wide_enough = |w: Pixels| w >= px(s.min_width);
+    let side_by_side = match s.layout {
+        TabsLayout::Vertical => true,
+        TabsLayout::Horizontal => false,
+        TabsLayout::Auto => width.is_some_and(wide_enough),
+    };
+    let ratio = ctx
+        .host
+        .layout
+        .saved
+        .splits
+        .get(&key)
+        .copied()
+        .unwrap_or(s.ratio)
+        .clamp(0., 1.);
+    let dragging = ctx.state.borrow().split_drag.as_deref() == Some(key.as_str());
+
+    let pane = |i: usize, share: f32| {
+        let mut d = div()
+            .flex()
+            .flex_col()
+            .min_h_0()
+            .min_w_0()
+            .overflow_hidden();
+        // Both panes start from nothing and share what's left after the
+        // divider in proportion.
+        d.style().flex_grow = Some(share);
+        d.style().flex_shrink = Some(1.);
+        d.style().flex_basis = Some(px(0.).into());
+        if let Some(child) = s.body.children.get(i) {
+            d = d.child(element(child, ctx, &format!("{path}.{i}")));
+        }
+        d
+    };
+    let first = pane(0, ratio);
+    let second = pane(1, 1. - ratio);
+
+    let group = SharedString::from(format!("{el_id}:divider"));
+    let accent = chrome.accent;
+    let line = div()
+        .bg(if dragging { accent } else { chrome.border })
+        .group_hover(group.clone(), move |st| st.bg(accent));
+    let thick = if dragging { px(2.) } else { px(1.) };
+    let reset = {
+        let host = ctx.entity.clone();
+        let key = key.clone();
+        move |e: &gpui::ClickEvent, _: &mut gpui::Window, cx: &mut gpui::App| {
+            if e.click_count() == 2 {
+                host.update(cx, |h, cx| {
+                    if h.layout.saved.splits.remove(&key).is_some() {
+                        h.layout_changed(cx);
+                    }
+                });
+            }
+        }
+    };
+    let grab = div()
+        .id(group.clone())
+        .group(group)
+        .flex()
+        .flex_none()
+        .justify_center()
+        .items_center()
+        .on_drag(DraggedSplit(key.clone()), |_, _, _, cx| {
+            cx.new(|_| NoPreview)
+        })
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(reset);
+    let divider = if side_by_side {
+        grab.w(DIVIDER)
+            .h_full()
+            .flex_row()
+            .cursor(CursorStyle::ResizeLeftRight)
+            .child(line.w(thick).h_full())
+    } else {
+        grab.h(DIVIDER)
+            .w_full()
+            .flex_col()
+            .cursor(CursorStyle::ResizeUpDown)
+            .child(line.h(thick).w_full())
+    };
+
+    // Dragging: the divider follows the pointer, keeping both panes at
+    // least `min_size`; the new ratio is saved when the button goes up.
+    let on_move = {
+        let host = ctx.entity.clone();
+        let state = ctx.state.clone();
+        let dock = ctx.dock.clone();
+        let key = key.clone();
+        let min_size = s.min_size;
+        move |e: &gpui::DragMoveEvent<DraggedSplit>, _: &mut gpui::Window, cx: &mut gpui::App| {
+            if e.drag(cx).0 != key {
+                return;
+            }
+            let b = e.bounds;
+            let (pos, start, total) = if side_by_side {
+                (e.event.position.x, b.origin.x, b.size.width)
+            } else {
+                (e.event.position.y, b.origin.y, b.size.height)
+            };
+            let total = f32::from(total - DIVIDER);
+            let at = f32::from(pos - start - DIVIDER / 2.);
+            let ratio = gui_model::layout::clamp_split(at / total.max(1.), total, min_size);
+            state.borrow_mut().split_drag = Some(key.clone());
+            host.update(cx, |h, _| {
+                h.layout.saved.splits.insert(key.clone(), ratio);
+            });
+            dock.update(cx, |_, cx| cx.notify()).ok();
+        }
+    };
+    // A mouse up anywhere ends the drag (it may land outside the dock).
+    let end_drag = {
+        let host = ctx.entity.clone();
+        let state = ctx.state.clone();
+        let dock = ctx.dock.clone();
+        let key = key.clone();
+        canvas(
+            |_, _, _| (),
+            move |_, _, window, _| {
+                let (host, state, dock, key) =
+                    (host.clone(), state.clone(), dock.clone(), key.clone());
+                window.on_mouse_event(move |_: &gpui::MouseUpEvent, phase, _, cx| {
+                    if phase != gpui::DispatchPhase::Capture
+                        || state.borrow().split_drag.as_deref() != Some(key.as_str())
+                    {
+                        return;
+                    }
+                    state.borrow_mut().split_drag = None;
+                    host.update(cx, |h, cx| h.layout_changed(cx));
+                    dock.update(cx, |_, cx| cx.notify()).ok();
+                });
+            },
+        )
+        .absolute()
+        .size_0()
+    };
+
+    let root = div()
+        .id(SharedString::from(el_id.clone()))
+        .relative()
+        .flex()
+        .flex_1()
+        .min_h_0()
+        .min_w_0()
+        .w_full()
+        .child(measure(
+            ctx,
+            &el_id,
+            s.layout == TabsLayout::Auto,
+            s.min_width,
+        ))
+        .child(end_drag)
+        .on_drag_move(on_move);
+    let root = if side_by_side {
+        root.flex_row()
+    } else {
+        root.flex_col()
+    };
+    root.child(first)
+        .child(divider)
+        .child(second)
+        .into_any_element()
 }
