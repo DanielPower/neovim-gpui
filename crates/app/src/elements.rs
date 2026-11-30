@@ -314,6 +314,30 @@ pub fn element(el: &Element, ctx: &Ctx, path: &str) -> AnyElement {
                     None => div().into_any_element(),
                 }
             }
+            Element::Buffer { win } => crate::panes::buffer(*win, ctx, path),
+            Element::Tabs {
+                items,
+                active,
+                on_select,
+                on_close,
+                actions,
+                layout,
+                min_width,
+                body,
+            } => crate::panes::tabs(
+                crate::panes::Tabs {
+                    items,
+                    active: active.as_deref(),
+                    on_select: *on_select,
+                    on_close: *on_close,
+                    actions,
+                    layout: *layout,
+                    min_width: *min_width,
+                    body,
+                },
+                ctx,
+                path,
+            ),
             Element::Unknown(name) => div()
                 .text_color(chrome.muted)
                 .child(format!("(unknown element \"{name}\")"))

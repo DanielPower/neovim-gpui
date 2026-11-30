@@ -47,9 +47,11 @@ closing the window runs `:confirm qall`, so unsaved changes prompt first.
   and items to the status bar through `require("neovim_gpui")`. Users drag a
   panel's tab to another dock, and status items along the bar. See
   [docs/plugins.md](docs/plugins.md), and [plugins/](plugins) for examples
-  such as a file tree, a Git panel, a branch picker in the status bar, and
-  an agent panel for coding agents that speak the Agent Client Protocol,
-  which installs agents from the ACP Registry in a click.
+  such as a file tree, a Git panel, a branch picker in the status bar, a
+  terminal panel, and an agent panel for coding agents that speak the Agent
+  Client Protocol, which installs agents from the ACP Registry in a click.
+  Panels can also hold a real Neovim window (`gui.buffer`), which is how the
+  terminal panel shows Neovim's own `:terminal`.
 - **Messages** stack in the bottom right, newest first, and time out unless
   they're a prompt. A command's output (`:ls`, `:version`) is one message, a
   repeated message shows a count, and long output says how much is cut off.

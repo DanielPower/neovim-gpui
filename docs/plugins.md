@@ -43,8 +43,9 @@ w = gui.widget({
 ```
 
 A widget has `:render()` (call its render function again), `:set(tree)` (show
-an element tree), `:update{ title, icon }`, `:show()`, `:focus()`, `:remove()`
-and a `visible` field.
+an element tree), `:update{ title, icon }`, `:show()`, `:focus()`, `:hide()`
+(close its dock if it's the tab showing there), `:remove()` and a `visible`
+field.
 
 Changes are sent to the window once per event-loop turn, so building a tree
 and updating models in the same function costs one message.
@@ -65,6 +66,8 @@ Containers take their children in the list part of the table. A `nil` or
 | `gui.spacer()`, `gui.divider()`, `gui.spinner()` | |
 | `gui.list{...}`, `gui.tree{...}` | see below |
 | `gui.markdown{...}` | `model` (a `gui.text_model()`), `grow`: headings, emphasis, code, lists, quotes and links |
+| `gui.tab_view{...}` | tabs over its children: `items` (`{ key, label, icon, icon_hl, tooltip }`), `active` (a key), `on_select(args)` and `on_close(args)` (`args.key`), `actions` (buttons beside the tabs). The tabs go down the right side when the element is at least `min_width` pixels wide (560 by default) and along the top when it's narrower; `vertical = true` or `false` fixes it |
+| `gui.buffer{...}` | a Neovim window, see below |
 | `gui.input{...}` | a text field: `key` (keeps what's typed across re-renders), `value` (a new value replaces it), `placeholder`, `multiline` (wraps; Enter submits, Shift+Enter adds a line), `on_change(text)`, `on_submit(text)` (the field then clears), `autofocus` (takes the keyboard when the dock gets focus; Escape goes back to the editor), `grow` |
 
 Colours come from highlight groups, so widgets follow the colorscheme.
@@ -78,6 +81,32 @@ w:set(gui.col{ scroll = true, follow = true, grow = true, gui.markdown{ model = 
 answer:set("# Result\n\n")
 answer:append("some **streamed** text")
 ```
+
+## Neovim windows
+
+`gui.buffer{ buf = n }` shows a buffer in a real Neovim window inside the
+widget, filling the space left: a terminal, help, a scratch buffer. It's an
+external window (`nvim_open_win` with `external = true`), drawn like the
+editor's and sized to fit, so everything works in it as in a split. Clicking
+it puts the cursor there and gives Neovim the keyboard.
+
+The window is open while the widget shows and closed while it's hidden; the
+buffer lives on either way. Rendering the element with another `buf` shows
+that buffer in the same window.
+
+| Prop | |
+| --- | --- |
+| `buf` | the buffer |
+| `key` | tells two apart in one widget (`"buffer"` by default) |
+| `wo` | window options, e.g. `{ number = true }`. It opens with `style = "minimal"`, `winfixbuf` and `Normal` colours |
+| `on_close(info)` | called when something else closes the window: `:q` in it (`info.current`), `:only`, its buffer wiped. By default it opens again |
+
+`widget:focus_view(key)` shows the widget and moves the cursor into the
+window; `widget:view_win(key)` gives the window while it's open. A widget
+showing one gets the keyboard that way from `widget:focus()` too. When a
+widget handles a click or key while the cursor is in another widget's
+window, the cursor first goes back to the editor, so opening a file from a
+panel opens it there.
 
 ## Lists and trees
 

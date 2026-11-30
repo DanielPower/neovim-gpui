@@ -833,6 +833,22 @@ impl Neovim {
             .map(drop)
     }
 
+    /// Resize one grid: how the GUI sizes an external window.
+    pub async fn ui_try_resize_grid(
+        &self,
+        grid: u64,
+        width: u64,
+        height: u64,
+    ) -> Result<(), RpcError> {
+        self.client
+            .request(
+                "nvim_ui_try_resize_grid",
+                vec![grid.into(), width.into(), height.into()],
+            )
+            .await
+            .map(drop)
+    }
+
     /// Send keys as typed by the user, in `nvim_input` notation (e.g. `<C-w>`).
     pub async fn input(&self, keys: &str) -> Result<u64, RpcError> {
         let n = self.client.request("nvim_input", vec![keys.into()]).await?;

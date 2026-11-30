@@ -28,8 +28,13 @@ function M.enabled()
   return config().tabs ~= false
 end
 
+-- Floats and external windows (a buffer shown in a dock) don't get tabs.
 local function is_split(win)
-  return api.nvim_win_is_valid(win) and api.nvim_win_get_config(win).relative == ""
+  if not api.nvim_win_is_valid(win) then
+    return false
+  end
+  local c = api.nvim_win_get_config(win)
+  return c.relative == "" and not c.external
 end
 
 -- Buffers that get a tab: anything shown in a split except the quickfix

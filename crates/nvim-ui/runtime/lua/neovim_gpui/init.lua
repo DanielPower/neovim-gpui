@@ -27,6 +27,7 @@ local pending_groups = {}
 
 local widgets = {}
 local status_items = {}
+local report -- (defined with the functions the GUI calls)
 
 local function flush()
   flush_scheduled = false
@@ -81,9 +82,12 @@ local function use_group(name)
   end
 end
 
+local handler_owner = {}
+
 local function release(owner)
   for _, id in ipairs(owner_handlers[owner] or {}) do
     handlers[id] = nil
+    handler_owner[id] = nil
   end
   owner_handlers[owner] = {}
 end
@@ -92,6 +96,7 @@ local function handler(owner, fn)
   local id = next_handler
   next_handler = next_handler + 1
   handlers[id] = fn
+  handler_owner[id] = owner
   table.insert(owner_handlers[owner], id)
   return { ["$fn"] = id }
 end
@@ -121,6 +126,94 @@ M._spans = spans
 -- Props whose values are text, highlight groups or handlers, by name.
 local text_props = { text = true, label = true, title = true, desc = true, placeholder = true, tooltip = true }
 
+---------------------------------------------------------------------------
+-- Neovim windows in widgets (gui.buffer{}): each is an external window
+-- (ext_multigrid) that the GUI draws in the widget and sizes to fit. It's
+-- open while the widget shows and closed while it's hidden; the buffer
+-- lives on either way.
+---------------------------------------------------------------------------
+
+local views = {} -- [widget] = { [key] = { win = , buf = , el = } }
+local closing = {} -- [win] = true while we close it ourselves
+
+local function view_key(el)
+  return el.key or "buffer"
+end
+
+local function close_view(v)
+  if v.win and vim.api.nvim_win_is_valid(v.win) then
+    closing[v.win] = true
+    pcall(vim.api.nvim_win_close, v.win, true)
+    closing[v.win] = nil
+  end
+  v.win = nil
+end
+
+local function close_views(w, keep)
+  for key, v in pairs(views[w] or {}) do
+    if not (keep and keep[key]) then
+      close_view(v)
+      views[w][key] = nil
+    end
+  end
+end
+
+local default_wo = {
+  winhighlight = "NormalFloat:Normal,FloatBorder:WinSeparator",
+  winfixbuf = true,
+}
+
+-- The window for a gui.buffer element, opened (or switched to its buffer)
+-- when the widget is showing.
+local function view_win(w, el)
+  local key = view_key(el)
+  views[w] = views[w] or {}
+  local v = views[w][key] or {}
+  views[w][key] = v
+  v.el = el
+  local buf = el.buf
+  if not w.visible or type(buf) ~= "number" or not vim.api.nvim_buf_is_valid(buf) then
+    close_view(v)
+    return nil
+  end
+  if v.win and vim.api.nvim_win_is_valid(v.win) then
+    if vim.api.nvim_win_get_buf(v.win) ~= buf then
+      vim.wo[v.win].winfixbuf = false
+      vim.api.nvim_win_set_buf(v.win, buf)
+    end
+  else
+    -- The GUI resizes it to fit as soon as it's drawn.
+    local ok, win = pcall(vim.api.nvim_open_win, buf, false, {
+      external = true,
+      width = 80,
+      height = 12,
+      style = "minimal",
+    })
+    if not ok then
+      report("can't show a buffer in " .. w.id .. ": " .. tostring(win))
+      return nil
+    end
+    v.win = win
+  end
+  for name, value in pairs(vim.tbl_extend("force", default_wo, el.wo or {})) do
+    pcall(function()
+      vim.wo[v.win][name] = value
+    end)
+  end
+  v.buf = buf
+  if w._focus_view == key then
+    w._focus_view = nil
+    local win = v.win
+    vim.schedule(function()
+      if vim.api.nvim_win_is_valid(win) then
+        vim.api.nvim_set_current_win(win)
+        M.focus_editor()
+      end
+    end)
+  end
+  return v.win
+end
+
 -- Turn an element tree into what the GUI reads: functions become handler
 -- ids, text becomes chunks, highlight groups are noted for the theme.
 local function serialize(owner, el)
@@ -129,6 +222,13 @@ local function serialize(owner, el)
   end
   if type(el) ~= "table" then
     return nil
+  end
+  if el.t == "buffer" then
+    if owner._wanted then
+      owner._wanted[view_key(el)] = true
+      return { t = "buffer", win = view_win(owner, el) }
+    end
+    return { t = "buffer" }
   end
   local out = {}
   local children = {}
@@ -243,6 +343,27 @@ function M.text(text, hl, opts)
   return el
 end
 
+--- A tab bar over its children (the body): down the right side when it's
+--- at least `min_width` pixels wide (560 by default), otherwise along the
+--- top; `vertical = true` or `false` fixes it. Props: items ({ key, label,
+--- icon, icon_hl, tooltip }), active (a key), on_select(args) and
+--- on_close(args) with args.key, actions (buttons beside the tabs).
+M.tab_view = element("tab_view")
+
+--- A Neovim window showing a buffer, filling the space left: a terminal,
+--- help, a scratch buffer. It's a real window (an external one), so
+--- everything works in it as in a split; clicking it moves the cursor
+--- there. It's open while the widget shows. Props: buf, key (tells two
+--- apart in one widget; "buffer" by default), wo (window options, e.g.
+--- { number = true }), on_close(info) (called when something other than the
+--- widget closes the window, e.g. :q in it (info.current) or :only; by
+--- default it opens again).
+function M.buffer(props)
+  props = props or {}
+  props.t = "buffer"
+  return props
+end
+
 --- One glyph (a Nerd Font icon works without installing a Nerd Font).
 function M.icon(glyph, hl)
   return { t = "icon", glyph = glyph, hl = hl }
@@ -320,7 +441,35 @@ end
 function Widget:set(tree)
   release(self)
   self._tree = tree
-  M._send({ op = "tree", id = self.id, tree = serialize(self, tree) })
+  self._wanted = {}
+  local out = serialize(self, tree)
+  close_views(self, self._wanted)
+  M._send({ op = "tree", id = self.id, tree = out })
+end
+
+--- The window of a gui.buffer element (by its key), while it's open.
+function Widget:view_win(key)
+  local v = (views[self] or {})[key or "buffer"]
+  return v and v.win and vim.api.nvim_win_is_valid(v.win) and v.win or nil
+end
+
+--- Show the widget and put the cursor in its gui.buffer window (by key),
+--- with the keyboard on it.
+function Widget:focus_view(key)
+  key = key or "buffer"
+  local win = self:view_win(key)
+  if win and self.visible then
+    vim.api.nvim_set_current_win(win)
+    M.focus_editor()
+  else
+    self._focus_view = key
+    self:show()
+  end
+end
+
+--- Close the widget's dock, if this widget is the tab showing there.
+function Widget:hide()
+  M._send({ op = "hide", id = self.id })
 end
 
 --- Call the widget's render function and show the result.
@@ -344,10 +493,17 @@ end
 
 --- Show the widget and give it keyboard focus.
 function Widget:focus()
+  -- A widget showing a Neovim window: the keyboard goes there.
+  local key = next(self._wanted or {})
+  if key then
+    return self:focus_view(key)
+  end
   M._send({ op = "focus", id = self.id })
 end
 
 function Widget:remove()
+  close_views(self)
+  views[self] = nil
   release(self)
   owner_handlers[self] = nil
   if widgets[self.id] == self then
@@ -663,14 +819,48 @@ end
 -- Called by the GUI
 ---------------------------------------------------------------------------
 
-local function report(err)
+report = function(err)
   vim.notify("neovim-gpui: " .. tostring(err), vim.log.levels.ERROR)
+end
+
+-- Before a widget acts on a click or key: if the cursor is in another
+-- widget's Neovim window (a terminal, say), move it back to the editor, so
+-- opening a file from the file tree opens it there.
+local function leave_views(owner)
+  local cur = vim.api.nvim_get_current_win()
+  for w, list in pairs(views) do
+    for _, v in pairs(list) do
+      if v.win == cur and w ~= owner then
+        local function is_split(win)
+          return win ~= 0
+            and vim.api.nvim_win_is_valid(win)
+            and vim.api.nvim_win_get_config(win).relative == ""
+            and not vim.api.nvim_win_get_config(win).external
+        end
+        local target = vim.fn.win_getid(vim.fn.winnr("#"))
+        if not is_split(target) then
+          target = nil
+          for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+            if is_split(win) then
+              target = win
+              break
+            end
+          end
+        end
+        if target then
+          vim.api.nvim_set_current_win(target)
+        end
+        return
+      end
+    end
+  end
 end
 
 --- A handler fired: a click, a submit. `args` depends on the element.
 function M._event(id, args)
   local fn = handlers[id]
   if fn then
+    leave_views(handler_owner[id])
     xpcall(fn, function(e)
       report(debug.traceback(e, 2))
     end, args)
@@ -682,6 +872,7 @@ function M._key(widget_id, lhs)
   local w = widgets[widget_id]
   local fn = w and w._key_fns[lhs]
   if fn then
+    leave_views(w)
     xpcall(fn, function(e)
       report(debug.traceback(e, 2))
     end, w)
@@ -721,11 +912,55 @@ function M._visible(widget_id, visible)
     return
   end
   w.visible = visible
+  if not visible then
+    close_views(w)
+  end
   local fn = visible and w.on_show or w.on_hide
   if fn then
     xpcall(fn, function(e)
       report(debug.traceback(e, 2))
     end, w)
+  end
+  -- Open its Neovim windows (unless on_show just did, rendering).
+  if visible and w._tree and next(w._wanted or {}) then
+    local missing = false
+    for key in pairs(w._wanted) do
+      if not w:view_win(key) then
+        missing = true
+      end
+    end
+    if missing then
+      w:set(w._tree)
+    end
+  end
+end
+
+-- A gui.buffer window closed by something other than the widget: :q in it,
+-- :only, its buffer wiped.
+local function view_closed(win)
+  if closing[win] then
+    return
+  end
+  for w, list in pairs(views) do
+    for _, v in pairs(list) do
+      if v.win == win then
+        v.win = nil
+        local info = { current = vim.api.nvim_get_current_win() == win }
+        vim.schedule(function()
+          if widgets[w.id] ~= w then
+            return
+          end
+          if v.el.on_close then
+            xpcall(v.el.on_close, function(e)
+              report(debug.traceback(e, 2))
+            end, info)
+          elseif w.visible and w._tree then
+            w:set(w._tree)
+          end
+        end)
+        return
+      end
+    end
   end
 end
 
@@ -823,6 +1058,12 @@ function M._setup(channel, method)
   builtin_select, builtin_input = vim.ui.select, vim.ui.input
   vim.ui.select, vim.ui.input = select, input
   chan, ui_method = channel, method
+  vim.api.nvim_create_autocmd("WinClosed", {
+    group = vim.api.nvim_create_augroup("neovim_gpui_views", { clear = true }),
+    callback = function(args)
+      view_closed(tonumber(args.match))
+    end,
+  })
   vim.api.nvim_create_autocmd("ColorScheme", {
     group = vim.api.nvim_create_augroup("neovim_gpui_theme", { clear = true }),
     callback = function()

@@ -1097,3 +1097,126 @@ fn agents_install_from_the_registry_and_run() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn buffer_win(el: &Element) -> Option<Option<u64>> {
+    match el {
+        Element::Buffer { win } => Some(*win),
+        Element::Col(c) | Element::Row(c) => c.children.iter().find_map(buffer_win),
+        Element::Tabs { body, .. } => body.children.iter().find_map(buffer_win),
+        _ => None,
+    }
+}
+
+/// `gui.buffer{}`: an external window, open only while the widget shows,
+/// reopened when something else closes it, and told when `:q` closes it.
+#[test]
+fn buffer_elements_open_external_windows_while_shown() {
+    let Some(gui) = start() else { return };
+    gui.lua(
+        r#"
+        local gui = require("neovim_gpui")
+        _G.buf = vim.api.nvim_create_buf(false, true)
+        _G.closed = {}
+        _G.w = gui.widget({ id = "view", title = "View", location = "bottom" })
+        _G.render = function()
+          w:set(gui.tab_view({
+            items = { { key = "1", label = "one" } },
+            active = "1",
+            gui.buffer({ buf = buf, on_close = function(info) table.insert(closed, info.current) end }),
+          }))
+        end
+        render()
+        "#,
+    );
+    let ops = gui.ops_until(|ops| tree_of(ops, "view").is_some()).concat();
+    let tree = tree_of(&ops, "view").unwrap();
+    assert!(matches!(tree, Element::Tabs { items, .. } if items.len() == 1 && items[0].key == "1"));
+    assert_eq!(buffer_win(tree), Some(None), "hidden: no window");
+
+    // Shown: the window opens, external, showing the buffer.
+    gui.call("_visible", vec!["view".into(), true.into()]);
+    let ops = gui.ops_until(|ops| tree_of(ops, "view").is_some()).concat();
+    let win = buffer_win(tree_of(&ops, "view").unwrap())
+        .flatten()
+        .expect("a window once shown");
+    let info = gui.lua(&format!(
+        "local c = vim.api.nvim_win_get_config({win}) \
+         return {{ c.external, vim.api.nvim_win_get_buf({win}) == buf }}"
+    ));
+    assert_eq!(info, Value::Array(vec![true.into(), true.into()]));
+
+    // Something else closes it (:only from the editor): it's reported, not
+    // as the current window.
+    gui.lua("vim.cmd('only')");
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(gui.lua("return closed"), Value::Array(vec![false.into()]));
+    // The plugin renders again: a new window.
+    gui.lua("render()");
+    let ops = gui.ops_until(|ops| tree_of(ops, "view").is_some()).concat();
+    let win2 = buffer_win(tree_of(&ops, "view").unwrap())
+        .flatten()
+        .unwrap();
+    assert_ne!(win, win2);
+
+    // :q in it: reported as the current window.
+    gui.lua(&format!(
+        "vim.api.nvim_set_current_win({win2}); vim.cmd('quit')"
+    ));
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(
+        gui.lua("return closed"),
+        Value::Array(vec![false.into(), true.into()])
+    );
+
+    // Hidden: closed, and the buffer lives on.
+    gui.lua("render()");
+    let ops = gui.ops_until(|ops| tree_of(ops, "view").is_some()).concat();
+    let win3 = buffer_win(tree_of(&ops, "view").unwrap())
+        .flatten()
+        .unwrap();
+    gui.call("_visible", vec!["view".into(), false.into()]);
+    let state = gui.lua(&format!(
+        "return {{ vim.api.nvim_win_is_valid({win3}), vim.api.nvim_buf_is_valid(buf), #closed }}"
+    ));
+    assert_eq!(
+        state,
+        Value::Array(vec![false.into(), true.into(), 2.into()])
+    );
+}
+
+/// Clicking in one widget while the cursor is in another's window moves it
+/// back to the editor first.
+#[test]
+fn handlers_leave_other_widgets_windows() {
+    let Some(gui) = start() else { return };
+    gui.lua(
+        r#"
+        local gui = require("neovim_gpui")
+        local buf = vim.api.nvim_create_buf(false, true)
+        _G.editor_win = vim.api.nvim_get_current_win()
+        _G.term = gui.widget({ id = "term", render = function() return gui.buffer({ buf = buf }) end })
+        _G.seen = nil
+        gui.widget({ id = "other", render = function()
+          return gui.button({ label = "Go", on_click = function() seen = vim.api.nvim_get_current_win() end })
+        end })
+        "#,
+    );
+    gui.call("_visible", vec!["term".into(), true.into()]);
+    let ops = gui
+        .ops_until(|ops| {
+            tree_of(ops, "other").is_some()
+                && tree_of(ops, "term")
+                    .and_then(buffer_win)
+                    .flatten()
+                    .is_some()
+        })
+        .concat();
+    let win = tree_of(&ops, "term")
+        .and_then(buffer_win)
+        .flatten()
+        .unwrap();
+    gui.lua(&format!("vim.api.nvim_set_current_win({win})"));
+    let (_, handler) = find_button(tree_of(&ops, "other").unwrap()).unwrap();
+    gui.call("_event", vec![handler.into(), Value::Nil]);
+    assert_eq!(gui.lua("return seen == editor_win"), true.into());
+}

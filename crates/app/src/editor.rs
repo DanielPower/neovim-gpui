@@ -25,7 +25,9 @@ use nvim_ui::{
 
 use crate::input::{escape_text, keystroke_to_nvim, mouse_modifiers};
 use crate::menu;
-use crate::renderer::{FontSettings, Layout, Metrics, TabHit, build_frame, tabline_height};
+use crate::renderer::{
+    FontSettings, Frame, Layout, Metrics, TabHit, build_frame, build_grid_frame, tabline_height,
+};
 
 /// Whether Alt/Option sends Meta (`<M-x>`) rather than typing a character. On
 /// macOS Option is how people type é, ß and friends, so it types there.
@@ -120,6 +122,12 @@ pub struct Editor {
     bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// The grid area before the first layout.
     initial_area: gpui::Size<Pixels>,
+    /// From the last frame, for external windows drawn in docks: whether a
+    /// blinking cursor was on, and the scrollbars showing.
+    cursor_on: bool,
+    scrollbars: HashMap<GridId, f32>,
+    /// The size last asked for each external window's grid.
+    external_sizes: HashMap<GridId, (u64, u64)>,
     _io_task: Option<gpui::Task<()>>,
     _subscriptions: Vec<gpui::Subscription>,
 }
@@ -211,6 +219,9 @@ impl Editor {
             zoom: 0,
             warned_guifont: None,
             focused: true,
+            cursor_on: true,
+            scrollbars: HashMap::new(),
+            external_sizes: HashMap::new(),
             cursor_activity: Instant::now(),
             _blink_task: None,
             buffer_state: BufferState::default(),
@@ -697,16 +708,31 @@ impl Editor {
         if !self.ui.mouse_enabled {
             return;
         }
+        let (row, col) = self.cell_at(self.local(event.position));
+        let Some((grid, r, c)) = self.ui.grid_at(row, col) else {
+            return;
+        };
+        self.scroll_grid(event, grid, r, c, cx);
+    }
+
+    /// Scroll the window of `grid` (or send wheel events over cell `r, c`).
+    pub fn scroll_grid(
+        &mut self,
+        event: &ScrollEvent,
+        grid: GridId,
+        r: u64,
+        c: u64,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.ui.mouse_enabled {
+            return;
+        }
         // Wheels report notches: Linux as 3 lines each, macOS as about 1.
         // Each is worth 'mousescroll' rows (3 by default) or columns (6).
         // Trackpads and precise wheels report pixels.
         const LINES_PER_NOTCH: f32 = if cfg!(target_os = "macos") { 1.0 } else { 3.0 };
         const ROWS_PER_NOTCH: f32 = 3.0;
         const COLS_PER_NOTCH: f32 = 6.0;
-        let (row, col) = self.cell_at(self.local(event.position));
-        let Some((grid, r, c)) = self.ui.grid_at(row, col) else {
-            return;
-        };
         let (down, right, precise) = match event.delta {
             ScrollDelta::Pixels(p) => (
                 -p.y / self.metrics.cell_height,
@@ -917,6 +943,125 @@ impl Editor {
         }
     }
 
+    /// The frame for an external window shown in a dock, if Neovim has
+    /// drawn it: its grid, and the cursor when it's there.
+    pub fn external_frame(
+        &self,
+        win: Handle,
+        area: gpui::Size<Pixels>,
+        window: &Window,
+    ) -> Option<(GridId, Frame)> {
+        let grid = self.ui.external_grid(win)?;
+        let layout = Layout {
+            tabline_height: px(0.),
+            area,
+            focused: self.focused,
+            cursor_on: self.cursor_on,
+            mouse: None,
+            scrollbars: self.scrollbars.clone(),
+        };
+        let frame = build_grid_frame(&self.ui, &self.metrics, grid, &layout, window)?;
+        Some((grid, frame))
+    }
+
+    /// The external window's grid, if Neovim has drawn it.
+    pub fn external_grid(&self, win: Handle) -> Option<GridId> {
+        self.ui.external_grid(win)
+    }
+
+    /// Ask Neovim to make an external window's grid fit `area`.
+    pub fn fit_external(&mut self, grid: GridId, area: gpui::Size<Pixels>, cx: &mut Context<Self>) {
+        let (cols, rows) = self.metrics.grid_size(area);
+        let size = (cols.max(1), rows.max(1));
+        // Asked already (Neovim may not have caught up yet): don't ask again.
+        if self.external_sizes.get(&grid) == Some(&size) {
+            return;
+        }
+        self.external_sizes
+            .retain(|g, _| self.ui.grids.contains_key(g));
+        self.external_sizes.insert(grid, size);
+        let Some(nvim) = self.nvim() else { return };
+        cx.background_spawn(async move {
+            if let Err(err) = nvim.ui_try_resize_grid(grid, size.0, size.1).await {
+                log::warn!(
+                    "resizing grid {grid} to {}x{} failed: {err}",
+                    size.0,
+                    size.1
+                );
+            }
+        })
+        .detach();
+    }
+
+    /// The cell of an external window's grid under a point `local` to where
+    /// it's drawn.
+    pub fn external_cell(&self, local: Point<Pixels>) -> (i64, i64) {
+        (
+            (local.y / self.metrics.cell_height).floor() as i64,
+            (local.x / self.metrics.cell_width).floor() as i64,
+        )
+    }
+
+    /// A press in an external window's grid: the editor takes the keyboard
+    /// (the keys go to Neovim, now in that window) and Neovim gets the click.
+    pub fn grid_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        grid: GridId,
+        (r, c): (i64, i64),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.focus_handle.focus(window, cx);
+        let button = match event.button {
+            MouseButton::Left => "left",
+            MouseButton::Right => "right",
+            MouseButton::Middle => "middle",
+            MouseButton::Navigate(_) => return,
+        };
+        if !self.ui.mouse_enabled {
+            return;
+        }
+        let (row, col) = (r.max(0) as u64, c.max(0) as u64);
+        let mods = mouse_modifiers(&event.modifiers);
+        self.send(|nvim| nvim.send_mouse(button, "press", &mods, grid, row, col));
+        self.drag = Some(MouseDrag {
+            button,
+            grid,
+            last_cell: (r, c),
+        });
+    }
+
+    /// The mouse moved over an external window's grid, maybe dragging.
+    pub fn grid_mouse_move(&mut self, event: &MouseMoveEvent, grid: GridId, (r, c): (i64, i64)) {
+        let Some(drag) = self.drag.filter(|d| d.grid == grid) else {
+            return;
+        };
+        if (r, c) == drag.last_cell {
+            return;
+        }
+        let mods = mouse_modifiers(&event.modifiers);
+        let (row, col) = (r.max(0) as u64, c.max(0) as u64);
+        self.send(|nvim| nvim.send_mouse(drag.button, "drag", &mods, drag.grid, row, col));
+        self.drag = Some(MouseDrag {
+            last_cell: (r, c),
+            ..drag
+        });
+    }
+
+    /// A button let go over an external window's grid.
+    pub fn grid_mouse_up(&mut self, event: &MouseUpEvent, grid: GridId, (r, c): (i64, i64)) {
+        let Some(drag) = self.drag.take() else { return };
+        let (r, c) = if drag.grid == grid {
+            (r, c)
+        } else {
+            drag.last_cell
+        };
+        let mods = mouse_modifiers(&event.modifiers);
+        let (row, col) = (r.max(0) as u64, c.max(0) as u64);
+        self.send(|nvim| nvim.send_mouse(drag.button, "release", &mods, drag.grid, row, col));
+    }
+
     /// Ask Neovim to match the window size, if it changed.
     fn sync_size(&mut self, area: gpui::Size<Pixels>, cx: &mut Context<Self>) {
         let size = self.metrics.grid_size(area);
@@ -1121,6 +1266,8 @@ impl Render for Editor {
         }
 
         let cursor_on = self.blink_phase(cx);
+        self.cursor_on = cursor_on;
+        self.scrollbars = scrollbars.clone();
         let layout = Layout {
             tabline_height: self.tabline_height,
             area,

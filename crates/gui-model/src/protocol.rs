@@ -224,8 +224,47 @@ pub enum Element {
         /// Takes the keyboard when its dock gets focus.
         autofocus: bool,
     },
+    /// A Neovim window: an external window (`gui.buffer{}` opens one) drawn
+    /// here and sized to fit. `None` while the widget is hidden.
+    Buffer {
+        win: Option<u64>,
+    },
+    /// A tab bar over its body: vertical tabs on the right when there's room
+    /// for them, otherwise a strip along the top.
+    Tabs {
+        items: Vec<TabItem>,
+        active: Option<String>,
+        on_select: Option<HandlerId>,
+        on_close: Option<HandlerId>,
+        actions: Vec<Element>,
+        layout: TabsLayout,
+        /// With `TabsLayout::Auto`, the narrowest the element can be to
+        /// show tabs on the right, in pixels.
+        min_width: f32,
+        body: Container,
+    },
     /// Something this version doesn't know how to draw.
     Unknown(String),
+}
+
+/// One tab of a [`Element::Tabs`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct TabItem {
+    pub key: String,
+    pub label: Vec<Span>,
+    pub icon: Option<String>,
+    pub icon_hl: Option<String>,
+    pub tooltip: Option<String>,
+}
+
+/// Where a tab bar goes.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum TabsLayout {
+    /// On the right when wide enough, else on top.
+    #[default]
+    Auto,
+    Vertical,
+    Horizontal,
 }
 
 fn decode_children(v: &Value) -> Vec<Element> {
@@ -326,6 +365,48 @@ impl Element {
                 grow: get_bool(v, "grow"),
                 autofocus: get_bool(v, "autofocus"),
             },
+            "buffer" => Element::Buffer {
+                win: get(v, "win").and_then(Value::as_u64),
+            },
+            "tab_view" => Element::Tabs {
+                items: match get(v, "items") {
+                    Some(Value::Array(items)) => items
+                        .iter()
+                        .filter_map(|item| {
+                            Some(TabItem {
+                                key: match get(item, "key")? {
+                                    Value::String(s) => s.as_str()?.to_string(),
+                                    other => other.to_string(),
+                                },
+                                label: decode_spans(get(item, "label")),
+                                icon: get_str(item, "icon"),
+                                icon_hl: get_str(item, "icon_hl"),
+                                tooltip: get(item, "tooltip")
+                                    .map(|t| spans_text(&decode_spans(Some(t)))),
+                            })
+                        })
+                        .collect(),
+                    _ => Vec::new(),
+                },
+                active: get(v, "active").and_then(|a| match a {
+                    Value::String(s) => s.as_str().map(str::to_string),
+                    Value::Nil => None,
+                    other => Some(other.to_string()),
+                }),
+                on_select: get_handler(v, "on_select"),
+                on_close: get_handler(v, "on_close"),
+                actions: match get(v, "actions") {
+                    Some(Value::Array(a)) => a.iter().map(Element::decode).collect(),
+                    _ => Vec::new(),
+                },
+                layout: match get(v, "vertical") {
+                    Some(Value::Boolean(true)) => TabsLayout::Vertical,
+                    Some(Value::Boolean(false)) => TabsLayout::Horizontal,
+                    _ => TabsLayout::Auto,
+                },
+                min_width: get_f32(v, "min_width").unwrap_or(560.),
+                body: decode_container(v),
+            },
             other => Element::Unknown(other.to_string()),
         }
     }
@@ -425,6 +506,8 @@ pub enum Op {
         tree: Element,
     },
     Show(String),
+    /// Close the widget's dock, if it's the tab showing there.
+    Hide(String),
     Focus(String),
     /// Give the editor keyboard focus back.
     FocusEditor,
@@ -493,6 +576,7 @@ impl Op {
                 tree: get(v, "tree").map_or(Element::Unknown(String::new()), Element::decode),
             },
             "show" => Op::Show(id()?),
+            "hide" => Op::Hide(id()?),
             "focus" => Op::Focus(id()?),
             "focus_editor" => Op::FocusEditor,
             "status" => Op::Status(StatusSpec {

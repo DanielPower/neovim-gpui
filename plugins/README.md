@@ -41,6 +41,16 @@ directory; in other Neovim frontends they do nothing.
   also configure agents yourself with
   `agents = { Name = { cmd = { ... }, env = { ... } } }`, and point
   `registry` at another registry URL or a local file.
+- **terminal-panel**: terminals in the bottom dock, like VS Code's terminal
+  panel. Each is a Neovim `:terminal` buffer in a window in the dock, so
+  Normal mode (`<C-\><C-n>`), search, yanking into registers and macros
+  work in its scrollback, and it keeps out of your splits and tab pages.
+  Several terminals are tabs: down the right side when the panel is wide,
+  along the top when it's narrow. `` Ctrl+` `` shows the panel and focuses
+  the terminal, or hides the panel when the terminal has focus (so does
+  `:q` in it). `:Terminal` focuses it (starting one if needed),
+  `:Terminal new [cmd]` starts another, and `:Terminal close|next|prev`.
+  A terminal's tab closes when its process exits.
 - **branch-picker**: the current Git branch in the status bar, with how far
   it is ahead of or behind its upstream. Click it to switch branches or make a
   new one.
@@ -53,6 +63,6 @@ Install one with your plugin manager by path, e.g. with lazy.nvim:
 
 or add it to `runtimepath` yourself. Each sets itself up with defaults; to
 pass options without a plugin manager, set `vim.g.file_tree = { ... }` (or
-`vim.g.branch_picker`) before it loads, or call
+`vim.g.branch_picker`, `vim.g.terminal_panel`, ...) before it loads, or call
 `require("file_tree").setup({ ... })`. The options are at the top of each
 plugin's `lua/*/init.lua`.

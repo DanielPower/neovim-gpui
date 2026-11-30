@@ -549,11 +549,57 @@ pub fn build_frame(
     match preedit {
         Some(text) if !text.is_empty() => b.preedit(text),
         _ if !ui.busy && cmdline_anchor.is_none() && (layout.cursor_on || !layout.focused) => {
-            b.cursor(layout.focused)
+            if let Some(pos) = ui.cursor_screen_pos() {
+                b.cursor(pos, layout.focused)
+            }
         }
         _ => {}
     }
     b.frame
+}
+
+/// Build the frame for one external window's grid, shown in a dock: the
+/// grid at the frame's origin, and the cursor when it's in this window.
+pub fn build_grid_frame(
+    ui: &UiState,
+    metrics: &Metrics,
+    grid_id: GridId,
+    layout: &Layout,
+    window: &Window,
+) -> Option<Frame> {
+    let grid = ui.grids.get(&grid_id)?;
+    let mut b = Builder {
+        ui,
+        m: metrics,
+        window,
+        frame: Frame {
+            background: color(ui.default_colors.bg),
+            items: Vec::new(),
+            line_height: metrics.cell_height,
+            tab_hits: Vec::new(),
+            message_hits: Vec::new(),
+            ime_cursor: None,
+        },
+        offset: point(px(0.), px(0.)),
+        cols: grid.width,
+        rows: grid.height,
+        full_width: layout.area.width,
+    };
+    let origin = point(px(0.), px(0.));
+    b.grid(grid_id, grid, origin);
+    if let Some(&alpha) = layout.scrollbars.get(&grid_id) {
+        b.scrollbar(grid_id, grid, origin, alpha);
+    }
+    if let Some(pos) = ui.cursor_in_external(grid_id) {
+        b.frame.ime_cursor = Some(Bounds::new(
+            b.at(pos.0, pos.1),
+            size(metrics.cell_width, metrics.cell_height),
+        ));
+        if !ui.busy && ui.active_cmdline().is_none() && (layout.cursor_on || !layout.focused) {
+            b.cursor(pos, layout.focused);
+        }
+    }
+    Some(b.frame)
 }
 
 impl Builder<'_> {
@@ -843,12 +889,10 @@ impl Builder<'_> {
         }
     }
 
-    fn cursor(&mut self, focused: bool) {
+    /// Draw the cursor at `(row, col)`, in cells from the frame's offset.
+    fn cursor(&mut self, (row, col): (f64, f64), focused: bool) {
         let ui = self.ui;
         let Some(cursor) = ui.cursor else { return };
-        let Some((row, col)) = ui.cursor_screen_pos() else {
-            return;
-        };
         let Some(grid) = ui.grids.get(&cursor.grid) else {
             return;
         };

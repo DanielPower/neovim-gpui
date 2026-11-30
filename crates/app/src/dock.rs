@@ -77,6 +77,11 @@ pub struct DockState {
     pub inputs: HashMap<String, Entity<TextField>>,
     /// Scroll positions of columns that follow their end.
     pub follow: HashMap<String, gpui::ScrollHandle>,
+    /// Whether this frame draws a Neovim window, which then redraws with
+    /// the editor.
+    pub has_view: bool,
+    /// Widths of tab bars from the last frame, for their layout.
+    pub widths: HashMap<String, gpui::Pixels>,
 }
 
 /// What a text field's events go to.
@@ -406,6 +411,15 @@ impl DockView {
         cx: &mut Context<Self>,
     ) -> Self {
         cx.observe(&host, |_, _, cx| cx.notify()).detach();
+        // A Neovim window in the dock changes with every redraw.
+        if let Some(editor) = host.read(cx).editor() {
+            cx.observe(&editor, |this: &mut Self, _, cx| {
+                if this.state.borrow().has_view {
+                    cx.notify();
+                }
+            })
+            .detach();
+        }
         let focus_handle = cx.focus_handle();
         // A widget with a text field to type in hands it the keyboard.
         cx.on_focus(&focus_handle, window, |this: &mut Self, window, cx| {
@@ -823,7 +837,11 @@ impl DockView {
 
 impl Render for DockView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.state.borrow_mut().lists.clear();
+        {
+            let mut state = self.state.borrow_mut();
+            state.lists.clear();
+            state.has_view = false;
+        }
         let focused_field = self.state.borrow().inputs.iter().find_map(|(name, f)| {
             f.read(cx)
                 .focus_handle

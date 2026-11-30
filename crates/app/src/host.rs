@@ -89,6 +89,10 @@ impl Host {
         }
     }
 
+    pub fn editor(&self) -> Option<gpui::Entity<Editor>> {
+        self.editor.upgrade()
+    }
+
     /// Call a function of the Lua runtime (`_event`, `_visible`, ...).
     pub fn call(&self, function: &str, args: Vec<Value>, cx: &mut Context<Self>) {
         if let Some(editor) = self.editor.upgrade() {
@@ -148,6 +152,15 @@ impl Host {
                 Op::Show(id) => {
                     self.layout.activate(&id);
                     layout_changed = true;
+                }
+                Op::Hide(id) => {
+                    if let Some(side) = self.layout.side_of(&id)
+                        && self.layout.active(side) == Some(id.as_str())
+                        && self.layout.visible(side)
+                    {
+                        self.layout.set_open(side, false);
+                        layout_changed = true;
+                    }
                 }
                 Op::Focus(id) => {
                     self.layout.activate(&id);

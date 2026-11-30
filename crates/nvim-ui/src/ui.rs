@@ -152,12 +152,19 @@ pub enum Placement {
     },
     /// The message area (`msg_set_pos`), spanning the full width from `row`.
     Messages { row: u64, zindex: u64 },
+    /// An external window (`nvim_open_win(..., { external = true })`): the
+    /// GUI shows it outside the editor, in a dock. Not on the global grid.
+    External { win: Handle },
 }
 
 impl Placement {
+    pub fn is_external(&self) -> bool {
+        matches!(self, Placement::External { .. })
+    }
+
     pub fn zindex(&self) -> u64 {
         match self {
-            Placement::Window { .. } => 0,
+            Placement::Window { .. } | Placement::External { .. } => 0,
             Placement::Float { zindex, .. } | Placement::Messages { zindex, .. } => *zindex,
         }
     }
@@ -167,6 +174,7 @@ impl Placement {
             Placement::Window { row, col, .. } => (row as f64, col as f64),
             Placement::Float { row, col, .. } => (row, col),
             Placement::Messages { row, .. } => (row as f64, 0.0),
+            Placement::External { .. } => (0.0, 0.0),
         }
     }
 }
@@ -522,8 +530,11 @@ impl UiState {
                     },
                 );
             }
-            E::WinHide { grid } | E::WinClose { grid } | E::WinExternalPos { grid, .. } => {
+            E::WinHide { grid } | E::WinClose { grid } => {
                 self.placements.remove(&grid);
+            }
+            E::WinExternalPos { grid, win } => {
+                self.placements.insert(grid, Placement::External { win });
             }
             E::MsgSetPos { grid, row, .. } => {
                 // Above floats, as Neovim draws it (see `:help msg_set_pos`).
@@ -995,12 +1006,32 @@ impl UiState {
         horizontal.then_some(Border::Horizontal)
     }
 
+    /// The grid of an external window, shown in a dock.
+    pub fn external_grid(&self, win: Handle) -> Option<GridId> {
+        self.placements
+            .iter()
+            .find(|(grid, p)| **p == Placement::External { win } && self.grids.contains_key(grid))
+            .map(|(grid, _)| *grid)
+    }
+
+    /// The cursor's position within an external window's grid, following a
+    /// smooth scroll, when it's there.
+    pub fn cursor_in_external(&self, grid: GridId) -> Option<(f64, f64)> {
+        let cursor = self.cursor.filter(|c| c.grid == grid)?;
+        let row = self.visual_row(grid, cursor.row as usize) as f64;
+        let col = self.visual_col(grid, cursor.row as usize, cursor.col as usize) as f64;
+        Some((row, col))
+    }
+
     /// Where a grid's top-left corner is, in global-grid cells.
     pub fn grid_origin(&self, grid: GridId) -> Option<(f64, f64)> {
         if grid == GLOBAL_GRID {
             return Some((0.0, 0.0));
         }
-        self.placements.get(&grid).map(Placement::origin)
+        self.placements
+            .get(&grid)
+            .filter(|p| !p.is_external())
+            .map(Placement::origin)
     }
 
     /// Grids to draw, bottom to top: the global grid, windows, then floats and the
@@ -1009,7 +1040,7 @@ impl UiState {
         let mut order: Vec<(GridId, u64, (f64, f64))> = self
             .placements
             .iter()
-            .filter(|(grid, _)| self.grids.contains_key(grid))
+            .filter(|(grid, p)| self.grids.contains_key(grid) && !p.is_external())
             .map(|(grid, p)| (*grid, p.zindex(), p.origin()))
             .collect();
         // Stable within a z-index so frames don't flicker between equal floats.
@@ -1080,7 +1111,7 @@ impl UiState {
         let (row, col) = if cursor.grid == GLOBAL_GRID {
             (0.0, 0.0)
         } else {
-            self.placements.get(&cursor.grid)?.origin()
+            self.grid_origin(cursor.grid)?
         };
         // The cursor rides along with a smooth scroll.
         let visual_row = self.visual_row(cursor.grid, cursor.row as usize) as f64;
