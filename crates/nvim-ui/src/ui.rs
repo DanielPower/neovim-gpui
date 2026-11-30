@@ -149,6 +149,8 @@ pub enum Placement {
         row: f64,
         col: f64,
         zindex: u64,
+        /// Order among floats of the same z-index (see `compindex`).
+        compindex: u64,
     },
     /// The message area (`msg_set_pos`), spanning the full width from `row`.
     Messages { row: u64, zindex: u64 },
@@ -166,6 +168,14 @@ impl Placement {
         match self {
             Placement::Window { .. } | Placement::External { .. } => 0,
             Placement::Float { zindex, .. } | Placement::Messages { zindex, .. } => *zindex,
+        }
+    }
+
+    /// Neovim's compositor order among placements of equal z-index.
+    pub fn compindex(&self) -> u64 {
+        match self {
+            Placement::Float { compindex, .. } => *compindex,
+            _ => 0,
         }
     }
 
@@ -359,6 +369,8 @@ pub struct Tabline {
 pub struct UiState {
     pub grids: HashMap<GridId, Grid>,
     pub placements: HashMap<GridId, Placement>,
+    /// Counts floats as they're shown, for their stacking order.
+    float_seq: u64,
     pub highlights: HashMap<HlId, HlAttrs>,
     pub default_colors: DefaultColors,
     pub cursor: Option<CursorPos>,
@@ -513,9 +525,22 @@ impl UiState {
                 anchor_row,
                 anchor_col,
                 zindex,
+                compindex,
                 screen_pos,
                 ..
             } => {
+                // Neovim 0.12 says which float of equal z-index is on top.
+                // Before that, do what its compositor does: a float goes on
+                // top of its z-index when it's first shown, and stays there
+                // when it's only moved.
+                let compindex = match (compindex, self.placements.get(&grid)) {
+                    (Some(c), _) => c,
+                    (None, Some(Placement::Float { compindex, .. })) => *compindex,
+                    (None, _) => {
+                        self.float_seq += 1;
+                        self.float_seq
+                    }
+                };
                 let (row, col) = match screen_pos {
                     Some((row, col)) => (row as f64, col as f64),
                     None => self.float_origin(grid, &anchor, anchor_grid, anchor_row, anchor_col),
@@ -527,6 +552,7 @@ impl UiState {
                         row,
                         col,
                         zindex: zindex.unwrap_or(50),
+                        compindex,
                     },
                 );
             }
@@ -1037,13 +1063,15 @@ impl UiState {
     /// Grids to draw, bottom to top: the global grid, windows, then floats and the
     /// message area by z-index.
     pub fn draw_order(&self) -> Vec<(GridId, (f64, f64))> {
-        let mut order: Vec<(GridId, u64, (f64, f64))> = self
+        let mut order: Vec<(GridId, (u64, u64), (f64, f64))> = self
             .placements
             .iter()
             .filter(|(grid, p)| self.grids.contains_key(grid) && !p.is_external())
-            .map(|(grid, p)| (*grid, p.zindex(), p.origin()))
+            .map(|(grid, p)| (*grid, (p.zindex(), p.compindex()), p.origin()))
             .collect();
-        // Stable within a z-index so frames don't flicker between equal floats.
+        // Neovim's own order: z-index, then its compositor index (which float
+        // of equal z-index is on top: Telescope's text over its border
+        // windows), then the grid so frames don't flicker.
         order.sort_by_key(|(grid, z, _)| (*z, *grid));
         let mut out = Vec::with_capacity(order.len() + 1);
         if self.grids.contains_key(&GLOBAL_GRID) {
@@ -1339,6 +1367,66 @@ mod tests {
     }
 
     #[test]
+    fn floats_follow_neovims_stacking_order() {
+        let mut ui = UiState::new();
+        for grid in [1, 5, 6] {
+            ui.apply(RedrawEvent::GridResize {
+                grid,
+                width: 10,
+                height: 3,
+            });
+        }
+        // Grid 6 is a border window opened after the text window, grid 5,
+        // but Neovim stacks the text window on top.
+        for (grid, compindex) in [(5, 2), (6, 1)] {
+            ui.apply(RedrawEvent::WinFloatPos {
+                grid,
+                win: Handle(1000 + grid as i64),
+                anchor: "NW".into(),
+                anchor_grid: 1,
+                anchor_row: 0.0,
+                anchor_col: 0.0,
+                mouse_enabled: true,
+                zindex: Some(50),
+                compindex: Some(compindex),
+                screen_pos: Some((0, 0)),
+            });
+        }
+        let order: Vec<_> = ui.draw_order().into_iter().map(|(g, _)| g).collect();
+        assert_eq!(order, vec![1, 6, 5]);
+    }
+
+    #[test]
+    fn floats_shown_later_are_on_top_without_compindex() {
+        let mut ui = UiState::new();
+        for grid in [1, 7, 8] {
+            ui.apply(RedrawEvent::GridResize {
+                grid,
+                width: 10,
+                height: 3,
+            });
+        }
+        // Telescope's windows arrive highest grid first; Neovim's
+        // compositor stacks each new float on top, and moving one keeps it.
+        for grid in [8, 7, 8] {
+            ui.apply(RedrawEvent::WinFloatPos {
+                grid,
+                win: Handle(1000 + grid as i64),
+                anchor: "NW".into(),
+                anchor_grid: 1,
+                anchor_row: 0.0,
+                anchor_col: 0.0,
+                mouse_enabled: true,
+                zindex: Some(50),
+                compindex: None,
+                screen_pos: None,
+            });
+        }
+        let order: Vec<_> = ui.draw_order().into_iter().map(|(g, _)| g).collect();
+        assert_eq!(order, vec![1, 8, 7]);
+    }
+
+    #[test]
     fn floats_resolve_anchor_when_screen_pos_missing() {
         let mut ui = UiState::new();
         ui.apply(RedrawEvent::GridResize {
@@ -1368,6 +1456,7 @@ mod tests {
             anchor_col: 30.0,
             mouse_enabled: true,
             zindex: Some(50),
+            compindex: None,
             screen_pos: None,
         });
         assert_eq!(ui.placements[&4].origin(), (8.0, 25.0));
@@ -1410,6 +1499,7 @@ mod tests {
             anchor_col: 20.0,
             mouse_enabled: true,
             zindex: Some(50),
+            compindex: None,
             screen_pos: Some((5, 20)),
         });
         assert_eq!(ui.grid_at(6.5, 21.2), Some((4, 1, 1)));

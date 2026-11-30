@@ -208,6 +208,9 @@ pub enum RedrawEvent {
         anchor_col: f64,
         mouse_enabled: bool,
         zindex: Option<u64>,
+        /// Neovim's stacking order among floats (0.10+): between floats with
+        /// the same z-index, a higher one is drawn on top.
+        compindex: Option<u64>,
         /// Where Neovim placed the float on the global grid, after clamping it to
         /// the screen (Neovim 0.11+). Prefer this over recomputing from the anchor.
         screen_pos: Option<(u64, u64)>,
@@ -480,8 +483,8 @@ fn decode_event(name: &str, args: &[Value]) -> Result<RedrawEvent, DecodeError> 
             anchor_col: a.f64()?,
             mouse_enabled: a.opt_value().and_then(|v| v.as_bool()).unwrap_or(true),
             zindex: a.opt_value().and_then(|v| v.as_u64()),
+            compindex: a.opt_value().and_then(|v| v.as_u64()),
             screen_pos: {
-                let _compindex = a.opt_value();
                 let row = a.opt_value().and_then(|v| v.as_u64());
                 let col = a.opt_value().and_then(|v| v.as_u64());
                 row.zip(col)
