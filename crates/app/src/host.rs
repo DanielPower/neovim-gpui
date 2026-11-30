@@ -44,6 +44,8 @@ pub enum HostEvent {
     Picker(gui_model::protocol::PickerSpec),
     /// Open another window, its Neovim started in this folder.
     NewWindow(Option<String>),
+    /// Pick a folder and open a window there.
+    OpenFolder,
 }
 
 impl gpui::EventEmitter<HostEvent> for Host {}
@@ -256,6 +258,7 @@ impl Host {
                 Op::FocusEditor => cx.emit(HostEvent::FocusEditor),
                 Op::Picker(spec) => cx.emit(HostEvent::Picker(spec)),
                 Op::NewWindow { cwd } => cx.emit(HostEvent::NewWindow(cwd)),
+                Op::OpenFolder => cx.emit(HostEvent::OpenFolder),
                 Op::Status(spec) => {
                     self.layout.register_status(
                         &spec.id,

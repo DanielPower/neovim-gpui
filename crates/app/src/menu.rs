@@ -16,6 +16,7 @@ actions!(
     [
         Quit,
         NewWindow,
+        OpenFolder,
         CloseWindow,
         Save,
         Undo,
@@ -56,11 +57,18 @@ pub fn install(cx: &mut App) {
         let bounds = windows::cascade(from, cx);
         windows::open(config, bounds, None, cx);
     });
+    cx.on_action(|_: &OpenFolder, cx| {
+        let from = cx
+            .active_window()
+            .and_then(|w| w.downcast::<crate::workspace::Workspace>());
+        windows::prompt_open_folder(from, cx);
+    });
 
     if cfg!(target_os = "macos") {
         cx.bind_keys([
             KeyBinding::new("cmd-q", Quit, Some(DISPLAY_ONLY)),
             KeyBinding::new("cmd-n", NewWindow, Some(DISPLAY_ONLY)),
+            KeyBinding::new("cmd-o", OpenFolder, Some(DISPLAY_ONLY)),
             KeyBinding::new("cmd-w", CloseWindow, Some(DISPLAY_ONLY)),
             KeyBinding::new("cmd-s", Save, Some(DISPLAY_ONLY)),
             KeyBinding::new("cmd-z", Undo, Some(DISPLAY_ONLY)),
@@ -82,6 +90,7 @@ pub fn install(cx: &mut App) {
         Menu::new("Neovim GPUI").items([MenuItem::action("Quit Neovim GPUI", Quit)]),
         Menu::new("File").items([
             MenuItem::action("New Window", NewWindow),
+            MenuItem::action("Open Folder…", OpenFolder),
             MenuItem::separator(),
             MenuItem::action("Save", Save),
             MenuItem::separator(),

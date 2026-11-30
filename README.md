@@ -40,6 +40,8 @@ closing the window runs `:confirm qall`, so unsaved changes prompt first.
   command line.
 - **Several windows.** `:Gpui window` (Cmd+N on macOS, Ctrl+Shift+N
   elsewhere) opens another window with its own Neovim, in the same folder.
+  File > Open Folder… (Cmd+O, Ctrl+Shift+O, or `:Gpui folder [{dir}]`)
+  opens one in another folder, picked with the system's folder picker.
   Drag a tab out of the window to open it in a new one, or onto another
   window to move it there, unsaved changes and undo history included.
 - **Plugins in Lua.** Neovim plugins can add panels to the docks (with

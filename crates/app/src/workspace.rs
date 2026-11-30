@@ -280,7 +280,18 @@ impl Workspace {
                 let bounds = windows::cascade(Some(window.bounds()), cx);
                 windows::open(config, bounds, None, cx);
             }
+            HostEvent::OpenFolder => {
+                windows::prompt_open_folder(window.window_handle().downcast(), cx);
+            }
         }
+    }
+
+    /// The platform's folder picker couldn't be shown: Neovim asks for the
+    /// path instead.
+    pub fn folder_picker_failed(&mut self, error: String, cx: &mut Context<Self>) {
+        self.host.update(cx, |h, cx| {
+            h.call("_open_folder_failed", vec![error.into()], cx)
+        });
     }
 
     /// Where a tab dragged from another window would land at `at` (from

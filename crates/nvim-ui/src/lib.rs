@@ -348,13 +348,15 @@ require("neovim_gpui.pum")._setup(function(win)
 end)
 local sides = { left = true, right = true, bottom = true }
 local usage = "usage: :Gpui toggle|open|close left|right|bottom, :Gpui focus {widget}, "
-  .. ":Gpui move {widget} left|right|bottom, :Gpui window"
+  .. ":Gpui move {widget} left|right|bottom, :Gpui window, :Gpui folder [{dir}]"
 vim.api.nvim_create_user_command("Gpui", function(opts)
   local sub, a, b = opts.fargs[1], opts.fargs[2], opts.fargs[3]
   if (sub == "toggle" or sub == "open" or sub == "close") and sides[a] then
     gui.dock(sub, a)
   elseif sub == "window" then
     gui.new_window()
+  elseif sub == "folder" then
+    gui.open_folder(a and table.concat(vim.list_slice(opts.fargs, 2), " ") or nil)
   elseif (sub == "focus" or sub == "move") and a then
     local w = gui.get_widget(a)
     if not w then
@@ -377,7 +379,9 @@ end, {
     local n, sub = #words, words[2]
     local choices
     if n <= 2 then
-      choices = { "toggle", "open", "close", "focus", "move", "window" }
+      choices = { "toggle", "open", "close", "focus", "move", "window", "folder" }
+    elseif sub == "folder" then
+      return vim.fn.getcompletion(arg, "dir")
     elseif n == 3 and (sub == "focus" or sub == "move") then
       choices = gui.widget_ids()
     elseif n == 3 or (n == 4 and sub == "move") then
@@ -496,6 +500,7 @@ local function default_mappings()
     map(all, "<D-->", zoom(-1), "zoom out")
     map(all, "<D-0>", zoom(0), "reset zoom")
     map(all, "<D-n>", function() gui.new_window() end, "new window")
+    map(all, "<D-o>", function() gui.open_folder() end, "open folder")
     map(all, "<D-b>", function() gui.dock("toggle", "left") end, "toggle left panel")
     map(all, "<D-M-b>", function() gui.dock("toggle", "right") end, "toggle right panel")
     map(all, "<D-j>", function() gui.dock("toggle", "bottom") end, "toggle bottom panel")
@@ -507,6 +512,7 @@ local function default_mappings()
     map(all, "<C-->", zoom(-1), "zoom out")
     map(all, "<C-0>", zoom(0), "reset zoom")
     map(all, "<C-S-n>", function() gui.new_window() end, "new window")
+    map(all, "<C-S-o>", function() gui.open_folder() end, "open folder")
   end
 end
 

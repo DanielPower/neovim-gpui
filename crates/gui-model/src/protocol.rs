@@ -825,6 +825,8 @@ pub enum Op {
     NewWindow {
         cwd: Option<String>,
     },
+    /// Ask for a folder with the platform's picker and open a window there.
+    OpenFolder,
     /// Changes to a list, tree or text model.
     Model(crate::model::ModelOp),
     /// A notification, maybe with buttons (`gui.notify`).
@@ -937,6 +939,7 @@ impl Op {
             "new_window" => Op::NewWindow {
                 cwd: get_str(v, "cwd"),
             },
+            "open_folder" => Op::OpenFolder,
             "model" => Op::Model(crate::model::ModelOp::decode(v)?),
             "notify" => Op::Notify(Notice {
                 id: get(v, "id").and_then(Value::as_u64)?,

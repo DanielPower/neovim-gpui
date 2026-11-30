@@ -1960,6 +1960,37 @@ function M.new_window()
   M._send({ op = "new_window", cwd = vim.fn.getcwd() })
 end
 
+--- Open another window of the app in folder `dir`, or in one picked with the
+--- system's folder picker when `dir` is nil.
+function M.open_folder(dir)
+  if dir == nil then
+    M._send({ op = "open_folder" })
+    return
+  end
+  local path = vim.fs.normalize(vim.fn.fnamemodify(vim.fn.expand(dir), ":p"))
+  if vim.fn.isdirectory(path) == 0 then
+    vim.notify("Not a folder: " .. dir, vim.log.levels.ERROR)
+    return
+  end
+  M._send({ op = "new_window", cwd = path })
+end
+
+--- From the GUI: the system's folder picker couldn't be shown (Linux without
+--- a file chooser portal). Ask for the path instead.
+--- `err` is in the app's log; it's too technical to show (a D-Bus error).
+function M._open_folder_failed(_err)
+  vim.notify("The system's folder picker isn't available. Type the folder instead.", vim.log.levels.WARN)
+  vim.ui.input({
+    prompt = "Open folder",
+    default = vim.fn.fnamemodify(vim.fn.getcwd(), ":~") .. "/",
+    completion = "dir",
+  }, function(dir)
+    if dir and dir ~= "" then
+      M.open_folder(dir)
+    end
+  end)
+end
+
 ---------------------------------------------------------------------------
 -- vim.ui.select() and vim.ui.input() as a quick pick in the window
 ---------------------------------------------------------------------------

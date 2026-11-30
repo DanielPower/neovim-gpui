@@ -7,8 +7,8 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 
 use gpui::{
-    App, AppContext as _, Bounds, Global, Pixels, Point, Window, WindowHandle, WindowOptions,
-    point, px, size,
+    App, AppContext as _, Bounds, Global, PathPromptOptions, Pixels, Point, Window, WindowHandle,
+    WindowOptions, point, px, size,
 };
 use nvim_ui::SpawnConfig;
 use rmpv::Value;
@@ -123,6 +123,47 @@ pub fn open(
             None
         }
     }
+}
+
+/// Ask for a folder with the platform's picker and open a window there.
+/// `from` is the window that asked: the new one cascades from it, and it's
+/// told if the picker can't be shown (on Linux without a file chooser
+/// portal), so its Neovim can ask for the path instead.
+pub fn prompt_open_folder(from: Option<WindowHandle<Workspace>>, cx: &mut App) {
+    let answer = cx.prompt_for_paths(PathPromptOptions {
+        files: false,
+        directories: true,
+        multiple: false,
+        prompt: Some("Open".into()),
+    });
+    cx.spawn(async move |cx| {
+        let paths = match answer.await {
+            Ok(Ok(paths)) => paths,
+            Ok(Err(err)) => {
+                log::warn!("could not show the folder picker: {err:#}");
+                if let Some(from) = from {
+                    let message = format!("{err:#}");
+                    from.update(cx, |ws, _, cx| ws.folder_picker_failed(message, cx))
+                        .ok();
+                }
+                return;
+            }
+            Err(_) => return,
+        };
+        let Some(dir) = paths.and_then(|p| p.into_iter().next()) else {
+            return; // Cancelled.
+        };
+        cx.update(|cx| open_folder(dir, from, cx));
+    })
+    .detach();
+}
+
+/// Open a window with its Neovim started in `dir`.
+pub fn open_folder(dir: PathBuf, from: Option<WindowHandle<Workspace>>, cx: &mut App) {
+    let bounds = from.and_then(|w| w.update(cx, |_, window, _| window.bounds()).ok());
+    let config = new_config(Some(dir), cx);
+    let bounds = cascade(bounds, cx);
+    open(config, bounds, None, cx);
 }
 
 /// Every workspace window, front to back where the platform says.

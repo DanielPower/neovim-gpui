@@ -2161,3 +2161,57 @@ fn shortcuts_from_outside_the_editor_run_only_mapped_keys() {
     }
     assert_eq!(gui.lua("return vim.fn.getline(1)"), Value::from(""));
 }
+
+#[test]
+fn open_folder_asks_the_gui_or_opens_the_folder_given() {
+    let Some(gui) = start() else { return };
+    let dir = std::env::temp_dir().join(format!("gpui-open-folder-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("sub dir")).unwrap();
+    let dir = dir.canonicalize().unwrap();
+    let new_window = |ops: &[Op]| {
+        ops.iter().find_map(|op| match op {
+            Op::NewWindow { cwd } => Some(cwd.clone()),
+            _ => None,
+        })
+    };
+
+    // No folder: the GUI shows its picker.
+    block_on(gui.nvim.command("Gpui folder")).expect("folder");
+    gui.ops_until(|ops| ops.contains(&Op::OpenFolder));
+
+    // A folder, with a space in it: a window there.
+    let sub = dir.join("sub dir");
+    block_on(gui.nvim.command(&format!("Gpui folder {}", sub.display()))).expect("folder");
+    let ops = gui.ops_until(|ops| new_window(ops).is_some()).concat();
+    assert_eq!(new_window(&ops), Some(Some(sub.display().to_string())));
+
+    // Not a folder: nothing opens.
+    gui.call(
+        "open_folder",
+        vec![dir.join("nope").display().to_string().into()],
+    );
+    assert_eq!(new_window(&gui.ops_for(300)), None);
+
+    // Completion offers folders.
+    gui.lua(&format!("vim.fn.chdir('{}')", dir.display()));
+    let completions = gui.lua("return vim.fn.getcompletion('Gpui folder su', 'cmdline')");
+    assert_eq!(completions, Value::Array(vec!["sub dir/".into()]));
+
+    // No picker on this system: the quick pick asks for the path instead.
+    gui.call("_open_folder_failed", vec!["no portal".into()]);
+    let mut spec = None;
+    gui.ops_until(|ops| {
+        spec = ops.iter().find_map(|op| match op {
+            Op::Picker(p) => Some(p.clone()),
+            _ => None,
+        });
+        spec.is_some()
+    });
+    let spec = spec.unwrap();
+    assert!(spec.input);
+    assert_eq!(spec.prompt.as_deref(), Some("Open folder"));
+    gui.call("_picked", vec![spec.id.into(), "sub dir".into()]);
+    let ops = gui.ops_until(|ops| new_window(ops).is_some()).concat();
+    assert_eq!(new_window(&ops), Some(Some(sub.display().to_string())));
+    std::fs::remove_dir_all(&dir).ok();
+}

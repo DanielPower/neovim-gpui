@@ -781,7 +781,11 @@ such as diffview's file list), the first file in it. A tab page that sets
 
 Every window of the app runs its own Neovim. `gui.new_window()` (or
 `:Gpui window`) opens one in the current folder, started with the app's
-options (`-u`, `--cmd`, ...) but not its files. A tab dragged to another
+options (`-u`, `--cmd`, ...) but not its files. `gui.open_folder(dir)` (or
+`:Gpui folder {dir}`) opens one in `dir`; with no `dir` it asks with the
+system's folder picker (File > Open Folder…, Cmd+O on macOS, Ctrl+Shift+O
+elsewhere). On Linux the picker needs an xdg-desktop-portal file chooser;
+without one, the path is asked for in the quick pick instead. A tab dragged to another
 window, or out of all of them into a new one, moves its buffer there: the
 first Neovim writes its undo history and any unsaved text to temporary
 files and wipes the buffer, freeing the swap file, and the other loads them.
