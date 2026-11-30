@@ -1063,7 +1063,7 @@ impl UiState {
     /// Grids to draw, bottom to top: the global grid, windows, then floats and the
     /// message area by z-index.
     pub fn draw_order(&self) -> Vec<(GridId, (f64, f64))> {
-        let mut order: Vec<(GridId, (u64, u64), (f64, f64))> = self
+        let mut order: Vec<_> = self
             .placements
             .iter()
             .filter(|(grid, p)| self.grids.contains_key(grid) && !p.is_external())
