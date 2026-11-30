@@ -59,7 +59,7 @@ Containers take their children in the list part of the table. A `nil` or
 | --- | --- |
 | `gui.col{...}`, `gui.row{...}` | `surface` (`"raised"`: a card, `"outline"`: a bordered box, `"sunken"`: a well for output or code), `gap`, `pad`, `align` (`"center"` or `"end"`; by default a column stretches its children across and a row centres them), `justify` (rows, also `"between"`), `grow` (fill the space left), `scroll` (columns), `follow` (with `scroll`: stay at the bottom as content is added, unless the user scrolled up) |
 | `gui.text(text, hl, opts)` | `text` is a string or chunks `{ { "M ", "gui.changed" }, { "main.rs" } }`; opts `wrap = false` truncates instead of wrapping, `mono = true` sets it in the editor's font (paths, code, hashes), `size = "small"` for secondary text, `grow` |
-| `gui.icon(glyph, hl)` | one glyph in a highlight group's colour |
+| `gui.icon(glyph, hl)` | one glyph in a highlight group's colour. Put icons here or in an `icon` prop rather than inside text, so they're drawn in the icon font on every platform |
 | `gui.button{...}` | `label`, `icon`, `tooltip`, `on_click`, `disabled`, `hl` (`"gui.primary"` for the one main action) |
 | `gui.section{...}` | a collapsible header like VS Code's side bar views: `title`, `collapsed`, `actions` (buttons in the header), `on_toggle(collapsed)`, `grow`, `id` (keeps it collapsed or open when the title changes) |
 | `gui.badge{...}` | `text`, `hl`: a small label such as a count |

@@ -248,18 +248,33 @@ impl Builder<'_> {
     ) -> (gpui::ShapedLine, Pixels) {
         let mut font = self.ui_font.clone();
         font.weight = weight;
-        let run = TextRun {
-            len: text.len(),
-            font,
-            color: fg,
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        };
+        // Icons go to the icon font by name, not through the UI font's
+        // fallbacks, which can't reach the bundled font on macOS.
+        let mut runs: Vec<TextRun> = Vec::new();
+        for (i, ch) in text.char_indices() {
+            let f = match &self.m.icon_font {
+                Some(icon) if super::is_icon_char(ch) => icon,
+                _ => &font,
+            };
+            match runs.last_mut() {
+                Some(run) if run.font == *f => run.len += ch.len_utf8(),
+                _ => {
+                    debug_assert_eq!(runs.iter().map(|r| r.len).sum::<usize>(), i);
+                    runs.push(TextRun {
+                        len: ch.len_utf8(),
+                        font: f.clone(),
+                        color: fg,
+                        background_color: None,
+                        underline: None,
+                        strikethrough: None,
+                    })
+                }
+            }
+        }
         let line = self.window.text_system().shape_line(
             SharedString::from(text.to_string()),
             size,
-            &[run],
+            &runs,
             None,
         );
         let width = line.width;

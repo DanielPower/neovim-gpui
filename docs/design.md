@@ -176,6 +176,12 @@ The keyboard's location must always be visible.
 - Icons are `ui.icon` big, `muted` unless they carry state, and sit 6 to 8px
   from their label.
 - An icon-only button needs a `tooltip`.
+- Draw icons with `elements::glyph` (or `elements::icon`), and in the
+  renderer through `ui_line`, which name the icon font directly. Never rely
+  on the UI font's fallbacks for icons: macOS's fallback cascade can't see
+  fonts the app loads itself, so bundled icons show as missing glyphs there.
+  For the same reason, plugins should put icons in `icon` fields, not inside
+  text.
 
 ## Components
 

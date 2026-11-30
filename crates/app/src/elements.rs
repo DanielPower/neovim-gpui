@@ -98,11 +98,19 @@ pub fn icon(host: &Host, glyph: &str, hl: Option<&str>, fallback: Hsla) -> AnyEl
     let fg = token(&host.chrome, hl)
         .or_else(|| host.style(hl).and_then(|s| s.fg).map(color))
         .unwrap_or(fallback);
+    self::glyph(host, glyph.to_string())
+        .text_color(fg)
+        .into_any_element()
+}
+
+/// Icon text, drawn in the icon font by name. Don't rely on the UI font's
+/// fallbacks for icons: on macOS the fallback cascade can't see fonts the
+/// app loads itself, so a bundled icon would show as a missing glyph.
+pub fn glyph(host: &Host, text: impl Into<SharedString>) -> gpui::Div {
     div()
         .flex_none()
-        .text_color(fg)
-        .child(SharedString::from(glyph.to_string()))
-        .into_any_element()
+        .when_some(host.icon_family.clone(), |d, f| d.font_family(f))
+        .child(text.into())
 }
 
 /// Codicon chevrons (from the bundled icon font), for trees and sections.
@@ -304,7 +312,7 @@ pub fn element(el: &Element, ctx: &Ctx, path: &str) -> AnyElement {
                     }
                 }
                 if let Some(glyph) = glyph {
-                    b = b.child(SharedString::from(glyph.clone()));
+                    b = b.child(self::glyph(ctx.host, glyph.clone()));
                 }
                 if !icon_only {
                     b = b.child(styled(ctx.host, label));
@@ -517,7 +525,7 @@ fn section(
                 .flex()
                 .justify_center()
                 .text_color(chrome.muted)
-                .child(chevron),
+                .child(glyph(ctx.host, chevron)),
         )
         .child(
             div()

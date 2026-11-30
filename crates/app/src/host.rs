@@ -52,6 +52,8 @@ pub struct Host {
     /// The editor's font, for code and data in widgets.
     pub mono: Option<Font>,
     pub mono_size: Pixels,
+    /// The family icons are drawn in (see [`crate::elements::glyph`]).
+    pub icon_family: Option<gpui::SharedString>,
     /// Sizes for the current zoom and density.
     pub ui: UiMetrics,
     pub line_height: Pixels,
@@ -87,6 +89,7 @@ impl Host {
             font_size: px(crate::theme::UI_TEXT),
             mono: None,
             mono_size: px(14.),
+            icon_family: None,
             ui: UiMetrics::default(),
             line_height: px(17.),
             selection: HashMap::new(),
@@ -289,6 +292,7 @@ impl Host {
         let same = self.font.as_ref() == Some(&appearance.font)
             && self.mono.as_ref() == Some(&appearance.mono)
             && self.mono_size == appearance.mono_size
+            && self.icon_family == appearance.icon_family
             && self.ui == appearance.ui
             && self.line_height == appearance.line_height
             && self.chrome == appearance.chrome;
@@ -297,6 +301,7 @@ impl Host {
             self.font = Some(appearance.font);
             self.mono = Some(appearance.mono);
             self.mono_size = appearance.mono_size;
+            self.icon_family = appearance.icon_family;
             self.font_size = appearance.ui.text;
             self.ui = appearance.ui;
             self.line_height = appearance.line_height;
@@ -313,6 +318,8 @@ pub struct Appearance {
     /// The editor's font, for code and data.
     pub mono: Font,
     pub mono_size: Pixels,
+    /// The icon font's family, when there is one.
+    pub icon_family: Option<gpui::SharedString>,
     pub ui: UiMetrics,
     /// The editor's cell height.
     pub line_height: Pixels,

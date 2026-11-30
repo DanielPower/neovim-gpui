@@ -133,6 +133,7 @@ impl Workspace {
                     font: e.ui_font(),
                     mono: e.mono_font(),
                     mono_size: e.mono_font_size(),
+                    icon_family: e.icon_family(),
                     ui: e.ui_metrics(),
                     line_height: e.cell_height(),
                 };

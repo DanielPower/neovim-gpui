@@ -339,7 +339,7 @@ fn row(
                 .justify_center()
                 .text_color(chrome.muted)
                 .when(loading, |d| d.opacity(0.5))
-                .child(chevron),
+                .child(crate::elements::glyph(host, chevron)),
         );
     }
     if let Some(glyph) = &item.icon {
@@ -664,12 +664,7 @@ impl DockView {
                     drop_host.update(cx, |h, cx| h.move_widget(&tab, side, index, cx));
                 });
             if let Some(glyph) = &w.spec.icon {
-                tab = tab.child(
-                    div()
-                        .flex_none()
-                        .text_size(ui.icon)
-                        .child(SharedString::from(glyph.clone())),
-                );
+                tab = tab.child(crate::elements::glyph(host, glyph.clone()).text_size(ui.icon));
             }
             bar = bar.child(tab.child(title));
         }
@@ -962,7 +957,7 @@ impl Render for DockView {
                 .gap(px(8.))
                 .p(px(16.))
                 .text_color(chrome.muted)
-                .child(div().text_size(host.ui.icon * 2.).child("\u{eb7f}"))
+                .child(crate::elements::glyph(host, "\u{eb7f}").text_size(host.ui.icon * 2.))
                 .child("Drag a panel's tab here")
                 .into_any_element(),
         };

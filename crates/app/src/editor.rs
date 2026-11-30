@@ -540,6 +540,12 @@ impl Editor {
         }
     }
 
+    /// The family the grid draws icons in: the bundled icon font, or a Nerd
+    /// Font from 'guifont'.
+    pub fn icon_family(&self) -> Option<gpui::SharedString> {
+        self.metrics.icon_font.as_ref().map(|f| f.family.clone())
+    }
+
     /// UI sizes for the current zoom and density.
     pub fn ui_metrics(&self) -> crate::theme::UiMetrics {
         self.ui_settings.metrics(self.zoom)

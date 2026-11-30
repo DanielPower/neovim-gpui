@@ -249,7 +249,7 @@ pub fn tabs(t: Tabs, ctx: &Ctx, path: &str) -> AnyElement {
                         cx.stop_propagation();
                         close(cx)
                     })
-                    .child("\u{ea76}"),
+                    .child(crate::elements::glyph(ctx.host, "\u{ea76}")),
             );
         }
         if let Some(tip) = &item.tooltip {

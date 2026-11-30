@@ -339,12 +339,7 @@ fn tab_element(
             .style(tab.icon_hl.as_deref())
             .and_then(|s| s.fg)
             .map_or(fg, color);
-        el = el.child(
-            div()
-                .flex_none()
-                .text_color(c)
-                .child(SharedString::from(icon.clone())),
-        );
+        el = el.child(crate::elements::glyph(host, icon.clone()).text_color(c));
     }
     el = el.child(
         div()
@@ -365,6 +360,7 @@ fn tab_element(
     // active tab).
     let close_host = host_entity.clone();
     let close = div()
+        .when_some(host.icon_family.clone(), |d, f| d.font_family(f))
         .id(SharedString::from(format!("buftab-close-{win}-{buf}")))
         .flex_none()
         .size(px(18.))
