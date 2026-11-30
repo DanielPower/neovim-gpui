@@ -158,6 +158,74 @@ directory; in other Neovim frontends they do nothing.
   buffer (`:wundo`/`:rundo`), so it never touches the buffer, its language
   servers or its 'modified' flag. `p` hides or shows the diff.
   `:UndoHistory` shows it.
+- **outline-panel** (`outline_panel`): the current file's symbols in the
+  right dock, from the language server (`textDocument/documentSymbol`) or,
+  where no server lists them, from Treesitter (functions, classes, structs
+  and so on in most grammars, Markdown and help headings). The symbol around
+  the cursor is marked as you move (the crosshair, `F`) without moving the
+  panel's selection. Type in the field to filter (fuzzy, matches
+  highlighted, parents kept); `s` sorts by name, `W`/`E` collapse and expand
+  everything, Enter or a click goes to a symbol, `r` finds its references
+  and `c` renames it (servers only), `R` asks again, and `/` filters from
+  the keyboard. Locals inside functions are left out unless `locals = true`;
+  `kinds = { "Class", "Function", ... }` keeps only some kinds. `:Outline`
+  focuses it.
+- **search-panel** (`search_panel`): project-wide search and replace in the
+  left dock. ripgrep searches Neovim's current directory as you type, with
+  toggles for match case (`c`), whole word (`w`) and regular expressions
+  (`.`), and files to include and exclude (globs or folder names). Results
+  are a tree of files and their matching lines in the editor's font, with
+  the matches highlighted; Enter opens one and `j`/`k` previews each. With a
+  replacement, rows show the old text struck through beside the new one
+  (regex groups follow rg's syntax, `$1`, `${name}`); `r` replaces a line or
+  a file, `R` everything after asking, `x` dismisses a row. Replacing goes
+  through buffers, so `u` undoes it in an open file, and a file with unsaved
+  changes is changed but not saved. `:Search [text]` (or `:'<,'>Search`)
+  focuses it; `require("search_panel").open_cursor()` suits a mapping. Needs
+  ripgrep.
+- **test-panel** (`test_panel`): a Tests panel for
+  [neotest](https://github.com/nvim-neotest/neotest) in the bottom dock: the
+  test tree of every adapter with each test's result and time, and the
+  selected test's output and errors beside it (links open the file). The
+  test nearest the cursor is marked. Keys: `a` run all, `F` the current
+  file, `n` the nearest test, `f` the failed ones again, `d` debug the
+  nearest with nvim-dap, `x` stop, `w` run on save; on a row, `r` runs it,
+  `D` debugs it, Enter goes to it. Failures show in Problems, and the status
+  bar counts passes and failures. Add it to neotest's setup as
+  `consumers = { test_panel = require("test_panel").consumer }`. `:Tests`
+  focuses it.
+- **task-panel** (`task_panel`): a Tasks panel in the bottom dock: the tasks
+  a project defines (cargo build/check/clippy/test/run, package.json
+  scripts, Makefile targets, justfile recipes, shell and process tasks in
+  `.vscode/tasks.json`) and your own from `setup({ tasks = { name = "cmd"
+  } })`, each with its last result, problem count and time, and the
+  selected task's output beside them. `r` runs, `x` stops, `.` runs the last
+  task again, `t` runs it in the terminal panel (for interactive tasks), `C`
+  clears the output, `R` looks again. Compiler output (rustc/cargo,
+  gcc/clang, tsc, eslint, `file:line:col: message`) becomes diagnostics,
+  shown in Problems and cleared when the task runs again. `:Tasks` focuses
+  it.
+- **debug-panel** (`debug_panel`): a Run and debug panel for
+  [nvim-dap](https://github.com/mfussenegger/nvim-dap), in place of
+  nvim-dap-ui. A toolbar continues or starts (F5), pauses (F6), steps over,
+  into and out (F10, F11, Shift+F11), restarts and stops (Shift+F5) while the
+  panel has focus; `require("debug_panel").default_keymaps()` maps them
+  globally, plus F9 for breakpoints. Pick the configuration and thread;
+  variables load as you open them, stay open from stop to stop and mark what
+  changed (`e` sets a value, `w` watches it); watch expressions, the call
+  stack (select a frame to inspect it) and breakpoints with their
+  conditions, log messages and the adapter's exception filters (`t`
+  disables one, `x` removes it). The debug console is a panel in the bottom
+  dock, and the status bar shows the session. `:DebugPanel` focuses it.
+- **markdown-preview** (`markdown_preview`): the current Markdown buffer
+  rendered in the right dock, updated as you type, scrolling with the
+  editor's top line (or the cursor, `sync = "cursor"`) while the crosshair
+  (`f`) is on. Pin (`p`) keeps one file showing while you edit others.
+  Images load from the file's folder. Go to a link (`l`, or
+  `:MarkdownPreview link` for the one under the cursor) opens relative files
+  in the editor, scrolls to `#anchor` headings and opens web links.
+  `auto_show = true` shows it when you enter a Markdown buffer.
+  `:MarkdownPreview` toggles it.
 
 Install one with your plugin manager by path, e.g. with lazy.nvim:
 
