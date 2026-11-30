@@ -279,6 +279,15 @@ local function close_views(w, keep)
   end
 end
 
+-- How a gui.buffer window opens. neovim_gpui.testing swaps it for a hidden
+-- float, since headless Neovim has no external windows.
+M._view_config = {
+  external = true,
+  width = 80,
+  height = 12,
+  style = "minimal",
+}
+
 local default_wo = {
   winhighlight = "NormalFloat:Normal,FloatBorder:WinSeparator",
   winfixbuf = true,
@@ -304,12 +313,7 @@ local function view_win(w, el)
     end
   else
     -- The GUI resizes it to fit as soon as it's drawn.
-    local ok, win = pcall(vim.api.nvim_open_win, buf, false, {
-      external = true,
-      width = 80,
-      height = 12,
-      style = "minimal",
-    })
+    local ok, win = pcall(vim.api.nvim_open_win, buf, false, M._view_config)
     if not ok then
       report("can't show a buffer in " .. w.id .. ": " .. tostring(win))
       return nil

@@ -10,15 +10,6 @@ local t = require("neovim_gpui.testing").start()
 local ID = "undo"
 local api = vim.api
 
--- Headless Neovim has no external windows for gui.buffer: the preview's
--- text is checked in its buffer instead.
-local notify = vim.notify
-vim.notify = function(msg, ...)
-  if not tostring(msg):match("external windows") then
-    notify(msg, ...)
-  end
-end
-
 local panel = require("undo_history")
 panel.setup({ debounce = 10 })
 local tree = panel.tree

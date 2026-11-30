@@ -656,6 +656,27 @@ test("on_open says how an item was opened", function()
   eq(got, { "a click true", "a double_click true", "a key false", "a click true" })
 end)
 
+test("gui.buffer opens a window for its buffer without the GUI", function()
+  local buf = vim.api.nvim_create_buf(false, true)
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "preview" })
+  local said = {}
+  local notify = vim.notify
+  vim.notify = function(msg)
+    said[#said + 1] = tostring(msg)
+  end
+  gui.widget({ id = "spec.buffer", render = function()
+    return gui.buffer({ buf = buf })
+  end })
+  t:show("spec.buffer")
+  vim.notify = notify
+  eq(said, {})
+  local wins = vim.fn.win_findbuf(buf)
+  eq(#wins, 1)
+  eq(vim.api.nvim_win_get_config(wins[1]).hide, true)
+  t:show("spec.buffer", false)
+  eq(#vim.fn.win_findbuf(buf), 0)
+end)
+
 if failures > 0 then
   os.exit(1)
 end

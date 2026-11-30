@@ -874,5 +874,8 @@ assert(t:find("my-plugin.panel", { t = "text", text = "Day 1" }))
 A `model:reveal()` plays out as in the window: its parents open (loading
 through `load`, calling `on_expand` with `via = "reveal"`) and the node is
 selected once it's there, so `t:outline()` and `t:selected()` show it.
-With a slow `load`, use `t:wait`. Status items are in `t.status[id]`. [`plugins/git-explorer/test`](../plugins/git-explorer/test)
+With a slow `load`, use `t:wait`. Status items are in `t.status[id]`. A
+`gui.buffer` opens its window as a hidden float (headless Neovim has no
+external windows), so the buffer is in a window while the widget shows and
+`vim.fn.win_findbuf` finds it. [`plugins/git-explorer/test`](../plugins/git-explorer/test)
 tests a plugin this way.

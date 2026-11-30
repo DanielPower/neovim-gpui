@@ -85,6 +85,18 @@ function M.start()
     opening = {}, -- current items whose parents the window still opens
     unloaded = {}, -- nodes unloaded, which load again if they're open
   }, T)
+  -- Headless Neovim has no external windows: gui.buffer views open as
+  -- hidden floats, so the buffer is in a window as it would be in the GUI.
+  gui._view_config = {
+    relative = "editor",
+    row = 0,
+    col = 0,
+    width = 80,
+    height = 12,
+    style = "minimal",
+    hide = true,
+    focusable = true,
+  }
   gui._setup(nil, nil, {
     transport = function(ops)
       t.batches[#t.batches + 1] = ops
