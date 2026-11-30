@@ -1280,24 +1280,13 @@ impl DockView {
         let Some(menu) = state.menu.as_mut() else {
             return false;
         };
-        let enabled: Vec<usize> = (0..menu.entries.len())
-            .filter(|&i| !menu.entries[i].disabled)
-            .collect();
-        let pos = menu
-            .selected
-            .and_then(|s| enabled.iter().position(|&i| i == s));
+        let enabled: Vec<bool> = menu.entries.iter().map(|e| !e.disabled).collect();
         match lhs {
             "j" | "<Down>" | "<C-n>" | "<Tab>" => {
-                menu.selected = match pos {
-                    Some(p) => enabled.get((p + 1) % enabled.len().max(1)).copied(),
-                    None => enabled.first().copied(),
-                };
+                menu.selected = crate::elements::menu_step(&enabled, menu.selected, true);
             }
             "k" | "<Up>" | "<C-p>" | "<S-Tab>" => {
-                menu.selected = match pos {
-                    Some(0) | None => enabled.last().copied(),
-                    Some(p) => enabled.get(p - 1).copied(),
-                };
+                menu.selected = crate::elements::menu_step(&enabled, menu.selected, false);
             }
             "<CR>" | "<Space>" => {
                 let fire = menu
@@ -1451,47 +1440,23 @@ impl DockView {
         let host = self.host.read(cx);
         let chrome = host.chrome;
         let ui = host.ui;
-        let mut panel = div()
-            .id("context-menu")
-            .flex()
-            .flex_col()
-            .p(px(4.))
-            .min_w(px(180.))
-            .rounded(crate::theme::RADIUS_POPOVER)
-            .border_1()
-            .border_color(chrome.border_strong)
-            .bg(chrome.raised_bg)
-            .text_color(chrome.panel_fg)
-            .shadow(crate::elements::popover_shadow(chrome))
-            // Clicks on the menu don't reach what's underneath.
-            .occlude()
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+        let mut panel = crate::elements::menu_panel("context-menu", chrome).on_mouse_down_out(
+            cx.listener(|this, _, _, cx| {
                 this.state.borrow_mut().menu = None;
                 cx.notify();
-            }));
+            }),
+        );
         let any_icon = menu.entries.iter().any(|e| e.icon.is_some() || e.checked);
         for (i, entry) in menu.entries.iter().enumerate() {
             let fire = entry.fire.clone();
-            let on = menu.selected == Some(i);
             let disabled = entry.disabled;
-            let fg = if disabled {
-                chrome.muted
-            } else if on {
-                chrome.selection_fg
-            } else {
-                chrome.panel_fg
-            };
-            let mut row = div()
-                .id(("menu-item", i))
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(8.))
-                .h(ui.popup_row)
-                .px(px(8.))
-                .rounded(crate::theme::RADIUS_ROW)
-                .text_color(fg)
-                .when(on, |d| d.bg(chrome.selection_bg));
+            let (mut row, fg) = crate::elements::menu_row(
+                ("menu-item", i),
+                chrome,
+                ui,
+                menu.selected == Some(i),
+                disabled,
+            );
             if any_icon {
                 let glyph = if entry.checked {
                     Some("check")
@@ -1516,16 +1481,13 @@ impl DockView {
                 );
             }
             if !disabled {
-                row = row
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(chrome.selection_bg).text_color(chrome.selection_fg))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.state.borrow_mut().menu = None;
-                        if let Some((handler, args)) = fire.clone() {
-                            this.host.update(cx, |h, cx| h.fire(handler, args, cx));
-                        }
-                        cx.notify();
-                    }));
+                row = row.on_click(cx.listener(move |this, _, _, cx| {
+                    this.state.borrow_mut().menu = None;
+                    if let Some((handler, args)) = fire.clone() {
+                        this.host.update(cx, |h, cx| h.fire(handler, args, cx));
+                    }
+                    cx.notify();
+                }));
             }
             panel = panel.child(row);
         }

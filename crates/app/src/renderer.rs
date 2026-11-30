@@ -391,6 +391,10 @@ pub struct Frame {
     /// The command-line palette is at the bottom of the editor; the next
     /// frame keeps it there unless it must move (see `Layout::cmdline_below`).
     pub cmdline_below: bool,
+    /// Where Neovim placed its mouse menu (`UiState::mouse_menu`), relative
+    /// to the editor's origin. Its grid isn't drawn: the editor shows the
+    /// GUI's own menu here instead.
+    pub mouse_menu_at: Option<Point<Pixels>>,
 }
 
 enum Item {
@@ -766,10 +770,16 @@ pub fn build_frame(
     let metrics = fonts.main;
     let (cols, rows) = metrics.grid_size(layout.area);
     let offset = point(px(0.), layout.tabline_height);
+    let mut boxes = grid_boxes(ui, fonts, offset, layout.area, &layout.strips);
+    // The mouse menu's grid is left out: neither drawn nor hit.
+    let mouse_menu_at = ui.mouse_menu().and_then(|menu| {
+        let at = boxes.iter().position(|b| b.grid == menu.grid)?;
+        Some(boxes.remove(at).origin)
+    });
     let mut b = Builder {
         ui,
         m: metrics,
-        boxes: grid_boxes(ui, fonts, offset, layout.area, &layout.strips),
+        boxes,
         strips: layout.strips,
         window,
         chrome: Chrome::from_ui(ui),
@@ -787,6 +797,7 @@ pub fn build_frame(
             above: 0,
             strip_covers: Vec::new(),
             cmdline_below: false,
+            mouse_menu_at,
         },
         offset,
         cols: cols as usize,
@@ -903,6 +914,7 @@ pub fn build_grid_frame(
             above: 0,
             strip_covers: Vec::new(),
             cmdline_below: false,
+            mouse_menu_at: None,
         },
         offset: point(px(0.), px(0.)),
         cols: grid.width,

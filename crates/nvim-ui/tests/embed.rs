@@ -830,3 +830,59 @@ fn completion_docs_float_beside_the_reported_menu() {
     drain_hovers(&rx, &mut ui, 300);
     assert_eq!(lua(&nvim, docs).as_str(), Some(""));
 }
+
+#[test]
+fn mouse_menu_is_read_from_its_grid_and_answered_with_a_click() {
+    let Some((nvim, rx)) = spawn() else { return };
+    block_on(nvim.ui_attach(60, 15, &UiOptions::default())).expect("ui_attach");
+    let mut ui = nvim_ui::ui::UiState::new();
+    let mut pending = Vec::new();
+    let mut pump = |ui: &mut nvim_ui::ui::UiState, done: &dyn Fn(&nvim_ui::ui::UiState) -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
+            drain(&rx, ui, &mut pending, 20);
+            if done(ui) {
+                return;
+            }
+        }
+        panic!("timed out; mouse menu: {:?}", ui.mouse_menu());
+    };
+    pump(&mut ui, &|ui| ui.grids.contains_key(&2));
+    block_on(nvim.command("set mousemodel=popup_setpos")).expect("mousemodel");
+
+    // A right click shows Neovim's default PopUp menu, which it draws itself.
+    nvim.send_mouse("right", "press", "", 2, 3, 5).unwrap();
+    pump(&mut ui, &|ui| {
+        ui.mouse_menu().is_some_and(|m| m.items.len() > 3)
+    });
+    let menu = ui.mouse_menu().unwrap();
+    let items: Vec<_> = menu.items.iter().map(|i| i.as_deref()).collect();
+    assert_eq!(
+        items,
+        [
+            Some("Inspect"),
+            None,
+            Some("Paste"),
+            Some("Select All"),
+            None,
+            Some("How-to disable mouse")
+        ]
+    );
+    // The completion menu stays external.
+    assert!(ui.popupmenu.is_none());
+
+    // Clicking an entry's row runs it and closes the menu.
+    nvim.send_mouse("left", "press", "", menu.grid, 3, 0)
+        .unwrap();
+    pump(&mut ui, &|ui| {
+        ui.mouse_menu().is_none() && ui.mode == "visual"
+    });
+
+    // A menu shown again is a new one.
+    nvim.send_input("<Esc>").unwrap();
+    nvim.send_mouse("right", "press", "", 2, 3, 5).unwrap();
+    pump(&mut ui, &|ui| ui.mouse_menu().is_some());
+    assert_ne!(ui.mouse_menu().unwrap().serial, menu.serial);
+    nvim.send_input("<Esc>").unwrap();
+    pump(&mut ui, &|ui| ui.mouse_menu().is_none());
+}

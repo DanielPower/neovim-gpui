@@ -43,6 +43,20 @@ struct MouseDrag {
     last_cell: (i64, i64),
 }
 
+/// Neovim's mouse menu (`UiState::mouse_menu`) as the GUI shows it: the
+/// entry the keyboard is on, and whether it was answered already.
+#[derive(Default)]
+struct MouseMenuState {
+    /// The menu this is about.
+    serial: u64,
+    selected: Option<usize>,
+    /// An entry was picked or the menu cancelled: it's hidden, and nothing
+    /// more is sent, until Neovim closes it and shows another.
+    answered: bool,
+    /// Where the click that closed it landed.
+    dismissed_at: Option<Point<Pixels>>,
+}
+
 /// Why Neovim isn't running, for the error screen.
 struct StartError {
     message: String,
@@ -146,6 +160,8 @@ pub struct Editor {
     scrollbars: HashMap<GridId, f32>,
     /// The size last asked for each external window's grid.
     external_sizes: HashMap<GridId, (u64, u64)>,
+    /// The GUI's side of Neovim's mouse menu.
+    mouse_menu: MouseMenuState,
     _io_task: Option<gpui::Task<()>>,
     _subscriptions: Vec<gpui::Subscription>,
 }
@@ -262,6 +278,7 @@ impl Editor {
             scroll_remainder: Point::default(),
             ime_cursor: None,
             cmdline_below: false,
+            mouse_menu: MouseMenuState::default(),
             pum_bounds: None,
             tab_hits: Vec::new(),
             tab_hover: None,
@@ -449,6 +466,136 @@ impl Editor {
         self.send(|nvim| nvim.send_input(keys));
     }
 
+    /// Neovim's mouse menu, while it shows and the GUI hasn't answered it.
+    fn open_mouse_menu(&mut self) -> Option<nvim_ui::ui::MouseMenu> {
+        let menu = self.ui.mouse_menu()?;
+        if menu.serial != self.mouse_menu.serial {
+            self.mouse_menu = MouseMenuState {
+                serial: menu.serial,
+                ..Default::default()
+            };
+        }
+        (!self.mouse_menu.answered).then_some(menu)
+    }
+
+    /// Run a mouse menu entry: a click on its row of Neovim's menu grid,
+    /// which Neovim is waiting for.
+    fn pick_mouse_menu(&mut self, index: usize) {
+        let Some(menu) = self.open_mouse_menu() else {
+            return;
+        };
+        if menu.items.get(index).is_none_or(|i| i.is_none()) {
+            return;
+        }
+        self.mouse_menu.answered = true;
+        self.send(|nvim| nvim.send_mouse("left", "press", "", menu.grid, index as u64, 0));
+    }
+
+    /// Close the mouse menu without running anything. Returns whether it
+    /// was open.
+    fn cancel_mouse_menu(&mut self) -> bool {
+        if self.open_mouse_menu().is_none() {
+            return false;
+        }
+        self.mouse_menu.answered = true;
+        self.send(|nvim| nvim.send_input("<Esc>"));
+        true
+    }
+
+    /// Keys while the mouse menu is open: move, run, close. Any other key
+    /// closes it and goes on to Neovim. Returns whether the key was handled.
+    fn mouse_menu_key(&mut self, k: &gpui::Keystroke) -> bool {
+        let Some(menu) = self.open_mouse_menu() else {
+            return false;
+        };
+        let Some(lhs) = keystroke_to_nvim(k, ALT_IS_META).or_else(|| {
+            k.key_char
+                .clone()
+                .filter(|c| !c.is_empty())
+                .map(|c| escape_text(&c))
+        }) else {
+            return false;
+        };
+        let selectable: Vec<bool> = menu.items.iter().map(Option::is_some).collect();
+        let selected = self.mouse_menu.selected;
+        match lhs.as_str() {
+            "j" | "<Down>" | "<C-n>" | "<Tab>" => {
+                self.mouse_menu.selected = crate::elements::menu_step(&selectable, selected, true);
+            }
+            "k" | "<Up>" | "<C-p>" | "<S-Tab>" => {
+                self.mouse_menu.selected = crate::elements::menu_step(&selectable, selected, false);
+            }
+            "<CR>" | "<Space>" => match selected {
+                Some(i) => self.pick_mouse_menu(i),
+                None => {
+                    self.cancel_mouse_menu();
+                }
+            },
+            "<Esc>" | "<C-c>" => {
+                self.cancel_mouse_menu();
+            }
+            _ => {
+                self.cancel_mouse_menu();
+                return false;
+            }
+        }
+        true
+    }
+
+    /// The mouse menu, drawn like the docks' context menus where Neovim
+    /// placed its own (whose grid isn't drawn).
+    fn mouse_menu_view(
+        &mut self,
+        frame: &Frame,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        let menu = self.open_mouse_menu()?;
+        let at = frame.mouse_menu_at?;
+        let origin = self.bounds.get().map_or(at, |b| b.origin + at);
+        let chrome = crate::theme::Chrome::from_ui(&self.ui);
+        let ui = self.ui_metrics();
+        let mut panel = crate::elements::menu_panel("mouse-menu", chrome)
+            .font(self.ui_font())
+            .text_size(ui.text);
+        for (i, item) in menu.items.iter().enumerate() {
+            let Some(label) = item else {
+                panel = panel.child(crate::elements::menu_separator(chrome));
+                continue;
+            };
+            let on = self.mouse_menu.selected == Some(i);
+            let (row, _) = crate::elements::menu_row(("mouse-menu-item", i), chrome, ui, on, false);
+            panel = panel.child(
+                row.child(gpui::SharedString::from(label.clone()))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.pick_mouse_menu(i);
+                        cx.notify();
+                    }))
+                    // Let go of the right button that opened the menu on
+                    // an entry: that entry, as in Neovim.
+                    .on_mouse_up(
+                        MouseButton::Right,
+                        cx.listener(move |this, _, _, cx| {
+                            this.pick_mouse_menu(i);
+                            cx.notify();
+                        }),
+                    ),
+            );
+        }
+        // A click anywhere else closes it, and the editor lets that click
+        // go (see `mouse_down`).
+        let panel = panel.on_mouse_down_out(cx.listener(|this, e: &MouseDownEvent, _, cx| {
+            if this.cancel_mouse_menu() {
+                this.mouse_menu.dismissed_at = Some(e.position);
+            }
+            cx.notify();
+        }));
+        Some(
+            gpui::deferred(gpui::anchored().position(origin).child(panel))
+                .with_priority(1)
+                .into_any_element(),
+        )
+    }
+
     fn in_visual_mode(&self) -> bool {
         self.ui.mode.starts_with("visual") || self.ui.mode.starts_with("select")
     }
@@ -482,6 +629,11 @@ impl Editor {
         }
         self.cursor_activity = Instant::now();
         let k = &event.keystroke;
+        if self.mouse_menu_key(k) {
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         if event.prefer_character_input && k.key_char.is_some() {
             return;
         }
@@ -622,6 +774,15 @@ impl Editor {
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.focus_handle.focus(window, cx);
+        // A click off the mouse menu closes it, and goes no further, as in
+        // other apps; a right click then opens it again where it is (Neovim
+        // shows it for the right press that follows).
+        let dismissed =
+            self.cancel_mouse_menu() || self.mouse_menu.dismissed_at.take() == Some(event.position);
+        if dismissed && event.button != MouseButton::Right {
+            cx.notify();
+            return;
+        }
         // Clicking a message answers a hit-enter prompt, or dismisses it.
         if let Some(&(_, serial)) = self
             .message_hits
@@ -682,6 +843,13 @@ impl Editor {
     }
 
     fn mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        // The right press that opened the mouse menu ends on the menu, not
+        // in Neovim, which would take the pointer's cell for its own
+        // drawing of the menu.
+        if self.ui.mouse_menu().is_some() {
+            self.drag = None;
+            return;
+        }
         let Some(drag) = self.drag else {
             let hover = self.tab_hit(self.local(event.position));
             if hover != self.tab_hover {
@@ -759,6 +927,9 @@ impl Editor {
 
     fn mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         let Some(drag) = self.drag.take() else { return };
+        if self.ui.mouse_menu().is_some() {
+            return;
+        }
         cx.notify();
         let (r, c) = self
             .cell_in_grid(drag.grid, self.local(event.position))
@@ -1480,6 +1651,7 @@ impl Editor {
         let pointer = self.pointer;
         let dragging = self.drag.is_some();
         let shared_bounds = self.bounds.clone();
+        let mouse_menu = self.mouse_menu_view(&frame, cx);
         div()
             .size_full()
             .bg(frame.background)
@@ -1565,6 +1737,7 @@ impl Editor {
                 )
                 .size_full(),
             )
+            .children(mouse_menu)
             .into_any_element()
     }
 }
