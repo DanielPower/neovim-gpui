@@ -181,6 +181,9 @@ pub fn tabs(t: Tabs, ctx: &Ctx, path: &str) -> AnyElement {
         }
     };
 
+    // Where the keyboard is (design guide, "Focus and state"): the accent
+    // marks the current tab only while this dock has focus.
+    let focused = ctx.state.borrow().focused;
     let tab = |item: &TabItem, i: usize| -> AnyElement {
         let selected = t.active == Some(item.key.as_str());
         let select = fire(t.on_select, &item.key);
@@ -191,13 +194,13 @@ pub fn tabs(t: Tabs, ctx: &Ctx, path: &str) -> AnyElement {
             .flex()
             .flex_row()
             .items_center()
-            .gap_1()
+            .gap(px(6.))
             .px_2()
             .h(ctx.host.ui.row)
             .min_w_0()
             .cursor_pointer()
             .text_color(chrome.tab_fg)
-            .hover(move |s| s.text_color(chrome.tab_active_fg).bg(chrome.hover_bg))
+            .when(!selected, |d| d.hover(move |s| s.bg(chrome.hover_bg)))
             .on_click(move |_, _, cx| select(cx))
             .on_mouse_down(MouseButton::Middle, move |_, _, cx| {
                 cx.stop_propagation();
@@ -206,8 +209,15 @@ pub fn tabs(t: Tabs, ctx: &Ctx, path: &str) -> AnyElement {
         d = if vertical {
             d.mx_1()
                 .rounded(crate::theme::RADIUS_ROW)
-                .when(selected, |d| {
-                    d.bg(chrome.selection_bg).text_color(chrome.selection_fg)
+                .when(selected && focused, |d| {
+                    d.bg(chrome.selection_bg)
+                        .text_color(chrome.selection_fg)
+                        .border_1()
+                        .border_color(chrome.accent_line)
+                })
+                .when(selected && !focused, |d| {
+                    d.bg(chrome.selection_inactive_bg)
+                        .text_color(chrome.panel_fg)
                 })
         } else {
             d.flex_none()
@@ -216,8 +226,11 @@ pub fn tabs(t: Tabs, ctx: &Ctx, path: &str) -> AnyElement {
                 .border_b_2()
                 .border_color(gpui::transparent_black())
                 .when(selected, |d| {
-                    d.text_color(chrome.tab_active_fg)
-                        .border_color(chrome.accent)
+                    d.text_color(chrome.panel_fg).border_color(if focused {
+                        chrome.accent
+                    } else {
+                        chrome.border_strong
+                    })
                 })
         };
         if let Some(glyph) = &item.icon {
@@ -239,12 +252,12 @@ pub fn tabs(t: Tabs, ctx: &Ctx, path: &str) -> AnyElement {
                     .id(SharedString::from(format!("{id}:tab{i}:close")))
                     .flex_none()
                     .px(px(3.))
-                    .rounded_sm()
+                    .rounded(crate::theme::RADIUS_SM)
                     .text_color(chrome.muted)
                     // Only on the selected tab and the one under the mouse.
                     .when(!selected, |d| d.invisible())
                     .group_hover(group, |s| s.visible())
-                    .hover(move |s| s.bg(chrome.hover_bg).text_color(chrome.tab_active_fg))
+                    .hover(move |s| s.bg(chrome.hover_bg).text_color(chrome.panel_fg))
                     .on_click(move |_, _, cx| {
                         cx.stop_propagation();
                         close(cx)
