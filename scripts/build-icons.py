@@ -29,6 +29,7 @@ ICONS = [
     "chevron-down", "chevron-right", "chevrons-down-up", "x", "plus", "minus",
     "check", "circle-x", "triangle-alert", "info", "circle-help",
     "circle-check", "file", "folder", "panels-top-left", "ellipsis",
+    "panel-left", "panel-right", "panel-bottom",
     # Completion kinds
     "square-function", "variable", "tag", "box", "component", "list", "type",
     "hash", "package", "key", "sigma", "scissors", "text", "link", "zap",

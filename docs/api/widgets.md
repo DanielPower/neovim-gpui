@@ -114,12 +114,20 @@ vim.g.neovim_gpui = {
   layout = {
     left = { "my-plugin.panel" },                -- widgets, in order
     status = { right = { "search", "ruler" } },  -- status items, left to right
+    titlebar = { left = { "project", "branch" }, center = { "title" } },
   },
 }
 ```
 
-The built-in status items are `mode`, `layouts`, `showcmd`, `search` and
-`ruler`.
+`status` is the status bar along the bottom and `titlebar` the bar along the
+top; each takes `left`, `center` and `right`. An item named in one zone
+goes there, whatever its plugin asked for.
+
+The built-in status items are `mode`, `showcmd`, `search` and `ruler` (in
+the status bar), and `project` (the folder, click to open another),
+`layouts` (Neovim's tab pages, when there are two or more), `title` (the
+window's title, as the system's title bar would show it) and `docks`
+(buttons that show and hide the docks), which start in the title bar.
 
 ## Remembering things between sessions
 

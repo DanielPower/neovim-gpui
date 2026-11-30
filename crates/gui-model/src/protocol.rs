@@ -893,10 +893,16 @@ impl Op {
             "focus_editor" => Op::FocusEditor,
             "status" => Op::Status(StatusSpec {
                 id: id()?,
-                align: get(v, "align")
-                    .and_then(Value::as_str)
-                    .and_then(crate::layout::Align::parse)
-                    .unwrap_or(crate::layout::Align::Left),
+                align: {
+                    use crate::layout::{Align, Bar};
+                    let bar = get_str(v, "bar")
+                        .and_then(|b| Bar::parse(&b))
+                        .unwrap_or(Bar::Bottom);
+                    get(v, "align")
+                        .and_then(Value::as_str)
+                        .and_then(|a| Align::parse_in(a, bar))
+                        .unwrap_or(Align::of(bar)[0])
+                },
                 priority: get_i64(v, "priority").unwrap_or(100),
                 icon: get_str(v, "icon"),
                 icon_hl: get_str(v, "icon_hl"),

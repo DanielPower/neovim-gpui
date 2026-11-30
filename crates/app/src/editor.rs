@@ -520,6 +520,12 @@ impl Editor {
         self.focus_handle.clone()
     }
 
+    /// The window's title and whether the buffer has unsaved changes, as
+    /// last given to the window (the `title` status item shows it).
+    pub fn window_title(&self) -> Option<(&str, bool)> {
+        self.shown_title.as_ref().map(|(t, m, _)| (t.as_str(), *m))
+    }
+
     pub fn ui(&self) -> &UiState {
         &self.ui
     }

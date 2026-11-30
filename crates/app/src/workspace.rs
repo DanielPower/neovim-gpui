@@ -8,9 +8,9 @@
 use gpui::{
     AnyElement, App, Bounds, Context, DispatchPhase, DragMoveEvent, Entity, FontWeight,
     HighlightStyle, MouseButton, MouseUpEvent, Pixels, Point, SharedString, StyleRefinement,
-    StyledText, Window, WindowHandle, canvas, div, prelude::*, px,
+    StyledText, Window, WindowHandle, canvas, div, prelude::*, px, relative,
 };
-use gui_model::layout::{Align, MIN_DOCK_SIZE, Side};
+use gui_model::layout::{Align, Bar, MIN_DOCK_SIZE, Side};
 use gui_model::protocol::StatusSpec;
 use nvim_ui::SpawnConfig;
 use nvim_ui::redraw::StyledChunk;
@@ -115,7 +115,10 @@ impl Workspace {
         // Before layout runs, guess how much room the frame takes so the
         // first grid is about the right size: the status bar. Docks show only
         // once widgets register, after startup.
-        let reserved = gpui::size(px(0.), crate::theme::UiMetrics::default().status);
+        let reserved = gpui::size(
+            px(0.),
+            crate::theme::UiMetrics::default().status + crate::theme::UiMetrics::default().tab_bar,
+        );
         let editor = cx.new(|cx| Editor::new(config, reserved, window, cx));
         let chrome = Chrome::from_ui(editor.read(cx).ui());
         let host = cx.new(|_| Host::new(editor.downgrade(), chrome));
@@ -652,6 +655,50 @@ impl Workspace {
                 *on_click,
                 tooltip.clone(),
             )
+        } else if id == "title" {
+            let (title, modified) = editor.window_title()?;
+            // "name — folder": the name stands out, the folder is muted and
+            // gives way first when there's no room.
+            let (name, rest) = match title.split_once(" — ") {
+                Some((name, rest)) => (name, Some(rest)),
+                None => (title, None),
+            };
+            let row = div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .min_w_0()
+                .overflow_hidden()
+                .gap(px(6.))
+                .text_size(metrics.text)
+                .child(
+                    div()
+                        .flex_none()
+                        .text_color(chrome.panel_fg)
+                        .child(SharedString::from(name.to_string())),
+                )
+                .when(modified, |d| {
+                    d.child(
+                        div()
+                            .flex_none()
+                            .size(px(6.))
+                            .rounded_full()
+                            .bg(chrome.muted),
+                    )
+                })
+                .when_some(rest, |d, rest| {
+                    d.child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(chrome.muted)
+                            .child(SharedString::from(rest.to_string())),
+                    )
+                });
+            (row.into_any_element(), title.to_string(), None, None)
+        } else if id == "docks" {
+            let row = self.dock_toggles(editor, host, chrome);
+            (row, String::from("Docks"), None, None)
         } else if id == "layouts" {
             let row = self.layouts(editor, host, chrome)?;
             (row, String::from("Layouts"), None, None)
@@ -728,7 +775,10 @@ impl Workspace {
         let mut item = div()
             .id(SharedString::from(format!("status-{id}")))
             .flex()
-            .flex_none()
+            // The title gives way when the bar is full; other items keep
+            // their size.
+            .when(id != "title", |d| d.flex_none())
+            .when(id == "title", |d| d.min_w_0().overflow_hidden())
             .items_center()
             .h(metrics.status - px(6.))
             .px(px(6.))
@@ -761,6 +811,47 @@ impl Workspace {
             item = item.tooltip(crate::elements::tooltip(tip, chrome));
         }
         Some(item.into_any_element())
+    }
+
+    /// Buttons that show and hide the left, bottom and right docks.
+    fn dock_toggles(&self, editor: &Editor, host: &Host, chrome: Chrome) -> AnyElement {
+        let metrics = editor.ui_metrics();
+        let button = |side: Side, icon: &'static str, label: &'static str| {
+            let on = host.layout.visible(side);
+            let host_entity = self.host.clone();
+            div()
+                .id(SharedString::from(format!("dock-toggle-{label}")))
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(metrics.status - px(6.))
+                .rounded(crate::theme::RADIUS_SM)
+                .cursor_pointer()
+                .hover(move |s| s.bg(chrome.hover_bg))
+                .tooltip(crate::elements::tooltip(
+                    format!("{} the {label} dock", if on { "Hide" } else { "Show" }),
+                    chrome,
+                ))
+                .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    host_entity.update(cx, |h, cx| h.toggle_dock(side, cx));
+                })
+                .child(crate::elements::icon_sized(
+                    host,
+                    icon,
+                    metrics.icon * 0.9,
+                    if on { chrome.panel_fg } else { chrome.muted },
+                ))
+        };
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(2.))
+            .child(button(Side::Left, "panel-left", "left"))
+            .child(button(Side::Bottom, "panel-bottom", "bottom"))
+            .child(button(Side::Right, "panel-right", "right"))
+            .into_any_element()
     }
 
     /// Neovim's tab pages, as layouts in the status bar: one pill each,
@@ -856,9 +947,23 @@ impl Workspace {
         Some(row.into_any_element())
     }
 
-    fn status_bar(&self, chrome: Chrome, editor: &Editor, height: Pixels, cx: &App) -> AnyElement {
+    /// The status bar (`Bar::Bottom`) or the title bar (`Bar::Top`): the
+    /// same status items in three zones each. The title bar is also where
+    /// the window is dragged from, and holds the window controls when we
+    /// draw our own decorations.
+    fn bar(
+        &self,
+        bar: Bar,
+        chrome: Chrome,
+        editor: &Editor,
+        window: &Window,
+        cx: &App,
+    ) -> AnyElement {
         let host = self.host.read(cx);
-        let half = |align: Align| -> Vec<AnyElement> {
+        let metrics = editor.ui_metrics();
+        let top = bar == Bar::Top;
+        let [left_zone, center_zone, right_zone] = Align::of(bar);
+        let zone = |align: Align| -> Vec<AnyElement> {
             host.layout
                 .status(align)
                 .into_iter()
@@ -866,7 +971,7 @@ impl Workspace {
                 .filter_map(|(i, id)| self.status_item(id, align, i, editor, host, chrome))
                 .collect()
         };
-        let (left, right) = (half(Align::Left), half(Align::Right));
+        let (left, center, right) = (zone(left_zone), zone(center_zone), zone(right_zone));
         let drop_at = |align: Align, index: usize| {
             let host = self.host.clone();
             move |d: &DraggedStatus, _: &mut Window, cx: &mut App| {
@@ -874,18 +979,58 @@ impl Workspace {
                 host.update(cx, |h, cx| h.move_status(&id, align, index, cx));
             }
         };
-        let left_count = host.layout.status(Align::Left).len();
-        let right_count = host.layout.status(Align::Right).len();
+        let left_count = host.layout.status(left_zone).len();
+        // The free space beside the centre zone: dropping there puts an item
+        // at the end of the left zone or the start of the right one. In the
+        // title bar it's also what drags the window.
         let gap = |id: &'static str, align: Align, index: usize| {
-            div()
+            let gap = div()
                 .id(id)
                 .flex_1()
+                .min_w(px(8.))
                 .h_full()
                 .drag_over::<DraggedStatus>(move |s, _, _, _| s.bg(chrome.hover_bg))
-                .on_drop(drop_at(align, index))
+                .on_drop(drop_at(align, index));
+            if top {
+                crate::titlebar::draggable(gap).into_any_element()
+            } else {
+                gap.into_any_element()
+            }
         };
-        div()
-            .id("status-bar")
+        let (left_gap, right_gap) = if top {
+            ("title-gap-left", "title-gap-right")
+        } else {
+            ("status-gap-left", "status-gap-right")
+        };
+        let controls = top && crate::titlebar::draws_controls(window);
+        let height = if top {
+            metrics.tab_bar - px(4.)
+        } else {
+            status_height(editor)
+        };
+        let side = |id: &'static str| {
+            div()
+                .id(id)
+                .flex()
+                .flex_row()
+                .items_center()
+                // As wide as their items, sharing the space left over, so
+                // the centre zone is centred while there's room and gives
+                // way first when there isn't.
+                .flex_grow(1.)
+                .flex_basis(relative(0.))
+                .h_full()
+                .gap(px(2.))
+        };
+        let right_count = host.layout.status(right_zone).len();
+        let end = div()
+            .id(if top { "title-end" } else { "status-end" })
+            .w(px(4.))
+            .h_full()
+            .flex_none()
+            .on_drop(drop_at(right_zone, right_count));
+        let el = div()
+            .id(if top { "title-bar" } else { "status-bar" })
             .flex()
             .flex_row()
             .flex_none()
@@ -893,28 +1038,52 @@ impl Workspace {
             .w_full()
             .h(height)
             .overflow_hidden()
-            .px(px(4.))
             .gap(px(2.))
             .bg(chrome.status_bg)
             .text_color(chrome.status_fg)
-            .text_size(editor.ui_metrics().small)
-            .border_t_1()
+            .text_size(metrics.small)
             .border_color(chrome.border)
-            .children(left)
-            // The space between the halves: dropping in its left part puts
-            // an item at the end of the left half, in its right part at the
-            // start of the right half.
-            .child(gap("status-gap-left", Align::Left, left_count))
-            .child(gap("status-gap-right", Align::Right, 0))
-            .children(right)
+            .map(|d| {
+                if !top {
+                    d.border_t_1().px(px(4.))
+                } else if cfg!(target_os = "macos") && !window.is_fullscreen() {
+                    d.border_b_1().pl(crate::titlebar::TRAFFIC_LIGHTS)
+                } else {
+                    d.border_b_1().pl(px(4.))
+                }
+            })
+            .child(
+                side(if top { "title-left" } else { "status-left" })
+                    .children(left)
+                    .child(gap(left_gap, left_zone, left_count)),
+            )
             .child(
                 div()
-                    .id("status-end")
-                    .w(px(4.))
-                    .h_full()
-                    .on_drop(drop_at(Align::Right, right_count)),
+                    .flex()
+                    .flex_row()
+                    .flex_shrink(8.)
+                    .min_w_0()
+                    .overflow_hidden()
+                    .items_center()
+                    .gap(px(2.))
+                    .children(center),
             )
-            .into_any_element()
+            .child(
+                side(if top { "title-right" } else { "status-right" })
+                    .child(gap(right_gap, right_zone, 0))
+                    .children(right),
+            )
+            .when(!controls, |d| d.child(end))
+            .when(controls, |d| {
+                d.child(crate::titlebar::controls(
+                    chrome.panel_fg,
+                    chrome.hover_bg,
+                    chrome.error,
+                    crate::theme::on_color(chrome.error, chrome),
+                    height,
+                ))
+            });
+        el.into_any_element()
     }
 }
 
@@ -969,7 +1138,8 @@ impl Render for Workspace {
         let chrome = Chrome::from_ui(editor.ui());
         let font = editor.ui_font();
         let font_size = editor.ui_metrics().text;
-        let status_bar = self.status_bar(chrome, editor, status_height(editor), cx);
+        let status_bar = self.bar(Bar::Bottom, chrome, editor, window, cx);
+        let title_bar = self.bar(Bar::Top, chrome, editor, window, cx);
         let layout = &self.host.read(cx).layout;
         let show = |side| layout.visible(side);
         let size = |side| px(layout.dock(side).size);
@@ -1028,7 +1198,7 @@ impl Render for Workspace {
             );
         }
 
-        div()
+        let content = div()
             .size_full()
             .flex()
             .flex_col()
@@ -1101,9 +1271,11 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &menu::ToggleBottomDock, _, cx| {
                 this.toggle_dock(Side::Bottom, cx)
             }))
+            .child(title_bar)
             .child(row)
             .child(status_bar)
-            .children(self.picker.as_ref().map(|(view, _, _)| view.clone()))
+            .children(self.picker.as_ref().map(|(view, _, _)| view.clone()));
+        crate::titlebar::frame(content.into_any_element(), chrome.border_strong, window)
     }
 }
 

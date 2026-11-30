@@ -112,6 +112,13 @@ pub fn open(
         WindowOptions {
             window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
             app_id: Some("neovim-gpui".into()),
+            // We draw our own title bar (see titlebar.rs).
+            titlebar: Some(gpui::TitlebarOptions {
+                title: None,
+                appears_transparent: true,
+                traffic_light_position: Some(point(px(12.), px(10.))),
+            }),
+            window_decorations: Some(gpui::WindowDecorations::Client),
             ..Default::default()
         },
         |window, cx| cx.new(|cx| Workspace::new(config, import, window, cx)),

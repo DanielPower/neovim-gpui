@@ -38,7 +38,13 @@ fn start_with(env: Vec<(std::ffi::OsString, std::ffi::OsString)>) -> Option<Gui>
     let info = block_on(nvim.get_api_info()).expect("api info");
     block_on(nvim.install_config_hook(info.channel_id)).expect("hook");
     block_on(nvim.ui_attach(80, 24, &UiOptions::default())).expect("ui_attach");
-    Some(Gui { nvim, rx })
+    let gui = Gui { nvim, rx };
+    // The runtime's own items (the folder in the title bar) come first.
+    gui.ops_until(|ops| {
+        ops.iter()
+            .any(|op| matches!(op, Op::Status(s) if s.id == "project"))
+    });
+    Some(gui)
 }
 
 impl Gui {
