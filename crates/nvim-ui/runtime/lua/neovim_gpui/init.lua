@@ -101,10 +101,15 @@ local function use_group(name)
 end
 
 local handler_owner = {}
--- A widget's handlers from the render before the last, kept alive until
--- the next one: until the GUI has drawn a new tree, a click or a key can
--- still come with the old ids.
+-- A widget's handlers from its older trees, kept alive until the GUI has
+-- the newer ones: until then, a click or a key comes with the old ids
+-- (a click on a leaf calls on_select and on_open with the same tree's ids,
+-- and on_select may well render). [owner] = { { gen = n, ids = {...} } },
+-- oldest first. The GUI says when it has a tree (M._applied); the tree
+-- before that one stays too, for the frame drawn before it arrived. At
+-- most MAX_GENS are kept, for a window that never answers.
 local owner_prev = {}
+local MAX_GENS = 16
 -- Handlers of elements that keep their identity across renders (a text
 -- field's on_change and on_submit, by the field's key): [id] = slot, and
 -- [owner][slot] = the newest id. An event for a retired id goes to the
@@ -124,17 +129,33 @@ end
 
 local function release(owner)
   drop(owner_handlers[owner])
-  drop(owner_prev[owner])
+  for _, g in ipairs(owner_prev[owner] or {}) do
+    drop(g.ids)
+  end
   owner_prev[owner] = nil
   owner_handlers[owner] = {}
 end
 
---- Like release, for a widget setting a new tree: the last generation
---- stays alive until the next set (see owner_prev).
-local function retire(owner)
-  drop(owner_prev[owner])
-  owner_prev[owner] = owner_handlers[owner]
+--- Like release, for a widget setting a new tree: the handlers of tree
+--- `gen` (the one being replaced) stay alive until the GUI has a newer
+--- tree (see owner_prev and M._applied).
+local function retire(owner, gen)
+  local gens = owner_prev[owner] or {}
+  owner_prev[owner] = gens
+  gens[#gens + 1] = { gen = gen, ids = owner_handlers[owner] }
+  while #gens > MAX_GENS do
+    drop(table.remove(gens, 1).ids)
+  end
   owner_handlers[owner] = {}
+end
+
+--- The GUI has tree `gen` of an owner: drop the handlers of the trees
+--- before the one before it.
+local function applied(owner, gen)
+  local gens = owner_prev[owner]
+  while gens and gens[1] and gens[1].gen < gen - 1 do
+    drop(table.remove(gens, 1).ids)
+  end
 end
 
 local function handler(owner, fn, slot)
@@ -421,17 +442,21 @@ local function with_choices(el)
       c.value = c.label
     end
     by_string[tostring(c.value)] = c.value
-    c.value = tostring(c.value)
+    -- Numbers go as numbers (the GUI compares values as text); anything
+    -- else that isn't a string as its text.
+    if type(c.value) ~= "number" then
+      c.value = tostring(c.value)
+    end
     items[i] = c
   end
   copy.items = items
-  if el.value ~= nil then
+  if el.value ~= nil and type(el.value) ~= "number" then
     copy.value = tostring(el.value)
   end
   if type(el.on_change) == "function" then
     local fn = el.on_change
     copy.on_change = function(value)
-      local v = by_string[value]
+      local v = by_string[tostring(value)]
       if v == nil then
         v = value
       end
@@ -782,6 +807,9 @@ end
 ---             in Neovim key notation ("<CR>", "j", "<C-r>")
 ---   on_show   called when the widget's tab becomes visible
 ---   on_hide   called when it's hidden
+---   on_focus  called when the keyboard comes into the widget (its dock,
+---             a text field in it, or a Neovim window it shows)
+---   on_blur   called when the keyboard leaves it
 ---   render    optional function(widget) returning the element tree; called
 ---             by widget:render()
 ---
@@ -801,6 +829,9 @@ function M.widget(spec)
     order = spec.order or 100,
     on_show = spec.on_show,
     on_hide = spec.on_hide,
+    on_focus = spec.on_focus,
+    on_blur = spec.on_blur,
+    focused = false,
     render_fn = spec.render,
     visible = false,
     _key_fns = {},
@@ -821,12 +852,13 @@ end
 
 --- Replace the widget's content with an element tree.
 function Widget:set(tree)
-  retire(self)
+  self._gen = (self._gen or 0) + 1
+  retire(self, self._gen - 1)
   self._tree = tree
   self._wanted = {}
   local out = serialize(self, tree)
   close_views(self, self._wanted)
-  M._send({ op = "tree", id = self.id, tree = out })
+  M._send({ op = "tree", id = self.id, tree = out, gen = self._gen })
 end
 
 --- The window of a gui.buffer element (by its key), while it's open.
@@ -873,14 +905,22 @@ function Widget:show()
   M._send({ op = "show", id = self.id })
 end
 
---- Show the widget and give it keyboard focus.
-function Widget:focus()
+--- Show the widget and give it keyboard focus. In a widget that shows a
+--- Neovim window (gui.buffer), the cursor goes into the window, unless
+--- opts.view = false: then the widget's lists and keys get the keyboard.
+function Widget:focus(opts)
   -- A widget showing a Neovim window: the keyboard goes there.
   local key = next(self._wanted or {})
-  if key then
+  if key and not (opts and opts.view == false) then
     return self:focus_view(key)
   end
   M._send({ op = "focus", id = self.id })
+end
+
+--- Show the widget and put the keyboard in its text field (gui.input) with
+--- this key, as a widget key such as "/" for a filter field might.
+function Widget:focus_input(key)
+  M._send({ op = "focus", id = self.id, input = tostring(key) })
 end
 
 function Widget:remove()
@@ -913,8 +953,10 @@ function M.focus_editor()
 end
 
 --- Open a file in the editor at a line (and column, from 1), in the
---- window last used for editing, and give the editor the keyboard.
-function M.open_location(path, line, col)
+--- window last used for editing, and give the editor the keyboard (unless
+--- opts.focus = false, as for a click that should leave the keyboard in
+--- the panel).
+function M.open_location(path, line, col, opts)
   local function is_split(win)
     return vim.api.nvim_win_is_valid(win)
       and vim.api.nvim_win_get_config(win).relative == ""
@@ -941,7 +983,9 @@ function M.open_location(path, line, col)
     pcall(vim.api.nvim_win_set_cursor, win, { line, math.max(0, (col or 1) - 1) })
     vim.cmd("normal! zz")
   end
-  M.focus_editor()
+  if not (opts and opts.focus == false) then
+    M.focus_editor()
+  end
 end
 
 --- The ids of all widgets, sorted.
@@ -1448,6 +1492,20 @@ function Model:children(parent, items)
   change(self, { k = "children", parent = tostring(parent), items = norm_items(items) })
 end
 
+--- Drop a node's loaded children, so `load` runs again: now if the node
+--- is open, else the next time it's opened. For data that went stale
+--- (set() keeps what was loaded under nodes that are still there).
+function Model:unload(key)
+  key = tostring(key)
+  for _, k in ipairs(self._kids[key] or {}) do
+    if self._nodes[k] and self._nodes[k].parent == key then
+      forget(self, k)
+    end
+  end
+  self._kids[key] = nil
+  change(self, { k = "unload", key = key })
+end
+
 --- Open or close a node.
 function Model:expand(key, expanded)
   key = tostring(key)
@@ -1594,6 +1652,14 @@ function M._event(id, args)
   end
 end
 
+--- The GUI has a widget's tree number `gen`: older handlers can go.
+function M._applied(widget_id, gen)
+  local w = widgets[widget_id]
+  if w and type(gen) == "number" then
+    applied(w, gen)
+  end
+end
+
 --- A key the widget declared was pressed while it had focus.
 function M._key(widget_id, lhs)
   local w = widgets[widget_id]
@@ -1710,11 +1776,30 @@ function M._unnotify(id)
   end
 end
 
+--- The keyboard came into a widget or left it.
+function M._focused(widget_id, focused)
+  local w = widgets[widget_id]
+  if not w or w.focused == focused then
+    return
+  end
+  w.focused = focused
+  local fn = focused and w.on_focus or w.on_blur
+  if fn then
+    xpcall(fn, function(e)
+      report(debug.traceback(e, 2))
+    end, w)
+  end
+end
+
 --- A widget's tab was shown or hidden.
 function M._visible(widget_id, visible)
   local w = widgets[widget_id]
   if not w or w.visible == visible then
     return
+  end
+  if not visible and w.focused then
+    -- Its dock closed with the keyboard in it.
+    M._focused(widget_id, false)
   end
   w.visible = visible
   if not visible then

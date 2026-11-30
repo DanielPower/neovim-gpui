@@ -58,6 +58,9 @@ pub struct TextField {
     /// Empty the field when it's submitted (the default; `clear_on_submit
     /// = false` keeps the text, for an editor that saves on Enter).
     pub clear_on_submit: bool,
+    /// Let Ctrl chords it doesn't use go on to what it's in (a widget's
+    /// field: to the widget's keys) instead of stopping them.
+    pub pass_chords: bool,
     selected: Range<usize>,
     reversed: bool,
     marked: Option<Range<usize>>,
@@ -82,6 +85,7 @@ impl TextField {
             last_value: None,
             font: None,
             clear_on_submit: true,
+            pass_chords: false,
             selected: 0..0,
             reversed: false,
             marked: None,
@@ -359,8 +363,10 @@ impl TextField {
             }
             // Typed text comes through the input handler. App shortcuts
             // (Cmd+B) go on to the workspace, which hands them to Neovim;
-            // other chords stop here.
-            _ => (m.control || m.platform) && !crate::input::is_shortcut(k),
+            // With `pass_chords`, Ctrl chords the field doesn't use go on
+            // to its dock, for the widget's and its buttons' keys (the dock
+            // stops the rest); other chords stop here.
+            _ => ((m.control && !self.pass_chords) || m.platform) && !crate::input::is_shortcut(k),
         };
         if handled {
             self.goal_x = None;

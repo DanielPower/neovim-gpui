@@ -127,7 +127,7 @@ fn find_button(el: &Element) -> Option<(&str, u64)> {
 
 fn tree_of<'a>(ops: &'a [Op], widget: &str) -> Option<&'a Element> {
     ops.iter().rev().find_map(|op| match op {
-        Op::Tree { id, tree } if id == widget => Some(tree),
+        Op::Tree { id, tree, .. } if id == widget => Some(tree),
         _ => None,
     })
 }
@@ -184,9 +184,24 @@ fn a_widget_renders_and_its_button_calls_back() {
     assert_eq!(spans_text(spans), "Clicks: 1");
     assert_eq!(gui.lua("return clicks"), Value::from(1));
 
-    // Re-rendering releases the old handlers: the stale id does nothing.
+    // An event already on its way when the tree changed still lands: the
+    // old handlers stay until the window has drawn a newer tree.
     gui.call("_event", vec![handler.into(), Value::Nil]);
-    assert_eq!(gui.lua("return clicks"), Value::from(1));
+    assert_eq!(gui.lua("return clicks"), Value::from(2));
+    let ops = gui.ops_until(|ops| tree_of(ops, "test").is_some()).concat();
+    let generation = ops
+        .iter()
+        .rev()
+        .find_map(|op| match op {
+            Op::Tree { id, generation, .. } if id == "test" => *generation,
+            _ => None,
+        })
+        .expect("a generation");
+    // Once it says so, handlers two renders old are released: the stale
+    // id does nothing.
+    gui.call("_applied", vec!["test".into(), generation.into()]);
+    gui.call("_event", vec![handler.into(), Value::Nil]);
+    assert_eq!(gui.lua("return clicks"), Value::from(2));
 }
 
 #[test]
@@ -392,7 +407,10 @@ fn gpui_command_moves_and_focuses_widgets() {
                 id: "files".into(),
                 side: gui_model::layout::Side::Bottom
             },
-            Op::Focus("files".into()),
+            Op::Focus {
+                id: "files".into(),
+                input: None
+            },
             Op::Dock {
                 action: "toggle".into(),
                 side: gui_model::layout::Side::Right

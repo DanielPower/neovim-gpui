@@ -35,8 +35,9 @@ pub struct WidgetState {
 
 /// Something the window should do after the host changed.
 pub enum HostEvent {
-    /// Give a widget keyboard focus.
-    Focus(String),
+    /// Give a widget keyboard focus (its dock, or one of its text fields
+    /// by key).
+    Focus(String, Option<String>),
     /// Give the editor keyboard focus.
     FocusEditor,
     /// Show a quick pick.
@@ -193,9 +194,18 @@ impl Host {
                     self.visible.remove(&id);
                     layout_changed = true;
                 }
-                Op::Tree { id, tree } => {
+                Op::Tree {
+                    id,
+                    tree,
+                    generation,
+                } => {
                     if let Some(w) = self.widgets.get_mut(&id) {
                         w.tree = Some(tree);
+                    }
+                    // Events from here on name this tree's handlers, so
+                    // Lua can let go of older ones.
+                    if let Some(generation) = generation {
+                        self.call("_applied", vec![id.into(), generation.into()], cx);
                     }
                 }
                 Op::Show(id) => {
@@ -211,10 +221,10 @@ impl Host {
                         layout_changed = true;
                     }
                 }
-                Op::Focus(id) => {
+                Op::Focus { id, input } => {
                     self.layout.activate(&id);
                     layout_changed = true;
-                    cx.emit(HostEvent::Focus(id));
+                    cx.emit(HostEvent::Focus(id, input));
                 }
                 Op::Tabs {
                     current,

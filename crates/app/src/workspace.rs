@@ -226,10 +226,18 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match event {
-            HostEvent::Focus(id) => {
+            HostEvent::Focus(id, input) => {
                 let side = self.host.read(cx).layout.side_of(id);
                 if let Some(side) = side {
-                    let handle = self.dock_view(side).read(cx).focus_handle.clone();
+                    let dock = self.dock_view(side).clone();
+                    let handle = dock.read(cx).focus_handle.clone();
+                    // A text field goes once the dock has drawn it; the
+                    // dock's own focus is the list's, not the field's.
+                    dock.update(cx, |d, cx| {
+                        d.want_field = input.as_ref().map(|key| crate::dock::input_name(id, key));
+                        d.in_list = false;
+                        cx.notify();
+                    });
                     handle.focus(window, cx);
                 }
             }

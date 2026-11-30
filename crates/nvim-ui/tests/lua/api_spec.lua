@@ -154,8 +154,9 @@ test("buttons and selects: pressed, keys, values as given", function()
   t:click("spec.buttons", { tooltip = "Run" })
   eq(runs, 2)
   local sel = t:find("spec.buttons", { t = "select" })
-  eq(sel.value, "2")
-  eq(sel.items[2].value, "2")
+  -- Numbers stay numbers in the tree (the window reads them as text).
+  eq(sel.value, 2)
+  eq(sel.items[2].value, 2)
   assert(t:find("spec.buttons", { label = "Test on save" }).pressed)
   assert(t:key("spec.buttons", "m"))
   eq(mode, 1) -- a number again, and the key wrapped around
@@ -579,15 +580,37 @@ test("typing into a field that re-renders the widget loses nothing", function()
   end
   gui._event(first.on_submit["$fn"], "high")
   eq(typed, { "h", "hi", "hig", "high", "submit high" })
-  -- A button from the tree before last still works (the window may not
-  -- have drawn the new one yet); from before that, it's gone.
-  w:render()
+  -- Until the window has the new trees, the old buttons work; once it
+  -- has, the tree before its last is let go.
   gui._event(go, { via = "mouse" })
-  eq(clicks, 0)
-  local now = t:find("spec.typing", { t = "button" }).on_click["$fn"]
-  w:render()
-  gui._event(now, { via = "mouse" })
   eq(clicks, 1)
+  t:flush()
+  w:render()
+  t:flush()
+  gui._event(go, { via = "mouse" })
+  eq(clicks, 1)
+end)
+
+test("a click that selects and re-renders still opens", function()
+  local list = gui.list_model()
+  list:set({ { key = "a" }, { key = "b" } })
+  local got, w = {}, nil
+  w = gui.widget({ id = "spec.race", render = function()
+    return gui.list({ model = list,
+      on_select = function(a)
+        got[#got + 1] = "select " .. a.key
+        w:render()
+      end,
+      on_open = function(a)
+        got[#got + 1] = "open " .. a.key
+      end })
+  end })
+  -- A click on a leaf: on_select and on_open, both with the ids of the
+  -- tree the window drew, before it has the one on_select made.
+  local el = t:find("spec.race", { t = "list" })
+  gui._event(el.on_select["$fn"], { key = "b" })
+  gui._event(el.on_open["$fn"], { key = "b", via = "click" })
+  eq(got, { "select b", "open b" })
 end)
 
 test("a node filtered out and back keeps what the user did with it", function()

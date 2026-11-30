@@ -543,6 +543,7 @@ pub fn element(el: &Element, ctx: &Ctx, path: &str) -> AnyElement {
                 grow,
                 mono,
                 small,
+                align,
             } => {
                 let text = styled(ctx.host, spans);
                 let ui = ctx.host.ui;
@@ -553,6 +554,11 @@ pub fn element(el: &Element, ctx: &Ctx, path: &str) -> AnyElement {
                             .text_size(if *small { ui.small } else { ui.text })
                     })
                     .when(*small && !*mono, |d| d.text_size(ui.small))
+                    .map(|d| match align {
+                        Align::Center => d.text_center(),
+                        Align::End => d.text_right(),
+                        _ => d,
+                    })
                     .child(text);
                 let d = if *wrap {
                     d

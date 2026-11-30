@@ -249,6 +249,9 @@ pub enum Element {
         mono: bool,
         /// `size = "small"`: secondary text.
         small: bool,
+        /// `align = "center"` or `"end"`: how its lines sit across its
+        /// width (an empty state's sentence under a centred icon).
+        align: Align,
     },
     Icon {
         glyph: String,
@@ -474,6 +477,7 @@ impl Element {
                 grow: get_bool(v, "grow"),
                 mono: get_bool(v, "mono"),
                 small: get_str(v, "size").as_deref() == Some("small"),
+                align: Align::decode(v, "align"),
             },
             "icon" => Element::Icon {
                 glyph: get_str(v, "glyph").unwrap_or_default(),
@@ -770,11 +774,19 @@ pub enum Op {
     Tree {
         id: String,
         tree: Element,
+        /// Counts the widget's trees: the GUI tells Lua when it has one
+        /// (`_applied`), so Lua can let go of the handlers of older ones.
+        generation: Option<u64>,
     },
     Show(String),
     /// Close the widget's dock, if it's the tab showing there.
     Hide(String),
-    Focus(String),
+    /// Give a widget the keyboard: its dock, or with `input` the text field
+    /// with that key.
+    Focus {
+        id: String,
+        input: Option<String>,
+    },
     /// Give the editor keyboard focus back.
     FocusEditor,
     Status(StatusSpec),
@@ -860,10 +872,14 @@ impl Op {
             "tree" => Op::Tree {
                 id: id()?,
                 tree: get(v, "tree").map_or(Element::Unknown(String::new()), Element::decode),
+                generation: get(v, "gen").and_then(Value::as_u64),
             },
             "show" => Op::Show(id()?),
             "hide" => Op::Hide(id()?),
-            "focus" => Op::Focus(id()?),
+            "focus" => Op::Focus {
+                id: id()?,
+                input: get_key(v, "input"),
+            },
             "focus_editor" => Op::FocusEditor,
             "status" => Op::Status(StatusSpec {
                 id: id()?,
@@ -1104,6 +1120,7 @@ mod tests {
                 grow: false,
                 mono: false,
                 small: false,
+                align: Align::Start,
             }
         );
         assert!(matches!(

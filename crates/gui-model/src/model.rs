@@ -113,6 +113,9 @@ pub enum Change {
         parent: String,
         items: Vec<Item>,
     },
+    /// Drop a node's loaded children, so they load again: now if it's
+    /// open, else the next time it's opened.
+    Unload(String),
     /// Expand or collapse a node.
     Expand {
         key: String,
@@ -179,6 +182,7 @@ fn decode_change(v: &Value) -> Option<Change> {
         },
         "update" => Change::Update(Item::decode(get(v, "item")?)?),
         "remove" => Change::Remove(key()?),
+        "unload" => Change::Unload(key()?),
         "children" => Change::Children {
             parent: get(v, "parent").and_then(key_of)?,
             items: decode_items(get(v, "items")),
@@ -557,6 +561,24 @@ impl TreeModel {
                 self.remember_gone(&old);
                 self.rows_dirty = true;
             }
+            Change::Unload(key) => {
+                let Some(node) = self.nodes.get_mut(&key) else {
+                    return effects;
+                };
+                let children = node.children.take().unwrap_or_default();
+                node.loading = false;
+                let reload = node.expanded && node.item.has_children;
+                for child in children {
+                    self.drop_nodes(&child);
+                }
+                if reload {
+                    if let Some(node) = self.nodes.get_mut(&key) {
+                        node.loading = true;
+                    }
+                    effects.load.push(key);
+                }
+                self.rows_dirty = true;
+            }
             Change::Expand { key, expanded } => {
                 return self.set_expanded(&key, expanded);
             }
@@ -903,6 +925,27 @@ mod tests {
         // with Children if they changed.
         assert!(e.load.is_empty());
         assert_eq!(keys(&mut m), ["src", "  src/a", "y"]);
+    }
+
+    #[test]
+    fn unloaded_children_load_again() {
+        let mut m = TreeModel::new();
+        m.apply(Change::Set(vec![dir("a"), dir("b")]));
+        for k in ["a", "b"] {
+            m.set_expanded(k, true);
+            m.apply(Change::Children {
+                parent: k.into(),
+                items: vec![item(&format!("{k}/x"))],
+            });
+        }
+        m.set_expanded("b", false);
+        // Open: loads again now.
+        assert_eq!(m.apply(Change::Unload("a".into())).load, ["a"]);
+        assert_eq!(keys(&mut m), ["a", "b"]);
+        assert!(m.is_loading("a"));
+        // Closed: on the next open.
+        assert!(m.apply(Change::Unload("b".into())).load.is_empty());
+        assert_eq!(m.set_expanded("b", true).load, ["b"]);
     }
 
     #[test]

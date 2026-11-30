@@ -83,6 +83,7 @@ function M.start()
     reveals = {}, -- reveals the window hasn't finished
     currents = {}, -- model id -> the current key (model:set_current)
     opening = {}, -- current items whose parents the window still opens
+    unloaded = {}, -- nodes unloaded, which load again if they're open
   }, T)
   gui._setup(nil, nil, {
     transport = function(ops)
@@ -105,6 +106,17 @@ function T:_take(op)
     self.widgets[op.id], self.trees[op.id] = nil, nil
   elseif op.op == "tree" then
     self.trees[op.id] = op.tree
+    -- As the window does: it has this tree, older handlers can go.
+    if op.gen then
+      self.gui._applied(op.id, op.gen)
+    end
+  elseif op.op == "focus" then
+    -- As the window does: the keyboard goes to the widget (its field with
+    -- `input`), which hears on_focus.
+    self:focus(op.id)
+    self.focused_input = op.input
+  elseif op.op == "focus_editor" then
+    self:focus(nil)
   elseif op.op == "status" then
     self.status[op.id] = op
   elseif op.op == "unstatus" then
@@ -131,6 +143,8 @@ function T:_take(op)
         self.logs[op.id] = ""
       elseif c.k == "reveal" then
         self.reveals[#self.reveals + 1] = { model = op.id, key = c.key, path = c.path or {} }
+      elseif c.k == "unload" then
+        self.unloaded[#self.unloaded + 1] = { model = op.id, key = c.key }
       elseif c.k == "current" then
         self.currents[op.id] = c.key
         if c.key then
@@ -201,6 +215,15 @@ function T:flush()
   end
   if #self.opening > 0 then
     self:_open_current()
+  end
+  while #self.unloaded > 0 do
+    -- As the window does: an open node that was unloaded loads again.
+    local u = table.remove(self.unloaded, 1)
+    local model = self.gui._model(u.model)
+    if model and model:is_expanded(u.key) and not model:_loaded(u.key) then
+      self.gui._load(u.model, u.key)
+      self.gui._flush()
+    end
   end
   return self
 end
@@ -290,6 +313,25 @@ function T:show(widget, visible)
   self:flush()
 end
 
+--- Move the keyboard into a widget (on_blur for the one that had it,
+--- on_focus for this one), or with nil back to the editor. t.focused is
+--- the widget with the keyboard, and t.focused_input the key of the text
+--- field widget:focus_input() asked for.
+function T:focus(widget)
+  local before = self.focused
+  if before == widget then
+    return
+  end
+  self.focused = widget
+  self.focused_input = nil
+  if before then
+    self.gui._focused(before, false)
+  end
+  if widget then
+    self.gui._focused(widget, true)
+  end
+end
+
 --- Click the button (or anything with on_click) that matches `want`.
 function T:click(widget, want)
   if type(want) == "string" then
@@ -372,6 +414,29 @@ function T:key(widget, lhs)
       fire(self, el.on_change, el.items[next_ix].value)
       return true
     end
+  end
+  -- A row action's key acts on its list's selected row (the first list
+  -- with a selected row that has the action, as the keyboard's list).
+  local found
+  for _, el in ipairs(self:find_all(widget, function(e)
+    return (e.t == "list" or e.t == "tree") and e.row_actions ~= nil
+  end)) do
+    local selected = self.selection[el.model]
+    local model = self.gui._model(el.model)
+    local node = selected and model and model._nodes[selected]
+    if node and not found then
+      local ids = node.item.actions
+      for _, a in ipairs(el.row_actions) do
+        if a.key == lhs and not a.disabled and (ids == nil or vim.tbl_contains(ids, a.id)) then
+          found = { a.on_click, selected }
+          break
+        end
+      end
+    end
+  end
+  if found then
+    fire(self, found[1], { key = found[2] })
+    return true
   end
   return false
 end

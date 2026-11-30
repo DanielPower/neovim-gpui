@@ -30,6 +30,8 @@ w = gui.widget({
   keys = { r = function() clicks = 0; w:render() end },  -- while focused
   on_show = function() end,   -- the tab became visible
   on_hide = function() end,   -- skip expensive updates while hidden
+  on_focus = function() end,  -- the keyboard came into the widget
+  on_blur = function() end,   -- ... and left it
   render = function()
     return gui.col({ gap = 4, pad = 8,
       gui.text({ { "Clicks: ", "gui.muted" }, { tostring(clicks) } }),
@@ -45,12 +47,29 @@ w = gui.widget({
 Other props: `order`, the widget's place among the dock's widgets when it's
 first added (100 by default, lower first).
 
+`on_focus(w)` and `on_blur(w)` are called when the keyboard comes into the
+widget and leaves it: its dock gets focus, or a text field in it does, or
+the cursor goes into a Neovim window it shows (`gui.buffer`); closing its
+dock or switching to another of its tabs is a blur too. A widget's
+`focused` field says whether it has the keyboard.
+
 A widget has `:render()` (call its render function again), `:set(tree)` (show
-an element tree), `:update{ title, icon }`, `:show()`, `:focus()`, `:hide()`
-(close its dock if it's the tab showing there), `:move(side)` (to another
-dock, as if the user dragged its tab there), `:remove()` and a `visible`
-field. `gui.get_widget(id)` finds a widget by id and `gui.widget_ids()`
-lists them all.
+an element tree), `:update{ title, icon }`, `:show()`, `:focus(opts)`,
+`:focus_input(key)`, `:hide()` (close its dock if it's the tab showing
+there), `:move(side)` (to another dock, as if the user dragged its tab
+there), `:remove()` and `visible` and `focused` fields.
+`gui.get_widget(id)` finds a widget by id and `gui.widget_ids()` lists them
+all.
+
+`:focus()` shows the widget and gives it the keyboard: a text field with
+`autofocus` gets it, else its lists and keys do. In a widget that shows a
+Neovim window (`gui.buffer`), the cursor goes into the window instead;
+`:focus({ view = false })` gives the widget's lists the keyboard anyway.
+`:focus_input(key)` puts the keyboard in the text field with that `key`,
+say from a `/` in the widget's `keys` for a filter field. From a one-line
+field, Down or Tab moves the keyboard to the widget's list (selecting its
+first row), as does a click on a row; the field's `autofocus` takes it
+back the next time the dock gets focus.
 
 `gui.focus_editor()` gives the keyboard back to the editor, which a panel
 usually wants after opening a file from the keyboard:
@@ -73,7 +92,7 @@ Containers take their children in the list part of the table. A `nil` or
 | Element | Props |
 | --- | --- |
 | `gui.col{...}`, `gui.row{...}` | `surface` (`"raised"`: a card, `"outline"`: a bordered box, `"sunken"`: a well for output or code), `gap`, `pad`, `align` (`"center"` or `"end"`; by default a column stretches its children across and a row centres them; `"stretch"` makes a row's children as tall as the row), `justify` (rows, also `"between"`), `grow` (fill the space left), `scroll` (columns), `follow` (with `scroll`: stay at the bottom as content is added, unless the user scrolled up), `wrap` (rows: see below) |
-| `gui.text(text, hl, opts)` | `text` is a string or chunks `{ { "M ", "gui.changed" }, { "main.rs" } }`; opts `wrap = false` truncates instead of wrapping, `mono = true` sets it in the editor's font (paths, code, hashes), `size = "small"` for secondary text, `grow` |
+| `gui.text(text, hl, opts)` | `text` is a string or chunks `{ { "M ", "gui.changed" }, { "main.rs" } }`; opts `wrap = false` truncates instead of wrapping, `mono = true` sets it in the editor's font (paths, code, hashes), `size = "small"` for secondary text, `align = "center"` (or `"end"`) lines it up across its width (an empty state's sentence under a centred icon), `grow` |
 | `gui.icon(icon, hl, opts)` | an icon in a highlight group's colour, with `opts.tooltip`. Put icons here or in an `icon` prop rather than inside text, so they're drawn right on every platform |
 | `gui.button{...}` | `label`, `icon`, `tooltip`, `on_click(args)` (`args.via` is `"mouse"` or `"key"`), `disabled`, `hl` (`"gui.primary"` for the one main action), `pressed` (a toggle that's on), `key` (see below) |
 | `gui.select{...}` | a choice of one value: `items` (`{ value, label, icon, tooltip }`; `label` defaults to the value), `value`, `on_change(value)` (the value as given, number or string), `placeholder`, `tooltip`, `disabled`, `key` (moves to the next choice), `segmented = true` for a row of segments instead of a dropdown, for two to four short choices |
@@ -134,7 +153,12 @@ more lines.
 `"<CR>"`) gets that key while its widget has focus, and shows it in its
 tooltip; you don't also list it in the widget's `keys`. A widget's own
 `keys` win over its buttons', and both over list movement (`j`, `k`, ...),
-so don't take those for a widget with a list. Toggle buttons say they're on
+so don't take those for a widget with a list. Ctrl and Alt chords
+(`"<C-r>"`, `"<M-c>"`) work while a text field in the widget has the
+keyboard too, unless the field uses them itself (Ctrl+U, Ctrl+W and the
+arrows with Ctrl): use them for actions a filter field sits beside. An Alt
+chord the widget doesn't take is typed as usual (Option+E is é on macOS).
+Toggle buttons say they're on
 with `pressed = true`, not with a colour. A button's `on_click` gets
 `{ via = "mouse" }` or `{ via = "key" }`, so a button that opens a file can
 give the editor the keyboard (`gui.focus_editor()`) only when it was
@@ -410,6 +434,11 @@ w:set(gui.tree({ model = tree, on_open = function(args) vim.cmd.edit(args.key) e
 fires, say). Children that were there before keep their expansion and what
 was loaded under them.
 
+`tree:unload(key)` forgets what was loaded under a node: if it's open, `load`
+runs again at once, otherwise when it's next opened. Use it when a lazily
+loaded node goes stale (a directory changed on disk) and you'd rather fetch
+again than build the children yourself.
+
 **Revealing.** `tree:reveal(key)` selects a node and scrolls to it, opening
 its parents. If the node isn't loaded yet, because its parents were never
 expanded, give its ancestors, top down: `tree:reveal(key, { path = { "2025",
@@ -499,7 +528,9 @@ A list or tree fills the space left in its column (`grow`, `true` by
 default), which suits one big list. For several short ones in a column
 (staged and unstaged changes, say), give each `max_rows = n`: it's as tall
 as its rows up to `n`, then it scrolls, and its `empty` text takes one
-row. Lists with `max_rows` don't grow, so they sit one under the other
+row. Rows that wrap (`wrap = true` items) count at their real height, so a
+list of a few wrapped rows is no taller than they are. A list whose model
+was never set shows its `empty` text too. Lists with `max_rows` don't grow, so they sit one under the other
 without gaps, and something else (a tree with `grow`, a spacer) can take
 the rest:
 
@@ -593,7 +624,9 @@ To do something else with a link (a remote path, a path inside a
 container), give `on_link(args)`: it replaces opening the file, and gets
 `path` (as written), `abs` (resolved against `cwd`, if that file exists),
 `line` and `col`. `gui.open_location(path, line, col)` opens a file the way
-links do. To send the locations to the quickfix list instead, keep the text
+links do, in the window last used for editing, and gives the editor the
+keyboard; `gui.open_location(path, line, col, { focus = false })` leaves
+the keyboard where it is (for an open from a click in a panel). To send the locations to the quickfix list instead, keep the text
 and use `vim.fn.setqflist({}, " ", { lines = lines, efm = ... })`.
 
 **Selecting.** Dragging selects text (a double-click takes a line, and
@@ -818,7 +851,9 @@ assert(t:find("my-plugin.panel", { t = "text", text = "Day 1" }))
 | `t:click(id, want)` | click the element that matches (a string matches a `label`); a button gets `via = "mouse"` |
 | `t:choose(id, want, value)` | pick a value in a `gui.select` |
 | `t:type(id, key, text, submit)` | type in a `gui.input` (by its `key`): `on_change`, and `on_submit` if `submit` |
-| `t:key(id, lhs)` | press a key in the widget; returns whether anything took it |
+| `t:key(id, lhs)` | press a key in the widget (its `keys`, a button's `key`, or a row action's `key` on the selected row); returns whether anything took it |
+| `t:focus(id)` | move the keyboard into a widget as the user would (`on_blur` for the one that had it, `on_focus` for this one); `nil` gives it back to the editor |
+| `t.focused`, `t.focused_input` | the widget with the keyboard, and the input `key` that `widget:focus_input` asked for |
 | `t:select(model, key)`, `t:open(model, key, via)` | select or open a list or tree item (`via`: `"key"` by default, `"click"` or `"double_click"`) |
 | `t:expand(model, key, expanded)` | open (or close, with `false`) a tree node as the user would |
 | `t:rows(model)`, `t:outline(model)` | the visible rows (`{ key, depth, item }`), or their keys indented two spaces a level |
