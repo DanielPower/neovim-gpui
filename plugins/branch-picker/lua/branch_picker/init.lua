@@ -35,10 +35,10 @@ local function render(state)
   end
   local text = { { state.name } }
   if state.ahead and state.ahead > 0 then
-    table.insert(text, { " \u{2191}" .. state.ahead, "Comment" })
+    table.insert(text, { " \u{2191}" .. state.ahead, "gui.muted" })
   end
   if state.behind and state.behind > 0 then
-    table.insert(text, { " \u{2193}" .. state.behind, "Comment" })
+    table.insert(text, { " \u{2193}" .. state.behind, "gui.muted" })
   end
   item:set({
     icon = config.icon,

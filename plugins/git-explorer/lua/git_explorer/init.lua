@@ -49,13 +49,13 @@ end
 
 -- Highlight groups for status letters.
 local letter_hl = {
-  M = "DiffChange",
-  A = "DiffAdd",
-  D = "DiffDelete",
-  R = "DiffChange",
-  C = "DiffAdd",
-  U = "WarningMsg",
-  ["?"] = "DiffAdd",
+  M = "gui.changed",
+  A = "gui.added",
+  D = "gui.removed",
+  R = "gui.changed",
+  C = "gui.added",
+  U = "gui.warn",
+  ["?"] = "gui.added",
 }
 
 local icon_for = {
@@ -75,7 +75,7 @@ local function item_for(kind, path, letter, orig)
   entries[key] = { path = path, orig = orig, letter = letter, kind = kind }
   return {
     key = key,
-    text = { { name, letter == "D" and "Comment" or nil } },
+    text = { { name, letter == "D" and "gui.muted" or nil } },
     icon = icon_for[letter] or "\u{f15b}",
     icon_hl = letter_hl[letter],
     desc = (dir ~= "." and dir or "") .. (orig and ("  \u{2190} " .. orig) or ""),
@@ -252,7 +252,7 @@ local function load_history_page()
         icon = "\u{f417}",
         icon_hl = "Comment",
         desc = author .. ", " .. when,
-        badge = { { short, "Comment" } },
+        badge = { { short, "gui.muted" } },
         tooltip = short .. " " .. subject .. "\n" .. author .. ", " .. when,
       }
     end
@@ -540,7 +540,7 @@ render = function()
     widget:set(gui.col({
       pad = 8,
       gap = 6,
-      gui.text(state.error or "The current folder isn't in a Git repository.", "Comment"),
+      gui.text(state.error or "The current folder isn't in a Git repository.", "gui.muted"),
       gui.button({ label = "Refresh", on_click = M.refresh }),
     }))
     return
@@ -581,7 +581,7 @@ render = function()
           gui.button({ icon = "\u{f021}", tooltip = "Refresh", on_click = M.refresh }),
           gui.button({ icon = "\u{f067}", tooltip = "Stage all", on_click = actions.stage_all }),
         },
-        state.n_changes == 0 and gui.text("  No changes", "Comment") or change_list(changes, "changes"),
+        state.n_changes == 0 and gui.text("  No changes", "gui.muted") or change_list(changes, "changes"),
       }),
     }),
     gui.divider(),

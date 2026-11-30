@@ -652,10 +652,10 @@ local tool_icons = {
 }
 
 local status_hl = {
-  pending = "Comment",
-  in_progress = "DiagnosticInfo",
-  completed = "DiagnosticOk",
-  failed = "DiagnosticError",
+  pending = "gui.muted",
+  in_progress = "gui.info",
+  completed = "gui.ok",
+  failed = "gui.error",
 }
 
 local function open_location(loc)
@@ -694,9 +694,9 @@ local function tool_view(e)
   local rows = {
     gui.row({
       gap = 6,
-      gui.icon(tool_icons[e.tool_kind] or "\u{f0ad}", "Special"),
+      gui.icon(tool_icons[e.tool_kind] or "\u{f0ad}", status_hl[e.status] or "gui.muted"),
       gui.text(e.title or "Tool", nil, { wrap = true, grow = true }),
-      gui.badge({ text = (e.status or "pending"):gsub("_", " "), hl = status_hl[e.status] or "Comment" }),
+      gui.text((e.status or "pending"):gsub("_", " "), status_hl[e.status] or "gui.muted", { size = "small", wrap = false }),
     }),
   }
   local actions = {}
@@ -717,7 +717,11 @@ local function tool_view(e)
           lines = vim.list_slice(lines, 1, 8)
           table.insert(lines, "…")
         end
-        table.insert(rows, gui.text(table.concat(lines, "\n"), "Comment"))
+        table.insert(rows, gui.col({
+          surface = "sunken",
+          pad = 6,
+          gui.text(table.concat(lines, "\n"), "gui.muted", { mono = true, size = "small" }),
+        }))
       end
     end
   end
@@ -737,7 +741,9 @@ local function tool_view(e)
     actions.gap = 4
     table.insert(rows, gui.row(actions))
   end
-  rows.gap = 4
+  rows.gap = 6
+  rows.pad = 8
+  rows.surface = "outline"
   return gui.col(rows)
 end
 
@@ -747,7 +753,9 @@ local function entry_view(e, i)
   if e.kind == "user" then
     return gui.col({
       gap = 2,
-      gui.text({ { "You", "Title" }, e.file and { "  @" .. e.file, "Comment" } or nil }),
+      pad = 8,
+      surface = "raised",
+      gui.text({ { "You", "gui.muted" }, e.file and { "  @" .. e.file, "gui.muted" } or nil }, { size = "small" }),
       gui.text(e.text),
     })
   elseif e.kind == "agent" then
@@ -757,36 +765,38 @@ local function entry_view(e, i)
   elseif e.kind == "tool" then
     return tool_view(e)
   elseif e.kind == "plan" then
-    local rows = { gap = 2, gui.text("Plan", "Title") }
+    local rows = { gap = 2, gui.text("Plan", "gui.muted", { size = "small" }) }
     for _, item in ipairs(e.items) do
       table.insert(rows, gui.text({
-        { (plan_marks[item.status] or "○") .. " ", status_hl[item.status] or "Comment" },
+        { (plan_marks[item.status] or "○") .. " ", status_hl[item.status] or "gui.muted" },
         { item.content or "" },
       }))
     end
     return gui.col(rows)
   elseif e.kind == "permission" then
     if not e.reply then
-      return gui.text({ { "\u{f023} ", "Comment" }, { e.title .. ": " }, { e.answer or "", "Comment" } })
+      return gui.text({ { "\u{f023} ", "gui.muted" }, { e.title .. ": " }, { e.answer or "", "gui.muted" } })
     end
     local buttons = { gap = 4 }
     for _, option in ipairs(e.options) do
       local allow = (option.kind or ""):match("^allow")
       table.insert(buttons, gui.button({
         label = option.name,
-        hl = allow and "DiffAdd" or nil,
+        hl = allow and "gui.primary" or nil,
         on_click = function()
           answer_permission(e, option)
         end,
       }))
     end
     return gui.col({
-      gap = 4,
-      gui.text({ { "\u{f023} Allow ", "WarningMsg" }, { e.title }, { "?", "WarningMsg" } }),
+      gap = 6,
+      pad = 8,
+      surface = "outline",
+      gui.text({ { "\u{f023} Allow ", "gui.warn" }, { e.title }, { "?", "gui.warn" } }),
       gui.row(buttons),
     })
   elseif e.kind == "note" then
-    return gui.text(e.text, "Comment")
+    return gui.text(e.text, "gui.muted")
   elseif e.kind == "error" then
     return gui.markdown({ model = e.model or (function()
       e.model = gui.text_model()
@@ -800,10 +810,10 @@ local function registry_view()
   local installed = registry.installed()
   local rows = { gap = 10, scroll = true, grow = true, pad = 2 }
   if reg.loading then
-    table.insert(rows, gui.row({ gap = 6, gui.spinner(), gui.text("Loading the registry…", "Comment") }))
+    table.insert(rows, gui.row({ gap = 6, gui.spinner(), gui.text("Loading the registry…", "gui.muted") }))
   end
   if reg.error then
-    table.insert(rows, gui.text(reg.error, "ErrorMsg"))
+    table.insert(rows, gui.text(reg.error, "gui.error"))
   end
   local filter = vim.trim(reg.filter):lower()
   for _, a in ipairs(reg.agents or {}) do
@@ -813,11 +823,11 @@ local function registry_view()
       local how, why = registry.method(a)
       local action
       if reg.busy[a.id] then
-        action = gui.row({ gap = 4, gui.spinner(), gui.text(reg.busy[a.id], "Comment") })
+        action = gui.row({ gap = 4, gui.spinner(), gui.text(reg.busy[a.id], "gui.muted") })
       elseif have and have.version == a.version then
         action = gui.row({
           gap = 4,
-          state.agent == have.name and gui.badge({ text = "In use", hl = "DiffAdd" })
+          state.agent == have.name and gui.badge({ text = "In use", hl = "gui.ok" })
             or gui.button({ label = "Use", on_click = function()
               M.use_agent(have.name)
             end }),
@@ -826,30 +836,30 @@ local function registry_view()
           end }),
         })
       elseif have then
-        action = gui.button({ label = "Update to " .. a.version, hl = "DiffAdd", on_click = function()
+        action = gui.button({ label = "Update to " .. a.version, hl = "gui.primary", on_click = function()
           M.install(a.id)
         end })
       elseif how then
         action = gui.button({
           label = "Install",
           icon = "\u{f019}",
-          hl = "DiffAdd",
+          hl = "gui.primary",
           tooltip = how.kind == "binary" and "Downloads it" or ("Runs it with " .. how.kind),
           on_click = function()
             M.install(a.id)
           end,
         })
       else
-        action = gui.text("Can't install: " .. why, "Comment")
+        action = gui.text("Can't install: " .. why, "gui.muted")
       end
       table.insert(rows, gui.col({
         gap = 2,
         gui.row({
           gap = 6,
-          gui.text(a.name or a.id, "Title", { wrap = false, grow = true }),
-          gui.text(a.version or "", "Comment", { wrap = false }),
+          gui.text(a.name or a.id, "gui.fg", { wrap = false, grow = true }),
+          gui.text(a.version or "", "gui.muted", { wrap = false }),
         }),
-        a.description and gui.text(a.description, "Comment") or nil,
+        a.description and gui.text(a.description, "gui.muted") or nil,
         gui.row({ action }),
       }))
     end
@@ -864,7 +874,7 @@ local function registry_view()
         state.view = "chat"
         render()
       end }),
-      gui.text("Agent Registry", "Title", { grow = true }),
+      gui.text("Agent Registry", "gui.fg", { grow = true }),
       gui.button({ icon = "\u{f021}", tooltip = "Refresh", on_click = load_registry }),
     }),
     gui.input({
@@ -896,7 +906,7 @@ local function view()
       on_click = M.pick_agent,
     }),
     busy and gui.spinner() or nil,
-    busy and gui.text(state.status == "starting" and "Starting…" or "Working…", "Comment") or nil,
+    busy and gui.text(state.status == "starting" and "Starting…" or "Working…", "gui.muted", { wrap = false }) or nil,
     gui.spacer(),
     state.status == "running" and gui.button({ icon = "\u{f04d}", tooltip = "Stop", on_click = M.stop }) or nil,
     config.registry and gui.button({ icon = "\u{f019}", tooltip = "Get more agents", on_click = M.browse }) or nil,
@@ -904,14 +914,14 @@ local function view()
   })
   local body = { gap = 10, scroll = true, follow = true, grow = true, pad = 2 }
   if #entries == 0 and not pick_agent() then
-    table.insert(body, gui.text("No agent yet. Pick one from the ACP Registry to get started.", "Comment"))
+    table.insert(body, gui.text("No agent yet. Pick one from the ACP Registry to get started.", "gui.muted"))
     if config.registry then
       table.insert(body, gui.row({ gui.button({ label = "Browse agents", icon = "\u{f019}", on_click = M.browse }) }))
     end
   elseif #entries == 0 then
     table.insert(body, gui.text(
       "Ask " .. name .. " about this project. It can read and edit files, and asks before running tools.",
-      "Comment"
+      "gui.muted"
     ))
   end
   for i, e in ipairs(entries) do
@@ -927,7 +937,7 @@ local function view()
         authenticate(m)
       end }))
     end
-    table.insert(body, gui.col({ gap = 4, gui.text(name .. " needs you to sign in:", "WarningMsg"), gui.row(buttons) }))
+    table.insert(body, gui.col({ gap = 4, gui.text(name .. " needs you to sign in:", "gui.warn"), gui.row(buttons) }))
   end
   local file = state.last_file and vim.fn.fnamemodify(state.last_file, ":~:.")
   return gui.col({
@@ -943,7 +953,7 @@ local function view()
         label = "@" .. file,
         tooltip = state.include_file and "Sent with each prompt; click to leave it out"
           or "Click to send the current file with each prompt",
-        hl = state.include_file and "Visual" or "Comment",
+        hl = state.include_file and "gui.accent" or "gui.muted",
         on_click = function()
           state.include_file = not state.include_file
           render()

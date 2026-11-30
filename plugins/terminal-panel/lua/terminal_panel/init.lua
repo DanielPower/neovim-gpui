@@ -90,7 +90,7 @@ local function render()
       pad = 8,
       gap = 6,
       grow = true,
-      gui.text("No terminals", "Comment"),
+      gui.text("No terminals", "gui.muted"),
       gui.row({ gui.button({ label = "New terminal", on_click = function()
         M.new()
       end }) }),
