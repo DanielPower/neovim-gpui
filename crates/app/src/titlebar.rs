@@ -1,4 +1,4 @@
-//! PROTOTYPE: the window's own title bar (client-side decorations).
+//! The window's own title bar (client-side decorations).
 //!
 //! On macOS the system title bar is made transparent and we draw under the
 //! traffic lights. On Linux we ask for client-side decorations: Wayland
@@ -22,6 +22,8 @@ pub const ROUNDING: Pixels = px(10.);
 pub const TRAFFIC_LIGHTS: Pixels = px(78.);
 
 /// Whether this window draws its own window controls (min/max/close).
+/// `NEOVIM_GPUI_FAKE_CSD` forces them, for screenshots on a display without
+/// a compositor.
 pub fn draws_controls(window: &Window) -> bool {
     if std::env::var_os("NEOVIM_GPUI_FAKE_CSD").is_some() {
         return true;

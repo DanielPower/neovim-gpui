@@ -1,5 +1,5 @@
 -- shot: crop=window docks=left,bottom file=crates/app/src/editor.rs
--- The README's screenshot: some of the example plugins, and two splits.
+-- The title bar holding status items (layout.titlebar), with the docks and two splits.
 vim.g.neovim_gpui = { layout = { titlebar = {
   left = { "project", "branch-picker", "layouts" },
   center = { "title" },
