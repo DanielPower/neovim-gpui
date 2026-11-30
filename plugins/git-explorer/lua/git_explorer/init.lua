@@ -346,6 +346,11 @@ local function open_diff(entry)
       vim.cmd("diffthis")
       vim.api.nvim_set_current_win(tab_win)
     end
+    -- Name the layout for what it compares, not the file it shows twice.
+    vim.t.neovim_gpui_label = ("%s (%s)"):format(vim.fs.basename(path), entry.kind == "staged" and "staged" or "changes")
+    pcall(function()
+      require("neovim_gpui").tabs.refresh()
+    end)
     pcall(vim.cmd, "normal! ]c")
     gui.focus_editor()
   end
