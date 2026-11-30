@@ -280,6 +280,10 @@ pub const RUNTIME: &[(&str, &str)] = &[
         include_str!("../runtime/lua/neovim_gpui/pum.lua"),
     ),
     (
+        "neovim_gpui.progress",
+        include_str!("../runtime/lua/neovim_gpui/progress.lua"),
+    ),
+    (
         "neovim_gpui.tabs",
         include_str!("../runtime/lua/neovim_gpui/tabs.lua"),
     ),

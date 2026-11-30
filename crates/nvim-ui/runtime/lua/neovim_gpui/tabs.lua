@@ -447,6 +447,7 @@ sync = function()
         desc = desc,
         tooltip = vim.fn.fnamemodify(api.nvim_buf_get_name(b), ":~:."),
         modified = vim.bo[b].modified,
+        busy = vim.bo[b].busy > 0,
         icon = icon,
         icon_hl = icon_hl,
       }
@@ -933,7 +934,7 @@ function M._setup()
     schedule_sync()
   end)
   on("OptionSet", function(args)
-    if args.match == "buftype" then
+    if args.match == "buftype" or args.match == "busy" then
       schedule_sync()
     end
   end)

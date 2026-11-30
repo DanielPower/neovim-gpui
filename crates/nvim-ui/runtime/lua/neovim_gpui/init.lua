@@ -2115,6 +2115,7 @@ function M._setup(channel, method, opts)
     end,
   })
   require("neovim_gpui.tabs")._setup()
+  require("neovim_gpui.progress")._setup()
   project_item()
 end
 

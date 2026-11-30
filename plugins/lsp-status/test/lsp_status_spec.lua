@@ -6,6 +6,9 @@ local root = vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h:h:h
 vim.opt.rtp:prepend(root .. "/crates/nvim-ui/runtime")
 vim.opt.rtp:prepend(root .. "/plugins/lsp-status")
 
+-- Progress in this plugin's own item; neovim-gpui's progress item is
+-- checked at the end.
+vim.g.neovim_gpui = { lsp_progress = false }
 local t = require("neovim_gpui.testing").start()
 local plain = require("neovim_gpui.testing").plain
 local fake = dofile(root .. "/plugins/lsp-status/test/fake_server.lua")
@@ -167,6 +170,13 @@ end)
 fake.servers.beta.progress(7, { kind = "begin", title = "Loading", message = "workspace" })
 settle()
 check(status_text():find("(+1)", 1, true), "more than one working", status_text())
+-- With neovim-gpui's progress item on, it shows the work, not this item.
+vim.g.neovim_gpui = nil
+fake.servers.beta.progress(7, { kind = "report", message = "more" })
+settle()
+check(not status().busy, "no second spinner", status())
+check(t.status.progress and t.status.progress.busy, "in the progress item")
+vim.g.neovim_gpui = { lsp_progress = false }
 fake.servers.beta.progress(7, { kind = "end" })
 srv.progress("idx", { kind = "end", message = "done" })
 settle()

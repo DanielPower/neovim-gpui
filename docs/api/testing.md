@@ -45,6 +45,7 @@ assert(t:find("my-plugin.panel", { t = "text", text = "Day 1" }))
 | `t:link(model, path, line, col)` | click a source location in a log, as if it were in the text |
 | `t:md_link(id, url, want)` | click a link in the widget's `gui.markdown` (the first, or the one matching `want`): `on_link`, or the default; returns `"on_link"`, `"web"`, `"anchor"` or `"path"` |
 | `t:notices()`, `t:notice_click(label)` | the `gui.notify` notifications showing (`{ id, text, level, actions }`), and clicking a button on one |
+| `t:status_click(id)` | click a status bar item |
 | `t:answer(answer)` | answer the oldest `vim.ui.select` (an index) or `vim.ui.input` (text) waiting, or cancel it with `nil` |
 | `t:models(id)` | the models of the widget's lists, trees and logs, in order, for a plugin that keeps them to itself |
 | `t:wait(cond, ms)` | run the event loop until `cond()` is true, for async work (fails after `ms`, 5000 by default) |

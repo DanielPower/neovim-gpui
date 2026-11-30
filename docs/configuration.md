@@ -30,6 +30,7 @@ end
 | `default_mappings` | `true` | the Cmd shortcuts below, added only for keys you haven't mapped |
 | `ui_font` | the bundled Inter | the proportional font for the chrome (docks, tabs, status bar, popups) |
 | `ui_font_size` | `13` | in pixels |
+| `lsp_progress` | `true` | language servers' progress in the status bar's progress item; `false` leaves it to a plugin such as fidget.nvim |
 | `density` | `"comfortable"` | `"compact"` for shorter rows and bars |
 | `layout` | | widgets, and status items in the status bar or the title bar, pinned in place: see [Widgets](api/widgets.md#docks) |
 

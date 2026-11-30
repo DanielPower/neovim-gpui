@@ -353,7 +353,8 @@ the frame (`renderer/floats.rs`):
   the editor keeps the last frame until Neovim has laid out again, so no
   frame is drawn without room for a strip. The active tab is on
   `editor_bg` and joins the buffer; unsaved shows a dot that turns into a
-  close button on hover. Every split gets its strip, tabs or not: a
+  close button on hover, and a buffer whose `'busy'` is set shows the dot
+  pulsing. Every split gets its strip, tabs or not: a
   window whose buffer gets no tab (the quickfix or location list, a
   prompt) shows a title in its place ("Quickfix list", then the command
   that filled it in `muted`), drawn like an active tab with the accent
@@ -374,6 +375,9 @@ the frame (`renderer/floats.rs`):
   like a badge's (`ui.small + 2` icons, 7px dots, each in its token). A busy
   item shows the accent spinner in its icon's place (the icon's width, so
   the text doesn't move).
+  Progress messages (`nvim_echo` with `kind = "progress"`, and language
+  servers' progress) share one busy item at the right, never a message
+  card each: the newest task, capped at 60 characters, then "(+N)".
 - **Command palette:** a raised panel at least 560px wide near the top, a
   label chip ("Command", "Search", a short prompt), the typed text in mono
   with a bar cursor in the accent. Its completions sit directly under it,

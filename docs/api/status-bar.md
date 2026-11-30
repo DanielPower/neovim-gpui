@@ -51,6 +51,46 @@ items never move into a dock.
 gui.status_item({ id = "my-plugin.agent", bar = "top", align = "right", priority = 20 })
 ```
 
+## Progress
+
+For a long task, report progress the way Neovim does (`:help
+progress-message`) rather than with your own status item. Any progress
+message shows in one shared item at the right of the status bar, with a
+spinner, the newest task's title, text and percent, and "(+N)" when
+others are running; its tooltip lists them all.
+
+```lua
+local id = vim.api.nvim_echo({ { "src/main.rs" } }, false, {
+  kind = "progress", title = "Indexing", percent = 40, status = "running",
+  source = "my-plugin",
+})
+-- later: the same id moves it on, and a status other than "running" ends it
+vim.api.nvim_echo({ { "done" } }, false, { id = id, kind = "progress", status = "success" })
+```
+
+A task that ends with `status = "failed"` becomes an error notification.
+Language servers' `$/progress` is shown the same way (turn it off with the
+`lsp_progress` [option](../configuration.md)).
+
+A task can be cancelled from the item when its first message passes
+`data = { cancellable = true }`. Clicking the item then offers it in a quick
+pick, and picking it sends the same message again with `status = "cancel"`.
+Stop the work when you see that in the `Progress` event:
+
+```lua
+vim.api.nvim_create_autocmd("Progress", {
+  callback = function(ev)
+    if ev.data.id == id and ev.data.status == "cancel" then
+      job:kill()
+    end
+  end,
+})
+```
+
+To show that a buffer is being worked on (formatted, reloaded, written by
+an agent), set its `'busy'` option: its buffer tab's dot pulses until you
+set it back to 0.
+
 ## Notifications
 
 <img src="../images/notify.png" alt="A notification with two actions" width="420">

@@ -641,6 +641,10 @@ local function status_content()
   if #list == 0 then
     return {}
   end
+  -- neovim-gpui shows servers' progress in its own status item (unless
+  -- g:neovim_gpui.lsp_progress is false): don't say it twice.
+  local gpui = vim.g.neovim_gpui
+  local progress_elsewhere = not (type(gpui) == "table" and gpui.lsp_progress == false)
   local cur = api.nvim_get_current_buf()
   local tip = {}
   local working, failed = {}, {}
@@ -650,7 +654,9 @@ local function status_content()
     local line
     if busy(s) then
       line = s.name .. ": " .. (s.state == "starting" and "starting" or progress_text(s))
-      working[#working + 1] = s
+      if s.state == "starting" or not progress_elsewhere then
+        working[#working + 1] = s
+      end
     elseif s.state == "exited" then
       line = s.name .. ": exited with code " .. tostring(s.code)
       failed[#failed + 1] = s

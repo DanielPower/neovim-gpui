@@ -681,6 +681,8 @@ pub struct BufTab {
     pub desc: Option<String>,
     pub tooltip: Option<String>,
     pub modified: bool,
+    /// A plugin is working on the buffer (`'busy'`).
+    pub busy: bool,
     pub icon: Option<String>,
     pub icon_hl: Option<String>,
 }
@@ -724,6 +726,7 @@ impl WinTabs {
                             desc: get_str(t, "desc"),
                             tooltip: get_str(t, "tooltip"),
                             modified: get_bool(t, "modified"),
+                            busy: get_bool(t, "busy"),
                             icon: get_str(t, "icon"),
                             icon_hl: get_str(t, "icon_hl"),
                         })

@@ -745,6 +745,9 @@ impl UiState {
             // The search the user just typed, echoed back: the command line
             // panel already showed it.
             "search_cmd" => return,
+            // Long-running work (`nvim_echo` with kind "progress"): the
+            // runtime shows it in the status bar instead.
+            "progress" => return,
             _ => {}
         }
         if append && let Some(last) = self.messages.last_mut() {
@@ -1375,7 +1378,10 @@ mod tests {
         };
         assert_eq!(plain(&ui), ["one", "two!"]);
         // Same id replaces in place; replace_last replaces the newest.
-        ui.apply(show("progress", "2/3", false, false, Some(7)));
+        ui.apply(show("echo", "2/3", false, false, Some(7)));
+        assert_eq!(plain(&ui), ["one", "2/3"]);
+        // Progress goes in the status bar, not here.
+        ui.apply(show("progress", "indexing", false, false, Some(8)));
         assert_eq!(plain(&ui), ["one", "2/3"]);
         ui.apply(show("echo", "three", true, false, None));
         assert_eq!(plain(&ui), ["one", "three"]);

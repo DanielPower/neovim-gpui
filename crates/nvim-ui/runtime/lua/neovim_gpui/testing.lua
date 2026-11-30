@@ -714,6 +714,14 @@ function T:menu(model, key)
   return out
 end
 
+--- Click a status bar item.
+function T:status_click(id)
+  self:flush()
+  local op = self.status[id]
+  assert(op, ("no status item %q"):format(id))
+  fire(self, op.on_click, vim.NIL)
+end
+
 --- Click a context menu entry (by its label) for an item.
 function T:menu_click(model, key, label)
   for _, e in ipairs(self:menu(model, key)) do

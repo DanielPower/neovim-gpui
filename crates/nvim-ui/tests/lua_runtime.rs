@@ -2229,3 +2229,19 @@ fn open_folder_asks_the_gui_or_opens_the_folder_given() {
     assert_eq!(new_window(&ops), Some(Some(sub.display().to_string())));
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn progress_messages_show_in_the_status_bar() {
+    run_spec("crates/nvim-ui/tests/lua/progress_spec.lua");
+}
+
+#[test]
+fn a_busy_buffer_tab_says_so() {
+    let Some(gui) = start() else { return };
+    gui.lua("vim.cmd.edit('a.txt'); vim.bo.busy = 1");
+    let (wins, _) = tabs_op(&gui);
+    assert!(wins[0].tabs[0].busy, "busy not sent");
+    gui.lua("vim.bo.busy = 0");
+    let (wins, _) = tabs_op(&gui);
+    assert!(!wins[0].tabs[0].busy, "still busy");
+}
