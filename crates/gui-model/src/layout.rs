@@ -40,7 +40,8 @@ impl Side {
         }
     }
 
-    fn index(self) -> usize {
+    /// Its place in arrays of the three docks: left, right, bottom.
+    pub fn index(self) -> usize {
         match self {
             Side::Left => 0,
             Side::Right => 1,
@@ -293,6 +294,63 @@ impl Layout {
     pub fn visible(&self, side: Side) -> bool {
         let dock = self.dock(side);
         dock.open && (!self.widgets(side).is_empty() || self.shown_empty[side.index()])
+    }
+
+    /// How big each visible dock is drawn in an area `width` × `height` (the
+    /// window above the status bar), so the editor keeps at least
+    /// `editor_min` (width, height) and nothing runs off the edge. `None` is
+    /// a dock that isn't drawn: closed, or no room for it even at
+    /// [`MIN_DOCK_SIZE`]. Side bars that don't fit at their sizes shrink in
+    /// proportion down to the floor; then the right one goes, then the left.
+    /// The saved sizes and open states are left alone, so the docks come
+    /// back as they were when the window grows. `splitter` is the room each
+    /// drawn dock's edge takes.
+    pub fn fit(
+        &self,
+        width: f32,
+        height: f32,
+        editor_min: (f32, f32),
+        splitter: f32,
+    ) -> [Option<f32>; 3] {
+        let mut out = [None; 3];
+        let mut sides: Vec<Side> = [Side::Left, Side::Right]
+            .into_iter()
+            .filter(|&s| self.visible(s))
+            .collect();
+        loop {
+            let room = width - editor_min.0 - splitter * sides.len() as f32;
+            let floor = MIN_DOCK_SIZE * sides.len() as f32;
+            if room >= floor {
+                let want: Vec<f32> = sides
+                    .iter()
+                    .map(|&s| self.dock(s).size.max(MIN_DOCK_SIZE))
+                    .collect();
+                let total: f32 = want.iter().sum();
+                // Shrink only the part above the floor, so each keeps its
+                // share without going under it.
+                let scale = if total <= room {
+                    1.
+                } else {
+                    (room - floor) / (total - floor)
+                };
+                for (&side, size) in sides.iter().zip(want) {
+                    let fitted = MIN_DOCK_SIZE + (size - MIN_DOCK_SIZE) * scale;
+                    out[side.index()] = Some(fitted.floor());
+                }
+                break;
+            }
+            if sides.pop().is_none() {
+                break;
+            }
+        }
+        if self.visible(Side::Bottom) {
+            let room = height - editor_min.1 - splitter;
+            let size = self.dock(Side::Bottom).size.max(MIN_DOCK_SIZE);
+            if room >= MIN_DOCK_SIZE {
+                out[Side::Bottom.index()] = Some(size.min(room).floor());
+            }
+        }
+        out
     }
 
     /// Which dock a widget is in, if it's placed.
@@ -789,6 +847,29 @@ mod tests {
         l.register_status("ruler", s(Align::Right, 1));
         assert!(l.status(Align::Left).is_empty());
         assert_eq!(l.status(Align::Right), ["mode", "ruler"]);
+    }
+
+    #[test]
+    fn docks_fit_the_window() {
+        let mut l = Layout::default();
+        for side in Side::ALL {
+            l.set_open(side, true);
+        }
+        let fit = |l: &Layout, w, h| l.fit(w, h, (300., 200.), 5.);
+        // Room for everything: as saved.
+        assert_eq!(fit(&l, 1280., 800.), [Some(260.), Some(260.), Some(220.)]);
+        // Shrunk evenly above the floor.
+        assert_eq!(fit(&l, 700., 500.), [Some(195.), Some(195.), Some(220.)]);
+        l.set_size(Side::Left, 400.);
+        let [left, right, _] = fit(&l, 700., 500.);
+        assert!(left.unwrap() > right.unwrap() && right.unwrap() >= MIN_DOCK_SIZE);
+        assert!(left.unwrap() + right.unwrap() + 10. <= 400.);
+        // No room for two: the right one goes, then the left.
+        assert_eq!(fit(&l, 500., 400.), [Some(195.), None, Some(195.)]);
+        assert_eq!(fit(&l, 400., 300.), [None, None, None]);
+        // Saved sizes are untouched.
+        assert_eq!(l.dock(Side::Left).size, 400.);
+        assert_eq!(l.dock(Side::Right).size, 260.);
     }
 
     #[test]

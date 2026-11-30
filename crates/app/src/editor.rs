@@ -580,6 +580,10 @@ impl Editor {
         self.metrics.settings.size
     }
 
+    pub fn cell_width(&self) -> Pixels {
+        self.metrics.cell_width
+    }
+
     pub fn cell_height(&self) -> Pixels {
         self.metrics.cell_height
     }
