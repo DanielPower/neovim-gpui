@@ -357,6 +357,12 @@ the frame (`renderer/floats.rs`):
   entry is on `selection_bg`. Build them with `elements::menu_panel`,
   `menu_row`, `menu_separator` and `menu_step`, so they all look and move
   alike.
+- **A buffer tab's menu** (right-click) is one of these too, drawn by the
+  workspace (`Workspace::tab_menu_element`): it takes the keyboard while
+  open, hands it back to the editor when it closes, and the tab's tooltip
+  stays hidden under it. Entries that can't apply are left out rather
+  than disabled (no path to copy for a buffer with no file, no reveal
+  without the file tree).
 - **Neovim's mouse menu** (`'mousemodel'` `popup`, `:popup`) is one of
   these context menus. Neovim draws it itself even with `ext_popupmenu`,
   into a float grid of no window, and waits in a loop for a key or click

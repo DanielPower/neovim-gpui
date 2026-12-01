@@ -16,12 +16,22 @@ read the same. Buffers of `scheme://` URLs are named after the last part of
 their path (or their filetype), never the raw URL, which stays in the
 tooltip: fugitive's and diffview's views of a file in git show the file's
 name and the revision (`menu.rs  index`, `menu.rs  37fa250`), and
-fugitive's status is `Git`. The quickfix list, prompts and plugins'
-placeholder buffers (an empty, unnamed, unlisted scratch buffer, or
+fugitive's status is `Git`. The quickfix list, prompts, side panels and
+plugins' placeholder buffers (an empty, unnamed, unlisted scratch buffer, or
 `diffview://null`) get no tab. Their split keeps its strip, so it lines up
 with its neighbours: the quickfix and location lists show a title there
-("Quickfix list" and the list's title, such as `:vimgrep /x/ *.rs`), and
-prompts their buffer's name; a click on it moves the cursor there.
+("Quickfix list" and the list's title, such as `:vimgrep /x/ *.rs`),
+prompts their buffer's name, and side panels what they are ("Files",
+"Changed files", "Undo tree"); a click on it moves the cursor there. A
+side panel is a known filetype (NvimTree, neo-tree, DiffviewFiles,
+undotree, aerial, Outline, Trouble, ...) or a scratch buffer in a window
+with a fixed width or height; set `b:neovim_gpui_tabs` to `false` or
+`true` to decide for a buffer.
+
+Right-click a tab for its menu: close it, the others, the ones to its
+right or the saved ones, show it in a split to the right or below as well,
+copy its path, or reveal it in the file tree. Up, Down and Enter work it
+from the keyboard.
 
 The lists are kept in Lua, so keymaps can drive them:
 
@@ -41,7 +51,10 @@ agent/fix-x`). `tabs.refresh()` sends the tabs again.
 `w:neovim_gpui_tabs`. `tabs.close(buf, win)` asks before dropping unsaved
 changes; `tabs.move(buf, from_win, to_win, index)` and
 `tabs.split(buf, from_win, target_win, "left"|"right"|"above"|"below")` do
-what the drags do. A buffer whose last tab closes is deleted, unless
+what the drags do. The menu's entries are `tabs.close_others(buf, win)`,
+`tabs.close_right(buf, win)`, `tabs.close_saved(win)`,
+`tabs.split_copy(buf, win, "right"|"below")`, `tabs.copy_path(buf,
+relative)` and `tabs.reveal(buf, win)`. A buffer whose last tab closes is deleted, unless
 `vim.g.neovim_gpui = { tabs_close = "hide" }`. Turn the tabs off with
 `vim.g.neovim_gpui = { tabs = false }`.
 

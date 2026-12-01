@@ -751,6 +751,65 @@ function M.close_others(buf, win)
   end
 end
 
+--- Close the tabs after `buf`'s in `win`.
+function M.close_right(buf, win)
+  win = win or api.nvim_get_current_win()
+  local l = vim.deepcopy(M.list(win))
+  local i = index_of(l, buf)
+  for k = #l, (i or #l) + 1, -1 do
+    M.close(l[k], win)
+  end
+end
+
+--- Close the tabs in `win` without unsaved changes.
+function M.close_saved(win)
+  win = win or api.nvim_get_current_win()
+  for _, b in ipairs(vim.deepcopy(M.list(win))) do
+    if api.nvim_buf_is_valid(b) and not vim.bo[b].modified then
+      M.close(b, win)
+    end
+  end
+end
+
+--- Show `buf` in a new split beside `win` too ("right" or "below"),
+--- keeping its tab where it is.
+function M.split_copy(buf, win, dir)
+  if not api.nvim_win_is_valid(win) or not api.nvim_buf_is_valid(buf) then
+    return
+  end
+  local new = api.nvim_open_win(buf, true, { split = dir, win = win })
+  set_list(new, { buf })
+  touch(new, buf)
+  schedule_sync()
+end
+
+--- Put `buf`'s path on the clipboard: absolute, or relative to the
+--- working directory.
+function M.copy_path(buf, relative)
+  local name = api.nvim_buf_get_name(buf)
+  if name == "" then
+    return vim.notify("This buffer has no file", vim.log.levels.WARN)
+  end
+  local path = relative and vim.fn.fnamemodify(name, ":.") or name
+  vim.fn.setreg("+", path)
+  vim.fn.setreg('"', path)
+  vim.notify("Copied " .. path)
+end
+
+--- Select `buf`'s file in the file tree, and give it the keyboard.
+function M.reveal(buf, win)
+  local ok, tree = pcall(require, "gpui.file_tree")
+  if not ok then
+    return
+  end
+  M.select(buf, win)
+  tree.reveal_current()
+  local w = require("neovim_gpui").get_widget("file-tree")
+  if w then
+    w:focus()
+  end
+end
+
 ---------------------------------------------------------------------------
 -- Moving a tab to another window of the app (another Neovim)
 ---------------------------------------------------------------------------
@@ -897,6 +956,18 @@ function M._action(action, buf, win, a, b)
     M.close(buf, win)
   elseif action == "close_others" then
     M.close_others(buf, win)
+  elseif action == "close_right" then
+    M.close_right(buf, win)
+  elseif action == "close_saved" then
+    M.close_saved(win)
+  elseif action == "split_right" then
+    M.split_copy(buf, win, "right")
+  elseif action == "split_down" then
+    M.split_copy(buf, win, "below")
+  elseif action == "copy_path" or action == "copy_relative_path" then
+    M.copy_path(buf, action == "copy_relative_path")
+  elseif action == "reveal" then
+    M.reveal(buf, win)
   elseif action == "move" then
     M.move(buf, win, a, b)
   elseif action == "split" then

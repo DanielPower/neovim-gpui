@@ -98,8 +98,36 @@ pub struct Workspace {
         Option<gpui::FocusHandle>,
         gpui::Subscription,
     )>,
+    /// A buffer tab's right-click menu, and the focus it takes so the
+    /// keyboard can work it.
+    tab_menu: Option<TabMenu>,
+    tab_menu_focus: gpui::FocusHandle,
     _subscriptions: Vec<gpui::Subscription>,
 }
+
+/// A buffer tab's right-click menu, open at `position`.
+struct TabMenu {
+    buf: u64,
+    win: u64,
+    position: Point<Pixels>,
+    selected: Option<usize>,
+}
+
+/// The entries of a buffer tab's menu: a label and the `_tab` action it
+/// runs, `None` for a separator.
+const TAB_MENU: &[Option<(&str, &str)>] = &[
+    Some(("Close", "close")),
+    Some(("Close others", "close_others")),
+    Some(("Close to the right", "close_right")),
+    Some(("Close saved", "close_saved")),
+    None,
+    Some(("Split right", "split_right")),
+    Some(("Split down", "split_down")),
+    None,
+    Some(("Copy path", "copy_path")),
+    Some(("Copy relative path", "copy_relative_path")),
+    Some(("Reveal in file tree", "reveal")),
+];
 
 impl Workspace {
     pub fn new(
@@ -182,6 +210,8 @@ impl Workspace {
             hinted: None,
             remote_hint: None,
             picker: None,
+            tab_menu: None,
+            tab_menu_focus: cx.focus_handle(),
             _subscriptions: subscriptions,
         }
     }
@@ -189,6 +219,148 @@ impl Workspace {
     fn focus_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let handle = self.editor.read(cx).focus_handle();
         handle.focus(window, cx);
+    }
+
+    /// Open a buffer tab's right-click menu at `position`.
+    pub fn open_tab_menu(
+        &mut self,
+        buf: u64,
+        win: u64,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.tab_menu = Some(TabMenu {
+            buf,
+            win,
+            position,
+            selected: None,
+        });
+        self.tab_menu_focus.focus(window, cx);
+        cx.notify();
+    }
+
+    /// The tab menu's entries for the tab it's open on: no copying or
+    /// revealing for a buffer with no file, and no revealing without the
+    /// file tree.
+    fn tab_menu_entries(&self, cx: &App) -> Vec<Option<(&'static str, &'static str)>> {
+        let Some(menu) = &self.tab_menu else {
+            return Vec::new();
+        };
+        let host = self.host.read(cx);
+        let file = host
+            .tabs
+            .iter()
+            .find(|t| t.win == menu.win)
+            .and_then(|t| t.tabs.iter().find(|t| t.buf == menu.buf))
+            .and_then(|t| t.tooltip.as_deref())
+            .is_some_and(|p| !p.is_empty());
+        let tree = host.widgets.contains_key("file-tree");
+        let mut out: Vec<Option<(&str, &str)>> = Vec::new();
+        for entry in TAB_MENU {
+            match entry {
+                Some((_, "copy_path" | "copy_relative_path")) if !file => {}
+                Some((_, "reveal")) if !(file && tree) => {}
+                // No separator first, last or twice.
+                None if out.last().is_none_or(Option::is_none) => {}
+                e => out.push(*e),
+            }
+        }
+        if out.last().is_some_and(Option::is_none) {
+            out.pop();
+        }
+        out
+    }
+
+    fn close_tab_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.tab_menu = None;
+        self.focus_editor(window, cx);
+        cx.notify();
+    }
+
+    fn run_tab_menu(&mut self, action: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(menu) = self.tab_menu.take() {
+            self.host.update(cx, |h, cx| {
+                h.call(
+                    "_tab",
+                    vec![action.into(), menu.buf.into(), menu.win.into()],
+                    cx,
+                )
+            });
+        }
+        self.focus_editor(window, cx);
+        cx.notify();
+    }
+
+    fn tab_menu_key(
+        &mut self,
+        e: &gpui::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let entries = self.tab_menu_entries(cx);
+        let selectable: Vec<bool> = entries.iter().map(Option::is_some).collect();
+        let Some(menu) = self.tab_menu.as_mut() else {
+            return;
+        };
+        cx.stop_propagation();
+        match e.keystroke.key.as_str() {
+            "down" | "j" => {
+                menu.selected = crate::elements::menu_step(&selectable, menu.selected, true)
+            }
+            "up" | "k" => {
+                menu.selected = crate::elements::menu_step(&selectable, menu.selected, false)
+            }
+            "enter" | "space" => {
+                if let Some(Some((_, action))) = menu.selected.and_then(|i| entries.get(i)) {
+                    return self.run_tab_menu(action, window, cx);
+                }
+            }
+            "escape" => return self.close_tab_menu(window, cx),
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    fn tab_menu_element(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let menu = self.tab_menu.as_ref()?;
+        let host = self.host.read(cx);
+        let (chrome, ui) = (host.chrome, host.ui);
+        let mut panel = crate::elements::menu_panel("tab-menu", chrome)
+            .track_focus(&self.tab_menu_focus)
+            .on_key_down(cx.listener(Self::tab_menu_key))
+            .on_mouse_down_out(cx.listener(|this, _, window, cx| {
+                this.tab_menu = None;
+                // A click on something that doesn't take the keyboard
+                // leaves it with the editor, not with the closed menu.
+                cx.defer_in(window, |this, window, cx| {
+                    if this.tab_menu_focus.is_focused(window) {
+                        this.focus_editor(window, cx);
+                    }
+                });
+                cx.notify();
+            }));
+        for (i, entry) in self.tab_menu_entries(cx).into_iter().enumerate() {
+            let Some((label, action)) = entry else {
+                panel = panel.child(crate::elements::menu_separator(chrome));
+                continue;
+            };
+            let (row, _) = crate::elements::menu_row(
+                ("tab-menu-item", i),
+                chrome,
+                ui,
+                menu.selected == Some(i),
+                false,
+            );
+            panel = panel.child(row.child(div().flex_1().child(label)).on_click(
+                cx.listener(move |this, _, window, cx| this.run_tab_menu(action, window, cx)),
+            ));
+        }
+        Some(
+            gpui::deferred(gpui::anchored().position(menu.position).child(panel))
+                .with_priority(1)
+                .into_any_element(),
+        )
     }
 
     fn on_editor_event(
@@ -1122,9 +1294,12 @@ impl Render for Workspace {
             (editor.ui_font(), editor.ui_metrics().text)
         };
         crate::elements::set_tooltip_font(window, font.clone(), font_size, cx);
+        let tab_menu = self.tab_menu_element(cx);
         let editor = self.editor.read(cx);
         let tabs = buftabs::overlay(
             &self.host,
+            &cx.entity().downgrade(),
+            self.tab_menu.is_some(),
             editor.ui(),
             buftabs::Geometry {
                 boxes: editor.grid_boxes(),
@@ -1223,6 +1398,7 @@ impl Render for Workspace {
             .bg(chrome.editor_bg)
             .font(font)
             .text_size(font_size)
+            .children(tab_menu)
             .on_drag_move(
                 cx.listener(|this, e: &DragMoveEvent<DraggedEdge>, window, cx| {
                     let side = e.drag(cx).0;

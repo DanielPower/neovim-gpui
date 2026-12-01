@@ -169,6 +169,8 @@ fn call(host: &Entity<Host>, args: Vec<Value>, cx: &mut App) {
 /// being dragged, the drop zones.
 pub fn overlay(
     host_entity: &Entity<Host>,
+    workspace: &gpui::WeakEntity<crate::workspace::Workspace>,
+    menu_open: bool,
     ui: &UiState,
     geo: Geometry,
     hint: Option<&DropTarget>,
@@ -187,6 +189,8 @@ pub fn overlay(
         };
         layer = layer.child(strip(
             host_entity,
+            workspace,
+            menu_open,
             host,
             tabs,
             &area,
@@ -223,6 +227,8 @@ fn translucent(c: Hsla, a: f32) -> Hsla {
 #[allow(clippy::too_many_arguments)]
 fn strip(
     host_entity: &Entity<Host>,
+    workspace: &gpui::WeakEntity<crate::workspace::Workspace>,
+    menu_open: bool,
     host: &Host,
     tabs: &WinTabs,
     area: &WinArea,
@@ -268,6 +274,8 @@ fn strip(
     for (i, tab) in tabs.tabs.iter().enumerate() {
         row = row.child(tab_element(
             host_entity,
+            workspace,
+            menu_open,
             host,
             win,
             i,
@@ -379,6 +387,8 @@ fn title_element(
 #[allow(clippy::too_many_arguments)]
 fn tab_element(
     host_entity: &Entity<Host>,
+    workspace: &gpui::WeakEntity<crate::workspace::Workspace>,
+    menu_open: bool,
     host: &Host,
     win: u64,
     index: usize,
@@ -548,6 +558,17 @@ fn tab_element(
                 cx,
             )
         })
+        .on_mouse_down(MouseButton::Right, {
+            let workspace = workspace.clone();
+            move |e, window, cx| {
+                cx.stop_propagation();
+                workspace
+                    .update(cx, |ws, cx| {
+                        ws.open_tab_menu(buf, win, e.position, window, cx)
+                    })
+                    .ok();
+            }
+        })
         .on_drag(
             DraggedBufTab {
                 win,
@@ -573,8 +594,10 @@ fn tab_element(
                 cx,
             )
         });
+    // No tooltip over the tab's own menu.
     if let Some(tip) = &tab.tooltip
         && !tip.is_empty()
+        && !menu_open
     {
         el = el.tooltip(tooltip(tip.clone(), chrome));
     }

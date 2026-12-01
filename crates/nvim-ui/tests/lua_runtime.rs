@@ -819,6 +819,58 @@ fn buffer_tabs_follow_edits_moves_splits_and_closes() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// What a buffer tab's right-click menu runs.
+#[test]
+fn the_tab_menu_closes_splits_and_copies() {
+    let Some(gui) = start() else { return };
+    let dir = temp_dir().join(format!("nvim-gpui-tabmenu-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for f in ["a.txt", "b.txt", "c.txt", "d.txt"] {
+        std::fs::write(dir.join(f), "text\n").unwrap();
+    }
+    gui.lua(&format!("vim.cmd.cd({:?})", dir.to_str().unwrap()));
+    gui.lua("for _, f in ipairs({'a', 'b', 'c', 'd'}) do vim.cmd.edit(f .. '.txt') end");
+    let w1 = gui
+        .lua("return vim.api.nvim_get_current_win()")
+        .as_u64()
+        .unwrap();
+    let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let buf = |name: &str| gui.lua(&format!("return vim.fn.bufnr('{name}')"));
+    let tab = |action: &str, name: &str| {
+        gui.call("_tab", vec![action.into(), buf(name), w1.into()]);
+    };
+
+    // Copy path, absolute and relative.
+    tab("copy_path", "b.txt");
+    let path = dir.join("b.txt");
+    assert_eq!(
+        gui.lua("return vim.fn.getreg('\"')"),
+        Value::from(path.to_str().unwrap())
+    );
+    tab("copy_relative_path", "b.txt");
+    assert_eq!(gui.lua("return vim.fn.getreg('\"')"), Value::from("b.txt"));
+
+    // Close to the right of b.txt; c.txt has changes, so it asks and stays.
+    gui.lua("vim.fn.confirm = function() return 3 end");
+    gui.lua("vim.api.nvim_buf_set_lines(vim.fn.bufnr('c.txt'), 0, -1, false, {'changed'})");
+    tab("close_right", "b.txt");
+    gui.lua("vim.wait(20)");
+    assert_eq!(tab_state(&gui)[0].2, names(&["a.txt", "b.txt", "c.txt"]));
+
+    // Close saved: only the one with changes is left.
+    tab("close_saved", "c.txt");
+    gui.lua("vim.wait(20)");
+    assert_eq!(tab_state(&gui)[0].2, names(&["c.txt"]));
+
+    // Split right keeps the tab where it was, and shows it beside too.
+    tab("split_right", "c.txt");
+    let s = tab_state(&gui);
+    assert_eq!(s.len(), 2);
+    assert!(s.iter().all(|w| w.2 == names(&["c.txt"])), "{s:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A tab with unsaved changes moves to another Neovim (another window of
 /// the app) with its text and undo history.
 #[test]
@@ -2162,7 +2214,10 @@ fn side_panels_in_splits_get_a_title_instead_of_tabs() {
     );
     let tree = current(&gui);
     let (wins, _) = tabs_op(&gui);
-    let w = wins.iter().find(|w| w.win == tree).expect("no strip for it");
+    let w = wins
+        .iter()
+        .find(|w| w.win == tree)
+        .expect("no strip for it");
     assert!(w.tabs.is_empty(), "{:?}", w.tabs);
     assert_eq!(w.title.as_ref().expect("no title").name, "mytree");
 
