@@ -1394,6 +1394,17 @@ function M._listed(id)
   return current.widgets[id] == true
 end
 
+--- For :checkhealth: whether a layout is set (and its module), the widget
+--- ids it lists, and which of those no plugin has made.
+function M._layout_health()
+  local listed = vim.tbl_keys(current.widgets)
+  table.sort(listed)
+  local missing = vim.tbl_filter(function(id)
+    return widgets[id] == nil
+  end, listed)
+  return { set = current.set == true, module = current.module, listed = listed, missing = missing }
+end
+
 -- An entry's id: a string, or anything with an `id` (a widget, a status
 -- item). nil and false are skipped, for plugins that aren't installed.
 local function entry_id(entry, where)
@@ -1512,7 +1523,7 @@ local function watch(files)
 end
 
 local function apply(op, widgets, module)
-  current = { module = module, widgets = widgets }
+  current = { module = module, widgets = widgets, set = true }
   unplaced_told = {}
   if error_notice then
     error_notice:close()

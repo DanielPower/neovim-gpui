@@ -1,4 +1,5 @@
-//! Builds the example plugins (`lua/gpui/` at the repository's root) into
+//! Builds the bundled plugins (`lua/gpui/` at the repository's root), the
+//! help file (`doc/`) and the health check's stub (`lua/neovim_gpui/`) into
 //! the binary: `$OUT_DIR/plugins.rs` lists each file with its contents, and a
 //! hash of them all that names the folder they're unpacked to.
 
@@ -12,7 +13,7 @@ fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
         let path = entry.path();
         if path.is_dir() {
             collect(&path, out);
-        } else if path.extension().is_some_and(|e| e == "lua") {
+        } else if path.extension().is_some_and(|e| e == "lua" || e == "txt") {
             out.push(path);
         }
     }
@@ -21,10 +22,14 @@ fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
 fn main() {
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
     let root = manifest.join("../..").canonicalize().unwrap();
-    let plugins = root.join("lua/gpui");
-    println!("cargo:rerun-if-changed={}", plugins.display());
+    // The plugins, and :help neovim-gpui with the file that lets
+    // :checkhealth find the app's check.
     let mut files = Vec::new();
-    collect(&plugins, &mut files);
+    for dir in ["lua/gpui", "lua/neovim_gpui", "doc"] {
+        let dir = root.join(dir);
+        println!("cargo:rerun-if-changed={}", dir.display());
+        collect(&dir, &mut files);
+    }
     files.sort();
 
     // FNV-1a over each file's path and contents.

@@ -35,6 +35,11 @@ props change, update its shot and the code beside the image, and retake it
 with `scripts/doc-screenshots/run.sh <shot>`. The same goes for the
 bundled plugins' screenshots in `plugins/README.md` (`plugin-*` shots).
 
+`doc/neovim-gpui.txt` (`:help neovim-gpui`) is a short version of the
+docs: keep its options, commands and keys in step with
+`docs/configuration.md`, and the options `:checkhealth neovim_gpui` knows
+(`crates/nvim-ui/runtime/lua/neovim_gpui/health.lua`) too.
+
 ## Building and testing
 
 ```sh

@@ -298,6 +298,10 @@ pub const RUNTIME: &[(&str, &str)] = &[
         "neovim_gpui.testing",
         include_str!("../runtime/lua/neovim_gpui/testing.lua"),
     ),
+    (
+        "neovim_gpui.health",
+        include_str!("../runtime/lua/neovim_gpui/health.lua"),
+    ),
 ];
 
 mod bundled {
@@ -668,7 +672,23 @@ local function default_mappings()
   end
 end
 
+-- The bundled plugins' folder also holds :help neovim-gpui and the stub
+-- that lets :checkhealth find neovim_gpui's check. It goes on 'runtimepath'
+-- after startup, at the end, as plugin managers reset it while the config
+-- runs.
+local function add_runtime()
+  if type(plugins_dir) ~= "string" then return end
+  if not vim.tbl_contains(vim.opt.runtimepath:get(), plugins_dir) then
+    vim.opt.runtimepath:append(plugins_dir)
+  end
+  local doc = plugins_dir .. "/doc"
+  if vim.uv.fs_stat(doc) and not vim.uv.fs_stat(doc .. "/tags") then
+    pcall(vim.cmd.helptags, vim.fn.fnameescape(doc))
+  end
+end
+
 local function on_enter()
+  add_runtime()
   local config = vim.g.neovim_gpui
   if type(config) ~= "table" then config = {} end
   if config.default_mappings ~= false then

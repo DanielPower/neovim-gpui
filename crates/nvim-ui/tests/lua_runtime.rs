@@ -871,6 +871,31 @@ fn the_tab_menu_closes_splits_and_copies() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// `:help neovim-gpui` and `:checkhealth neovim_gpui` work in the app.
+#[test]
+fn help_and_health_are_on_the_runtimepath() {
+    let Some(gui) = start() else { return };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while gui.lua("return #vim.api.nvim_get_runtime_file('doc/neovim-gpui.txt', false)")
+        != Value::from(1)
+    {
+        assert!(Instant::now() < deadline, "the help isn't on 'runtimepath'");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    gui.lua("vim.cmd('help neovim-gpui-options')");
+    assert_eq!(
+        gui.lua("return vim.fn.expand('%:t')"),
+        Value::from("neovim-gpui.txt")
+    );
+    gui.lua("vim.cmd('helpclose') vim.g.neovim_gpui = { densty = 'compact' }");
+    gui.lua("vim.cmd('checkhealth neovim_gpui')");
+    let text = gui.lua("return table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), '\\n')");
+    let text = text.as_str().unwrap();
+    assert!(text.contains("No layout is set"), "{text}");
+    assert!(text.contains("Unknown option \"densty\""), "{text}");
+    assert!(!text.contains("Not running inside"), "{text}");
+}
+
 /// A tab with unsaved changes moves to another Neovim (another window of
 /// the app) with its text and undo history.
 #[test]

@@ -1,7 +1,9 @@
 # Configuration
 
 What goes in the docks and bars is set by your layout: see
-[Laying out the window](layout.md).
+[Laying out the window](layout.md). Inside the app, `:help neovim-gpui`
+has the essentials of these pages, and `:checkhealth neovim_gpui` checks
+your setup (options, layout, clipboard).
 
 neovim-gpui is configured from your Neovim config. It sets
 `vim.g.neovim_gpui_running` before your config runs, so you can check for

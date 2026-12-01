@@ -1,0 +1,143 @@
+*neovim-gpui.txt*  A Neovim GUI with docks, buffer tabs and Lua widgets
+
+==============================================================================
+CONTENTS                                               *neovim-gpui-contents*
+
+  1. Introduction .................... |neovim-gpui|
+  2. Options ......................... |neovim-gpui-options|
+  3. Layout .......................... |neovim-gpui-layout|
+  4. Commands ........................ |neovim-gpui-commands|
+  5. Keys ............................ |neovim-gpui-keys|
+  6. Buffer tabs ..................... |neovim-gpui-tabs|
+  7. Plugins ......................... |neovim-gpui-plugins|
+  8. Health .......................... |neovim-gpui-health|
+
+==============================================================================
+1. Introduction                                                  *neovim-gpui*
+
+neovim-gpui runs Neovim embedded and draws its windows natively. The
+command line, completion menu, messages and tabline become native UI, and
+the window gains docks for panels, buffer tabs above each split, a status
+bar and a title bar, which Lua plugins extend.
+
+                                                   *g:neovim_gpui_running*
+The app sets `vim.g.neovim_gpui_running` before your config runs: >lua
+    if vim.g.neovim_gpui_running then
+      vim.o.guifont = "JetBrains Mono:h14"
+      require("neovim_gpui").layout("me.layout")
+    end
+<
+The full documentation, with pictures, is in the repository:
+https://github.com/DanielPower/neovim-gpui/tree/main/docs
+
+==============================================================================
+2. Options                                  *neovim-gpui-options* *g:neovim_gpui*
+
+Set `vim.g.neovim_gpui` to a table; it's read after startup.
+
+  ext_cmdline       true   the command line as a palette at the top
+  ext_popupmenu     true   the native completion menu
+  ext_messages      true   messages in the bottom right (false for noice)
+  ext_tabline       true   the native tabline, when buffer tabs are off
+  tabs              true   a strip of buffer tabs above each split
+  tabs_close        nil    "hide" keeps a buffer loaded when its last tab
+                           closes, instead of deleting it
+  picker            true   |vim.ui.select()| and |vim.ui.input()| as a quick
+                           pick
+  hover             { font_scale = 0.85 }  hover docs' size; false for full
+  floats            true   floating windows drawn on cards
+  default_mappings  true   the usual GUI shortcuts, for keys you haven't
+                           mapped
+  ui_font           Inter  the proportional font for the chrome
+  ui_font_size      13     in pixels
+  lsp_progress      true   language servers' progress in the status bar
+  density           "comfortable"  or "compact"
+
+The editor's font is 'guifont'.
+
+==============================================================================
+3. Layout                                                *neovim-gpui-layout*
+
+What sits in the docks, the status bar and the title bar is up to your
+layout; nothing shows that it doesn't list. Put it in a module and name it:
+>lua
+    require("neovim_gpui").layout("me.layout")   -- lua/me/layout.lua
+<
+>lua
+    -- lua/me/layout.lua
+    return {
+      left = { "file-tree", "git-explorer" },
+      bottom = { "terminal", "problems" },
+      status = { left = { "mode" }, right = { "ruler" } },
+      titlebar = { left = { "project" }, center = { "title" },
+                   right = { "docks" } },
+    }
+<
+Saving the module changes the window straight away. See docs/layout.md.
+
+==============================================================================
+4. Commands                                            *neovim-gpui-commands*
+
+                                                                       *:Gpui*
+:Gpui toggle|open|close {left|right|bottom}
+                        Show or hide a dock.
+:Gpui focus {widget}    Show a panel and give it the keyboard.
+:Gpui focus {left|right|bottom}
+                        Open a dock with the keyboard in it.
+:Gpui layout [{module}] Open the layout module in use, or switch to
+                        another.
+:Gpui window            Open another window, with its own Neovim.
+:Gpui folder [{dir}]    Open a window in another folder.
+
+|:restart| keeps the window. After |:connect|, closing the window detaches
+and leaves the server running.
+
+==============================================================================
+5. Keys                                                    *neovim-gpui-keys*
+
+                         macOS                 Linux and Windows
+  Toggle left dock       Cmd+B                 Ctrl+Shift+B
+  Toggle right dock      Cmd+Option+B          Ctrl+Shift+Alt+B
+  Toggle bottom dock     Cmd+J                 Ctrl+Shift+J
+  New window             Cmd+N                 Ctrl+Shift+N
+  Open a folder          Cmd+O                 Ctrl+Shift+O
+  Copy, paste            Cmd+C, Cmd+V          Ctrl+Shift+C, Ctrl+Shift+V
+  Zoom                   Cmd+= Cmd+- Cmd+0     Ctrl+= Ctrl+- Ctrl+0
+
+These are added only where you haven't mapped the key; `:map <D-b>` shows
+what one runs. In a dock, `?` lists its keys.
+
+==============================================================================
+6. Buffer tabs                                             *neovim-gpui-tabs*
+
+Each split has a strip of tabs for the buffers opened in it. Drag tabs to
+reorder them, move them to another split, or split a window. Right-click a
+tab for its menu. Side panels (file trees, outlines) get a title instead
+of a tab; `b:neovim_gpui_tabs` decides for a buffer.
+
+The lists are kept in Lua: >lua
+    local tabs = require("neovim_gpui").tabs
+    vim.keymap.set("n", "]b", tabs.next)
+    vim.keymap.set("n", "[b", tabs.prev)
+<
+See docs/api/tabs-and-windows.md.
+
+==============================================================================
+7. Plugins                                              *neovim-gpui-plugins*
+
+The app ships plugins (file tree, Git, terminal, problems, outline,
+search, tests, tasks, debug, agent and more). Nothing runs until you call
+a plugin's setup(): >lua
+    require("gpui.file_tree").setup()
+<
+Then list its id in your layout. To write your own panels, see
+docs/plugins.md.
+
+==============================================================================
+8. Health                                                *neovim-gpui-health*
+
+`:checkhealth neovim_gpui` checks the Neovim version, the clipboard,
+|g:neovim_gpui|, your layout (and widgets it lists that no plugin made),
+and that the bundled plugins load.
+
+ vim:tw=78:ts=8:ft=help:norl:
