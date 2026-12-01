@@ -17,6 +17,9 @@ use std::time::{Duration, Instant};
 const SHELL_TIMEOUT: Duration = Duration::from_secs(5);
 
 const MARKER: &str = "__NEOVIM_GPUI_ENV__";
+/// Printed after the environment, so reading can stop without waiting for
+/// EOF.
+const END_MARKER: &str = "__NEOVIM_GPUI_ENV_END__";
 
 /// Whether we were started outside a terminal, so the environment is probably
 /// not the user's shell environment.
@@ -33,7 +36,7 @@ pub fn login_shell_env() -> Option<Vec<(OsString, OsString)>> {
         return None;
     }
     let shell = std::env::var_os("SHELL").unwrap_or_else(|| "/bin/sh".into());
-    let script = format!("printf '%s' '{MARKER}'; /usr/bin/env -0");
+    let script = format!("printf '%s' '{MARKER}'; /usr/bin/env -0; printf '%s' '{END_MARKER}'");
     let mut child = Command::new(&shell)
         .args(["-l", "-i", "-c", &script])
         .stdin(Stdio::null())
@@ -43,9 +46,22 @@ pub fn login_shell_env() -> Option<Vec<(OsString, OsString)>> {
         .map_err(|err| log::warn!("could not run {}: {err}", shell.display()))
         .ok()?;
     let mut stdout = child.stdout.take()?;
-    let reader = std::thread::spawn(move || {
+    // Read up to the end marker rather than EOF: a daemon the rc files
+    // start can keep stdout open long after the shell exits.
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
         let mut out = Vec::new();
-        stdout.read_to_end(&mut out).ok().map(|_| out)
+        let mut buf = [0; 8192];
+        loop {
+            match stdout.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => out.extend_from_slice(&buf[..n]),
+            }
+            if out.ends_with(END_MARKER.as_bytes()) {
+                break;
+            }
+        }
+        let _ = tx.send(out);
     });
     let started = Instant::now();
     loop {
@@ -65,7 +81,14 @@ pub fn login_shell_env() -> Option<Vec<(OsString, OsString)>> {
             }
         }
     }
-    let out = reader.join().ok()??;
+    let left = SHELL_TIMEOUT.saturating_sub(started.elapsed());
+    let Ok(out) = rx.recv_timeout(left.max(Duration::from_millis(500))) else {
+        log::warn!(
+            "{} did not finish reporting its environment",
+            shell.display()
+        );
+        return None;
+    };
     let env = parse_env(&out);
     if env.is_none() {
         log::warn!("could not read the environment of {}", shell.display());
@@ -77,7 +100,9 @@ pub fn login_shell_env() -> Option<Vec<(OsString, OsString)>> {
 /// files print comes before it).
 fn parse_env(out: &[u8]) -> Option<Vec<(OsString, OsString)>> {
     let start = find(out, MARKER.as_bytes())? + MARKER.len();
-    let vars = out[start..]
+    let out = &out[start..];
+    let out = out.strip_suffix(END_MARKER.as_bytes()).unwrap_or(out);
+    let vars = out
         .split(|&b| b == 0)
         .filter_map(|entry| {
             let eq = entry.iter().position(|&b| b == b'=')?;
@@ -211,7 +236,7 @@ mod tests {
 
     #[test]
     fn env_after_marker_is_parsed() {
-        let out = format!("motd junk\n{MARKER}PATH=/a:/b\0EMPTY=\0X=1=2\0");
+        let out = format!("motd junk\n{MARKER}PATH=/a:/b\0EMPTY=\0X=1=2\0{END_MARKER}");
         let env = parse_env(out.as_bytes()).unwrap();
         assert_eq!(
             env,
