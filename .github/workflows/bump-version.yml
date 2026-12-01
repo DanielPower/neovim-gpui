@@ -1,0 +1,94 @@
+name: Bump version
+
+# Actions > Bump version > Run workflow: raises the version in
+# crates/app/Cargo.toml, commits that to main, tags it (v0.2.0) and runs the
+# Release workflow for the tag, which builds every platform and publishes the
+# GitHub release.
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Which part of the version to raise
+        type: choice
+        options: [patch, minor, major]
+        default: minor
+      version:
+        description: Or this exact version instead (e.g. 0.3.0-beta.1)
+        type: string
+        required: false
+
+concurrency: release
+
+jobs:
+  bump:
+    name: Bump and tag
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.bump.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Bump the version
+        id: bump
+        env:
+          BUMP: ${{ inputs.bump }}
+          EXACT: ${{ inputs.version }}
+        run: |
+          old=$(sed -n 's/^version = "\(.*\)"/\1/p' crates/app/Cargo.toml | head -1)
+          if [ -n "$EXACT" ]; then
+            new="${EXACT#v}"
+            if ! [[ "$new" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+              echo "::error::'$EXACT' isn't a version like 1.2.3 or 1.2.3-beta.1"
+              exit 1
+            fi
+          else
+            IFS=. read -r major minor patch <<< "${old%%-*}"
+            case "$BUMP" in
+              major) new="$((major + 1)).0.0" ;;
+              minor) new="$major.$((minor + 1)).0" ;;
+              patch) new="$major.$minor.$((patch + 1))" ;;
+            esac
+          fi
+          if git ls-remote --exit-code --tags origin "refs/tags/v$new" > /dev/null; then
+            echo "::error::v$new is already tagged"
+            exit 1
+          fi
+          # The app's own version, in its manifest and in Cargo.lock.
+          sed -i "0,/^version = \".*\"/s//version = \"$new\"/" crates/app/Cargo.toml
+          python3 - "$new" <<'EOF'
+          import re, sys
+          lock = open("Cargo.lock").read()
+          lock, n = re.subn(r'(\[\[package\]\]\nname = "neovim-gpui"\nversion = )"[^"]*"',
+                            rf'\g<1>"{sys.argv[1]}"', lock)
+          assert n == 1, "neovim-gpui not found in Cargo.lock"
+          open("Cargo.lock", "w").write(lock)
+          EOF
+          git diff
+          echo "Bumping $old to $new"
+          echo "tag=v$new" >> "$GITHUB_OUTPUT"
+
+      - name: Commit, tag and push
+        env:
+          TAG: ${{ steps.bump.outputs.tag }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # Nothing to commit when releasing the version already set (v0.1.0).
+          git diff --quiet || git commit -am "Release $TAG"
+          git tag -a "$TAG" -m "$TAG"
+          git push --atomic origin HEAD:main "$TAG"
+
+  # A tag pushed with the workflow's token doesn't start other workflows, so
+  # run the release from here.
+  release:
+    name: Release
+    needs: bump
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release.yml
+    with:
+      tag: ${{ needs.bump.outputs.tag }}

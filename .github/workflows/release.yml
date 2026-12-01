@@ -1,14 +1,24 @@
 name: Release
 
 # Pushing a version tag (v0.1.0) builds every platform and publishes a GitHub
-# release with the builds attached. Running it by hand (Actions > Release >
-# Run workflow) builds the same files as workflow artifacts, without a release.
+# release with the builds attached; so does the Bump version workflow, which
+# calls this one with the tag it made. Running it by hand (Actions > Release
+# > Run workflow) builds the same files as workflow artifacts, without a
+# release.
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      tag:
+        description: The version tag to build and release, e.g. v0.2.0
+        type: string
+        required: true
 
 env:
+  # The tag being released, or empty for a build without a release.
+  TAG: ${{ inputs.tag || (startsWith(github.ref, 'refs/tags/v') && github.ref_name) || '' }}
   CARGO_TERM_COLOR: always
 
 permissions:
@@ -29,18 +39,20 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
 
       - name: Version
         shell: bash
         run: |
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            version="${GITHUB_REF_NAME#v}"
+          if [ -n "$TAG" ]; then
+            version="${TAG#v}"
             crate=$(sed -n 's/^version = "\(.*\)"/\1/p' crates/app/Cargo.toml | head -1)
             if [ "$version" != "$crate" ]; then
-              echo "::warning::tag $GITHUB_REF_NAME doesn't match crates/app/Cargo.toml ($crate)"
+              echo "::warning::tag $TAG doesn't match crates/app/Cargo.toml ($crate)"
             fi
           else
-            version="dev-${GITHUB_SHA::7}"
+            version="dev-$(git rev-parse --short=7 HEAD)"
           fi
           echo "VERSION=$version" >> "$GITHUB_ENV"
           echo "PACKAGE=neovim-gpui-$version-${{ matrix.name }}" >> "$GITHUB_ENV"
@@ -158,7 +170,7 @@ jobs:
   release:
     name: Publish release
     needs: build
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: inputs.tag != '' || startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -176,7 +188,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           prerelease=
-          case "$GITHUB_REF_NAME" in *-*) prerelease=--prerelease ;; esac
-          gh release create "$GITHUB_REF_NAME" dist/* \
-            --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" \
+          case "$TAG" in *-*) prerelease=--prerelease ;; esac
+          gh release create "$TAG" dist/* \
+            --repo "$GITHUB_REPOSITORY" --title "$TAG" \
             --generate-notes --verify-tag $prerelease

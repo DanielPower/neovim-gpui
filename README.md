@@ -227,11 +227,13 @@ folded N in 3D and writes the macOS, Linux, Windows and window icons. The folded
 a nod to the [Neovim logo](https://neovim.io) by Jason Long (CC BY 3.0), with
 Rust's colour on the back of the sheet.
 
-To release, set the version in `crates/app/Cargo.toml` and push a matching
-tag (`git tag v0.2.0 && git push origin v0.2.0`). The Release workflow
-builds every platform, starts each build against a real Neovim, and
-publishes a GitHub release with the files and their checksums. Running the
-workflow by hand builds the same files without a release.
+To release, run the Bump version workflow (Actions > Bump version > Run
+workflow) and pick patch, minor or major, or type an exact version. It sets
+the version in `crates/app/Cargo.toml`, commits that to `main`, tags it and
+runs the Release workflow, which builds every platform, starts each build
+against a real Neovim, and publishes a GitHub release with the files and
+their checksums. Pushing a `v*` tag yourself does the same without the
+bump, and running Release by hand builds the files without a release.
 
 `RUST_LOG=debug` logs RPC traffic. [AGENTS.md](AGENTS.md) has notes for
 contributors, and `scripts/doc-screenshots` retakes the screenshots in the
