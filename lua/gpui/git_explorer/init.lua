@@ -27,7 +27,6 @@ local state = {
   history_loading = false,
 }
 local entries = {} -- key -> { path, orig, letter, kind = "staged"|"changes" }
-local selected_change -- key of the selected change, for keys
 local watcher
 local timer
 
@@ -516,9 +515,13 @@ local function change_list(model, kind)
         open_diff(e)
       end
     end,
-    on_select = function(item)
-      selected_change = item.key
-    end,
+    -- Buttons on the row, which its keys press too.
+    row_actions = kind == "staged" and {
+      { id = "unstage", icon = "minus", label = "Unstage", key = "u", on_click = function(a) actions.unstage(a.key) end },
+    } or {
+      { id = "discard", icon = "undo-2", label = "Discard changes", key = "X", on_click = function(a) actions.discard(a.key) end },
+      { id = "stage", icon = "plus", label = "Stage", key = "s", on_click = function(a) actions.stage(a.key) end },
+    },
     menu = kind == "staged" and {
       { label = "Open changes", on_click = function(item) open_diff(entries[item.key]) end },
       { label = "Open file", on_click = function(item) actions.open_file(item.key) end },
@@ -555,7 +558,7 @@ render = function()
       pad = 8,
       gap = 6,
       gui.text(state.error or "The current folder isn't in a Git repository.", "gui.muted"),
-      gui.button({ label = "Refresh", on_click = M.refresh }),
+      gui.button({ label = "Refresh", key = "R", on_click = function() M.refresh() end }),
     }))
     return
   end
@@ -573,7 +576,8 @@ render = function()
         icon = "check",
         disabled = state.n_staged == 0,
         tooltip = "Commit the staged changes",
-        on_click = actions.commit,
+        key = "c",
+        on_click = function() actions.commit() end,
       }),
     }),
     gui.col({
@@ -584,7 +588,7 @@ render = function()
         title = "Staged Changes",
         actions = {
           count_badge(state.n_staged),
-          gui.button({ icon = "minus", tooltip = "Unstage all", on_click = actions.unstage_all }),
+          gui.button({ icon = "minus", tooltip = "Unstage all", key = "U", on_click = function() actions.unstage_all() end }),
         },
         change_list(staged, "staged"),
       }),
@@ -595,12 +599,13 @@ render = function()
           return a ~= false
         end, {
           state.n_changes > 0 and count_badge(state.n_changes),
-          gui.button({ icon = "refresh-cw", tooltip = "Refresh", on_click = M.refresh }),
+          gui.button({ icon = "refresh-cw", tooltip = "Refresh", key = "R", on_click = function() M.refresh() end }),
           gui.button({
             icon = "plus",
             tooltip = "Stage all",
+            key = "A",
             disabled = state.n_changes == 0,
-            on_click = actions.stage_all,
+            on_click = function() actions.stage_all() end,
           }),
         }),
         state.n_changes == 0 and gui.text("  No changes", "gui.muted") or change_list(changes, "changes"),
@@ -652,29 +657,6 @@ function M.setup(opts)
       M.refresh()
       vim.defer_fn(follow_buffer, config.debounce * 2)
     end,
-    keys = {
-      -- On the selected change: stage or unstage it, or discard it.
-      s = function()
-        local e = entries[selected_change or ""]
-        if e and e.kind == "changes" then
-          actions.stage(selected_change)
-        end
-      end,
-      u = function()
-        local e = entries[selected_change or ""]
-        if e and e.kind == "staged" then
-          actions.unstage(selected_change)
-        end
-      end,
-      X = function()
-        if entries[selected_change or ""] then
-          actions.discard(selected_change)
-        end
-      end,
-      c = actions.commit,
-      R = M.refresh,
-      A = actions.stage_all,
-    },
   })
   render()
   local group = vim.api.nvim_create_augroup("gpui.git_explorer", { clear = true })

@@ -57,16 +57,27 @@ t:wait(function()
 end)
 assert(t:rows(staged)[1].key == "staged:a.txt", vim.inspect(t:rows(staged)[1]))
 
--- The widget's keys: select the new file and stage it with `s`.
+-- The rows' keys: select the new file and stage it with `s`, unstage it
+-- again with `u`, then stage everything with the header button's `A`.
 changes = t:models("git-explorer")[2]
 t:select(changes, "changes:b.txt")
 assert(t:key("git-explorer", "s"))
 t:wait(function()
   return #t:rows(t:models("git-explorer")[1]) == 2
 end)
+staged = t:models("git-explorer")[1]
+t:select(staged, "staged:b.txt")
+assert(t:key("git-explorer", "u"))
+t:wait(function()
+  return #t:rows(t:models("git-explorer")[1]) == 1
+end)
+assert(t:key("git-explorer", "A"))
+t:wait(function()
+  return #t:rows(t:models("git-explorer")[1]) == 2
+end)
 
--- Commit: the message comes from vim.ui.input, which is a quick pick.
-t:click("git-explorer", { label = "Commit" })
+-- Commit (`c`): the message comes from vim.ui.input, which is a quick pick.
+assert(t:key("git-explorer", "c"))
 local p = t:answer("second")
 assert(p.input and p.prompt == "Commit message: ", vim.inspect(p))
 t:wait(function()
