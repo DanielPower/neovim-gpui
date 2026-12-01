@@ -147,7 +147,7 @@ fn a_widget_renders_and_its_button_calls_back() {
         _G.clicks = 0
         local w
         w = gui.widget({
-          id = "test", title = "Test", location = "right",
+          id = "test", title = "Test",
           render = function()
             return gui.col({
               gui.text({ { "Clicks: ", "Comment" }, { tostring(clicks) } }),
@@ -167,7 +167,6 @@ fn a_widget_renders_and_its_button_calls_back() {
         })
         .expect("widget op");
     assert_eq!(spec.id, "test");
-    assert_eq!(spec.location, gui_model::layout::Side::Right);
     // The highlight group the text uses comes along, so the GUI can draw it.
     assert!(
         ops.iter()
@@ -359,7 +358,7 @@ fn status_items_update_and_go_away() {
         r#"
         local gui = require("neovim_gpui")
         _G.hits = 0
-        _G.item = gui.status_item({ id = "branch", align = "right", priority = 5,
+        _G.item = gui.status_item({ id = "branch",
           content = { icon = "x", text = "main", on_click = function() hits = hits + 1 end } })
         "#,
     );
@@ -370,7 +369,6 @@ fn status_items_update_and_go_away() {
         unreachable!()
     };
     assert_eq!(spec.id, "branch");
-    assert_eq!(spec.align, gui_model::layout::Align::Right);
     assert_eq!(spans_text(&spec.text), "main");
     gui.call("_event", vec![spec.on_click.unwrap().into(), Value::Nil]);
     assert_eq!(gui.lua("return hits"), Value::from(1));
@@ -404,11 +402,14 @@ fn errors_in_callbacks_are_reported_not_fatal() {
 }
 
 #[test]
-fn gpui_command_moves_and_focuses_widgets() {
+fn gpui_command_focuses_widgets() {
     let Some(gui) = start() else { return };
-    gui.lua(r#"require("neovim_gpui").widget({ id = "files", title = "Files" })"#);
-    gui.ops_until(|ops| ops.iter().any(|op| matches!(op, Op::Widget(_))));
-    block_on(gui.nvim.command("Gpui move files bottom")).expect("move");
+    gui.lua(
+        r#"local gui = require("neovim_gpui")
+        gui.widget({ id = "files", title = "Files" })
+        gui.layout({ bottom = { "files" } })"#,
+    );
+    gui.ops_until(|ops| ops.iter().any(|op| matches!(op, Op::Layout(_))));
     block_on(gui.nvim.command("Gpui focus files")).expect("focus");
     block_on(gui.nvim.command("Gpui toggle right")).expect("toggle");
     let ops = gui
@@ -417,10 +418,6 @@ fn gpui_command_moves_and_focuses_widgets() {
     assert_eq!(
         ops,
         [
-            Op::Move {
-                id: "files".into(),
-                side: gui_model::layout::Side::Bottom
-            },
             Op::Focus {
                 id: "files".into(),
                 input: None
@@ -431,7 +428,7 @@ fn gpui_command_moves_and_focuses_widgets() {
             },
         ]
     );
-    let completions = gui.lua("return vim.fn.getcompletion('Gpui move f', 'cmdline')");
+    let completions = gui.lua("return vim.fn.getcompletion('Gpui focus f', 'cmdline')");
     assert_eq!(completions, Value::Array(vec!["files".into()]));
 }
 
@@ -1282,7 +1279,7 @@ fn buffer_elements_open_external_windows_while_shown() {
         local gui = require("neovim_gpui")
         _G.buf = vim.api.nvim_create_buf(false, true)
         _G.closed = {}
-        _G.w = gui.widget({ id = "view", title = "View", location = "bottom" })
+        _G.w = gui.widget({ id = "view", title = "View" })
         _G.render = function()
           w:set(gui.tab_view({
             items = { { key = "1", label = "one" } },
@@ -2244,4 +2241,200 @@ fn a_busy_buffer_tab_says_so() {
     gui.lua("vim.bo.busy = 0");
     let (wins, _) = tabs_op(&gui);
     assert!(!wins[0].tabs[0].busy, "still busy");
+}
+
+/// The latest layout op.
+fn layout_of(ops: &[Op]) -> Option<&gui_model::layout::Composition> {
+    ops.iter().rev().find_map(|op| match op {
+        Op::Layout(c) => Some(c),
+        _ => None,
+    })
+}
+
+#[test]
+fn a_layout_table_names_widgets_by_id_or_by_reference() {
+    use gui_model::layout::{Align, Side};
+    let Some(gui) = start() else { return };
+    gui.lua(
+        r#"
+        local gui = require("neovim_gpui")
+        local files = gui.widget({ id = "files", title = "Files" })
+        local branch = gui.status_item({ id = "branch" })
+        gui.layout({
+          left = { files, nil, "git" },
+          right = { "files" },
+          status = { left = { "mode" }, right = { branch, "ruler" } },
+          titlebar = { center = { "title" } },
+        })
+        "#,
+    );
+    let ops = gui.ops_until(|ops| layout_of(ops).is_some()).concat();
+    let c = layout_of(&ops).unwrap();
+    assert_eq!(c.name, "");
+    assert_eq!(c.docks[0], ["files", "git"]);
+    assert_eq!(c.docks[1], ["files"]);
+    assert!(c.docks[2].is_empty());
+    let status = |a: Align| c.status[Align::ALL.iter().position(|&x| x == a).unwrap()].clone();
+    assert_eq!(status(Align::Left), ["mode"]);
+    assert_eq!(status(Align::Right), ["branch", "ruler"]);
+    assert_eq!(status(Align::TopCenter), ["title"]);
+    let _ = Side::Left;
+
+    // Mistakes are plain Lua errors when the layout is a table.
+    for (bad, says) in [
+        ("{ top = {} }", "unknown key"),
+        (
+            "{ status = { middle = {} } }",
+            "zones are left, center and right",
+        ),
+        ("{ left = { 42 } }", "entries are ids or widgets"),
+        (
+            "{ status = { left = { require('neovim_gpui').get_widget('files') } } }",
+            "is a widget",
+        ),
+    ] {
+        let got = gui.lua(&format!(
+            "local ok, err = pcall(require('neovim_gpui').layout, {bad}) return {{ ok, tostring(err) }}"
+        ));
+        let Value::Array(got) = got else { panic!() };
+        assert_eq!(got[0], Value::from(false), "{bad} should fail");
+        let err = got[1].as_str().unwrap();
+        assert!(err.contains(says), "{bad}: {err}");
+    }
+}
+
+#[test]
+fn an_unlisted_widget_cannot_show_and_says_so_once() {
+    let Some(gui) = start() else { return };
+    gui.lua(
+        r#"
+        local gui = require("neovim_gpui")
+        _G.w = gui.widget({ id = "stray", title = "Stray" })
+        _G.v = gui.widget({ id = "placed", title = "Placed" })
+        _G.warnings = {}
+        vim.notify = function(msg, level) table.insert(warnings, msg) end
+        gui.layout({ bottom = { "placed" } })
+        w:show(); w:focus(); v:show()
+        "#,
+    );
+    let ops = gui
+        .ops_until(|ops| ops.iter().any(|op| matches!(op, Op::Show(_))))
+        .concat();
+    assert!(
+        !ops.iter()
+            .any(|op| matches!(op, Op::Show(id) | Op::Focus { id, .. } if id == "stray")),
+        "{ops:#?}"
+    );
+    assert!(
+        ops.iter()
+            .any(|op| matches!(op, Op::Show(id) if id == "placed"))
+    );
+    let warnings = gui.lua("return warnings");
+    let Value::Array(warnings) = warnings else {
+        panic!()
+    };
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(
+        warnings[0]
+            .as_str()
+            .unwrap()
+            .contains("\"stray\" isn't in your layout")
+    );
+}
+
+#[test]
+fn a_layout_module_reloads_when_saved_and_keeps_the_last_good_one() {
+    let dir = std::env::temp_dir().join(format!("nvim-gpui-layout-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let lua_dir = dir.join("nvim/lua/me");
+    std::fs::create_dir_all(&lua_dir).unwrap();
+    let layout = lua_dir.join("layout.lua");
+    let widget = lua_dir.join("panel.lua");
+    std::fs::write(
+        &widget,
+        r#"return { id = "panel-one", loads = (package.loaded["me.counter"] or 0) }"#,
+    )
+    .unwrap();
+    std::fs::write(
+        &layout,
+        r#"return { left = { "files", require("me.panel") } }"#,
+    )
+    .unwrap();
+    let Some(gui) = start_with(vec![("XDG_CONFIG_HOME".into(), dir.clone().into())]) else {
+        return;
+    };
+    gui.lua(&format!(
+        "vim.opt.rtp:prepend({:?}) require('neovim_gpui').layout('me.layout')",
+        dir.join("nvim").to_str().unwrap()
+    ));
+    let ops = gui.ops_until(|ops| layout_of(ops).is_some()).concat();
+    let c = layout_of(&ops).unwrap();
+    assert_eq!(c.name, "me.layout");
+    assert_eq!(c.docks[0], ["files", "panel-one"]);
+    assert_eq!(
+        gui.lua("return require('neovim_gpui').layout_module()"),
+        Value::from("me.layout")
+    );
+
+    // Saved by renaming a new file over it, as many editors do.
+    std::fs::write(
+        lua_dir.join("layout.lua.tmp"),
+        r#"return { right = { "files" } }"#,
+    )
+    .unwrap();
+    std::fs::rename(lua_dir.join("layout.lua.tmp"), &layout).unwrap();
+    let ops = gui.ops_until(|ops| layout_of(ops).is_some()).concat();
+    let c = layout_of(&ops).unwrap();
+    assert!(c.docks[0].is_empty());
+    assert_eq!(c.docks[1], ["files"]);
+
+    // A module of the user's own that the layout requires reloads too.
+    std::fs::write(&layout, r#"return { left = { require("me.panel") } }"#).unwrap();
+    gui.ops_until(|ops| layout_of(ops).is_some_and(|c| c.docks[0] == ["panel-one"]));
+    std::fs::write(&widget, r#"return { id = "panel-two" }"#).unwrap();
+    let ops = gui.ops_until(|ops| layout_of(ops).is_some()).concat();
+    assert_eq!(layout_of(&ops).unwrap().docks[0], ["panel-two"]);
+
+    // A mistake: the last good layout stays, and a notice says where.
+    std::fs::write(&layout, "return { left = { \n oops( } }").unwrap();
+    let ops = gui
+        .ops_until(|ops| ops.iter().any(|op| matches!(op, Op::Notify(_))))
+        .concat();
+    assert!(layout_of(&ops).is_none());
+    let Some(Op::Notify(notice)) = ops.iter().find(|op| matches!(op, Op::Notify(_))) else {
+        unreachable!()
+    };
+    assert!(notice.text.contains("layout.lua:2"), "{}", notice.text);
+    assert_eq!(
+        notice.actions.len(),
+        1,
+        "a button to the line: {}",
+        notice.text
+    );
+    std::fs::write(&layout, r#"return { top = {} }"#).unwrap();
+    let ops = gui
+        .ops_until(|ops| ops.iter().any(|op| matches!(op, Op::Notify(_))))
+        .concat();
+    let Some(Op::Notify(notice)) = ops.iter().rev().find(|op| matches!(op, Op::Notify(_))) else {
+        unreachable!()
+    };
+    assert!(
+        notice.text.contains("unknown key \"top\""),
+        "{}",
+        notice.text
+    );
+
+    // Fixed: it applies, and the error notice goes.
+    std::fs::write(&layout, r#"return { bottom = { "files" } }"#).unwrap();
+    let ops = gui.ops_until(|ops| layout_of(ops).is_some()).concat();
+    assert_eq!(layout_of(&ops).unwrap().docks[2], ["files"]);
+    assert!(ops.iter().any(|op| matches!(op, Op::Unnotify(_))));
+
+    // Switching to a table stops watching the module.
+    gui.lua("require('neovim_gpui').layout({ left = { 'x' } })");
+    gui.ops_until(|ops| layout_of(ops).is_some());
+    std::fs::write(&layout, r#"return { right = { "files" } }"#).unwrap();
+    let late = gui.ops_for(400);
+    assert!(layout_of(&late).is_none(), "{late:#?}");
+    let _ = std::fs::remove_dir_all(&dir);
 }

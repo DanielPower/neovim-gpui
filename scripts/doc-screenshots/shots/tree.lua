@@ -17,7 +17,6 @@ gui.widget({
   id = "example.tree",
   title = "Files",
   icon = "folder-tree",
-  location = "right",
   render = function()
     return gui.tree({
       model = tree,
@@ -30,3 +29,4 @@ gui.widget({
     })
   end,
 })
+shot_layout({ right = { "example.tree" } })

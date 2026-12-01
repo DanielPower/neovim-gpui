@@ -22,15 +22,15 @@ from Lua.
 - **Native UI** for the command line (a palette at the top of the window),
   completion menu, messages (stacked in the bottom right), hover docs, and
   `vim.ui.select()` / `vim.ui.input()` (a filterable quick pick).
-- **Docks.** A left, right and bottom dock for panels, like VS Code's. Drag
-  a panel's tab to another dock and drag the edges to resize; the layout is
-  saved.
+- **Docks.** A left, right and bottom dock for panels, like VS Code's,
+  laid out from your config, which reloads as you save it. Drag the edges
+  to resize.
 - **Buffer tabs** for each split. Drag a tab to reorder it, onto another
   split to move it, or onto a split's edge to split it.
 - **Several windows**, each with its own Neovim. Drag a tab to another
   window to move the buffer, unsaved changes and undo history included.
-- **Status bar** with the mode, pending keys, search count and ruler, and
-  items from plugins.
+- **Status bar and title bar** for the mode, pending keys, search count,
+  ruler, tab pages and items from plugins, wherever you put them.
 - **Lua API** for panels and status items: buttons, lists and trees that
   stay fast with 100,000 items, Markdown, logs with ANSI colours, terminals
   and other Neovim windows inside a panel. See [Writing plugins](docs/plugins.md).
@@ -97,6 +97,41 @@ end
 ```
 
 [Configuration](docs/configuration.md) lists every option, key and command.
+
+### Laying out the window
+
+Nothing goes in the docks or bars until you say where. Name a Lua module
+for your layout in `init.lua`:
+
+```lua
+if vim.g.neovim_gpui_running then
+  require("neovim_gpui").layout("me.layout")
+end
+```
+
+and start `lua/me/layout.lua` from this. It places the example plugins
+below and the built-in items; the ids of plugins you haven't installed
+take no room:
+
+```lua
+return {
+  left = { "file-tree", "git-explorer", "search" },
+  right = { "outline", "agent-panel" },
+  bottom = { "terminal", "problems" },
+  status = {
+    left = { "mode", "branch-picker", "problems" },
+    right = { "progress", "lsp", "showcmd", "search", "ruler" },
+  },
+  titlebar = {
+    left = { "project", "tabpages" },
+    center = { "title" },
+    right = { "docks" },
+  },
+}
+```
+
+Save it and the window changes; there's no restart. See
+[Laying out the window](docs/layout.md) for the rest.
 
 ## Plugins
 

@@ -20,8 +20,6 @@ local M = {}
 local api = vim.api
 
 local config = {
-  location = "right",
-  order = 50,
   -- Wait this long (ms) after a change before sending the text again.
   debounce = 150,
   -- Scroll the preview with the editor (the toggle's starting state).
@@ -641,8 +639,6 @@ function M.setup(opts)
     id = "markdown-preview",
     title = "Markdown preview",
     icon = "book-open",
-    location = config.location,
-    order = config.order,
     on_show = function()
       follow_current()
       M.refresh()

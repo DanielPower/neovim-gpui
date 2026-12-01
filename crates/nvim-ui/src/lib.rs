@@ -362,25 +362,35 @@ require("neovim_gpui.pum")._setup(function(win)
 end)
 local sides = { left = true, right = true, bottom = true }
 local usage = "usage: :Gpui toggle|open|close left|right|bottom, :Gpui focus {widget}, "
-  .. ":Gpui move {widget} left|right|bottom, :Gpui window, :Gpui folder [{dir}]"
+  .. ":Gpui layout [{module}], :Gpui window, :Gpui folder [{dir}]"
 vim.api.nvim_create_user_command("Gpui", function(opts)
-  local sub, a, b = opts.fargs[1], opts.fargs[2], opts.fargs[3]
+  local sub, a = opts.fargs[1], opts.fargs[2]
   if (sub == "toggle" or sub == "open" or sub == "close") and sides[a] then
     gui.dock(sub, a)
   elseif sub == "window" then
     gui.new_window()
   elseif sub == "folder" then
     gui.open_folder(a and table.concat(vim.list_slice(opts.fargs, 2), " ") or nil)
-  elseif (sub == "focus" or sub == "move") and a then
+  elseif sub == "focus" and a then
     local w = gui.get_widget(a)
     if not w then
       vim.notify("Gpui: no widget " .. a, vim.log.levels.ERROR)
-    elseif sub == "focus" then
-      w:focus()
-    elseif sides[b] then
-      w:move(b)
     else
-      vim.notify(usage, vim.log.levels.ERROR)
+      w:focus()
+    end
+  elseif sub == "layout" then
+    if a then
+      gui.layout(a)
+    else
+      -- Edit the layout module in use.
+      local module = gui.layout_module()
+      local file = module and (vim.api.nvim_get_runtime_file("lua/" .. module:gsub("%.", "/") .. ".lua", false)[1]
+        or vim.api.nvim_get_runtime_file("lua/" .. module:gsub("%.", "/") .. "/init.lua", false)[1])
+      if file then
+        vim.cmd.edit(vim.fn.fnameescape(file))
+      else
+        vim.notify("Gpui: no layout module in use; see require(\"neovim_gpui\").layout()", vim.log.levels.WARN)
+      end
     end
   else
     vim.notify(usage, vim.log.levels.ERROR)
@@ -393,12 +403,14 @@ end, {
     local n, sub = #words, words[2]
     local choices
     if n <= 2 then
-      choices = { "toggle", "open", "close", "focus", "move", "window", "folder" }
+      choices = { "toggle", "open", "close", "focus", "layout", "window", "folder" }
     elseif sub == "folder" then
       return vim.fn.getcompletion(arg, "dir")
-    elseif n == 3 and (sub == "focus" or sub == "move") then
+    elseif n == 3 and sub == "focus" then
       choices = gui.widget_ids()
-    elseif n == 3 or (n == 4 and sub == "move") then
+    elseif n == 3 and sub == "layout" then
+      choices = {}
+    elseif n == 3 then
       choices = { "left", "right", "bottom" }
     else
       choices = {}

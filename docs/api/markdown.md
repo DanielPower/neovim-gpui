@@ -29,7 +29,6 @@ gui.widget({
   id = "example.markdown",
   title = "Notes",
   icon = "book-open",
-  location = "right",
   render = function()
     return gui.markdown({ model = doc, scroll = true })
   end,

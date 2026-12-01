@@ -12,17 +12,12 @@ local M = {}
 local api = vim.api
 
 local config = {
-  location = "left",
-  order = 30,
   -- The debug console (dap's REPL buffer) as a panel of its own.
   repl = true,
-  repl_location = "bottom",
   -- Show the console when a session starts.
   repl_on_start = true,
   -- The status bar item while a session runs (false for none).
   status = true,
-  status_align = "left",
-  status_priority = 40,
   -- How many rows the short lists show before they scroll.
   max_rows = { watch = 8, stack = 10, breakpoints = 10 },
   -- Watch expressions to start with.
@@ -1556,7 +1551,7 @@ local function update_status()
     end
     return
   end
-  status = status or gui.status_item({ id = "debug", align = config.status_align, priority = config.status_priority })
+  status = status or gui.status_item({ id = "debug" })
   local name = s.config and s.config.name or "Debugging"
   local function focus()
     widget:focus()
@@ -2028,8 +2023,6 @@ function M.setup(opts)
     id = "debug",
     title = "Run and debug",
     icon = "bug",
-    location = config.location,
-    order = config.order,
     on_show = function()
       if attach() then
         if phase() == "idle" then
@@ -2050,8 +2043,6 @@ function M.setup(opts)
       id = "debug.repl",
       title = "Debug console",
       icon = "terminal",
-      location = config.repl_location,
-      order = 40,
       on_show = function()
         attach()
         render_repl()

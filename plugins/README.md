@@ -83,7 +83,7 @@ directory; in other Neovim frontends they do nothing.
   worktree in `.worktrees/<branch>` in the repository (added to
   `.git/info/exclude`, so it stays out of your searches and `git status`),
   and opens it in a tab page of its own, named after the branch in the
-  status bar's layouts, with its working directory set there (`:tcd`), so
+  `tabpages` item, with its working directory set there (`:tcd`), so
   the file tree, git explorer and buffer tabs follow it. Switching to the
   thread switches to its tab page and back. Files from the other checkout
   get the branch they come from on their buffer tab. Set up new worktrees
@@ -97,7 +97,7 @@ directory; in other Neovim frontends they do nothing.
   the worktree back. Delete removes the worktree and the branch too.
   `:AgentPanel review`, `commit [message]`, `merge`, `rename [title]`,
   `archive` and `delete` do the same from the command line.
-- **terminal-panel**: terminals in the bottom dock, like VS Code's terminal
+- **terminal-panel**: terminals in a dock, like VS Code's terminal
   panel. Each is a Neovim `:terminal` buffer in a window in the dock, so
   Normal mode (`<C-\><C-n>`), search, yanking into registers and macros
   work in its scrollback, and it keeps out of your splits and tab pages.
@@ -115,7 +115,7 @@ directory; in other Neovim frontends they do nothing.
 - **branch-picker**: the current Git branch in the status bar, with how far
   it is ahead of or behind its upstream. Click it to switch branches or make a
   new one.
-- **problems-panel**: a Problems panel like VS Code's, in the bottom dock: the
+- **problems-panel**: a Problems panel like VS Code's: the
   diagnostics of every open buffer, from any source (language servers,
   linters, or a plugin's own `vim.diagnostic` namespace), grouped by file
   with counts. Filter by severity (`f` cycles All, Errors, Warnings, Info) or
@@ -161,8 +161,8 @@ directory; in other Neovim frontends they do nothing.
   the buffer, its language servers or its 'modified' flag. `p` hides or
   shows the diff.
   `:UndoHistory` shows it.
-- **outline-panel** (`outline_panel`): the current file's symbols in the
-  right dock, from the language server (`textDocument/documentSymbol`) or,
+- **outline-panel** (`outline_panel`): the current file's symbols in a
+  panel, from the language server (`textDocument/documentSymbol`) or,
   where no server lists them, from Treesitter (functions, classes, structs
   and so on in most grammars, Markdown and help headings). The symbol around
   the cursor is marked as you move (the crosshair, `F`) without moving the
@@ -173,8 +173,8 @@ directory; in other Neovim frontends they do nothing.
   the keyboard. Locals inside functions are left out unless `locals = true`;
   `kinds = { "Class", "Function", ... }` keeps only some kinds. `:Outline`
   focuses it.
-- **search-panel** (`search_panel`): project-wide search and replace in the
-  left dock. ripgrep searches Neovim's current directory as you type, with
+- **search-panel** (`search_panel`): project-wide search and replace in a
+  panel. ripgrep searches Neovim's current directory as you type, with
   toggles for match case (`Alt+c`), whole word (`Alt+w`) and regular
   expressions (`Alt+r`), which work from the fields too, and files to include and exclude (globs or folder names). Results
   are a tree of files and their matching lines in the editor's font, with
@@ -187,7 +187,7 @@ directory; in other Neovim frontends they do nothing.
   focuses it; `require("search_panel").open_cursor()` suits a mapping. Needs
   ripgrep.
 - **test-panel** (`test_panel`): a Tests panel for
-  [neotest](https://github.com/nvim-neotest/neotest) in the bottom dock: the
+  [neotest](https://github.com/nvim-neotest/neotest): the
   test tree of every adapter with each test's result and time, and the
   selected test's output and errors beside it (links open the file). The
   test nearest the cursor is marked. Keys: `a` run all, `F` the current
@@ -197,7 +197,7 @@ directory; in other Neovim frontends they do nothing.
   bar counts passes and failures. Add it to neotest's setup as
   `consumers = { test_panel = require("test_panel").consumer }`. `:Tests`
   focuses it.
-- **task-panel** (`task_panel`): a Tasks panel in the bottom dock: the tasks
+- **task-panel** (`task_panel`): a Tasks panel: the tasks
   a project defines (cargo build/check/clippy/test/run, package.json
   scripts, Makefile targets, justfile recipes, shell and process tasks in
   `.vscode/tasks.json`) and your own from `setup({ tasks = { name = "cmd"
@@ -221,7 +221,7 @@ directory; in other Neovim frontends they do nothing.
   disables one, `x` removes it). The debug console is a panel in the bottom
   dock, and the status bar shows the session. `:DebugPanel` focuses it.
 - **markdown-preview** (`markdown_preview`): the current Markdown buffer
-  rendered in the right dock, updated as you type, scrolling with the
+  rendered in a panel, updated as you type, scrolling with the
   editor's top line (or the cursor, `sync = "cursor"`) while the crosshair
   (`f`) is on. Pin (`p`) keeps one file showing while you edit others.
   Images load from the file's folder. Go to a link (`l`, or
@@ -229,6 +229,31 @@ directory; in other Neovim frontends they do nothing.
   in the editor, scrolls to `#anchor` headings and opens web links.
   `auto_show = true` shows it when you enter a Markdown buffer.
   `:MarkdownPreview` toggles it.
+
+## Ids
+
+A plugin's panels and status items show only where your
+[layout](../docs/layout.md) puts them, by these ids:
+
+| Plugin | Panels | Status items |
+| --- | --- | --- |
+| file-tree | `file-tree` | |
+| git-explorer | `git-explorer` | |
+| agent-panel | `agent-panel` | `agent-panel.attention` (an agent waiting for you) |
+| terminal-panel | `terminal` | |
+| branch-picker | | `branch-picker` |
+| problems-panel | `problems` | `problems` (error and warning counts) |
+| lsp-status | `lsp` | `lsp` |
+| outline-panel | `outline` | |
+| search-panel | `search` | |
+| registers-panel | `registers` | |
+| undo-history | `undo` | |
+| test-panel | `tests` | `tests` (passes and failures) |
+| task-panel | `tasks` | `tasks` (running and failed tasks) |
+| debug-panel | `debug`, `debug.repl` (the console) | `debug` (the session) |
+| markdown-preview | `markdown-preview` | |
+
+## Installing
 
 Install one with your plugin manager by path, e.g. with lazy.nvim:
 

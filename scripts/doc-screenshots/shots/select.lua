@@ -5,7 +5,6 @@ w = gui.widget({
   id = "example.select",
   title = "Select",
   icon = "sliders-horizontal",
-  location = "right",
   render = function()
     return gui.col({ gap = 8, pad = 12,
       gui.select({
@@ -25,3 +24,4 @@ w = gui.widget({
     })
   end,
 })
+shot_layout({ right = { "example.select" } })

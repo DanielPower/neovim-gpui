@@ -11,8 +11,6 @@ local M = {}
 local api = vim.api
 
 local config = {
-  location = "bottom",
-  order = 10,
   -- The shell to start (a string or a list), by default 'shell'.
   shell = nil,
   -- Toggles the panel from any mode, like VS Code's Ctrl+`: shows and
@@ -356,8 +354,6 @@ function M.setup(opts)
     id = "terminal",
     title = "Terminal",
     icon = "square-terminal",
-    location = config.location,
-    order = config.order,
     on_show = function()
       watch_titles(true)
       if #terms == 0 then

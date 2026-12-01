@@ -5,7 +5,6 @@ w = gui.widget({
   id = "example.counter",
   title = "Counter",
   icon = "info",
-  location = "right",
   render = function()
     return gui.col({ gap = 8, pad = 12,
       gui.text({ { "Clicks: ", "gui.muted" }, { tostring(clicks) } }),
@@ -16,3 +15,4 @@ w = gui.widget({
     })
   end,
 })
+shot_layout({ right = { "example.counter" } })

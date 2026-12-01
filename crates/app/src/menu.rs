@@ -86,6 +86,41 @@ pub fn install(cx: &mut App) {
         ]);
     }
 
+    set_menus([false; 3], cx);
+}
+
+thread_local! {
+    /// Which dock toggles the menu bar shows now.
+    static DOCKS: std::cell::Cell<Option<[bool; 3]>> = const { std::cell::Cell::new(None) };
+}
+
+/// Set the menu bar, with a toggle for each dock (left, right, bottom) that
+/// the active window's layout puts widgets in. Does nothing when that's
+/// what it shows already.
+pub fn set_menus(docks: [bool; 3], cx: &mut App) {
+    if DOCKS.with(|d| d.replace(Some(docks))) == Some(docks) {
+        return;
+    }
+    let mut view = vec![
+        MenuItem::action("Zoom In", ZoomIn),
+        MenuItem::action("Zoom Out", ZoomOut),
+        MenuItem::action("Actual Size", ResetZoom),
+    ];
+    let toggles = [
+        MenuItem::action("Toggle Left Panel", ToggleLeftDock),
+        MenuItem::action("Toggle Right Panel", ToggleRightDock),
+        MenuItem::action("Toggle Bottom Panel", ToggleBottomDock),
+    ];
+    if docks.contains(&true) {
+        view.push(MenuItem::separator());
+    }
+    view.extend(
+        toggles
+            .into_iter()
+            .zip(docks)
+            .filter(|(_, on)| *on)
+            .map(|(item, _)| item),
+    );
     cx.set_menus(vec![
         Menu::new("Neovim GPUI").items([MenuItem::action("Quit Neovim GPUI", Quit)]),
         Menu::new("File").items([
@@ -105,14 +140,6 @@ pub fn install(cx: &mut App) {
             MenuItem::action("Paste", Paste),
             MenuItem::action("Select All", SelectAll),
         ]),
-        Menu::new("View").items([
-            MenuItem::action("Zoom In", ZoomIn),
-            MenuItem::action("Zoom Out", ZoomOut),
-            MenuItem::action("Actual Size", ResetZoom),
-            MenuItem::separator(),
-            MenuItem::action("Toggle Left Panel", ToggleLeftDock),
-            MenuItem::action("Toggle Right Panel", ToggleRightDock),
-            MenuItem::action("Toggle Bottom Panel", ToggleBottomDock),
-        ]),
+        Menu::new("View").items(view),
     ]);
 }

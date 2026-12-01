@@ -15,8 +15,8 @@ gui.widget({
   id = "example.log",
   title = "Output",
   icon = "scroll-text",
-  location = "bottom",
   render = function()
     return gui.col({ grow = true, gui.log({ model = log }) })
   end,
 })
+shot_layout({ bottom = { "example.log" } })

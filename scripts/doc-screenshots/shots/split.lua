@@ -12,7 +12,6 @@ gui.widget({
   id = "example.split",
   title = "Tasks",
   icon = "list-checks",
-  location = "bottom",
   render = function()
     return gui.col({ grow = true,
       gui.split({
@@ -24,3 +23,4 @@ gui.widget({
     })
   end,
 })
+shot_layout({ bottom = { "example.split" } })

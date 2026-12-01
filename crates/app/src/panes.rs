@@ -26,6 +26,11 @@ pub fn buffer(win: Option<u64>, ctx: &Ctx, path: &str) -> AnyElement {
         .w_full()
         .overflow_hidden()
         .bg(chrome.editor_bg);
+    // A widget the layout puts in two docks: a Neovim window can only be
+    // drawn once, so only the first dock showing the widget gets it.
+    if ctx.host.layout.first_shown(ctx.widget) != Some(ctx.side) {
+        return base.into_any_element();
+    }
     let (Some(win), Some(editor)) = (
         win.map(|w| nvim_ui::redraw::Handle(w as i64)),
         ctx.host.editor(),

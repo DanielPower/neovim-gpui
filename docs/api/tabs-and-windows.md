@@ -49,12 +49,13 @@ what the drags do. A buffer whose last tab closes is deleted, unless
 
 With buffer tabs on, there's no tab bar above them for Neovim's tab pages.
 Tab pages still work (`:tabnew`, `gt`, `:tabclose`, and plugins such as
-diffview that open their own), and when there are two or more the status
-bar lists them as layouts: click one to switch to it, middle-click to close
+diffview that open their own), and when there are two or more the
+`tabpages` item lists them, wherever your [layout](../layout.md) puts it:
+click one to switch to it, middle-click to close
 it, or drop a buffer tab on one to move the tab there
-(`tabs.to_tabpage(buf, from_win, tabnr)` does the same). A layout is
+(`tabs.to_tabpage(buf, from_win, tabnr)` does the same). A tab page is
 named after the file it shows, as its tab is (`menu.rs (37fa250)` for a
-revision), with the folder where two layouts would read the same: the
+revision), with the folder where two would read the same: the
 file in its current window, or if that's a side panel (a `nofile` buffer,
 such as diffview's file list), the first file in it. A tab page that sets
 `t:neovim_gpui_label` is called that instead (then call `tabs.refresh()`). If you'd rather

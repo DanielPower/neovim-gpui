@@ -22,12 +22,8 @@ local uv = vim.uv
 local S = vim.diagnostic.severity
 
 local config = {
-  location = "bottom",
-  order = 30,
   -- A status bar item with the pass and fail counts, once tests have run.
   status = true,
-  status_align = "left",
-  status_priority = 65,
   -- Failures as diagnostics (namespace "test_panel"), for the Problems
   -- panel. "auto" leaves the files neotest's own diagnostic consumer
   -- covers (open buffers) to it and does the rest; true does all of them;
@@ -813,7 +809,7 @@ local function update_status()
     text[#text + 1] = { "  running " .. c.running, "gui.muted" }
   end
   if not status then
-    status = gui.status_item({ id = "tests", align = config.status_align, priority = config.status_priority })
+    status = gui.status_item({ id = "tests" })
   end
   status:set({
     icon = "flask-conical",
@@ -1384,8 +1380,6 @@ function M.setup(opts)
     id = "tests",
     title = "Tests",
     icon = "flask-conical",
-    location = config.location,
-    order = config.order,
     on_show = function()
       M.attach()
       -- Rebuild anyway: whether nvim-dap is there decides the rows' actions.

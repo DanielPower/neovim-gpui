@@ -17,7 +17,6 @@ gui.widget({
   id = "example.list",
   title = "Tests",
   icon = "flask-conical",
-  location = "right",
   render = function()
     return gui.list({
       model = tests,
@@ -30,3 +29,4 @@ gui.widget({
     })
   end,
 })
+shot_layout({ right = { "example.list" } })

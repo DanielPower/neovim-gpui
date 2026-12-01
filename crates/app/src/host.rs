@@ -7,9 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use gpui::{Context, Font, Pixels, ScrollHandle, WeakEntity, px};
-use gui_model::layout::{
-    Align, ConfigLayout, Layout, Saved, Side, StatusDefaults, WidgetDefaults, layout_file,
-};
+use gui_model::layout::{Layout, Saved, Side, layout_file};
 use gui_model::model::Models;
 use gui_model::protocol::{Element, HandlerId, Op, StatusSpec, Style, WidgetSpec, WinTabs};
 use rmpv::Value;
@@ -105,8 +103,8 @@ impl Host {
         let layout_path = layout_file();
         let saved = layout_path.as_deref().map(Saved::load).unwrap_or_default();
         let mut layout = Layout::new(saved);
-        for (id, align, priority) in status::BUILTIN {
-            layout.register_status(id, StatusDefaults { align, priority });
+        for id in status::BUILTIN {
+            layout.register_status(id);
         }
         Host {
             layout,
@@ -160,17 +158,10 @@ impl Host {
         self.theme.get(hl?)
     }
 
-    pub fn apply_config(&mut self, config: &Value, cx: &mut Context<Self>) {
-        if let Some(layout) = gui_model::protocol::get(config, "layout") {
-            self.layout.apply_config(ConfigLayout::from_value(layout));
-            self.layout_changed(cx);
-        }
-    }
-
     /// Forget everything the last Neovim told us (widgets, status items,
     /// models, tabs, notifications), keeping the layout: after `:restart`,
-    /// the new Neovim's plugins register their widgets again, and they go
-    /// back where they were.
+    /// the new Neovim's config gives it again, and its plugins register
+    /// their widgets again.
     pub fn reset_session(&mut self, cx: &mut Context<Self>) {
         for id in self.widgets.keys() {
             self.layout.unregister_widget(id);
@@ -206,13 +197,7 @@ impl Host {
                 Op::Theme(groups) => self.theme.extend(groups),
                 Op::TerminalColors(colors) => self.terminal_colors = colors,
                 Op::Widget(spec) => {
-                    self.layout.register_widget(
-                        &spec.id,
-                        WidgetDefaults {
-                            side: spec.location,
-                            order: spec.order,
-                        },
-                    );
+                    self.layout.register_widget(&spec.id);
                     let id = spec.id.clone();
                     let tree = self.widgets.remove(&id).and_then(|w| w.tree);
                     self.widgets.insert(id, WidgetState { spec, tree });
@@ -288,13 +273,7 @@ impl Host {
                 Op::NewWindow { cwd } => cx.emit(HostEvent::NewWindow(cwd)),
                 Op::OpenFolder => cx.emit(HostEvent::OpenFolder),
                 Op::Status(spec) => {
-                    self.layout.register_status(
-                        &spec.id,
-                        StatusDefaults {
-                            align: spec.align,
-                            priority: spec.priority,
-                        },
-                    );
+                    self.layout.register_status(&spec.id);
                     self.status.insert(spec.id.clone(), spec);
                 }
                 Op::Unstatus(id) => {
@@ -312,10 +291,8 @@ impl Host {
                     }
                     layout_changed = true;
                 }
-                Op::Move { id, side } => {
-                    let end = self.layout.widgets(side).len();
-                    self.layout.move_widget(&id, side, end);
-                    self.layout.activate(&id);
+                Op::Layout(composition) => {
+                    self.layout.set_composition(composition);
                     layout_changed = true;
                 }
                 Op::Model(op) => {
@@ -428,18 +405,9 @@ impl Host {
         self.layout_changed(cx);
     }
 
-    pub fn activate(&mut self, id: &str, cx: &mut Context<Self>) {
-        self.layout.activate(id);
-        self.layout_changed(cx);
-    }
-
-    pub fn move_widget(&mut self, id: &str, side: Side, index: usize, cx: &mut Context<Self>) {
-        self.layout.move_widget(id, side, index);
-        self.layout_changed(cx);
-    }
-
-    pub fn move_status(&mut self, id: &str, align: Align, index: usize, cx: &mut Context<Self>) {
-        self.layout.move_status(id, align, index);
+    /// Select a widget's tab in one dock (a widget may be in two).
+    pub fn activate_in(&mut self, side: Side, id: &str, cx: &mut Context<Self>) {
+        self.layout.activate_in(side, id);
         self.layout_changed(cx);
     }
 

@@ -7,9 +7,6 @@
 local M = {}
 
 local config = {
-  -- Where the item goes in the status bar and how it sorts there.
-  align = "left",
-  priority = 50,
   icon = "git-branch",
   -- Show how far the branch is ahead of / behind its upstream.
   show_ahead_behind = true,
@@ -203,7 +200,7 @@ function M.setup(opts)
   if not ok then
     return
   end
-  item = gui.status_item({ id = "branch-picker", align = config.align, priority = config.priority })
+  item = gui.status_item({ id = "branch-picker" })
   local group = vim.api.nvim_create_augroup("branch_picker", { clear = true })
   vim.api.nvim_create_autocmd({ "DirChanged", "FocusGained", "VimEnter" }, {
     group = group,

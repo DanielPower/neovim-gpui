@@ -10,8 +10,6 @@ local uv = vim.uv
 local sep = package.config:sub(1, 1)
 
 local config = {
-  location = "left",
-  order = 10,
   -- Names not shown, anywhere in the tree.
   hide = { ".git", ".DS_Store", ".jj" },
   show_hidden = true, -- other dotfiles
@@ -588,8 +586,6 @@ function M.setup(opts)
     id = "file-tree",
     title = "Explorer",
     icon = "folder-tree",
-    location = config.location,
-    order = config.order,
     keys = {
       a = function() actions.new_file() end,
       r = function() actions.rename() end,

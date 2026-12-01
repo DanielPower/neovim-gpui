@@ -19,18 +19,10 @@ use gui_model::layout::Side;
 use gui_model::protocol::{Element, HandlerId, MenuItem, Span, spans_text};
 use rmpv::Value;
 
-use crate::elements::{Ctx, DragGhost, element, icon, styled, styled_on};
+use crate::elements::{Ctx, element, icon, styled, styled_on};
 use crate::host::Host;
 use crate::input::keystroke_to_nvim;
 use crate::textfield::{FieldEvent, TextField};
-
-/// A widget tab being dragged.
-#[derive(Clone)]
-pub struct DraggedTab {
-    pub id: String,
-    pub title: String,
-    pub chrome: crate::theme::Chrome,
-}
 
 /// What a dock asks of the window.
 pub enum DockEvent {
@@ -1213,19 +1205,13 @@ impl DockView {
                     .child(format!("{} panel", capitalize(side.name()))),
             );
         }
-        for (index, id) in ids.iter().enumerate() {
+        for id in ids.iter() {
             let Some(w) = host.widgets.get(id) else {
                 continue;
             };
             let selected = active.as_deref() == Some(id.as_str());
             let title = spans_text(&w.spec.title);
-            let (click_host, drop_host, id_click) =
-                (self.host.clone(), self.host.clone(), id.clone());
-            let dragged = DraggedTab {
-                id: id.clone(),
-                title: title.clone(),
-                chrome,
-            };
+            let (click_host, id_click) = (self.host.clone(), id.clone());
             let tab_group = SharedString::from(format!("tab-group-{id}"));
             let mut tab = div()
                 .id(SharedString::from(format!("tab-{id}")))
@@ -1254,15 +1240,7 @@ impl DockView {
                 })
                 .hover(move |s| s.text_color(chrome.tab_active_fg))
                 .on_click(move |_, _, cx| {
-                    click_host.update(cx, |h, cx| h.activate(&id_click, cx));
-                })
-                .on_drag(dragged, |tab, _, window, cx| {
-                    cx.new(|_| DragGhost::new(tab.title.clone(), tab.chrome, window))
-                })
-                .drag_over::<DraggedTab>(move |s, _, _, _| s.bg(chrome.hover_bg))
-                .on_drop(move |tab: &DraggedTab, _, cx| {
-                    let tab = tab.id.clone();
-                    drop_host.update(cx, |h, cx| h.move_widget(&tab, side, index, cx));
+                    click_host.update(cx, |h, cx| h.activate_in(side, &id_click, cx));
                 });
             // Icon-only, named in a tooltip, so more tabs fit. A widget
             // without an icon shows its title instead.
@@ -1291,21 +1269,7 @@ impl DockView {
             };
             bar = bar.child(tab);
         }
-        // The empty rest of the bar: drop to put a tab last.
-        let drop_host = self.host.clone();
-        let count = ids.len();
-        bar.child(
-            div()
-                .id("tabbar-rest")
-                .flex_1()
-                .h_full()
-                .drag_over::<DraggedTab>(move |s, _, _, _| s.bg(chrome.hover_bg))
-                .on_drop(move |tab: &DraggedTab, _, cx| {
-                    let tab = tab.id.clone();
-                    drop_host.update(cx, |h, cx| h.move_widget(&tab, side, count, cx));
-                }),
-        )
-        .into_any_element()
+        bar.into_any_element()
     }
 
     /// What a key the widget declares does: one of its own `keys` (to
@@ -1980,32 +1944,14 @@ impl Render for DockView {
                     dock,
                     state: self.state.clone(),
                     widget: id,
+                    side,
                     chrome,
                     scroller: None,
                 };
                 element(tree, &ctx, "root")
             }
-            (Some(_), None) => div().into_any_element(),
-            (None, _) => div()
-                .size_full()
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap(px(8.))
-                .p(px(16.))
-                .text_color(chrome.muted)
-                .child(crate::elements::icon_sized(
-                    host,
-                    "panels-top-left",
-                    host.ui.icon * 2.,
-                    chrome.muted,
-                ))
-                .child("Drag a panel's tab here")
-                .into_any_element(),
+            _ => div().into_any_element(),
         };
-        let drop_host = self.host.clone();
-        let count = host.layout.widgets(side).len();
         div()
             .id(SharedString::from(format!("dock-{}", side.name())))
             .key_context("NeovimGpuiDock")
@@ -2023,12 +1969,6 @@ impl Render for DockView {
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| this.focus_handle.focus(window, cx)),
             )
-            // Dropping a tab anywhere on the dock puts it last.
-            .drag_over::<DraggedTab>(move |s, _, _, _| s.border_1().border_color(chrome.accent))
-            .on_drop(move |tab: &DraggedTab, _, cx| {
-                let tab = tab.id.clone();
-                drop_host.update(cx, |h, cx| h.move_widget(&tab, side, count, cx));
-            })
             .child(tab_bar)
             .child(
                 div()

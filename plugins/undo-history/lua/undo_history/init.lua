@@ -17,8 +17,6 @@ local M = {}
 local api = vim.api
 
 local config = {
-  location = "right",
-  order = 40,
   -- Wait this long (ms) after a change before reading the tree again.
   debounce = 300,
   -- Count the lines each state added and removed. It replays the history in
@@ -732,8 +730,6 @@ function M.setup(opts)
     id = "undo",
     title = "Undo history",
     icon = "history",
-    location = config.location,
-    order = config.order,
     on_show = function()
       local buf = api.nvim_get_current_buf()
       if wanted(buf) then

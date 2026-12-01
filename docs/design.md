@@ -74,8 +74,13 @@ shadow (`titlebar.rs`). Where the window manager draws its own frame
 anyway, the bar is a toolbar under it.
 
 - It is a second status bar: the same status items, in `left`, `center`
-  and `right` zones, placed by the user's `layout.titlebar` config. Don't
-  give it controls that exist nowhere else; an item there is a shortcut.
+  and `right` zones, placed by the user's [layout](layout.md)
+  (`titlebar`). Don't give it controls that exist nowhere else; an item
+  there is a shortcut.
+- It always shows, since it holds the window's controls. The status bar
+  and the docks don't: a dock the layout puts nothing in has no toggle,
+  menu item or working shortcut, and a status bar with nothing listed takes
+  no room. Never draw an empty dock or bar as a place to put things.
 - It uses the status bar's colours (`status_bg`, `status_fg`) and a 1px
   `border` hairline below.
 - The free space beside the centre zone drags the window, and a double
@@ -182,7 +187,7 @@ The keyboard's location must always be visible.
   has a `border_strong` underline and an `selection_inactive_bg` row.
 - **Current split:** its active buffer tab has a 2px `accent` top edge.
 - **Current tab page:** with buffer tabs on, Neovim's tab pages are
-  "layouts" in the title bar (shown only when there are two or more), the
+  pills in the `tabpages` item (shown only when there are two or more), the
   current one on `selection_bg`; there is never a row of tabs above the
   buffer tabs. With `tabs = false`, the tabline is back and the current tab
   page has the accent top edge.
@@ -203,7 +208,7 @@ The keyboard's location must always be visible.
 - **Disabled:** `muted` text, no hover.
 - **Busy:** a spinner and a muted "Working…", not a blocking overlay.
 - **Empty:** a muted icon and one sentence that says what to do next
-  ("Drag a panel's tab here", "No changes").
+  ("No changes", "Open a folder to see its files").
 
 ## Icons
 
@@ -438,7 +443,7 @@ the frame (`renderer/floats.rs`):
 
 ## Writing
 
-- Say what something does in plain words: "Drag a panel's tab here", not
+- Say what something does in plain words: "Open a folder to see its files", not
   "No widgets".
 - Sentence case, no trailing full stop on labels, buttons or tooltips.
 - Key hints use symbols for keys (⏎, ⎋, ↑↓, ⌘ on macOS) and words for

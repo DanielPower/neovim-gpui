@@ -3,7 +3,6 @@ gui.widget({
   id = "example.surfaces",
   title = "Surfaces",
   icon = "layers",
-  location = "right",
   render = function()
     return gui.col({ gap = 10, pad = 12,
       gui.col({ surface = "raised", pad = 10, gap = 4,
@@ -23,3 +22,4 @@ gui.widget({
     })
   end,
 })
+shot_layout({ right = { "example.surfaces" } })

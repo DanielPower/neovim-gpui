@@ -2,7 +2,7 @@
 -- The README's second screenshot: a light theme, the outline panel and the
 -- command line with completion.
 vim.opt.rtp:append(vim.fs.joinpath(vim.fn.getcwd(), "plugins", "outline-panel"))
-vim.g.neovim_gpui = { layout = { right = { "outline" } } }
+shot_layout({ right = { "outline" } })
 vim.o.cursorline = true
 function _G.after_show()
   vim.cmd("normal! 95Gzt3j")

@@ -1,10 +1,14 @@
 -- shot: crop=window docks=left,bottom file=crates/app/src/editor.rs
--- The title bar holding status items (layout.titlebar), with the docks and two splits.
-vim.g.neovim_gpui = { layout = { titlebar = {
-  left = { "project", "branch-picker", "layouts" },
-  center = { "title" },
-  right = { "problems", "docks" },
-} } }
+-- The title bar holding status items, with the docks and two splits.
+shot_layout({
+  left = { "file-tree", "git-explorer" },
+  bottom = { "terminal", "problems" },
+  titlebar = {
+    left = { "project", "branch-picker", "tabpages" },
+    center = { "title" },
+    right = { "problems", "docks" },
+  },
+})
 local plugins = vim.fs.joinpath(vim.fn.getcwd(), "plugins")
 for _, name in ipairs({ "file-tree", "git-explorer", "terminal-panel", "branch-picker", "problems-panel" }) do
   vim.opt.rtp:append(vim.fs.joinpath(plugins, name))

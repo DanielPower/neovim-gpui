@@ -38,7 +38,8 @@ for shot in "${shots[@]}"; do
   docks=$(sed -n 's/.*docks=\([^ ]*\).*/\1/p' <<<"$spec")
   docks=${docks:-$crop}
   dock_open() { [[ ",$docks," == *",$1,"* ]] && echo true || echo false; }
-  echo "{\"left\":{\"open\":$(dock_open left),\"size\":280},\"right\":{\"open\":$(dock_open right),\"size\":360},\"bottom\":{\"open\":$(dock_open bottom),\"size\":260}}" \
+  # Dock state for the shots' layout (a table, so it has no name).
+  echo "{\"layouts\":{\"\":{\"left\":{\"open\":$(dock_open left),\"size\":280},\"right\":{\"open\":$(dock_open right),\"size\":360},\"bottom\":{\"open\":$(dock_open bottom),\"size\":260}}}}" \
     > "$tmp/xdg/state/neovim-gpui/layout.json"
   (cd "$root" && XDG_STATE_HOME=$tmp/xdg/state XDG_DATA_HOME=$tmp/xdg/data XDG_CONFIG_HOME=$tmp/xdg/config \
     DOC_SHOT=$shot DOC_SCHEME=${shot_scheme:-$scheme} GPUI_X11_SCALE_FACTOR=$scale \

@@ -15,8 +15,6 @@ local M = {}
 local api = vim.api
 
 local config = {
-  location = "left",
-  order = 30,
   -- The ripgrep executable, and arguments added to every search (say
   -- { "--hidden" } to search hidden files, or { "--no-ignore" }).
   rg = "rg",
@@ -1624,8 +1622,6 @@ function M.setup(opts)
     id = "search",
     title = "Search",
     icon = "search",
-    location = config.location,
-    order = config.order,
     keys = { ["/"] = focus_query },
   })
   render()

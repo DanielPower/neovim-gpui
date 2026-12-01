@@ -797,20 +797,17 @@ local function register(w)
     id = w.id,
     title = w.title,
     icon = w.icon,
-    location = w.location,
-    order = w.order,
     keys = w._keys,
   })
 end
 
---- Add a widget (a panel) to one of the docks around the editor.
+--- Make a widget (a panel) for the docks around the editor. It shows
+--- where the user's layout (M.layout) puts it, and nowhere else.
 ---
 --- spec:
----   id        stable id; the saved layout and g:neovim_gpui.layout use it
+---   id        stable id; the user's layout can name it by this
 ---   title     tab title
 ---   icon      a glyph for the tab
----   location  default dock: "left" | "right" | "bottom" (default "left")
----   order     position among the dock's widgets (default 100)
 ---   keys      { [lhs] = function() end } for when the widget has focus,
 ---             in Neovim key notation ("<CR>", "j", "<C-r>")
 ---   on_show   called when the widget's tab becomes visible
@@ -833,8 +830,6 @@ function M.widget(spec)
     id = spec.id,
     title = spec.title or spec.id,
     icon = spec.icon,
-    location = spec.location or "left",
-    order = spec.order or 100,
     on_show = spec.on_show,
     on_hide = spec.on_hide,
     on_focus = spec.on_focus,
@@ -908,9 +903,29 @@ function Widget:update(props)
   register(self)
 end
 
+local unplaced_told = {}
+
+-- A widget the layout doesn't list can't show: say so, once.
+local function placed(w)
+  if M._listed(w.id) then
+    return true
+  end
+  if not unplaced_told[w.id] then
+    unplaced_told[w.id] = true
+    vim.notify(
+      ("neovim-gpui: %q isn't in your layout, so it can't show. Add it to a dock in "
+        .. "require(\"neovim_gpui\").layout(...)."):format(w.id),
+      vim.log.levels.WARN
+    )
+  end
+  return false
+end
+
 --- Show the widget's dock and select its tab.
 function Widget:show()
-  M._send({ op = "show", id = self.id })
+  if placed(self) then
+    M._send({ op = "show", id = self.id })
+  end
 end
 
 --- Show the widget and give it keyboard focus. In a widget that shows a
@@ -922,13 +937,17 @@ function Widget:focus(opts)
   if key and not (opts and opts.view == false) then
     return self:focus_view(key)
   end
-  M._send({ op = "focus", id = self.id })
+  if placed(self) then
+    M._send({ op = "focus", id = self.id })
+  end
 end
 
 --- Show the widget and put the keyboard in its text field (gui.input) with
 --- this key, as a widget key such as "/" for a filter field might.
 function Widget:focus_input(key)
-  M._send({ op = "focus", id = self.id, input = tostring(key) })
+  if placed(self) then
+    M._send({ op = "focus", id = self.id, input = tostring(key) })
+  end
 end
 
 function Widget:remove()
@@ -947,12 +966,6 @@ end
 
 function M.get_widget(id)
   return widgets[id]
-end
-
---- Move a widget to another dock ("left", "right" or "bottom"), as if the
---- user dragged its tab there.
-function Widget:move(side)
-  M._send({ op = "move", id = self.id, side = side })
 end
 
 --- Give the editor keyboard focus (from a widget), e.g. after opening a file.
@@ -1060,7 +1073,7 @@ local project_item
 --- The `project` item: the folder Neovim is in, at the left of the title
 --- bar. Click it to open another folder.
 project_item = function()
-  local item = M.status_item({ id = "project", bar = "top", align = "left", priority = 0 })
+  local item = M.status_item({ id = "project" })
   local function update()
     local cwd = vim.fn.getcwd()
     item:set({
@@ -1079,13 +1092,10 @@ project_item = function()
   })
 end
 
---- Add an item to the status bar (or the title bar). Status items can be
---- reordered and moved between the bars' zones, but not into a dock.
+--- Make an item for the status bar or the title bar. It shows where the
+--- user's layout (M.layout) puts it, and nowhere else.
 ---
---- spec: id, bar ("bottom"|"top", default "bottom": the status bar or the
---- title bar), align ("left"|"center"|"right", default "left"), priority
---- (lower sits further out; default 100). Users can place items in their
---- config (layout.status and layout.titlebar), which wins over these.
+--- spec: id (the user's layout can name it by this), content (as :set).
 ---
 --- Returns an item with :set{ icon, text, hl, icon_hl, tooltip, on_click,
 --- busy } (busy: a spinner in place of the icon; text: chunks, icons and
@@ -1096,12 +1106,7 @@ function M.status_item(spec)
   if old then
     old:remove()
   end
-  local item = setmetatable({
-    id = spec.id,
-    bar = spec.bar,
-    align = spec.align or "left",
-    priority = spec.priority or 100,
-  }, StatusItem)
+  local item = setmetatable({ id = spec.id }, StatusItem)
   status_items[item.id] = item
   owner_handlers[item] = {}
   item:set(spec.content or {})
@@ -1116,9 +1121,6 @@ function StatusItem:set(content)
   M._send({
     op = "status",
     id = self.id,
-    bar = self.bar,
-    align = self.align,
-    priority = self.priority,
     icon = content.icon,
     icon_hl = content.icon_hl,
     text = spans(content.text, content.hl),
@@ -1145,6 +1147,293 @@ end
 --- is "left" | "right" | "bottom".
 function M.dock(action, side)
   M._send({ op = "dock", action = action, side = side })
+end
+
+---------------------------------------------------------------------------
+-- The user's layout: what goes in each dock and bar zone
+---------------------------------------------------------------------------
+
+local DOCKS = { left = true, right = true, bottom = true }
+local ZONES = { left = true, center = true, right = true }
+local BARS = { status = true, titlebar = true }
+
+-- The layout in use: its module (nil for a table), the widget ids its docks
+-- list, and what's being watched to load it again.
+local current = { module = nil, widgets = {} }
+local watchers = {}
+local reload_timer
+local error_notice
+
+--- Whether the user's layout puts a widget in a dock.
+function M._listed(id)
+  return current.widgets[id] == true
+end
+
+-- An entry's id: a string, or anything with an `id` (a widget, a status
+-- item). nil and false are skipped, for plugins that aren't installed.
+local function entry_id(entry, where)
+  if type(entry) == "string" then
+    return entry
+  elseif type(entry) == "table" and type(entry.id) == "string" then
+    if where.bar and getmetatable(entry) == Widget then
+      error(("%s: %q is a widget; widgets go in left, right or bottom"):format(where.name, entry.id), 0)
+    elseif not where.bar and getmetatable(entry) == StatusItem then
+      error(("%s: %q is a status item; those go in status or titlebar"):format(where.name, entry.id), 0)
+    end
+    return entry.id
+  end
+  error(("%s: entries are ids or widgets, not %s"):format(where.name, vim.inspect(entry)), 0)
+end
+
+-- The ids in a list, in order, skipping holes (nil entries).
+local function ids(list, where)
+  if type(list) ~= "table" then
+    error(("%s should be a list, not %s"):format(where.name, vim.inspect(list)), 0)
+  end
+  local out = {}
+  for i = 1, table.maxn(list) do
+    if list[i] then
+      out[#out + 1] = entry_id(list[i], where)
+    end
+  end
+  return out
+end
+
+-- Check a layout table and turn it into the op the GUI takes.
+local function compose(t, name)
+  if type(t) ~= "table" then
+    error(("the layout should be a table, not %s"):format(vim.inspect(t)), 0)
+  end
+  local op = { op = "layout", name = name or "" }
+  local widgets = {}
+  for key, value in pairs(t) do
+    if DOCKS[key] then
+      op[key] = ids(value, { name = key })
+      for _, id in ipairs(op[key]) do
+        widgets[id] = true
+      end
+    elseif BARS[key] then
+      if type(value) ~= "table" then
+        error(("%s should be a table of zones (left, center, right)"):format(key), 0)
+      end
+      op[key] = {}
+      for zone, list in pairs(value) do
+        if not ZONES[zone] then
+          error(("%s.%s: the zones are left, center and right"):format(key, tostring(zone)), 0)
+        end
+        op[key][zone] = ids(list, { name = key .. "." .. zone, bar = true })
+      end
+    else
+      error(("unknown key %q: a layout has left, right, bottom, status and titlebar"):format(tostring(key)), 0)
+    end
+  end
+  return op, widgets
+end
+
+-- The file a Lua module loads from, if it's on the runtimepath.
+local function module_file(name)
+  local rel = name:gsub("%.", "/")
+  return vim.api.nvim_get_runtime_file("lua/" .. rel .. ".lua", false)[1]
+    or vim.api.nvim_get_runtime_file("lua/" .. rel .. "/init.lua", false)[1]
+end
+
+local function stop_watching()
+  for _, w in ipairs(watchers) do
+    w:stop()
+    w:close()
+  end
+  watchers = {}
+end
+
+local load_module
+
+-- Watch files (by path) and load the layout again when one is saved.
+-- Editors often save by writing a new file and renaming it over the old
+-- one, so watch each file's folder rather than the file.
+local function watch(files)
+  stop_watching()
+  local dirs = {}
+  for _, path in ipairs(files) do
+    path = vim.fs.normalize(path)
+    local dir = vim.fs.dirname(path)
+    dirs[dir] = dirs[dir] or {}
+    dirs[dir][vim.fs.basename(path)] = true
+  end
+  for dir, names in pairs(dirs) do
+    local handle = vim.uv.new_fs_event()
+    if handle then
+      local ok = handle:start(dir, {}, function(err, filename)
+        if err or not (filename and names[filename]) then
+          return
+        end
+        -- One save can be several events: load once they stop.
+        vim.schedule(function()
+          reload_timer = reload_timer or vim.uv.new_timer()
+          reload_timer:stop()
+          reload_timer:start(100, 0, vim.schedule_wrap(function()
+            if current.module then
+              load_module(current.module)
+            end
+          end))
+        end)
+      end)
+      if ok then
+        watchers[#watchers + 1] = handle
+      else
+        handle:close()
+      end
+    end
+  end
+end
+
+local function apply(op, widgets, module)
+  current = { module = module, widgets = widgets }
+  unplaced_told = {}
+  if error_notice then
+    error_notice:close()
+    error_notice = nil
+  end
+  M._send(op)
+end
+
+-- Something's wrong with the layout: keep the last good one and say what,
+-- with a button to the line when the message names one.
+local function report_error(msg)
+  -- Neovim's module loader puts itself in front of the module's error.
+  msg = tostring(msg):gsub("^vim/[%w_/]+:%d+: ", "")
+  local file, line = msg:match("^([^:\n]+%.lua):(%d+):")
+  file = file or msg:match("^([^:\n]+%.lua):")
+  if not (file and vim.uv.fs_stat(file)) then
+    file = nil
+  else
+    msg = vim.fn.fnamemodify(file, ":~") .. msg:sub(#file + 1)
+  end
+  if error_notice then
+    error_notice:close()
+  end
+  -- With a file to open it stays until it's fixed (or dismissed).
+  error_notice = M.notify("neovim-gpui layout: " .. msg, vim.log.levels.ERROR, {
+    actions = file and {
+      {
+        label = "Open",
+        icon = "file-code",
+        on_click = function()
+          M.open_location(file, tonumber(line))
+        end,
+      },
+    } or nil,
+    timeout = not file and 8000 or nil,
+  })
+end
+
+-- Load a layout module: require it afresh (and the user's own modules it
+-- requires, from their config), use what it returns, and watch its files.
+load_module = function(name)
+  local file = module_file(name)
+  if not file then
+    report_error(("can't find the module %q (lua/%s.lua)"):format(name, name:gsub("%.", "/")))
+    return
+  end
+  local config = vim.fs.normalize(vim.fn.stdpath("config")) .. "/"
+  -- The user's own modules this layout loaded last time: load them afresh
+  -- too, so a widget of their own picks up edits.
+  for dep in pairs(current.deps or {}) do
+    package.loaded[dep] = nil
+  end
+  package.loaded[name] = nil
+  local deps, files = {}, { file }
+  local real_require = require
+  _G.require = function(mod)
+    if type(mod) == "string" and mod ~= name and not deps[mod] then
+      local path = module_file(mod)
+      if path and vim.startswith(vim.fs.normalize(path), config) then
+        deps[mod] = true
+        files[#files + 1] = path
+      end
+    end
+    return real_require(mod)
+  end
+  local ok, result = xpcall(real_require, function(err)
+    return tostring(err)
+  end, name)
+  _G.require = real_require
+  watch(files)
+  if not ok then
+    -- `require` wraps the module's error; the first line says where.
+    report_error(result:gsub("^error loading module '[^']*' from file '[^']*':\n%s*", ""))
+    current.deps = deps
+    return
+  end
+  local composed, op, widgets = pcall(function()
+    return compose(result, name)
+  end)
+  if not composed then
+    report_error(file .. ": " .. tostring(op))
+    current.deps = deps
+    return
+  end
+  apply(op, widgets, name)
+  current.deps = deps
+end
+
+--- Lay out the docks and bars. `layout` is a table, or the name of a Lua
+--- module that returns one, which is loaded again whenever it's saved:
+---
+---   require("neovim_gpui").layout("me.layout")  -- lua/me/layout.lua
+---
+---   return {
+---     left = { "file-tree", require("git_explorer").widget },
+---     bottom = { "problems" },
+---     status = { left = { "mode" }, right = { "search", "ruler" } },
+---     titlebar = { left = { "project" }, center = { "title" }, right = { "docks" } },
+---   }
+---
+--- Entries are ids or widgets and status items; nil entries are skipped.
+--- Nothing shows that the layout doesn't list. Call it again to switch
+--- layouts: each module remembers its own dock sizes. A module given
+--- before startup is done loads once plugins have.
+function M.layout(layout)
+  if type(layout) == "string" then
+    stop_watching()
+    current.module = layout
+    if vim.v.vim_did_enter == 1 then
+      load_module(layout)
+    else
+      vim.api.nvim_create_autocmd("VimEnter", {
+        group = vim.api.nvim_create_augroup("neovim_gpui_layout", { clear = true }),
+        once = true,
+        callback = function()
+          if current.module == layout then
+            load_module(layout)
+          end
+        end,
+      })
+    end
+    return
+  end
+  stop_watching()
+  pcall(vim.api.nvim_del_augroup_by_name, "neovim_gpui_layout")
+  local op, widgets = compose(layout)
+  apply(op, widgets, nil)
+end
+
+--- The layout module in use, if the layout came from one.
+function M.layout_module()
+  return current.module
+end
+
+--- require() a module, or nil if it isn't installed: for layouts shared
+--- between machines that don't all have every plugin.
+function M.try(name)
+  local ok, mod = pcall(require, name)
+  if ok then
+    return mod
+  end
+  if not tostring(mod):find("module '" .. name .. "' not found", 1, true) then
+    -- It's there but broken: say so rather than hide it.
+    vim.notify(tostring(mod), vim.log.levels.ERROR)
+  end
+  return nil
 end
 
 ---------------------------------------------------------------------------

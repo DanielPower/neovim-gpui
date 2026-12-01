@@ -5,7 +5,6 @@ w = gui.widget({
   id = "example.tabs",
   title = "Tab view",
   icon = "panels-top-left",
-  location = "right",
   render = function()
     return gui.tab_view({
       items = {
@@ -19,3 +18,4 @@ w = gui.widget({
     })
   end,
 })
+shot_layout({ right = { "example.tabs" } })

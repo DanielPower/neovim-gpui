@@ -3,7 +3,6 @@ gui.widget({
   id = "example.text",
   title = "Text",
   icon = "type",
-  location = "right",
   render = function()
     return gui.col({ gap = 6, pad = 12,
       gui.text("Plain text in the UI font, which wraps when it reaches the edge of the panel."),
@@ -28,3 +27,4 @@ gui.widget({
     })
   end,
 })
+shot_layout({ right = { "example.text" } })

@@ -16,7 +16,6 @@ gui.widget({
   id = "example.input",
   title = "Filter",
   icon = "list-filter",
-  location = "right",
   render = function()
     return gui.col({ gap = 8, pad = 8, grow = true,
       gui.input({ key = "filter", value = "src", placeholder = "Filter files", on_change = filter }),
@@ -25,3 +24,4 @@ gui.widget({
     })
   end,
 })
+shot_layout({ right = { "example.input" } })

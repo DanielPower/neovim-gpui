@@ -97,6 +97,11 @@ function M.start()
     hide = true,
     focusable = true,
   }
+  -- The test window has every widget in its layout, so a plugin's
+  -- widget:show() and :focus() work without the user's layout.
+  gui._listed = function()
+    return true
+  end
   gui._setup(nil, nil, {
     transport = function(ops)
       t.batches[#t.batches + 1] = ops

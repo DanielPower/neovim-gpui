@@ -6,8 +6,6 @@
 local M = {}
 
 local config = {
-  location = "left",
-  order = 20,
   -- Commits of the file history loaded at a time; more load as you scroll.
   history_page = 100,
   -- Wait this long (ms) after a change before asking git again.
@@ -651,8 +649,6 @@ function M.setup(opts)
     id = "git-explorer",
     title = "Source Control",
     icon = "git-branch",
-    location = config.location,
-    order = config.order,
     on_show = function()
       M.refresh()
       vim.defer_fn(follow_buffer, config.debounce * 2)

@@ -25,6 +25,8 @@ pub struct Ctx<'a> {
     pub dock: WeakEntity<DockView>,
     pub state: Rc<RefCell<DockState>>,
     pub widget: &'a str,
+    /// The dock it's drawn in.
+    pub side: gui_model::layout::Side,
     pub chrome: Chrome,
     /// The scrolling column this element is in, if any (for Markdown's
     /// `scroll_to_line`).
@@ -40,6 +42,7 @@ impl Ctx<'_> {
             dock: self.dock.clone(),
             state: self.state.clone(),
             widget: self.widget,
+            side: self.side,
             chrome: self.chrome,
             scroller: Some(scroller),
         }

@@ -10,8 +10,6 @@ local M = {}
 local api = vim.api
 
 local config = {
-  location = "right",
-  order = 30,
   -- Mark the symbol around the cursor as you move (the crosshair button,
   -- F). It never moves the panel's selection.
   follow = true,
@@ -1349,8 +1347,6 @@ function M.setup(opts)
     id = "outline",
     title = "Outline",
     icon = "list-tree",
-    location = config.location,
-    order = config.order,
     keys = {
       R = function()
         M.refresh(true)

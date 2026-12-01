@@ -15,8 +15,6 @@ local parse = require("task_panel.parse")
 local S = vim.diagnostic.severity
 
 local config = {
-  location = "bottom",
-  order = 40,
   -- Your own tasks, shown first: a list or a map of name -> spec.
   -- A spec is a command string (run by the shell) or
   -- { cmd = "string" or { "list" }, name, cwd, env = {}, desc,
@@ -31,8 +29,6 @@ local config = {
   notify = true,
   -- A status bar item while tasks run, and after one fails.
   status = true,
-  status_align = "left",
-  status_priority = 70,
   -- Lines of output kept per task.
   max_lines = 10000,
   -- Ask before stopping a task with SIGKILL after it ignored SIGTERM for
@@ -429,7 +425,7 @@ local function update_status()
       M.show(content.busy and nil or state.failed_unseen)
     end
     if not status then
-      status = gui.status_item({ id = "tasks", align = config.status_align, priority = config.status_priority })
+      status = gui.status_item({ id = "tasks" })
     end
     status:set(content)
   elseif status then
@@ -1251,8 +1247,6 @@ function M.setup(opts)
     id = "tasks",
     title = "Tasks",
     icon = "list-checks",
-    location = config.location,
-    order = config.order,
     on_show = function()
       if state.failed_unseen then
         state.failed_unseen = nil

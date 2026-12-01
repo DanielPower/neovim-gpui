@@ -3,7 +3,6 @@ gui.widget({
   id = "example.buttons",
   title = "Buttons",
   icon = "square-play",
-  location = "right",
   render = function()
     return gui.col({ gap = 8, pad = 12,
       gui.row({ gap = 6,
@@ -20,3 +19,4 @@ gui.widget({
     })
   end,
 })
+shot_layout({ right = { "example.buttons" } })

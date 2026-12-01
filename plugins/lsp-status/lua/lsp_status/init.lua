@@ -12,12 +12,8 @@ local api = vim.api
 local uv = vim.uv
 
 local config = {
-  location = "bottom",
-  order = 30,
   -- The status bar item (false for none), and where it goes.
   status = true,
-  status_align = "right",
-  status_priority = 80,
   -- Redraw at most this often (ms) while servers report progress.
   throttle = 100,
   -- The servers' share of the panel, beside the log when the dock is wide
@@ -961,8 +957,6 @@ function M.setup(opts)
     id = "lsp",
     title = "Language servers",
     icon = "server",
-    location = config.location,
-    order = config.order,
     on_show = function()
       refresh_now()
       start_polling()
@@ -975,7 +969,7 @@ function M.setup(opts)
     end,
   })
   if config.status then
-    status = gui.status_item({ id = "lsp", align = config.status_align, priority = config.status_priority })
+    status = gui.status_item({ id = "lsp" })
   end
   scan()
   update_status()

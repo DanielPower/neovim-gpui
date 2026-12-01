@@ -12,8 +12,6 @@ local M = {}
 local api = vim.api
 
 local config = {
-  location = "left",
-  order = 40,
   -- Show the clipboard registers (+ and *). Reading them asks the clipboard
   -- provider (xclip, pbpaste, ...) each time the list refreshes.
   system = true,
@@ -697,8 +695,6 @@ function M.setup(opts)
     id = "registers",
     title = "Registers",
     icon = "clipboard",
-    location = config.location,
-    order = config.order,
     on_show = function()
       M.refresh()
     end,

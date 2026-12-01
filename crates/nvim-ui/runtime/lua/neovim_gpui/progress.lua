@@ -107,7 +107,7 @@ local function render()
   if can_cancel then
     tip[#tip + 1] = "Click to cancel"
   end
-  item = item or gui().status_item({ id = ITEM, align = "right", priority = 40 })
+  item = item or gui().status_item({ id = ITEM })
   item:set({
     icon = "loader-circle",
     busy = true,

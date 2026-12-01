@@ -1,5 +1,8 @@
 # Configuration
 
+What goes in the docks and bars is set by your layout: see
+[Laying out the window](layout.md).
+
 neovim-gpui is configured from your Neovim config. It sets
 `vim.g.neovim_gpui_running` before your config runs, so you can check for
 it, and reads `vim.g.neovim_gpui` after startup:
@@ -32,7 +35,6 @@ end
 | `ui_font_size` | `13` | in pixels |
 | `lsp_progress` | `true` | language servers' progress in the status bar's progress item; `false` leaves it to a plugin such as fidget.nvim |
 | `density` | `"comfortable"` | `"compact"` for shorter rows and bars |
-| `layout` | | widgets, and status items in the status bar or the title bar, pinned in place: see [Widgets](api/widgets.md#docks) |
 
 `hover` is read each time a hover opens, so it can change at any time.
 
@@ -73,20 +75,22 @@ The clipboard uses Neovim's own providers (`pbcopy` on macOS, `wl-copy` or
 
 | Command | |
 | --- | --- |
-| `:Gpui toggle left\|right\|bottom` | show or hide a dock |
+| `:Gpui toggle left\|right\|bottom` | show or hide a dock (one with panels in it) |
+| `:Gpui focus {widget}` | show a panel and give it the keyboard |
+| `:Gpui layout [{module}]` | open the layout module in use, or switch to another |
 | `:Gpui window` | open another window, with its own Neovim, in the same folder |
 | `:Gpui folder [{dir}]` | open a window in another folder; with no `{dir}`, pick one |
 
 Neovim's own `:restart` (and `ZR`) keeps the window: the new Neovim reopens
-your session, your config runs again, and plugins' panels come back where
-they were. `:connect {address}` moves the window to the Neovim server at
+your session, your config runs again, and your layout and plugins' panels
+come back. `:connect {address}` moves the window to the Neovim server at
 `{address}` (macOS and Linux). `:detach` closes the window.
 
 ## Statuslines
 
-The app's status bar shows the mode, pending keys (`'showcmd'`), the search
-count and the ruler, which a statusline plugin repeats. If you'd rather not
-see both, set `laststatus=0` (or `3` for one global line).
+The app's status bar can show the mode, pending keys (`'showcmd'`), the
+search count and the ruler, which a statusline plugin repeats. Leave them
+out of your layout, or set `laststatus=0` (or `3` for one global line).
 
 ## Environment
 
@@ -100,4 +104,5 @@ your login shell's environment, so it finds the same `PATH` and language
 servers as your terminal. It also looks in the usual install folders
 (Homebrew, Nix, `~/.local/bin`, bob).
 
-The dock layout is saved in `~/.local/state/neovim-gpui/layout.json`.
+Dock sizes, which docks are open and their selected tabs are saved for
+each layout in `~/.local/state/neovim-gpui/layout.json`.

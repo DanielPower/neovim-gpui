@@ -25,7 +25,6 @@ gui.widget({
   id = "example.list",
   title = "Tests",
   icon = "flask-conical",
-  location = "right",
   render = function()
     return gui.list({
       model = tests,
@@ -153,7 +152,6 @@ gui.widget({
   id = "example.tree",
   title = "Files",
   icon = "folder-tree",
-  location = "right",
   render = function()
     return gui.tree({
       model = tree,

@@ -12,8 +12,6 @@ local api = vim.api
 local sev = vim.diagnostic.severity
 
 local config = {
-  location = "bottom",
-  order = 20,
   -- Wait this long (ms) after diagnostics change before redrawing; servers
   -- send them in bursts as you type.
   debounce = 100,
@@ -32,8 +30,6 @@ local config = {
   -- The status bar item with the error and warning counts (false for
   -- none), and where it goes.
   status = true,
-  status_align = "left",
-  status_priority = 60,
 }
 
 local gui -- require("neovim_gpui")
@@ -715,8 +711,6 @@ function M.setup(opts)
     id = "problems",
     title = "Problems",
     icon = "circle-alert",
-    location = config.location,
-    order = config.order,
     on_show = function()
       update_status()
       if stale then
@@ -728,7 +722,7 @@ function M.setup(opts)
     end,
   })
   if config.status then
-    status = gui.status_item({ id = "problems", align = config.status_align, priority = config.status_priority })
+    status = gui.status_item({ id = "problems" })
   end
   local cur = api.nvim_get_current_buf()
   if is_file_buf(cur) then

@@ -1,12 +1,11 @@
-//! Where things go around the editor: the three docks, which widgets each
-//! holds and in what order, which one is showing, dock sizes, and the order
-//! of status bar items.
+//! Where things go around the editor: which widgets each of the three docks
+//! holds and which status items each zone of the two bars holds, as the
+//! user's Lua layout says (see [`Composition`]), plus what's remembered
+//! about the docks (open, size, selected tab) for each layout.
 //!
-//! Plugins say where a widget goes by default; the user can move it, and that
-//! choice is saved and wins over the default. A `layout` table in
-//! `g:neovim_gpui` wins over both (see [`Layout::apply_config`]).
+//! Nothing shows that the layout doesn't list.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -129,38 +128,37 @@ impl Align {
             _ => Bar::Top,
         }
     }
+}
 
-    /// Whether items in this zone are ordered from its right edge (lower
-    /// priority further right), as on the right of a bar.
-    fn orders_from_right(self) -> bool {
-        matches!(self, Align::Right | Align::TopRight)
+impl Align {
+    fn index(self) -> usize {
+        Align::ALL.iter().position(|&a| a == self).unwrap_or(0)
     }
 }
 
 /// The smallest a dock can be dragged to, in pixels.
 pub const MIN_DOCK_SIZE: f32 = 120.;
 
+/// What's remembered about a dock: whether it's open, its size and the
+/// selected tab. Which widgets it holds comes from the user's layout.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DockState {
-    /// Whether the user wants it showing. A dock with no widgets stays hidden
-    /// unless it was opened on purpose this session (see [`Layout::visible`]).
+    /// Whether the user wants it showing. A dock with no widgets is hidden
+    /// whatever this says (see [`Layout::visible`]).
     pub open: bool,
     /// Width for the side bars, height for the bottom panel, in pixels.
     pub size: f32,
-    /// Widget ids in tab order. Ids of widgets that aren't loaded right now
-    /// are kept, so a widget comes back where the user put it.
-    pub widgets: Vec<String>,
     /// The widget whose tab is selected.
     pub active: Option<String>,
 }
 
 impl DockState {
+    /// Open: a dock the user's layout puts widgets in is meant to be seen.
     fn new(side: Side) -> Self {
         DockState {
-            open: side == Side::Left,
+            open: true,
             size: side.default_size(),
-            widgets: Vec::new(),
             active: None,
         }
     }
@@ -172,49 +170,49 @@ impl Default for DockState {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct StatusOrder {
-    pub left: Vec<String>,
-    pub center: Vec<String>,
-    pub right: Vec<String>,
-    pub top_left: Vec<String>,
-    pub top_center: Vec<String>,
-    pub top_right: Vec<String>,
-}
-
-impl StatusOrder {
-    fn list(&self, align: Align) -> &Vec<String> {
-        match align {
-            Align::Left => &self.left,
-            Align::Center => &self.center,
-            Align::Right => &self.right,
-            Align::TopLeft => &self.top_left,
-            Align::TopCenter => &self.top_center,
-            Align::TopRight => &self.top_right,
-        }
-    }
-
-    fn list_mut(&mut self, align: Align) -> &mut Vec<String> {
-        match align {
-            Align::Left => &mut self.left,
-            Align::Center => &mut self.center,
-            Align::Right => &mut self.right,
-            Align::TopLeft => &mut self.top_left,
-            Align::TopCenter => &mut self.top_center,
-            Align::TopRight => &mut self.top_right,
-        }
-    }
-}
-
-/// What's saved between sessions.
+/// The three docks' state for one layout.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct Saved {
+pub struct Docks {
     pub left: DockState,
     pub right: DockState,
     pub bottom: DockState,
-    pub status: StatusOrder,
+}
+
+impl Default for Docks {
+    fn default() -> Self {
+        Docks {
+            left: DockState::new(Side::Left),
+            right: DockState::new(Side::Right),
+            bottom: DockState::new(Side::Bottom),
+        }
+    }
+}
+
+impl Docks {
+    fn get(&self, side: Side) -> &DockState {
+        match side {
+            Side::Left => &self.left,
+            Side::Right => &self.right,
+            Side::Bottom => &self.bottom,
+        }
+    }
+
+    fn get_mut(&mut self, side: Side) -> &mut DockState {
+        match side {
+            Side::Left => &mut self.left,
+            Side::Right => &mut self.right,
+            Side::Bottom => &mut self.bottom,
+        }
+    }
+}
+
+/// What's saved between sessions: the docks' state for each layout the
+/// user has used (by its name, see [`Composition::name`]), and split ratios.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Saved {
+    pub layouts: HashMap<String, Docks>,
     /// Ratios the user dragged `gui.split` dividers to, by widget and
     /// split id ([`split_key`]).
     pub splits: HashMap<String, f32>,
@@ -236,59 +234,44 @@ pub fn clamp_split(ratio: f32, total: f32, min_size: f32) -> f32 {
     ratio.clamp(min, 1. - min)
 }
 
-impl Default for Saved {
-    fn default() -> Self {
-        Saved {
-            left: DockState::new(Side::Left),
-            right: DockState::new(Side::Right),
-            bottom: DockState::new(Side::Bottom),
-            status: StatusOrder::default(),
-            splits: HashMap::new(),
-        }
-    }
-}
-
-/// A widget a plugin has registered: where it would like to go.
-#[derive(Debug, Clone, PartialEq)]
-pub struct WidgetDefaults {
-    pub side: Side,
-    pub order: i64,
-}
-
-/// A status item a plugin has registered.
-#[derive(Debug, Clone, PartialEq)]
-pub struct StatusDefaults {
-    pub align: Align,
-    pub priority: i64,
-}
-
-/// Placement pinned in `g:neovim_gpui.layout`.
+/// What the user's layout (`require("neovim_gpui").layout(...)`) puts
+/// where: widget ids for each dock, status item ids for each zone of the
+/// two bars, in order. Nothing else shows.
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct ConfigLayout {
-    pub docks: HashMap<Side, Vec<String>>,
-    pub status: HashMap<Align, Vec<String>>,
+pub struct Composition {
+    /// The layout's name (its module), which its docks' sizes are saved
+    /// under; empty for a layout given as a table.
+    pub name: String,
+    pub docks: [Vec<String>; 3],
+    pub status: [Vec<String>; 6],
 }
 
-impl ConfigLayout {
-    /// Read `g:neovim_gpui.layout`, e.g.
-    /// `{ left = { "files" }, status = { right = { "ruler" } },
-    /// titlebar = { left = { "layouts" } } }`.
+impl Composition {
+    /// Read a `layout` op, e.g. `{ name = "me.layout", left = { "files" },
+    /// status = { right = { "ruler" } }, titlebar = { left = { "project" } } }`.
     pub fn from_value(value: &rmpv::Value) -> Self {
-        let mut out = ConfigLayout::default();
+        let mut out = Composition::default();
         let strings = |v: &rmpv::Value| -> Vec<String> {
-            v.as_array()
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|s| s.as_str().map(str::to_string))
-                        .collect()
-                })
-                .unwrap_or_default()
+            let mut ids: Vec<String> = Vec::new();
+            for id in v
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|s| s.as_str())
+            {
+                // A widget twice in one dock would be two tabs for one thing.
+                if !ids.iter().any(|i| i == id) {
+                    ids.push(id.to_string());
+                }
+            }
+            ids
         };
         let Some(map) = value.as_map() else {
             return out;
         };
         for (k, v) in map {
             match k.as_str() {
+                Some("name") => out.name = v.as_str().unwrap_or_default().to_string(),
                 Some(name @ ("status" | "titlebar")) => {
                     let bar = if name == "status" {
                         Bar::Bottom
@@ -297,13 +280,13 @@ impl ConfigLayout {
                     };
                     for (k, v) in v.as_map().into_iter().flatten() {
                         if let Some(align) = k.as_str().and_then(|k| Align::parse_in(k, bar)) {
-                            out.status.insert(align, strings(v));
+                            out.status[align.index()] = strings(v);
                         }
                     }
                 }
                 Some(name) => {
                     if let Some(side) = Side::parse(name) {
-                        out.docks.insert(side, strings(v));
+                        out.docks[side.index()] = strings(v);
                     }
                 }
                 None => {}
@@ -317,45 +300,59 @@ impl ConfigLayout {
 #[derive(Debug, Clone, Default)]
 pub struct Layout {
     pub saved: Saved,
-    /// Registered widgets, by id.
-    widgets: HashMap<String, WidgetDefaults>,
-    status_items: HashMap<String, StatusDefaults>,
-    config: ConfigLayout,
-    /// Docks opened on purpose this session, which show even when empty so
-    /// the user sees where widgets would go.
-    shown_empty: [bool; 3],
+    composition: Composition,
+    /// Registered widgets and status items (the built-in items too).
+    widgets: HashSet<String>,
+    status_items: HashSet<String>,
 }
 
 impl Layout {
     pub fn new(saved: Saved) -> Self {
-        Layout {
+        let mut l = Layout {
             saved,
             ..Default::default()
-        }
+        };
+        l.saved.layouts.entry(String::new()).or_default();
+        l
+    }
+
+    fn docks(&self) -> &Docks {
+        self.saved
+            .layouts
+            .get(&self.composition.name)
+            .expect("the current layout has saved state")
     }
 
     pub fn dock(&self, side: Side) -> &DockState {
-        match side {
-            Side::Left => &self.saved.left,
-            Side::Right => &self.saved.right,
-            Side::Bottom => &self.saved.bottom,
-        }
+        self.docks().get(side)
     }
 
     fn dock_mut(&mut self, side: Side) -> &mut DockState {
-        match side {
-            Side::Left => &mut self.saved.left,
-            Side::Right => &mut self.saved.right,
-            Side::Bottom => &mut self.saved.bottom,
-        }
+        self.saved
+            .layouts
+            .entry(self.composition.name.clone())
+            .or_default()
+            .get_mut(side)
+    }
+
+    /// Use the user's layout (again, after they changed it, or another one).
+    pub fn set_composition(&mut self, composition: Composition) {
+        self.saved
+            .layouts
+            .entry(composition.name.clone())
+            .or_default();
+        self.composition = composition;
+    }
+
+    pub fn composition(&self) -> &Composition {
+        &self.composition
     }
 
     /// The loaded widgets in a dock, in tab order.
     pub fn widgets(&self, side: Side) -> Vec<&str> {
-        self.dock(side)
-            .widgets
+        self.composition.docks[side.index()]
             .iter()
-            .filter(|id| self.widgets.contains_key(id.as_str()))
+            .filter(|id| self.widgets.contains(id.as_str()))
             .map(String::as_str)
             .collect()
     }
@@ -369,40 +366,67 @@ impl Layout {
         }
     }
 
-    /// Whether a dock takes up room: it's open and has something to show.
-    pub fn visible(&self, side: Side) -> bool {
-        let dock = self.dock(side);
-        dock.open && (!self.widgets(side).is_empty() || self.shown_empty[side.index()])
+    /// Whether a dock has anything in it. One without is left out of the
+    /// app entirely: it can't be opened, and has no toggle.
+    pub fn has_widgets(&self, side: Side) -> bool {
+        !self.widgets(side).is_empty()
     }
 
-    /// Which dock a widget is in, if it's placed.
+    /// Whether a dock takes up room: it's open and has something to show.
+    pub fn visible(&self, side: Side) -> bool {
+        self.dock(side).open && self.has_widgets(side)
+    }
+
+    /// Whether the status bar along the bottom has anything in it. Without,
+    /// it's hidden. (The title bar always shows: it has the window's
+    /// controls.)
+    pub fn has_status_bar(&self) -> bool {
+        Align::of(Bar::Bottom)
+            .into_iter()
+            .any(|a| !self.composition.status[a.index()].is_empty())
+    }
+
+    /// The first dock the layout puts a widget in.
     pub fn side_of(&self, id: &str) -> Option<Side> {
         Side::ALL
             .into_iter()
-            .find(|&side| self.dock(side).widgets.iter().any(|w| w == id))
+            .find(|&side| self.composition.docks[side.index()].iter().any(|w| w == id))
+    }
+
+    /// The first dock showing a widget right now. A widget the layout puts
+    /// in two docks draws a Neovim window it holds only there.
+    pub fn first_shown(&self, id: &str) -> Option<Side> {
+        Side::ALL
+            .into_iter()
+            .find(|&side| self.visible(side) && self.active(side) == Some(id))
     }
 
     pub fn is_registered(&self, id: &str) -> bool {
-        self.widgets.contains_key(id)
+        self.widgets.contains(id)
     }
 
-    /// Show or hide a dock. Returns whether it's now visible.
+    /// Show or hide a dock. Returns whether it's now visible. A dock with
+    /// no widgets stays as it is.
     pub fn toggle(&mut self, side: Side) -> bool {
+        if !self.has_widgets(side) {
+            return false;
+        }
         let visible = !self.visible(side);
         self.set_open(side, visible);
         visible
     }
 
     pub fn set_open(&mut self, side: Side, open: bool) {
-        self.shown_empty[side.index()] = open;
-        self.dock_mut(side).open = open;
+        if self.has_widgets(side) {
+            self.dock_mut(side).open = open;
+        }
     }
 
     pub fn set_size(&mut self, side: Side, size: f32) {
         self.dock_mut(side).size = size.max(MIN_DOCK_SIZE);
     }
 
-    /// Select a widget's tab (and show its dock).
+    /// Select a widget's tab and show its dock (the first dock it's in).
     pub fn activate(&mut self, id: &str) -> Option<Side> {
         let side = self.side_of(id)?;
         let dock = self.dock_mut(side);
@@ -411,200 +435,38 @@ impl Layout {
         Some(side)
     }
 
+    /// Select a widget's tab in one dock.
+    pub fn activate_in(&mut self, side: Side, id: &str) {
+        let dock = self.dock_mut(side);
+        dock.active = Some(id.to_string());
+        dock.open = true;
+    }
+
     /// A plugin registered (or re-registered) a widget.
-    pub fn register_widget(&mut self, id: &str, defaults: WidgetDefaults) {
-        self.widgets.insert(id.to_string(), defaults.clone());
-        if let Some(side) = self.config_side(id) {
-            // Pinned in the user's config: put it exactly there.
-            self.place_from_config(side);
-            return;
-        }
-        if self.side_of(id).is_some() {
-            return; // The user (or an earlier session) placed it.
-        }
-        let order = defaults.order;
-        let pinned = self.config.docks.get(&defaults.side).map_or(0, Vec::len);
-        let pos = {
-            let dock = self.dock(defaults.side);
-            // After every loaded widget that sorts before or with it, so
-            // plugins loading in any order end up in the same order.
-            dock.widgets
-                .iter()
-                .rposition(|w| self.widgets.get(w).is_some_and(|d| d.order <= order))
-                .map_or_else(
-                    || {
-                        dock.widgets
-                            .iter()
-                            .position(|w| self.widgets.contains_key(w) && w != id)
-                            .unwrap_or(dock.widgets.len())
-                    },
-                    |i| i + 1,
-                )
-                // Pinned widgets lead their dock.
-                .max(pinned.min(dock.widgets.len()))
-        };
-        self.dock_mut(defaults.side)
-            .widgets
-            .insert(pos, id.to_string());
+    pub fn register_widget(&mut self, id: &str) {
+        self.widgets.insert(id.to_string());
     }
 
     pub fn unregister_widget(&mut self, id: &str) {
         self.widgets.remove(id);
     }
 
-    /// The user dragged a widget's tab to `side`, before the tab at `index`
-    /// (of that dock's loaded widgets; past the end appends).
-    pub fn move_widget(&mut self, id: &str, side: Side, index: usize) {
-        if !self.widgets.contains_key(id) {
-            return;
-        }
-        let from = self.side_of(id);
-        // Position among all ids (loaded or not) of the loaded widget at `index`.
-        let target = self.widgets(side).get(index).map(|s| s.to_string());
-        for s in Side::ALL {
-            self.dock_mut(s).widgets.retain(|w| w != id);
-        }
-        let dock = self.dock_mut(side);
-        let pos = target
-            .and_then(|t| dock.widgets.iter().position(|w| *w == t))
-            .unwrap_or(dock.widgets.len());
-        dock.widgets.insert(pos, id.to_string());
-        dock.active = Some(id.to_string());
-        dock.open = true;
-        if let Some(from) = from
-            && from != side
-            && self.dock(from).active.as_deref() == Some(id)
-        {
-            self.dock_mut(from).active = None;
-        }
-    }
-
-    /// Register a status bar item.
-    pub fn register_status(&mut self, id: &str, defaults: StatusDefaults) {
-        self.status_items.insert(id.to_string(), defaults.clone());
-        if self.config_align(id).is_some() {
-            return;
-        }
-        if self.status_align_of(id).is_some() {
-            return;
-        }
-        let priority = defaults.priority;
-        let items = &self.status_items;
-        let list = self.saved.status.list(defaults.align);
-        // Lower priority sits further out: leftmost on the left, rightmost on
-        // the right. Lists run left to right.
-        let pos = if defaults.align.orders_from_right() {
-            list.iter()
-                .position(|w| items.get(w).is_some_and(|d| d.priority < priority))
-                .unwrap_or(list.len())
-        } else {
-            list.iter()
-                .position(|w| items.get(w).is_some_and(|d| d.priority > priority))
-                .unwrap_or(list.len())
-        };
-        self.saved
-            .status
-            .list_mut(defaults.align)
-            .insert(pos, id.to_string());
+    /// A status item exists (a plugin's, or a built-in one).
+    pub fn register_status(&mut self, id: &str) {
+        self.status_items.insert(id.to_string());
     }
 
     pub fn unregister_status(&mut self, id: &str) {
         self.status_items.remove(id);
     }
 
-    fn status_align_of(&self, id: &str) -> Option<Align> {
-        Align::ALL
-            .into_iter()
-            .find(|&a| self.saved.status.list(a).iter().any(|w| w == id))
-    }
-
     /// Loaded status items in one zone of a bar, left to right.
     pub fn status(&self, align: Align) -> Vec<&str> {
-        if let Some(pinned) = self.config.status.get(&align) {
-            let mut out: Vec<&str> = pinned
-                .iter()
-                .filter(|id| self.status_items.contains_key(id.as_str()))
-                .map(String::as_str)
-                .collect();
-            // Items the config doesn't mention keep their usual place, after.
-            for id in self.saved.status.list(align) {
-                if self.status_items.contains_key(id) && self.config_align(id).is_none() {
-                    out.push(id);
-                }
-            }
-            return out;
-        }
-        self.saved
-            .status
-            .list(align)
+        self.composition.status[align.index()]
             .iter()
-            .filter(|id| {
-                self.status_items.contains_key(id.as_str())
-                    && self.config_align(id).is_none_or(|a| a == align)
-            })
+            .filter(|id| self.status_items.contains(id.as_str()))
             .map(String::as_str)
             .collect()
-    }
-
-    /// The user dragged a status item to `align`, before the loaded item at
-    /// `index` there.
-    pub fn move_status(&mut self, id: &str, align: Align, index: usize) {
-        if !self.status_items.contains_key(id) {
-            return;
-        }
-        let target = self.status(align).get(index).map(|s| s.to_string());
-        for a in Align::ALL {
-            self.saved.status.list_mut(a).retain(|w| w != id);
-        }
-        // Dragging overrides a config pin for this session.
-        for list in self.config.status.values_mut() {
-            list.retain(|w| w != id);
-        }
-        let list = self.saved.status.list_mut(align);
-        let pos = target
-            .and_then(|t| list.iter().position(|w| *w == t))
-            .unwrap_or(list.len());
-        list.insert(pos, id.to_string());
-    }
-
-    /// Apply `g:neovim_gpui.layout`. Pinned widgets go to their dock in the
-    /// given order, ahead of the dock's other widgets.
-    pub fn apply_config(&mut self, config: ConfigLayout) {
-        self.config = config;
-        for side in Side::ALL {
-            self.place_from_config(side);
-        }
-    }
-
-    fn config_side(&self, id: &str) -> Option<Side> {
-        Side::ALL.into_iter().find(|side| {
-            self.config
-                .docks
-                .get(side)
-                .is_some_and(|l| l.iter().any(|w| w == id))
-        })
-    }
-
-    fn config_align(&self, id: &str) -> Option<Align> {
-        Align::ALL.into_iter().find(|a| {
-            self.config
-                .status
-                .get(a)
-                .is_some_and(|l| l.iter().any(|w| w == id))
-        })
-    }
-
-    fn place_from_config(&mut self, side: Side) {
-        let Some(pinned) = self.config.docks.get(&side).cloned() else {
-            return;
-        };
-        for s in Side::ALL {
-            self.dock_mut(s).widgets.retain(|w| !pinned.contains(w));
-        }
-        let dock = self.dock_mut(side);
-        let rest = std::mem::take(&mut dock.widgets);
-        dock.widgets = pinned;
-        dock.widgets.extend(rest);
     }
 }
 
@@ -653,9 +515,18 @@ impl Saved {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rmpv::Value;
 
-    fn w(side: Side, order: i64) -> WidgetDefaults {
-        WidgetDefaults { side, order }
+    fn ids(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| s.to_string()).collect()
+    }
+
+    fn composition(name: &str, left: &[&str], right: &[&str]) -> Composition {
+        Composition {
+            name: name.into(),
+            docks: [ids(left), ids(right), Vec::new()],
+            ..Default::default()
+        }
     }
 
     #[test]
@@ -666,11 +537,15 @@ mod tests {
         saved.splits.insert(split_key("vcs", "main"), 0.3);
         saved.save(&path).unwrap();
         assert_eq!(Saved::load(&path).splits[&split_key("vcs", "main")], 0.3);
-        // A file from before splits were saved.
-        std::fs::write(&path, r#"{"left":{"open":true,"size":300}}"#).unwrap();
+        // A file from before layouts were composed in Lua.
+        std::fs::write(
+            &path,
+            r#"{"left":{"open":true,"size":300,"widgets":["files"]},"status":{"left":["mode"]}}"#,
+        )
+        .unwrap();
         let old = Saved::load(&path);
         assert!(old.splits.is_empty());
-        assert_eq!(old.left.size, 300.);
+        assert!(old.layouts.is_empty());
         std::fs::remove_dir_all(dir).ok();
     }
 
@@ -686,101 +561,170 @@ mod tests {
     }
 
     #[test]
-    fn widgets_go_to_their_default_dock_in_order() {
-        let mut l = Layout::default();
-        l.register_widget("git", w(Side::Left, 20));
-        l.register_widget("files", w(Side::Left, 10));
-        l.register_widget("outline", w(Side::Left, 30));
-        l.register_widget("agent", w(Side::Right, 10));
-        assert_eq!(l.widgets(Side::Left), ["files", "git", "outline"]);
+    fn without_a_layout_nothing_shows() {
+        let mut l = Layout::new(Saved::default());
+        l.register_widget("files");
+        l.register_status("mode");
+        for side in Side::ALL {
+            assert!(l.widgets(side).is_empty());
+            assert!(!l.visible(side));
+        }
+        for align in Align::ALL {
+            assert!(l.status(align).is_empty());
+        }
+    }
+
+    #[test]
+    fn widgets_show_where_the_layout_lists_them_in_its_order() {
+        let mut l = Layout::new(Saved::default());
+        l.set_composition(composition("", &["git", "files", "outline"], &["agent"]));
+        // Registered in any order; unlisted ones don't show.
+        for id in ["outline", "agent", "files", "git", "registers"] {
+            l.register_widget(id);
+        }
+        assert_eq!(l.widgets(Side::Left), ["git", "files", "outline"]);
         assert_eq!(l.widgets(Side::Right), ["agent"]);
+        assert_eq!(l.side_of("registers"), None);
+        assert_eq!(l.active(Side::Left), Some("git"));
+    }
+
+    #[test]
+    fn listed_widgets_that_never_load_leave_no_gap() {
+        let mut l = Layout::new(Saved::default());
+        l.set_composition(composition("", &["a", "missing", "b"], &[]));
+        l.register_widget("b");
+        l.register_widget("a");
+        assert_eq!(l.widgets(Side::Left), ["a", "b"]);
+        l.unregister_widget("a");
+        assert_eq!(l.widgets(Side::Left), ["b"]);
+    }
+
+    #[test]
+    fn a_widget_can_be_in_two_docks() {
+        let mut l = Layout::new(Saved::default());
+        l.set_composition(composition("", &["files"], &["files", "agent"]));
+        l.register_widget("files");
+        l.register_widget("agent");
+        l.set_open(Side::Right, true);
+        assert!(l.visible(Side::Right));
+        assert_eq!(l.widgets(Side::Left), ["files"]);
+        assert_eq!(l.widgets(Side::Right), ["files", "agent"]);
+        assert_eq!(l.side_of("files"), Some(Side::Left));
+        assert_eq!(l.first_shown("files"), Some(Side::Left));
+        l.set_open(Side::Left, false);
+        assert_eq!(l.first_shown("files"), Some(Side::Right));
+    }
+
+    #[test]
+    fn a_new_layout_moves_widgets_in_place() {
+        let mut l = Layout::new(Saved::default());
+        l.set_composition(composition("", &["files", "git"], &[]));
+        l.register_widget("files");
+        l.register_widget("git");
+        l.activate("git");
+        l.set_composition(composition("", &["files"], &["git"]));
+        assert_eq!(l.widgets(Side::Left), ["files"]);
+        assert_eq!(l.widgets(Side::Right), ["git"]);
+        // The left dock's selected tab went with it.
         assert_eq!(l.active(Side::Left), Some("files"));
     }
 
     #[test]
-    fn a_moved_widget_stays_moved_across_sessions() {
-        let mut l = Layout::default();
-        l.register_widget("files", w(Side::Left, 10));
-        l.register_widget("git", w(Side::Left, 20));
-        l.move_widget("git", Side::Right, 0);
-        assert_eq!(l.widgets(Side::Left), ["files"]);
-        assert_eq!(l.widgets(Side::Right), ["git"]);
-        assert_eq!(l.active(Side::Right), Some("git"));
-
-        let json = serde_json::to_string(&l.saved).unwrap();
-        let mut next = Layout::new(serde_json::from_str(&json).unwrap());
-        // Registered in the other order, with the plugin's default unchanged.
-        next.register_widget("git", w(Side::Left, 20));
-        next.register_widget("files", w(Side::Left, 10));
-        assert_eq!(next.widgets(Side::Right), ["git"]);
-        assert_eq!(next.widgets(Side::Left), ["files"]);
-    }
-
-    #[test]
-    fn unloaded_widgets_keep_their_place() {
-        let mut l = Layout::default();
-        l.register_widget("a", w(Side::Left, 1));
-        l.register_widget("b", w(Side::Left, 2));
-        l.register_widget("c", w(Side::Left, 3));
-        l.move_widget("c", Side::Left, 0);
-        assert_eq!(l.widgets(Side::Left), ["c", "a", "b"]);
-        let mut next = Layout::new(l.saved.clone());
-        next.register_widget("a", w(Side::Left, 1));
-        next.register_widget("b", w(Side::Left, 2));
-        assert_eq!(next.widgets(Side::Left), ["a", "b"]);
-        next.register_widget("c", w(Side::Left, 3));
-        assert_eq!(next.widgets(Side::Left), ["c", "a", "b"]);
-    }
-
-    #[test]
-    fn moving_within_a_dock_reorders() {
-        let mut l = Layout::default();
-        for (i, id) in ["a", "b", "c", "d"].iter().enumerate() {
-            l.register_widget(id, w(Side::Bottom, i as i64));
-        }
-        l.move_widget("a", Side::Bottom, 3);
-        assert_eq!(l.widgets(Side::Bottom), ["b", "c", "a", "d"]);
-        l.move_widget("d", Side::Bottom, 0);
-        assert_eq!(l.widgets(Side::Bottom), ["d", "b", "c", "a"]);
-        l.move_widget("b", Side::Bottom, 99);
-        assert_eq!(l.widgets(Side::Bottom), ["d", "c", "a", "b"]);
-    }
-
-    #[test]
-    fn moving_the_active_widget_away_selects_another() {
-        let mut l = Layout::default();
-        l.register_widget("a", w(Side::Left, 1));
-        l.register_widget("b", w(Side::Left, 2));
-        l.activate("b");
-        l.move_widget("b", Side::Bottom, 0);
-        assert_eq!(l.active(Side::Left), Some("a"));
-        assert!(l.visible(Side::Bottom));
-    }
-
-    #[test]
-    fn moving_the_last_widget_out_hides_the_dock() {
-        let mut l = Layout::default();
-        l.register_widget("a", w(Side::Left, 1));
+    fn each_layout_remembers_its_docks() {
+        let mut l = Layout::new(Saved::default());
+        l.set_composition(composition("me.code", &["files"], &[]));
+        l.register_widget("files");
+        l.set_size(Side::Left, 400.);
+        l.set_composition(composition("me.focus", &["files"], &[]));
+        assert_eq!(l.dock(Side::Left).size, Side::Left.default_size());
+        l.set_open(Side::Left, false);
+        l.set_composition(composition("me.code", &["files"], &[]));
+        assert_eq!(l.dock(Side::Left).size, 400.);
         assert!(l.visible(Side::Left));
-        l.move_widget("a", Side::Right, 0);
-        assert!(!l.visible(Side::Left));
-        assert!(l.visible(Side::Right));
     }
 
     #[test]
-    fn empty_docks_show_only_when_toggled() {
-        let mut l = Layout::default();
+    fn status_items_follow_the_layout() {
+        let mut l = Layout::new(Saved::default());
+        let mut c = Composition::default();
+        c.status[Align::Right.index()] = ids(&["search", "ruler"]);
+        c.status[Align::TopLeft.index()] = ids(&["project", "ruler"]);
+        l.set_composition(c);
+        for id in ["ruler", "mode", "search"] {
+            l.register_status(id);
+        }
+        assert_eq!(l.status(Align::Right), ["search", "ruler"]);
+        // Not loaded (yet): takes no room.
+        assert_eq!(l.status(Align::TopLeft), ["ruler"]);
+        assert!(l.status(Align::Left).is_empty());
+    }
+
+    #[test]
+    fn composition_parses_from_lua_table() {
+        let zone = |name: &str, list: &[&str]| -> (Value, Value) {
+            (
+                name.into(),
+                Value::Array(list.iter().map(|&s| s.into()).collect()),
+            )
+        };
+        let v = Value::Map(vec![
+            ("name".into(), "me.layout".into()),
+            zone("left", &["files", "git", "files"]),
+            zone("bottom", &["term"]),
+            (
+                "status".into(),
+                Value::Map(vec![zone("right", &["ruler"]), zone("centre", &["x"])]),
+            ),
+            (
+                "titlebar".into(),
+                Value::Map(vec![zone("left", &["tabpages"])]),
+            ),
+            zone("nowhere", &["y"]),
+        ]);
+        let c = Composition::from_value(&v);
+        assert_eq!(c.name, "me.layout");
+        assert_eq!(c.docks[Side::Left.index()], ["files", "git"]);
+        assert_eq!(c.docks[Side::Bottom.index()], ["term"]);
+        assert_eq!(c.status[Align::Right.index()], ["ruler"]);
+        assert_eq!(c.status[Align::Center.index()], ["x"]);
+        assert_eq!(c.status[Align::TopLeft.index()], ["tabpages"]);
+    }
+
+    #[test]
+    fn empty_docks_never_show() {
+        let mut l = Layout::new(Saved::default());
         assert!(!l.visible(Side::Left), "open by default, but empty");
-        assert!(l.toggle(Side::Bottom));
-        assert!(l.visible(Side::Bottom));
         assert!(!l.toggle(Side::Bottom));
         assert!(!l.visible(Side::Bottom));
+        l.set_open(Side::Bottom, true);
+        assert!(!l.visible(Side::Bottom));
+        // Listed, but its plugin isn't loaded.
+        l.set_composition(composition("", &["files"], &[]));
+        assert!(!l.has_widgets(Side::Left));
+        l.register_widget("files");
+        assert!(l.has_widgets(Side::Left));
+        assert!(l.visible(Side::Left));
+    }
+
+    #[test]
+    fn the_status_bar_shows_when_the_layout_lists_items() {
+        let mut l = Layout::new(Saved::default());
+        assert!(!l.has_status_bar());
+        let mut c = Composition::default();
+        c.status[Align::TopLeft.index()] = ids(&["project"]);
+        l.set_composition(c.clone());
+        assert!(!l.has_status_bar(), "title bar items only");
+        c.status[Align::Right.index()] = ids(&["ruler"]);
+        l.set_composition(c);
+        // Even before the item is loaded, so the editor doesn't jump.
+        assert!(l.has_status_bar());
     }
 
     #[test]
     fn toggle_hides_and_shows_a_dock_with_widgets() {
-        let mut l = Layout::default();
-        l.register_widget("a", w(Side::Left, 1));
+        let mut l = Layout::new(Saved::default());
+        l.set_composition(composition("", &["a"], &[]));
+        l.register_widget("a");
         assert!(l.visible(Side::Left));
         assert!(!l.toggle(Side::Left));
         assert!(!l.visible(Side::Left));
@@ -788,143 +732,8 @@ mod tests {
     }
 
     #[test]
-    fn config_pins_win_over_saved_and_defaults() {
-        let mut saved = Saved::default();
-        saved.right.widgets = vec!["files".into()];
-        let mut l = Layout::new(saved);
-        l.apply_config(ConfigLayout {
-            docks: [(Side::Bottom, vec!["files".to_string(), "git".to_string()])].into(),
-            ..Default::default()
-        });
-        l.register_widget("git", w(Side::Left, 1));
-        l.register_widget("files", w(Side::Left, 2));
-        l.register_widget("other", w(Side::Bottom, 0));
-        assert_eq!(l.widgets(Side::Bottom), ["files", "git", "other"]);
-        assert!(l.widgets(Side::Right).is_empty());
-        assert!(l.widgets(Side::Left).is_empty());
-    }
-
-    #[test]
-    fn config_layout_parses_from_lua_table() {
-        use rmpv::Value;
-        let v = Value::Map(vec![
-            (
-                "left".into(),
-                Value::Array(vec!["files".into(), "git".into()]),
-            ),
-            (
-                "status".into(),
-                Value::Map(vec![("right".into(), Value::Array(vec!["ruler".into()]))]),
-            ),
-            ("nonsense".into(), Value::from(3)),
-        ]);
-        let c = ConfigLayout::from_value(&v);
-        assert_eq!(c.docks[&Side::Left], ["files", "git"]);
-        assert_eq!(c.status[&Align::Right], ["ruler"]);
-    }
-
-    #[test]
-    fn config_places_items_in_the_title_bar() {
-        use rmpv::Value;
-        let zone = |k: &str, ids: &[&str]| {
-            (
-                Value::from(k),
-                Value::Array(ids.iter().map(|&i| i.into()).collect()),
-            )
-        };
-        let v = Value::Map(vec![
-            (
-                "status".into(),
-                Value::Map(vec![zone("center", &["branch"])]),
-            ),
-            (
-                "titlebar".into(),
-                Value::Map(vec![zone("left", &["layouts"]), zone("right", &["ruler"])]),
-            ),
-        ]);
-        let c = ConfigLayout::from_value(&v);
-        assert_eq!(c.status[&Align::Center], ["branch"]);
-        assert_eq!(c.status[&Align::TopLeft], ["layouts"]);
-        let mut l = Layout::default();
-        let s = |align, priority| StatusDefaults { align, priority };
-        l.register_status("branch", s(Align::Left, 1));
-        l.register_status("layouts", s(Align::Left, 2));
-        l.register_status("ruler", s(Align::Right, 1));
-        l.apply_config(c);
-        assert_eq!(l.status(Align::Center), ["branch"]);
-        assert_eq!(l.status(Align::TopLeft), ["layouts"]);
-        assert_eq!(l.status(Align::TopRight), ["ruler"]);
-        assert!(l.status(Align::Left).is_empty());
-        assert!(l.status(Align::Right).is_empty());
-        // Dragging still works across bars.
-        l.move_status("ruler", Align::Right, 0);
-        assert_eq!(l.status(Align::Right), ["ruler"]);
-        assert!(l.status(Align::TopRight).is_empty());
-    }
-
-    #[test]
-    fn title_bar_right_zone_orders_from_its_edge() {
-        let mut l = Layout::default();
-        let s = |align, priority| StatusDefaults { align, priority };
-        l.register_status("a", s(Align::TopRight, 10));
-        l.register_status("b", s(Align::TopRight, 20));
-        l.register_status("c", s(Align::TopCenter, 20));
-        l.register_status("d", s(Align::TopCenter, 10));
-        assert_eq!(l.status(Align::TopRight), ["b", "a"]);
-        assert_eq!(l.status(Align::TopCenter), ["d", "c"]);
-    }
-
-    #[test]
-    fn status_items_order_by_priority_from_the_edges() {
-        let mut l = Layout::default();
-        let s = |align, priority| StatusDefaults { align, priority };
-        l.register_status("branch", s(Align::Left, 20));
-        l.register_status("mode", s(Align::Left, 10));
-        l.register_status("diag", s(Align::Left, 30));
-        l.register_status("ruler", s(Align::Right, 10));
-        l.register_status("showcmd", s(Align::Right, 30));
-        l.register_status("search", s(Align::Right, 20));
-        assert_eq!(l.status(Align::Left), ["mode", "branch", "diag"]);
-        // Lowest priority rightmost.
-        assert_eq!(l.status(Align::Right), ["showcmd", "search", "ruler"]);
-    }
-
-    #[test]
-    fn status_items_reorder_and_switch_halves() {
-        let mut l = Layout::default();
-        let s = |align, priority| StatusDefaults { align, priority };
-        l.register_status("a", s(Align::Left, 1));
-        l.register_status("b", s(Align::Left, 2));
-        l.register_status("c", s(Align::Right, 1));
-        l.move_status("a", Align::Left, 2);
-        assert_eq!(l.status(Align::Left), ["b", "a"]);
-        l.move_status("c", Align::Left, 0);
-        assert_eq!(l.status(Align::Left), ["c", "b", "a"]);
-        assert!(l.status(Align::Right).is_empty());
-        let mut next = Layout::new(l.saved.clone());
-        next.register_status("c", s(Align::Right, 1));
-        next.register_status("a", s(Align::Left, 1));
-        next.register_status("b", s(Align::Left, 2));
-        assert_eq!(next.status(Align::Left), ["c", "b", "a"]);
-    }
-
-    #[test]
-    fn config_pins_status_items() {
-        let mut l = Layout::default();
-        l.apply_config(ConfigLayout {
-            status: [(Align::Right, vec!["mode".to_string()])].into(),
-            ..Default::default()
-        });
-        let s = |align, priority| StatusDefaults { align, priority };
-        l.register_status("mode", s(Align::Left, 1));
-        l.register_status("ruler", s(Align::Right, 1));
-        assert!(l.status(Align::Left).is_empty());
-        assert_eq!(l.status(Align::Right), ["mode", "ruler"]);
-    }
-
-    #[test]
     fn sizes_have_a_floor() {
-        let mut l = Layout::default();
+        let mut l = Layout::new(Saved::default());
         l.set_size(Side::Left, 10.);
         assert_eq!(l.dock(Side::Left).size, MIN_DOCK_SIZE);
     }
@@ -933,18 +742,20 @@ mod tests {
     fn save_and_load_round_trip() {
         let dir = std::env::temp_dir().join(format!("gui-model-test-{}", std::process::id()));
         let path = dir.join("layout.json");
-        let mut l = Layout::default();
-        l.register_widget("a", w(Side::Right, 1));
+        let mut l = Layout::new(Saved::default());
+        l.set_composition(composition("me.layout", &[], &["a"]));
+        l.register_widget("a");
         l.set_size(Side::Right, 333.);
         l.saved.save(&path).unwrap();
         assert_eq!(Saved::load(&path), l.saved);
+        let next = {
+            let mut n = Layout::new(Saved::load(&path));
+            n.set_composition(composition("me.layout", &[], &["a"]));
+            n
+        };
+        assert_eq!(next.dock(Side::Right).size, 333.);
         std::fs::write(&path, "{ not json").unwrap();
         assert_eq!(Saved::load(&path), Saved::default());
-        // Older files with fields missing still load.
-        std::fs::write(&path, r#"{"left": {"size": 300}}"#).unwrap();
-        let loaded = Saved::load(&path);
-        assert_eq!(loaded.left.size, 300.);
-        assert_eq!(loaded.bottom, DockState::new(Side::Bottom));
         std::fs::remove_dir_all(dir).ok();
     }
 }

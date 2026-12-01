@@ -4,6 +4,11 @@ local plugins = vim.fs.joinpath(vim.fn.getcwd(), "plugins")
 for _, name in ipairs({ "file-tree", "git-explorer", "terminal-panel", "branch-picker", "problems-panel" }) do
   vim.opt.rtp:append(vim.fs.joinpath(plugins, name))
 end
+shot_layout({
+  left = { "file-tree", "git-explorer" },
+  bottom = { "terminal", "problems" },
+  status = { left = { "mode", "branch-picker", "problems" }, right = { "progress", "showcmd", "search", "ruler" } },
+})
 vim.o.shell = "bash"
 vim.o.wrap = false
 vim.o.cursorline = true

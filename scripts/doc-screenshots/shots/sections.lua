@@ -3,7 +3,6 @@ gui.widget({
   id = "example.sections",
   title = "Sections",
   icon = "rows-2",
-  location = "right",
   render = function()
     return gui.col({
       gui.section({
@@ -27,3 +26,4 @@ gui.widget({
     })
   end,
 })
+shot_layout({ right = { "example.sections" } })

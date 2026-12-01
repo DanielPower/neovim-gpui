@@ -26,7 +26,6 @@ w = gui.widget({
   id = "example.counter",
   title = "Counter",
   icon = "info",
-  location = "right",
   render = function()
     return gui.col({ gap = 8, pad = 12,
       gui.text({ { "Clicks: ", "gui.muted" }, { tostring(clicks) } }),
@@ -39,6 +38,9 @@ w = gui.widget({
 })
 ```
 
+It shows once the user's [layout](layout.md) names it, say
+`right = { "example.counter" }`.
+
 A widget's `render` function returns a tree of elements: rows, columns,
 text, buttons, lists and so on. Call `w:render()` when your state changes.
 Big or fast-changing content (lists, trees, logs, streamed Markdown) lives
@@ -49,7 +51,7 @@ window.
 
 | Page | |
 | --- | --- |
-| [Widgets](api/widgets.md) | panels in the docks: options, methods, focus, keys, dock layout |
+| [Widgets](api/widgets.md) | panels in the docks: options, methods, focus, keys |
 | [Elements](api/elements.md) | rows, columns, text, icons, badges, buttons, selects, text fields, sections |
 | [Lists and trees](api/lists-and-trees.md) | models, handlers, lazy loading, context menus, row actions |
 | [Layout](api/layout.md) | splits, tab views, and Neovim windows inside a panel |

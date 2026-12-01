@@ -24,8 +24,6 @@ local worktree = require("agent_panel.worktree")
 local M = {}
 
 local config = {
-  location = "right",
-  order = 10,
   -- Agents by name. `cmd` is the command line; `env` extra environment.
   agents = {
     ["Claude Code"] = { cmd = { "claude-agent-acp" } },
@@ -698,7 +696,7 @@ update_attention = function()
     end
     return
   end
-  attention = attention or gui.status_item({ id = "agent-panel.attention", align = "right", priority = 5 })
+  attention = attention or gui.status_item({ id = "agent-panel.attention" })
   local T = list[1]
   attention:set({
     icon = "lock",
@@ -2788,8 +2786,6 @@ function M.setup(opts)
     id = "agent-panel",
     title = "Agent",
     icon = "message-square",
-    location = config.location,
-    order = config.order,
     render = view,
     on_show = function()
       update_attention()

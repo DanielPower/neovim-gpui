@@ -156,8 +156,6 @@ pub enum EditorEvent {
     /// A batch of `neovim_gpui.*` notifications for the window: dock
     /// toggles, widgets, status items. See [`nvim_ui::UI_NOTIFICATION`].
     Ui(Vec<rmpv::Value>),
-    /// The user's `g:neovim_gpui` table, once startup is done.
-    Config(rmpv::Value),
     /// Neovim is up and the UI attached.
     Attached,
     /// `:restart` or `:connect`: the window is moving to another Neovim, and
@@ -1371,7 +1369,6 @@ async fn session(
                     && this
                         .update(cx, |editor, cx| {
                             editor.ui_settings = crate::theme::UiSettings::from_config(&config);
-                            cx.emit(EditorEvent::Config(config));
                             cx.notify();
                         })
                         .is_err()

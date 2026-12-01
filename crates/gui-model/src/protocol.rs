@@ -666,8 +666,6 @@ pub struct WidgetSpec {
     pub id: String,
     pub title: Vec<Span>,
     pub icon: Option<String>,
-    pub location: crate::layout::Side,
-    pub order: i64,
     /// Keys (Neovim notation) the widget handles itself while focused.
     pub keys: Vec<String>,
 }
@@ -764,8 +762,6 @@ pub struct Notice {
 #[derive(Debug, Clone, PartialEq)]
 pub struct StatusSpec {
     pub id: String,
-    pub align: crate::layout::Align,
-    pub priority: i64,
     pub icon: Option<String>,
     pub icon_hl: Option<String>,
     pub text: Vec<Span>,
@@ -806,11 +802,8 @@ pub enum Op {
         action: String,
         side: crate::layout::Side,
     },
-    /// Move a widget to the end of another dock and show it there.
-    Move {
-        id: String,
-        side: crate::layout::Side,
-    },
+    /// The user's layout: what goes in each dock and bar zone.
+    Layout(crate::layout::Composition),
     /// The buffer tabs of the windows on screen (all of them, each time).
     Tabs {
         current: u64,
@@ -868,11 +861,6 @@ impl Op {
                 id: id()?,
                 title: decode_spans(get(v, "title")),
                 icon: get_str(v, "icon"),
-                location: get(v, "location")
-                    .and_then(Value::as_str)
-                    .and_then(crate::layout::Side::parse)
-                    .unwrap_or(crate::layout::Side::Left),
-                order: get_i64(v, "order").unwrap_or(100),
                 keys: match get(v, "keys") {
                     Some(Value::Array(keys)) => keys
                         .iter()
@@ -896,17 +884,6 @@ impl Op {
             "focus_editor" => Op::FocusEditor,
             "status" => Op::Status(StatusSpec {
                 id: id()?,
-                align: {
-                    use crate::layout::{Align, Bar};
-                    let bar = get_str(v, "bar")
-                        .and_then(|b| Bar::parse(&b))
-                        .unwrap_or(Bar::Bottom);
-                    get(v, "align")
-                        .and_then(Value::as_str)
-                        .and_then(|a| Align::parse_in(a, bar))
-                        .unwrap_or(Align::of(bar)[0])
-                },
-                priority: get_i64(v, "priority").unwrap_or(100),
                 icon: get_str(v, "icon"),
                 icon_hl: get_str(v, "icon_hl"),
                 text: decode_spans(get(v, "text")),
@@ -919,10 +896,7 @@ impl Op {
                 action: get_str(v, "action")?,
                 side: crate::layout::Side::parse(get(v, "side")?.as_str()?)?,
             },
-            "move" => Op::Move {
-                id: id()?,
-                side: crate::layout::Side::parse(get(v, "side")?.as_str()?)?,
-            },
+            "layout" => Op::Layout(crate::layout::Composition::from_value(v)),
             "tabs" => Op::Tabs {
                 current: get(v, "current").and_then(Value::as_u64).unwrap_or(0),
                 wins: match get(v, "wins") {
@@ -1090,8 +1064,6 @@ mod tests {
             ("id", "git".into()),
             ("title", chunks(&[("Git", None)])),
             ("icon", "\u{e702}".into()),
-            ("location", "right".into()),
-            ("order", 5.into()),
             ("keys", Value::Array(vec!["<CR>".into(), "s".into()])),
         ]);
         let Some(Op::Widget(w)) = Op::decode(&op) else {
@@ -1099,8 +1071,6 @@ mod tests {
         };
         assert_eq!(w.id, "git");
         assert_eq!(spans_text(&w.title), "Git");
-        assert_eq!(w.location, crate::layout::Side::Right);
-        assert_eq!(w.order, 5);
         assert_eq!(w.keys, ["<CR>", "s"]);
     }
 

@@ -17,12 +17,21 @@ if scheme ~= "default" then
 end
 
 local shot = os.getenv("DOC_SHOT")
-vim.g.neovim_gpui = { layout = {} }
 if not vim.g.neovim_gpui_running or not shot then
   return
 end
 _G.gui = require("neovim_gpui")
+-- The layout every shot starts from: the README's suggested bars. A shot
+-- adds its docks (and can replace a bar) with shot_layout{...}.
+local layout = {
+  status = { left = { "mode" }, right = { "progress", "showcmd", "search", "ruler" } },
+  titlebar = { left = { "project", "tabpages" }, center = { "title" }, right = { "docks" } },
+}
+function _G.shot_layout(extra)
+  layout = vim.tbl_extend("force", layout, extra)
+end
 dofile(here .. "/shots/" .. shot .. ".lua")
+gui.layout(layout)
 -- Show what the shot made.
 vim.api.nvim_create_autocmd("VimEnter", {
   callback = function()
