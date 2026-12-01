@@ -55,15 +55,58 @@ local function is_stand_in(buf)
     and api.nvim_buf_get_lines(buf, 0, 1, false)[1] == ""
 end
 
--- Buffers that get a tab: anything shown in a split except the quickfix
--- list, prompts and plugins' stand-ins, and except the empty buffer left
--- when the last tab of the last window closes.
-local function eligible(buf)
+-- Side panels plugins open as splits, by filetype, and the title their
+-- strip shows instead of a tab (whose × would close the panel).
+local SIDEBARS = {
+  NvimTree = "Files",
+  ["neo-tree"] = "Files",
+  DiffviewFiles = "Changed files",
+  DiffviewFileHistory = "File history",
+  undotree = "Undo tree",
+  Outline = "Outline",
+  aerial = "Outline",
+  Trouble = "Trouble",
+  trouble = "Trouble",
+  tagbar = "Tags",
+  vista = "Tags",
+  fugitiveblame = "Blame",
+  dbui = "Databases",
+  ["dapui_scopes"] = "Scopes",
+  ["dapui_breakpoints"] = "Breakpoints",
+  ["dapui_stacks"] = "Call stack",
+  ["dapui_watches"] = "Watches",
+  ["dap-repl"] = "Debug console",
+}
+
+-- Whether `buf` in `win` is a side panel rather than something to edit:
+-- one of the filetypes above, or a scratch buffer in a window with a fixed
+-- width or height (as tree and outline plugins make theirs). A buffer can
+-- say for itself with `b:neovim_gpui_tabs` (false: a panel, no tab; true:
+-- a tab after all).
+local function sidebar(buf, win)
+  local own = vim.b[buf].neovim_gpui_tabs
+  if own ~= nil then
+    return own == false
+  end
+  if SIDEBARS[vim.bo[buf].filetype] then
+    return true
+  end
+  local bt = vim.bo[buf].buftype
+  return win ~= nil
+    and (bt == "nofile" or bt == "nowrite")
+    and api.nvim_win_is_valid(win)
+    and (vim.wo[win].winfixwidth or vim.wo[win].winfixheight)
+end
+
+-- Buffers that get a tab in `win`: anything shown in a split except the
+-- quickfix list, prompts, side panels and plugins' stand-ins, and except
+-- the empty buffer left when the last tab of the last window closes.
+local function eligible(buf, win)
   if not api.nvim_buf_is_valid(buf) then
     return false
   end
   local bt = vim.bo[buf].buftype
-  if bt == "quickfix" or bt == "prompt" or is_stand_in(buf) then
+  if bt == "quickfix" or bt == "prompt" or is_stand_in(buf) or sidebar(buf, win) then
     return false
   end
   if vim.b[buf].neovim_gpui_placeholder then
@@ -136,7 +179,7 @@ local function add_current(win)
   end
   local buf = api.nvim_win_get_buf(win)
   local l = M.list(win)
-  if eligible(buf) and not index_of(l, buf) then
+  if eligible(buf, win) and not index_of(l, buf) then
     local prev = mru[win] and mru[win][#mru[win]]
     local at = prev and index_of(l, prev)
     if at and prev ~= buf and is_blank(prev) then
@@ -284,7 +327,8 @@ local function title(buf)
 end
 
 -- What a window with no tabs shows in its strip instead: the quickfix or
--- location list (with the command that filled it) and prompts get a title,
+-- location list (with the command that filled it), side panels and prompts
+-- get a title,
 -- so the strip above them reads as a header rather than an empty bar; a
 -- plugin's stand-in gets none.
 local function window_title(win, buf)
@@ -301,6 +345,9 @@ local function window_title(win, buf)
       ft = "qf",
       icon = "\xee\xac\x97", -- codicon list-unordered, without devicons' own
     }
+  elseif sidebar(buf, win) then
+    local ft = vim.bo[buf].filetype
+    return { name = SIDEBARS[ft] or (ft ~= "" and ft) or "Panel", ft = ft }
   elseif bt == "prompt" then
     local name = api.nvim_buf_get_name(buf)
     local ft = vim.bo[buf].filetype
@@ -411,7 +458,7 @@ sync = function()
       add_current(win)
       local l = {}
       for _, b in ipairs(M.list(win)) do
-        if eligible(b) then
+        if eligible(b, win) then
           l[#l + 1] = b
         end
       end
@@ -932,7 +979,7 @@ function M._setup()
     local l = M.list(win)
     for _, arg in ipairs(vim.fn.argv()) do
       local b = vim.fn.bufnr(arg)
-      if b > 0 and eligible(b) and not index_of(l, b) then
+      if b > 0 and eligible(b, win) and not index_of(l, b) then
         l[#l + 1] = b
       end
     end
@@ -940,7 +987,7 @@ function M._setup()
     schedule_sync()
   end)
   on("OptionSet", function(args)
-    if args.match == "buftype" or args.match == "busy" then
+    if vim.tbl_contains({ "buftype", "busy", "winfixwidth", "winfixheight" }, args.match) then
       schedule_sync()
     end
   end)

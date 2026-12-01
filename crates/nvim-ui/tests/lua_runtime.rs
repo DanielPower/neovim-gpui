@@ -2087,6 +2087,43 @@ fn the_quickfix_and_location_lists_get_a_title_instead_of_tabs() {
 }
 
 #[test]
+fn side_panels_in_splits_get_a_title_instead_of_tabs() {
+    let Some(gui) = start() else { return };
+    let current = |gui: &Gui| {
+        gui.lua("return vim.api.nvim_get_current_win()")
+            .as_u64()
+            .unwrap()
+    };
+    // A tree plugin's window: a scratch buffer, with a fixed width.
+    gui.lua(
+        r#"vim.cmd("topleft 30vnew")
+        vim.bo.buftype = "nofile"
+        vim.bo.filetype = "mytree"
+        vim.wo.winfixwidth = true"#,
+    );
+    let tree = current(&gui);
+    let (wins, _) = tabs_op(&gui);
+    let w = wins.iter().find(|w| w.win == tree).expect("no strip for it");
+    assert!(w.tabs.is_empty(), "{:?}", w.tabs);
+    assert_eq!(w.title.as_ref().expect("no title").name, "mytree");
+
+    // A known one by its filetype, with a readable name.
+    gui.lua(r#"vim.bo.filetype = "NvimTree""#);
+    gui.lua("vim.wo.winfixwidth = false");
+    let (wins, _) = tabs_op(&gui);
+    let w = wins.iter().find(|w| w.win == tree).unwrap();
+    assert!(w.tabs.is_empty());
+    assert_eq!(w.title.as_ref().unwrap().name, "Files");
+
+    // A buffer can ask for a tab after all.
+    gui.lua("vim.b.neovim_gpui_tabs = true; vim.cmd('doautocmd BufEnter')");
+    let (wins, _) = tabs_op(&gui);
+    let w = wins.iter().find(|w| w.win == tree).unwrap();
+    assert_eq!(w.tabs.len(), 1);
+    assert!(w.title.is_none());
+}
+
+#[test]
 fn a_new_windows_empty_buffer_makes_way_for_the_first_file() {
     let Some(gui) = start() else { return };
     let dir = temp_dir().join(format!("nvim-gpui-blank-{}", std::process::id()));

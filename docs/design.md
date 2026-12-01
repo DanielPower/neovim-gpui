@@ -388,7 +388,9 @@ the frame (`renderer/floats.rs`):
   close button on hover, and a buffer whose `'busy'` is set shows the dot
   pulsing. Every split gets its strip, tabs or not: a
   window whose buffer gets no tab (the quickfix or location list, a
-  prompt) shows a title in its place ("Quickfix list", then the command
+  prompt, or a side panel a plugin opened as a split: a known filetype
+  such as NvimTree, or a scratch buffer in a fixed-width window) shows a
+  title in its place ("Quickfix list", then the command
   that filled it in `muted`), drawn like an active tab with the accent
   while it's the current split, but with no close button and no drag; a
   click only moves the cursor there. A plugin's stand-in (diffview's empty
