@@ -1297,16 +1297,28 @@ local function apply(op, widgets, module)
 end
 
 -- Something's wrong with the layout: keep the last good one and say what,
--- with a button to the line when the message names one.
-local function report_error(msg)
+-- with a button to the line when the message names one. `files` are the
+-- files the layout loaded, for a name Lua shortened.
+local function report_error(msg, files)
   -- Neovim's module loader puts itself in front of the module's error.
   msg = tostring(msg):gsub("^vim/[%w_/]+:%d+: ", "")
-  local file, line = msg:match("^([^:\n]+%.lua):(%d+):")
-  file = file or msg:match("^([^:\n]+%.lua):")
+  local named, line = msg:match("^([^:\n]+%.lua):(%d+):")
+  named = named or msg:match("^([^:\n]+%.lua):")
+  local file = named
+  -- Lua keeps only the end of a long path ("...me/layout.lua").
+  if named and vim.startswith(named, "...") then
+    file = nil
+    for _, f in ipairs(files or {}) do
+      if vim.endswith(f, named:sub(4)) then
+        file = f
+        break
+      end
+    end
+  end
   if not (file and vim.uv.fs_stat(file)) then
     file = nil
   else
-    msg = vim.fn.fnamemodify(file, ":~") .. msg:sub(#file + 1)
+    msg = vim.fn.fnamemodify(file, ":~") .. msg:sub(#named + 1)
   end
   if error_notice then
     error_notice:close()
@@ -1360,7 +1372,7 @@ load_module = function(name)
   watch(files)
   if not ok then
     -- `require` wraps the module's error; the first line says where.
-    report_error(result:gsub("^error loading module '[^']*' from file '[^']*':\n%s*", ""))
+    report_error(result:gsub("^error loading module '[^']*' from file '[^']*':\n%s*", ""), files)
     current.deps = deps
     return
   end

@@ -927,7 +927,7 @@ fn restart_hands_over_to_a_server_we_can_attach_to() {
 #[cfg(unix)]
 #[test]
 fn attaching_to_a_running_server_still_sends_the_config() {
-    let dir = std::env::temp_dir().join(format!("nvim-gpui-connect-{}", std::process::id()));
+    let dir = temp_dir().join(format!("nvim-gpui-connect-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let addr = dir.join("nvim.sock");
     let _ = std::fs::remove_file(&addr);
@@ -983,4 +983,11 @@ fn attaching_to_a_running_server_still_sends_the_config() {
     let _ = server.kill();
     let _ = server.wait();
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The temp folder with symlinks resolved, as Neovim reports paths in it
+/// (on macOS it's under /var, a link to /private/var).
+fn temp_dir() -> std::path::PathBuf {
+    let dir = std::env::temp_dir();
+    dir.canonicalize().unwrap_or(dir)
 }

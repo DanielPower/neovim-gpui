@@ -451,7 +451,7 @@ fn the_bundled_plugins_load_without_installing_them() {
 #[test]
 fn file_tree_plugin_loads_watches_and_reveals() {
     let Some(gui) = start() else { return };
-    let dir = std::env::temp_dir().join(format!("nvim-gpui-tree-{}", std::process::id()));
+    let dir = temp_dir().join(format!("nvim-gpui-tree-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("src/deep/er")).unwrap();
     for f in [
@@ -566,7 +566,7 @@ fn git_explorer_lists_staged_and_unstaged_changes() {
         return;
     }
     let Some(gui) = start() else { return };
-    let dir = std::env::temp_dir().join(format!("nvim-gpui-git-{}", std::process::id()));
+    let dir = temp_dir().join(format!("nvim-gpui-git-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("src")).unwrap();
     let git = |args: &[&str]| {
@@ -660,7 +660,7 @@ fn tab_state(gui: &Gui) -> Vec<(u64, String, Vec<String>)> {
 #[test]
 fn buffer_tabs_follow_edits_moves_splits_and_closes() {
     let Some(gui) = start() else { return };
-    let dir = std::env::temp_dir().join(format!("nvim-gpui-tabs-{}", std::process::id()));
+    let dir = temp_dir().join(format!("nvim-gpui-tabs-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("x")).unwrap();
     for f in ["a.txt", "b.txt", "c.txt", "x/a.txt"] {
@@ -765,7 +765,7 @@ fn a_modified_buffer_moves_between_neovims_with_its_undo_history() {
     let (Some(a), Some(b)) = (start(), start()) else {
         return;
     };
-    let dir = std::env::temp_dir().join(format!("nvim-gpui-move-{}", std::process::id()));
+    let dir = temp_dir().join(format!("nvim-gpui-move-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("f.txt");
@@ -897,7 +897,7 @@ fn wait_lua(gui: &Gui, cond: &str) {
 #[test]
 fn the_agent_panel_talks_to_an_acp_agent() {
     let Some(gui) = start() else { return };
-    let dir = std::env::temp_dir().join(format!("gpui-agent-{}", std::process::id()));
+    let dir = temp_dir().join(format!("gpui-agent-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("notes.txt");
     std::fs::write(&file, "on disk\n").unwrap();
@@ -983,7 +983,7 @@ fn ask_agent(gui: &Gui, prompt: &str) -> String {
 #[test]
 fn the_agent_panel_gives_the_agent_editor_context() {
     let Some(gui) = start() else { return };
-    let dir = std::env::temp_dir().join(format!("gpui-agent-ctx-{}", std::process::id()));
+    let dir = temp_dir().join(format!("gpui-agent-ctx-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("notes.txt"), "on disk\n").unwrap();
@@ -1129,7 +1129,7 @@ fn ui_select_and_input_go_to_the_quick_pick() {
 
 #[test]
 fn agents_install_from_the_registry_and_run() {
-    let dir = std::env::temp_dir().join(format!("gpui-registry-{}", std::process::id()));
+    let dir = temp_dir().join(format!("gpui-registry-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("pkg")).unwrap();
     let fake = concat!(
@@ -1533,7 +1533,7 @@ fn lua_str(gui: &Gui, code: &str) -> String {
 #[test]
 fn agent_threads_run_side_by_side_and_come_back() {
     let Some(gui) = start() else { return };
-    let dir = std::env::temp_dir().join(format!("gpui-threads-{}", std::process::id()));
+    let dir = temp_dir().join(format!("gpui-threads-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("notes.txt"), "first line\n").unwrap();
@@ -1720,7 +1720,7 @@ fn git(dir: &std::path::Path, args: &[&str]) -> String {
 #[test]
 fn a_worktree_thread_works_in_its_own_checkout_and_tab_page() {
     let Some(gui) = start() else { return };
-    let dir = std::env::temp_dir().join(format!("gpui-worktree-{}", std::process::id()));
+    let dir = temp_dir().join(format!("gpui-worktree-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let repo = dir.join("repo");
     std::fs::create_dir_all(repo.join("sub")).unwrap();
@@ -1913,7 +1913,7 @@ fn a_worktree_thread_works_in_its_own_checkout_and_tab_page() {
 #[test]
 fn tab_pages_can_be_named_and_folders_label_their_tabs() {
     let Some(gui) = start() else { return };
-    let dir = std::env::temp_dir().join(format!("nvim-gpui-roots-{}", std::process::id()));
+    let dir = temp_dir().join(format!("nvim-gpui-roots-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("wt")).unwrap();
     std::fs::write(dir.join("main.rs"), "a\n").unwrap();
@@ -2077,7 +2077,7 @@ fn the_quickfix_and_location_lists_get_a_title_instead_of_tabs() {
 #[test]
 fn a_new_windows_empty_buffer_makes_way_for_the_first_file() {
     let Some(gui) = start() else { return };
-    let dir = std::env::temp_dir().join(format!("nvim-gpui-blank-{}", std::process::id()));
+    let dir = temp_dir().join(format!("nvim-gpui-blank-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     for f in ["a.txt", "b.txt"] {
@@ -2191,7 +2191,7 @@ fn shortcuts_from_outside_the_editor_run_only_mapped_keys() {
 #[test]
 fn open_folder_asks_the_gui_or_opens_the_folder_given() {
     let Some(gui) = start() else { return };
-    let dir = std::env::temp_dir().join(format!("gpui-open-folder-{}", std::process::id()));
+    let dir = temp_dir().join(format!("gpui-open-folder-{}", std::process::id()));
     std::fs::create_dir_all(dir.join("sub dir")).unwrap();
     let dir = dir.canonicalize().unwrap();
     let new_window = |ops: &[Op]| {
@@ -2359,7 +2359,7 @@ fn an_unlisted_widget_cannot_show_and_says_so_once() {
 
 #[test]
 fn a_layout_module_reloads_when_saved_and_keeps_the_last_good_one() {
-    let dir = std::env::temp_dir().join(format!("nvim-gpui-layout-{}", std::process::id()));
+    let dir = temp_dir().join(format!("nvim-gpui-layout-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let lua_dir = dir.join("nvim/lua/me");
     std::fs::create_dir_all(&lua_dir).unwrap();
@@ -2452,4 +2452,11 @@ fn a_layout_module_reloads_when_saved_and_keeps_the_last_good_one() {
     let late = gui.ops_for(400);
     assert!(layout_of(&late).is_none(), "{late:#?}");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The temp folder with symlinks resolved, as Neovim reports paths in it
+/// (on macOS it's under /var, a link to /private/var).
+fn temp_dir() -> std::path::PathBuf {
+    let dir = std::env::temp_dir();
+    dir.canonicalize().unwrap_or(dir)
 }

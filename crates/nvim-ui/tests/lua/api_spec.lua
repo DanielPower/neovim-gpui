@@ -300,6 +300,8 @@ end)
 test("log links resolve against cwd, and the text reads back plain", function()
   local dir = vim.fn.tempname()
   vim.fn.mkdir(dir .. "/src", "p")
+  -- Neovim names buffers by the real path (macOS's temp folder is a link).
+  dir = vim.uv.fs_realpath(dir)
   vim.fn.writefile({ "one", "two", "three" }, dir .. "/src/main.rs")
   local got
   local log = gui.log_model({ cwd = dir })
