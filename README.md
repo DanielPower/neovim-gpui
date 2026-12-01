@@ -5,12 +5,10 @@
 A Neovim GUI built on [GPUI](https://gpui.rs), Zed's GPU-accelerated UI
 framework.
 
-Neovim runs embedded (`nvim --embed`) and does all the editing, so your
-config, plugins, commands and macros work as usual. The GUI draws Neovim's
-windows natively, replaces the command line, completion menu, messages and
-tabline with native UI, and adds what a terminal can't: docks for panels,
-buffer tabs, a status bar, and several windows. Plugins extend all of it
-from Lua.
+Neovim runs embedded and does all the editing, so your config, plugins
+and macros work as usual. The GUI draws Neovim natively, replaces its
+command line, completion menu and messages with native UI, and adds docks,
+buffer tabs, a status bar and panels that plugins build from Lua.
 
 ![neovim-gpui with the file tree, two splits with buffer tabs, and a terminal panel](docs/images/hero.png)
 
@@ -58,7 +56,8 @@ Windows (x86_64) are on the [releases page](https://github.com/DanielPower/neovi
   yet, so SmartScreen asks before the first run (More info > Run anyway).
   It finds `nvim` from the Neovim installer, winget, Scoop or Chocolatey.
 
-### Building from source
+<details>
+<summary><b>Building from source</b></summary>
 
 You need Rust (the toolchain is pinned in `rust-toolchain.toml`).
 
@@ -98,9 +97,12 @@ To get it in your launcher with its icon:
   drag it to Applications. Launched from Finder, it finds `nvim` through your
   login shell's `PATH`. `--universal` builds it for Apple silicon and Intel.
 
+</details>
+
 ## Using it
 
-It's Neovim: everything you know works. On top of that:
+It's Neovim: your config, keymaps and plugins work as they do in a
+terminal. On top of that:
 
 | | macOS | Linux and Windows |
 | --- | --- | --- |
@@ -110,47 +112,41 @@ It's Neovim: everything you know works. On top of that:
 | Copy, paste | Cmd+C, Cmd+V | Ctrl+Shift+C, Ctrl+Shift+V |
 | Zoom | Cmd+= / Cmd+- / Cmd+0 | Ctrl+= / Ctrl+- / Ctrl+0 |
 
-On macOS the usual shortcuts (Cmd+S, Cmd+Z, Cmd+W, ...) work unless you've
-mapped those keys yourself. Set the font with `'guifont'`:
+On macOS the usual Cmd shortcuts (save, undo, close) work too, unless
+you've mapped those keys yourself.
 
-```lua
-vim.o.guifont = "JetBrains Mono:h14"
-```
+### Setting it up
 
-The app sets `vim.g.neovim_gpui_running`, and reads `vim.g.neovim_gpui` for
-its options, such as turning off native messages for noice.nvim:
-
-```lua
-if vim.g.neovim_gpui_running then
-  vim.g.neovim_gpui = { ext_messages = false, density = "compact" }
-end
-```
-
-[Configuration](docs/configuration.md) lists every option, key and command.
-
-### Laying out the window
-
-Nothing goes in the docks or bars until you say where. Name a Lua module
-for your layout in `init.lua`:
+The app sets `vim.g.neovim_gpui_running` before your `init.lua` runs. Use
+it to set the font and options, turn on the [bundled
+plugins](plugins/README.md) you want, and name your layout:
 
 ```lua
 if vim.g.neovim_gpui_running then
-  require("neovim_gpui").layout("me.layout")
+  vim.o.guifont = "JetBrains Mono:h14"
+  vim.g.neovim_gpui = { density = "compact" }   -- see docs/configuration.md
+
+  require("gpui.file_tree").setup()
+  require("gpui.git_explorer").setup()
+  require("gpui.terminal").setup()
+  require("gpui.problems").setup()
+  require("gpui.branch_picker").setup()
+
+  require("neovim_gpui").layout("me.layout")    -- lua/me/layout.lua
 end
 ```
 
-and start `lua/me/layout.lua` from this. It places the example plugins
-below and the built-in items; the ids of plugins you haven't set up
-take no room:
+The layout says what goes in the docks, the status bar and the title bar.
+Nothing shows that it doesn't list:
 
 ```lua
+-- lua/me/layout.lua
 return {
-  left = { "file-tree", "git-explorer", "search" },
-  right = { "outline", "agent" },
+  left = { "file-tree", "git-explorer" },
   bottom = { "terminal", "problems" },
   status = {
     left = { "mode", "branch-picker", "problems" },
-    right = { "progress", "lsp-status", "showcmd", "search", "ruler" },
+    right = { "progress", "showcmd", "search", "ruler" },
   },
   titlebar = {
     left = { "project", "tabpages" },
@@ -160,32 +156,19 @@ return {
 }
 ```
 
-Save it and the window changes; there's no restart. See
-[Laying out the window](docs/layout.md) for the rest.
+Save it and the window changes, without a restart. The bundled plugins
+are a file tree, Git panel, terminals, an agent panel for coding agents
+(ACP), outline, problems, project search, tests, tasks, a debugger and
+more; [plugins/README.md](plugins/README.md) lists them.
 
-## Plugins
-
-Panels are ordinary Neovim plugins written against the Lua API. The app
-ships with a set of them: a file tree, a Git panel, a terminal panel, an
-agent panel for coding agents that speak the Agent Client Protocol,
-outline, problems, search, tests, tasks, a debugger, and more. There's
-nothing to install, and none of them runs until you set it up:
-
-```lua
-if vim.g.neovim_gpui_running then
-  require("gpui.file_tree").setup()
-  require("gpui.terminal").setup()
-end
-```
-
-[plugins/README.md](plugins/README.md) lists them all with their options.
+### Writing your own
 
 A panel is a few lines of Lua:
 
 ```lua
 local gui = require("neovim_gpui")
 gui.widget({
-  id = "example.hello",
+  id = "hello",
   title = "Hello",
   icon = "info",
   render = function()
@@ -197,11 +180,15 @@ gui.widget({
 })
 ```
 
+Add `"hello"` to a dock in your layout and it's there. See
+[Writing plugins](docs/plugins.md).
+
 ## Documentation
 
 - [Configuration](docs/configuration.md): options, fonts, keys, commands
-- [Writing plugins](docs/plugins.md): the Lua API, with screenshots of each element
-- [Example plugins](plugins/README.md)
+- [Laying out the window](docs/layout.md): docks, bars and built-in items
+- [Bundled plugins](plugins/README.md): what each does, its keys and commands
+- [Writing plugins](docs/plugins.md): the Lua API, with a screenshot of each element
 - [Design](docs/design.md): the visual rules for the app's chrome
 
 ## Development
@@ -213,28 +200,16 @@ cargo fmt
 ```
 
 - `crates/nvim-ui`: the msgpack-RPC client and `UiState`, which folds
-  Neovim's `redraw` events into grids, highlights, windows and the native
-  UI's state. No GPUI dependency. Also holds the Lua runtime
-  (`runtime/lua/neovim_gpui`).
-- `crates/gui-model`: the state behind the docks, status bar and widgets
-  (layout, list and tree models, the widget protocol, log parsing), free of
-  GPUI so it can be tested on its own.
-- `crates/app`: the GPUI application: the renderer, docks, tabs, status bar
-  and native UI.
-
-The app icon is rendered by `scripts/build-app-icon.py`, which models the
-folded N in 3D and writes the macOS, Linux, Windows and window icons. The folded N is
-a nod to the [Neovim logo](https://neovim.io) by Jason Long (CC BY 3.0), with
-Rust's colour on the back of the sheet.
-
-To release, run the Bump version workflow (Actions > Bump version > Run
-workflow) and pick patch, minor or major, or type an exact version. It sets
-the version in `crates/app/Cargo.toml`, commits that to `main`, tags it and
-runs the Release workflow, which builds every platform, starts each build
-against a real Neovim, and publishes a GitHub release with the files and
-their checksums. Pushing a `v*` tag yourself does the same without the
-bump, and running Release by hand builds the files without a release.
+  Neovim's `redraw` events into grids, windows and the native UI's state,
+  plus the Lua runtime (`runtime/lua/neovim_gpui`). No GPUI dependency.
+- `crates/gui-model`: the state behind docks, status bar and widgets
+  (layout, list and tree models, the widget protocol), free of GPUI.
+- `crates/app`: the GPUI application.
+- `lua/gpui`: the bundled plugins, with their tests in `plugins/test`.
 
 `RUST_LOG=debug` logs RPC traffic. [AGENTS.md](AGENTS.md) has notes for
-contributors, and `scripts/doc-screenshots` retakes the screenshots in the
-docs.
+contributors, including how releases are cut.
+
+The folded N of the icon (rendered by `scripts/build-app-icon.py`) is a nod
+to the [Neovim logo](https://neovim.io) by Jason Long (CC BY 3.0), with
+Rust's colour on the back of the sheet.

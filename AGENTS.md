@@ -28,11 +28,12 @@ same change.
 ## Plugins
 
 The Lua API is documented in [docs/plugins.md](docs/plugins.md) and the pages
-under [docs/api/](docs/api); the example plugins in `lua/gpui/` (tests in `plugins/test/`) use it. Keep
+under [docs/api/](docs/api); the bundled plugins in `lua/gpui/` (tests in `plugins/test/`) use it. Keep
 the two in step when you change the API. The screenshots in the docs come
 from the Lua in `scripts/doc-screenshots/shots`: when an element's look or
 props change, update its shot and the code beside the image, and retake it
-with `scripts/doc-screenshots/run.sh <shot>`.
+with `scripts/doc-screenshots/run.sh <shot>`. The same goes for the
+bundled plugins' screenshots in `plugins/README.md` (`plugin-*` shots).
 
 ## Building and testing
 
@@ -48,3 +49,13 @@ symbols) and `scripts/build-ui-font.py` (the Inter UI font), and so are the
 Lucide icons (`scripts/build-icons.py`) and the app icon
 (`scripts/build-app-icon.py`, which renders it in 3D; change the design
 there, not in the PNGs).
+
+## Releasing
+
+Run the Bump version workflow (Actions > Bump version > Run workflow) with
+patch, minor, major or an exact version. It sets the version in
+`crates/app/Cargo.toml`, commits it to `main`, tags it and runs the Release
+workflow, which builds every platform, starts each build against a real
+Neovim, and publishes a GitHub release with checksums. Pushing a `v*` tag
+yourself does the same without the bump; running Release by hand only
+builds the files.

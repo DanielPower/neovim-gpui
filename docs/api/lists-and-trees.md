@@ -112,9 +112,7 @@ on_open = function(args)
 end
 ```
 
-Before `"click"` and `"double_click"`, a click was `via = "mouse"`; a
-handler that checks for that should check `args.mouse` (true for either
-click) instead.
+`args.mouse` is `true` for either click.
 
 ## Changing a model
 

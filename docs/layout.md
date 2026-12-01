@@ -74,8 +74,8 @@ panel when there's an error) gets a one-time notice telling you to add it.
 | `tabpages` | Neovim's tab pages, when there are two or more |
 | `docks` | buttons that show and hide the docks that have panels |
 
-The example plugins' panels and items are named after the plugin
-(`problems`, `tests`); see [plugins/README.md](../plugins/README.md#ids).
+The bundled plugins' panels and items are named after the plugin
+(`problems`, `tests`); see [plugins/README.md](../plugins/README.md).
 
 ## When it changes
 

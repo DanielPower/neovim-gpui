@@ -62,8 +62,8 @@ window.
 | [Colours and icons](api/colours-and-icons.md) | `gui.*` colour tokens, bundled icons, `gui.symbol_icon` |
 | [Testing](api/testing.md) | `neovim_gpui.testing`: test a plugin in `nvim --headless` |
 
-The example plugins in [`lua/gpui/`](../lua/gpui) ([list](../plugins/README.md)) use the API, from a small
-branch picker to a debugger panel. [design.md](design.md) has the visual
+The [bundled plugins](../plugins/README.md) in [`lua/gpui/`](../lua/gpui)
+use the API, from a small branch picker to a debugger panel. [design.md](design.md) has the visual
 rules the app's own chrome follows, which are worth following in a plugin
 too.
 
