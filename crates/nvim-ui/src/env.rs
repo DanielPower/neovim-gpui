@@ -104,6 +104,32 @@ fn bytes_to_os(b: &[u8]) -> OsString {
 }
 
 /// Folders where people's `nvim` commonly lives, searched after `PATH`.
+#[cfg(windows)]
+fn fallback_dirs() -> Vec<PathBuf> {
+    let var = |name: &str| std::env::var_os(name).map(PathBuf::from);
+    let mut dirs = Vec::new();
+    // The MSI installer, then winget, Scoop and Chocolatey.
+    for base in [var("ProgramFiles"), var("ProgramFiles(x86)")]
+        .into_iter()
+        .flatten()
+    {
+        dirs.push(base.join("Neovim").join("bin"));
+    }
+    if let Some(local) = var("LOCALAPPDATA") {
+        dirs.push(local.join("Microsoft").join("WinGet").join("Links"));
+        dirs.push(local.join("Programs").join("Neovim").join("bin"));
+    }
+    if let Some(home) = var("USERPROFILE") {
+        dirs.push(home.join("scoop").join("shims"));
+    }
+    if let Some(choco) = var("ChocolateyInstall") {
+        dirs.push(choco.join("bin"));
+    }
+    dirs
+}
+
+/// Folders where people's `nvim` commonly lives, searched after `PATH`.
+#[cfg(not(windows))]
 fn fallback_dirs() -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = [
         "/opt/homebrew/bin",
@@ -153,6 +179,13 @@ pub fn find_program(program: &Path, path: Option<&OsStr>) -> Result<PathBuf, Vec
         let candidate = dir.join(program);
         if is_executable(&candidate) {
             return Ok(candidate);
+        }
+        // `nvim` names `nvim.exe` on Windows.
+        if cfg!(windows) && candidate.extension().is_none() {
+            let exe = candidate.with_extension("exe");
+            if is_executable(&exe) {
+                return Ok(exe);
+            }
         }
         searched.push(dir);
     }

@@ -70,8 +70,10 @@ lining something up with the cell grid.
 The window draws its own title bar: on macOS under the traffic lights (the
 system bar is made transparent), on Linux with client-side decorations,
 where we also draw minimize, maximize and close, the resize edges and the
-shadow (`titlebar.rs`). Where the window manager draws its own frame
-anyway, the bar is a toolbar under it.
+shadow (`titlebar.rs`), and on Windows, where we draw minimize, maximize
+and close but Windows handles their clicks, dragging and double clicks (so
+snap layouts work). Where the window manager draws its own frame anyway,
+the bar is a toolbar under it.
 
 - It is a second status bar: the same status items, in `left`, `center`
   and `right` zones, placed by the user's [layout](layout.md)

@@ -21,11 +21,12 @@ pub const ROUNDING: Pixels = px(10.);
 /// Room for the macOS traffic lights.
 pub const TRAFFIC_LIGHTS: Pixels = px(78.);
 
-/// Whether this window draws its own window controls (min/max/close).
-/// `NEOVIM_GPUI_FAKE_CSD` forces them, for screenshots on a display without
-/// a compositor.
+/// Whether this window draws its own window controls (min/max/close): on
+/// Windows, where the title bar is hidden, and on Linux with client-side
+/// decorations. `NEOVIM_GPUI_FAKE_CSD` forces them, for screenshots on a
+/// display without a compositor.
 pub fn draws_controls(window: &Window) -> bool {
-    if std::env::var_os("NEOVIM_GPUI_FAKE_CSD").is_some() {
+    if std::env::var_os("NEOVIM_GPUI_FAKE_CSD").is_some() || cfg!(windows) {
         return true;
     }
     cfg!(any(target_os = "linux", target_os = "freebsd"))
@@ -160,28 +161,36 @@ fn resize_edge(pos: Point<Pixels>, size: gpui::Size<Pixels>, tiling: Tiling) -> 
 
 /// Make an element the draggable part of the title bar: drag moves the
 /// window, double-click maximizes (or does what the user set on macOS).
+/// Windows does all of that itself for a caption area, and doing it here too
+/// would undo its double-click.
 pub fn draggable<E: InteractiveElement + StatefulInteractiveElement>(el: E) -> E {
-    el.window_control_area(WindowControlArea::Drag)
-        .on_mouse_down(MouseButton::Left, |e, window, _| {
-            if e.click_count == 2 {
-                if cfg!(target_os = "macos") {
-                    window.titlebar_double_click();
-                } else {
-                    window.zoom_window();
-                }
+    let el = el.window_control_area(WindowControlArea::Drag);
+    if cfg!(windows) {
+        return el;
+    }
+    el.on_mouse_down(MouseButton::Left, |e, window, _| {
+        if e.click_count == 2 {
+            if cfg!(target_os = "macos") {
+                window.titlebar_double_click();
+            } else {
+                window.zoom_window();
             }
-        })
-        .on_mouse_move(|e, window, _| {
-            if e.dragging() {
-                window.start_window_move();
-            }
-        })
-        .on_mouse_down(MouseButton::Right, |e, window, _| {
-            window.show_window_menu(e.position);
-        })
+        }
+    })
+    .on_mouse_move(|e, window, _| {
+        if e.dragging() {
+            window.start_window_move();
+        }
+    })
+    .on_mouse_down(MouseButton::Right, |e, window, _| {
+        window.show_window_menu(e.position);
+    })
 }
 
-/// Minimize, maximize and close, for Linux with client-side decorations.
+/// Minimize, maximize and close, for Windows and for Linux with client-side
+/// decorations. On Windows the system handles the clicks (each button is a
+/// non-client area, which also gives the maximize button its snap layouts),
+/// and closing goes through `on_window_should_close` like any other close.
 pub fn controls(
     fg: Hsla,
     hover: Hsla,
@@ -209,15 +218,19 @@ pub fn controls(
                     .size(px(14.))
                     .text_color(fg),
             )
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(move |_, window, cx| match area {
-                WindowControlArea::Min => window.minimize_window(),
-                WindowControlArea::Max => window.zoom_window(),
-                // Through Neovim, so unsaved changes are asked about.
-                WindowControlArea::Close => {
-                    window.dispatch_action(Box::new(crate::menu::CloseWindow), cx)
-                }
-                WindowControlArea::Drag => {}
+            // On Windows, taking the press here would keep it from the
+            // system, which clicks the button when the mouse comes up.
+            .when(!cfg!(windows), |d| {
+                d.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(move |_, window, cx| match area {
+                        WindowControlArea::Min => window.minimize_window(),
+                        WindowControlArea::Max => window.zoom_window(),
+                        // Through Neovim, so unsaved changes are asked about.
+                        WindowControlArea::Close => {
+                            window.dispatch_action(Box::new(crate::menu::CloseWindow), cx)
+                        }
+                        WindowControlArea::Drag => {}
+                    })
             })
     };
     div()

@@ -1,3 +1,6 @@
+// A release build on Windows is a GUI app, so launching it opens no console.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod buftabs;
 mod dock;
 mod editor;
