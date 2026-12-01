@@ -17,6 +17,7 @@ Writes:
   packaging/macos/AppIcon.icns              for the .app bundle
   packaging/linux/icons/hicolor/<n>x<n>/apps/neovim-gpui.png
   crates/app/assets/app-icon.png            the window icon (X11), 256px
+  packaging/windows/neovim-gpui.ico         the .exe's icon (crates/app/build.rs)
 
 Needs numpy and Pillow (pip install numpy pillow). Takes about a minute.
 
@@ -32,6 +33,7 @@ from PIL import Image, ImageDraw, ImageFilter
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 LINUX_SIZES = [16, 24, 32, 48, 64, 128, 256, 512]
 ICNS_SIZES = [16, 32, 64, 128, 256, 512, 1024]
+ICO_SIZES = [16, 20, 24, 32, 40, 48, 64, 128, 256]
 
 # The design, in units of a 512 grid.
 STRIP_WIDTH = 80.0
@@ -225,6 +227,9 @@ def main():
         path.parent.mkdir(parents=True, exist_ok=True)
         tight.resize((size, size), Image.LANCZOS).save(path, optimize=True)
     tight.resize((256, 256), Image.LANCZOS).save(ROOT / "crates/app/assets/app-icon.png", optimize=True)
+    ico = ROOT / "packaging/windows/neovim-gpui.ico"
+    ico.parent.mkdir(parents=True, exist_ok=True)
+    tight.resize((256, 256), Image.LANCZOS).save(ico, sizes=[(s, s) for s in ICO_SIZES])
 
 
 if __name__ == "__main__":

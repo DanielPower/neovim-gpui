@@ -14,6 +14,9 @@ runtime-shaders = ["gpui_platform/runtime_shaders"]
 name = "neovim-gpui"
 path = "src/main.rs"
 
+[build-dependencies]
+winresource = "0.1"
+
 [dependencies]
 anyhow.workspace = true
 async-channel.workspace = true
