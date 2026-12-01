@@ -786,6 +786,140 @@ test("a highlight group changed after it was sent is sent again", function()
   eq(last().fg, 0x445566)
 end)
 
+test("a table sends its columns and each item's cells, and sorts through on_sort", function()
+  local files = gui.list_model()
+  local rows = { { key = "a", name = "a.rs", size = 40 }, { key = "b", name = "b.rs", size = 7 } }
+  local sort = { key = "name", desc = false }
+  local function fill()
+    table.sort(rows, function(x, y)
+      if sort.desc then
+        return x[sort.key] > y[sort.key]
+      end
+      return x[sort.key] < y[sort.key]
+    end)
+    files:set(vim.tbl_map(function(r)
+      return { key = r.key, cells = { name = r.name, size = { { tostring(r.size), "gui.muted" } } } }
+    end, rows))
+  end
+  fill()
+  local w
+  w = gui.widget({ id = "spec.table", render = function()
+    return gui.table({
+      id = "files",
+      model = files,
+      columns = { { key = "name", label = "Name" }, { key = "size", label = "Size", width = 60, align = "end" } },
+      sort = sort,
+      on_sort = function(a)
+        sort = { key = a.key, desc = a.desc }
+        fill()
+        w:render()
+      end,
+    })
+  end })
+  t:show("spec.table")
+  local el = t:find("spec.table", { t = "list" })
+  eq(#el.columns, 2)
+  eq(el.columns[2].width, 60)
+  eq(el.id, "files")
+  eq(t:rows(files)[1].item.cells.name, "a.rs")
+  local sent = t:ops("model")
+  local last = sent[#sent].changes[#sent[#sent].changes]
+  local item = (last.items or { last.item })[1]
+  eq(item.cells.size, { { "40", "gui.muted" } }, "cells go as chunks")
+  t:sort("spec.table", "name")
+  eq(sort, { key = "name", desc = true }, "the sorted column again: descending")
+  eq(t:rows(files)[1].key, "b")
+  t:sort("spec.table", "size")
+  eq(sort, { key = "size", desc = false })
+  eq(t:rows(files)[1].key, "b")
+end)
+
+test("rows dragged in a list call on_move with the item", function()
+  local m = gui.list_model()
+  m:set({ { key = 1, text = "one" }, { key = 2, text = "two" }, { key = 3, text = "three" } })
+  local got
+  gui.widget({ id = "spec.move", render = function()
+    return gui.list({ model = m, on_move = function(a)
+      got = { a.key, a.index, a.target, a.item.text }
+    end })
+  end })
+  t:show("spec.move")
+  t:move(m, 1, 3)
+  eq(got, { "1", 3, "3", "one" })
+end)
+
+test("progress bars and checkboxes", function()
+  local on = false
+  local w
+  w = gui.widget({ id = "spec.check", render = function()
+    return gui.col({
+      gui.progress({ value = 0.4, label = "Indexing" }),
+      gui.progress({}),
+      gui.checkbox({ label = "Format on save", desc = "Run the formatter", checked = on, key = "f",
+        on_change = function(v) on = v; w:render() end }),
+    })
+  end })
+  t:show("spec.check")
+  assert(t:find("spec.check", { t = "progress", value = 0.4, label = "Indexing" }))
+  t:click("spec.check", { t = "checkbox" })
+  eq(on, true)
+  assert(t:key("spec.check", "f"))
+  eq(on, false)
+end)
+
+test("widget keys with descriptions, and dock tab badges", function()
+  local pressed
+  local w = gui.widget({
+    id = "spec.keys",
+    badge = 3,
+    keys = {
+      J = { function() pressed = "J" end, desc = "Move down" },
+      r = function() pressed = "r" end,
+    },
+  })
+  local op
+  for _, o in ipairs(t:ops("widget")) do
+    if o.id == "spec.keys" then
+      op = o
+    end
+  end
+  eq(op.keys, { "J", "r" })
+  eq(op.key_descs, { J = "Move down" })
+  eq(op.badge, "3")
+  assert(t:key("spec.keys", "J"))
+  eq(pressed, "J")
+  w:update({ badge = true, badge_hl = "gui.error" })
+  op = t:ops("widget")[#t:ops("widget")]
+  eq({ op.badge, op.badge_hl }, { true, "gui.error" })
+  w:update({ badge = 0 })
+  op = t:ops("widget")[#t:ops("widget")]
+  eq(op.badge, nil)
+  eq(op.badge_hl, "gui.error", "the colour stays")
+end)
+
+test("status items have a right-click menu", function()
+  local done
+  local item = gui.status_item({ id = "spec.pomodoro" })
+  item:set({ text = "25:00", menu = {
+    { label = "Reset", icon = "rotate-ccw", on_click = function() done = "reset" end },
+    { label = "Skip break", disabled = true },
+  } })
+  eq(t:status_menu("spec.pomodoro"), {
+    { label = "Reset", icon = "rotate-ccw", disabled = nil, key = nil },
+    { label = "Skip break", disabled = true },
+  })
+  t:status_menu_click("spec.pomodoro", "Reset")
+  eq(done, "reset")
+end)
+
+test("text fields take a history", function()
+  gui.widget({ id = "spec.history", render = function()
+    return gui.input({ key = "url", history = { "a", "b" } })
+  end })
+  t:show("spec.history")
+  eq(t:find("spec.history", { t = "input" }).history, { "a", "b" })
+end)
+
 if failures > 0 then
   os.exit(1)
 end

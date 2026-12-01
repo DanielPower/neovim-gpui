@@ -300,6 +300,33 @@ the frame (`renderer/floats.rs`):
 - **Fitted lists (`max_rows`):** as tall as their rows, then scrolling; the
   empty state is one `row` tall, `muted`. Use them for several short lists
   in a column, so there are no gaps between them.
+- **Tables (`gui.table`):** a list's rows with their cells in columns
+  `COLUMN_GAP` (12) apart, under a `row`-tall header in `ui.small`,
+  medium weight, `muted`, with a `border` hairline below. A sortable
+  header turns `panel_fg` under the pointer; the sorted column has a 12px
+  `chevron-up`/`chevron-down` after its label. The edge between two
+  columns is a 6px grab area with the resize cursor whose 1px line turns
+  `accent` under the pointer. Cells cut off with an ellipsis; numbers are
+  right-aligned (`align = "end"`). Room for every row action is kept at
+  the end of each row and the header, so the columns line up.
+- **Dragging rows (`on_move`):** the dragged row's label follows the
+  pointer (`DragGhost`), and the row under it gets a 2px `accent` edge on
+  the side the row will go in on.
+- **Progress bars:** a 4px `badge_bg` track, fully round, with the done
+  part in the accent (as busy rows' spinners are) or the bar's `hl`. Work
+  of unknown length is a third-wide segment moving across. A label sits
+  above in `ui.text`, the percent at its right in `muted` `ui.small`.
+- **Checkboxes:** a 14px box with a 3px radius, on `raised_bg` with a
+  `border_strong` hairline; checked, it's `selection_bg` with a
+  `selection_fg` check, like a toggle button that's on (never the
+  accent). The label and its `muted` `ui.small` description are part of
+  the click target, which gets `hover_bg`.
+- **Dock tab badges:** at the top right of a widget's tab icon: a count in
+  a round pill (`ui.small × 0.85`, semibold) on `badge_bg`, or a 6px dot
+  in `panel_fg`; with a `badge_hl`, its colour (the pill at 16% behind
+  it, as coloured badges are).
+- **Status item menus:** a right-click on an item with a `menu` opens the
+  docks' context menu at the pointer.
 - **List and tree rows:** `row` tall, rounded selection inset 4px from the
   edges, indent guides as hairlines, Lucide chevrons, `desc` in
   `muted`, badges at the right in `ui.small`. A `busy` row shows the

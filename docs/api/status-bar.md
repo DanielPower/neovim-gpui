@@ -37,6 +37,19 @@ item:set({ icon = "hammer", text = "Building", busy = true })
 item:set({ icon = "circle-check", icon_hl = "gui.ok", text = "Built" })
 ```
 
+Secondary actions go in a right-click menu, in a list menu's shape:
+
+```lua
+timer:set({
+  icon = "timer", text = "24:13",
+  on_click = toggle,
+  menu = {
+    { label = "Reset", icon = "rotate-ccw", on_click = reset },
+    { label = "Skip break", icon = "skip-forward", disabled = not on_break },
+  },
+})
+```
+
 Items go where the user's [layout](../layout.md) puts them: in a zone
 (`left`, `center` or `right`) of the status bar along the bottom of the
 window or the title bar along the top, by their id. An item the layout

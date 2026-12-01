@@ -413,7 +413,7 @@ const DIVIDER: Pixels = px(5.);
 struct DraggedSplit(String);
 
 /// Drawn under the pointer while dragging a divider: nothing.
-struct NoPreview;
+pub struct NoPreview;
 
 impl gpui::Render for NoPreview {
     fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl IntoElement {

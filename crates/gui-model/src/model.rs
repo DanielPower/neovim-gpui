@@ -43,6 +43,8 @@ pub struct Item {
     /// Its text wraps onto more lines instead of being cut off, so the row
     /// can be taller than the others.
     pub wrap: bool,
+    /// A table's row: the text of each column, by the column's key.
+    pub cells: HashMap<String, Vec<Span>>,
 }
 
 fn key_of(v: &Value) -> Option<String> {
@@ -81,6 +83,13 @@ impl Item {
             },
             mono: get(v, "mono").and_then(Value::as_bool).unwrap_or(false),
             wrap: get(v, "wrap").and_then(Value::as_bool).unwrap_or(false),
+            cells: match get(v, "cells") {
+                Some(Value::Map(cells)) => cells
+                    .iter()
+                    .filter_map(|(k, v)| Some((key_of(k)?, decode_spans(Some(v)))))
+                    .collect(),
+                _ => HashMap::new(),
+            },
         })
     }
 }
@@ -106,7 +115,7 @@ pub enum Change {
         items: Vec<Item>,
     },
     /// Replace an item's content (by key), keeping its children and state.
-    Update(Item),
+    Update(Box<Item>),
     Remove(String),
     /// Set a node's children, e.g. after loading them.
     Children {
@@ -180,7 +189,7 @@ fn decode_change(v: &Value) -> Option<Change> {
             delete: get(v, "delete").and_then(Value::as_u64).unwrap_or(0) as usize,
             items: decode_items(get(v, "items")),
         },
-        "update" => Change::Update(Item::decode(get(v, "item")?)?),
+        "update" => Change::Update(Box::new(Item::decode(get(v, "item")?)?)),
         "remove" => Change::Remove(key()?),
         "unload" => Change::Unload(key()?),
         "children" => Change::Children {
@@ -527,6 +536,7 @@ impl TreeModel {
                 self.rows_dirty = true;
             }
             Change::Update(item) => {
+                let item = *item;
                 self.wraps |= item.wrap;
                 if let Some(node) = self.nodes.get_mut(&item.key) {
                     let had = node.item.has_children;
@@ -826,10 +836,10 @@ mod tests {
         assert_eq!(keys(&mut m), ["a", "x", "y", "c"]);
         m.apply(Change::Remove("a".into()));
         assert_eq!(keys(&mut m), ["x", "y", "c"]);
-        m.apply(Change::Update(Item {
+        m.apply(Change::Update(Box::new(Item {
             desc: vec![Span::plain("changed")],
             ..item("y")
-        }));
+        })));
         assert_eq!(m.item("y").unwrap().desc, vec![Span::plain("changed")]);
         // Appending is a splice past the end.
         m.apply(Change::Splice {
@@ -1082,10 +1092,10 @@ mod tests {
         let mut m = TreeModel::new();
         m.apply(Change::Set(vec![item("a"), item("b")]));
         assert!(!m.wraps);
-        m.apply(Change::Update(Item {
+        m.apply(Change::Update(Box::new(Item {
             wrap: true,
             ..item("b")
-        }));
+        })));
         assert!(m.wraps);
         m.apply(Change::Set(vec![item("a")]));
         assert!(!m.wraps);
@@ -1243,11 +1253,11 @@ mod tests {
             ..dir("d")
         }]));
         m.set_expanded("d", true);
-        m.apply(Change::Update(Item {
+        m.apply(Change::Update(Box::new(Item {
             expanded: false,
             desc: vec![Span::plain("2")],
             ..dir("d")
-        }));
+        })));
         assert_eq!(keys(&mut m), ["d", "  d/x"]);
         m.apply(Change::Splice {
             parent: None,
@@ -1290,7 +1300,7 @@ mod tests {
             desc: vec![Span::plain("M")],
             ..item("file500")
         };
-        m.apply(Change::Update(one));
+        m.apply(Change::Update(Box::new(one)));
         assert_eq!(m.rows().len(), 100_000);
         let took = start.elapsed();
         // Generous for a debug build on a slow machine; release is ~20x faster.

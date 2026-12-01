@@ -73,6 +73,12 @@ pub struct Host {
     pub line_height: Pixels,
     /// Selected item of each list or tree, by model id.
     pub selection: HashMap<u64, String>,
+    /// A status item's right-click menu while it's open: where, and its
+    /// entries.
+    pub status_menu: Option<(
+        gpui::Point<gpui::Pixels>,
+        Vec<gui_model::protocol::MenuItem>,
+    )>,
     /// Buffer tabs of the windows on screen, and the current window.
     pub tabs: Vec<WinTabs>,
     pub current_win: u64,
@@ -129,6 +135,7 @@ impl Host {
             ui: UiMetrics::default(),
             line_height: px(17.),
             selection: HashMap::new(),
+            status_menu: None,
             collapsed: HashMap::new(),
             menu_reply: None,
             shortcuts: HashMap::new(),
@@ -193,6 +200,7 @@ impl Host {
         self.theme.clear();
         self.models = Models::default();
         self.selection.clear();
+        self.status_menu = None;
         self.menu_reply = None;
         self.notices.clear();
         self.notice_shown.clear();

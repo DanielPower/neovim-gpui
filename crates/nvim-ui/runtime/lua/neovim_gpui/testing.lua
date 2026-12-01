@@ -357,8 +357,25 @@ function T:click(widget, want)
   end
   local el = the(self, widget, want, "element")
   assert(not el.disabled, "it's disabled")
+  if el.t == "checkbox" then
+    fire(self, el.on_change, not el.checked)
+    return
+  end
   fire(self, el.on_click, el.t == "button" and { via = "mouse" } or nil)
 end
+
+--- Click a table's column header (by the column's key), as the window
+--- does: on_sort gets { key, desc }, desc when the column was already
+--- sorted ascending.
+function T:sort(widget, column)
+  local el = the(self, widget, function(e)
+    return e.t == "list" and e.columns ~= nil
+  end, "table")
+  assert(el.on_sort, "the table has no on_sort")
+  local sorted = el.sort and tostring(el.sort.key) == tostring(column)
+  fire(self, el.on_sort, { key = tostring(column), desc = sorted and not el.sort.desc or false })
+end
+
 
 --- Click a link in the widget's gui.markdown (the first, or the one
 --- matching `want`), as the window does: its on_link gets { url, via =
@@ -452,6 +469,9 @@ function T:key(widget, lhs)
   for _, el in ipairs(self:find_all(widget, { key = lhs })) do
     if el.t == "button" and el.on_click and not el.disabled then
       fire(self, el.on_click, { via = "key" })
+      return true
+    elseif el.t == "checkbox" and el.on_change and not el.disabled then
+      fire(self, el.on_change, not el.checked)
       return true
     elseif el.t == "select" and el.on_change and not el.disabled and #(el.items or {}) > 0 then
       local next_ix = 1
@@ -554,6 +574,16 @@ function T:open(model, key, via)
   if el.on_open then
     fire(self, el.on_open, { key = tostring(key), via = via or "key" })
   end
+end
+
+--- Drag a list's row to another place, as the window does: on_move gets
+--- { key, index, target }, the row it was dropped on and its place (from 1).
+function T:move(model, key, index)
+  local el = list_of(self, model)
+  assert(el.on_move, "the list has no on_move")
+  local rows = self:rows(model)
+  assert(rows[index], "no row " .. tostring(index))
+  fire(self, el.on_move, { key = tostring(key), index = index, target = rows[index].key })
 end
 
 --- Expand (or with false, collapse) a tree node as the user would: its
@@ -727,6 +757,31 @@ function T:status_click(id)
   local op = self.status[id]
   assert(op, ("no status item %q"):format(id))
   fire(self, op.on_click, vim.NIL)
+end
+
+--- A status item's right-click menu, as { label, disabled, key, icon }.
+function T:status_menu(id)
+  self:flush()
+  local op = self.status[id]
+  assert(op, ("no status item %q"):format(id))
+  local out = {}
+  for i, e in ipairs(op.menu or {}) do
+    out[i] = { label = plain(e.label), disabled = e.disabled, key = e.key, icon = e.icon }
+  end
+  return out
+end
+
+--- Pick an entry (by its label) from a status item's right-click menu.
+function T:status_menu_click(id, label)
+  self:flush()
+  for _, e in ipairs((self.status[id] or {}).menu or {}) do
+    if plain(e.label) == label then
+      assert(not e.disabled, "it's disabled")
+      fire(self, e.on_click, vim.NIL)
+      return
+    end
+  end
+  error(("no entry %q in %s's menu"):format(label, id))
 end
 
 --- Click a context menu entry (by its label) for an item.

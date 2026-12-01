@@ -40,6 +40,7 @@ its dock. Name a panel after your plugin (`my-plugin`, or
 | `title`, `icon` | the dock tab |
 | `render()` | returns the element tree |
 | `keys` | `{ [lhs] = function() end }`, keys while the widget has focus (Neovim notation: `"r"`, `"<C-r>"`, `"<CR>"`). An entry can be `{ function() end, desc = "Rename" }`: the desc lists it in the key help |
+| `badge`, `badge_hl` | a count (a number or short text) or a dot (`true`) on its dock tab, and its colour |
 | `on_show()`, `on_hide()` | its tab became visible or hidden: skip expensive updates while hidden |
 | `on_focus(w)`, `on_blur(w)` | the keyboard came into the widget or left it |
 
@@ -54,7 +55,7 @@ another of its tabs is a blur.
 | --- | --- |
 | `w:render()` | call `render` again and show the result |
 | `w:set(tree)` | show an element tree directly |
-| `w:update({ title, icon })` | change the tab |
+| `w:update({ title, icon, badge, badge_hl })` | change the tab; `badge = false` (or `0`) takes the badge off |
 | `w:show()` | open its dock on this tab (if the layout has it: otherwise the user gets a one-time notice to add it) |
 | `w:hide()` | close its dock, if this is the tab showing |
 | `w:focus(opts)` | show it and give it the keyboard (see below) |
@@ -91,7 +92,8 @@ end
 A widget's `keys` work while it has focus. Buttons, selects and row actions
 can also take a `key`, which shows in their tooltip. Prefer a button's `key`
 to a widget key that does the same, so the key is visible; give the rest a
-`desc`. `?` in a dock lists all of them (widget keys with a `desc`, then
+`desc`. To act on the selected row, a key can ask the list's model
+(`model:selected()`). `?` in a dock lists all of them (widget keys with a `desc`, then
 buttons' and row actions' keys named by their tooltips) with the dock's own
 keys, and picking one presses it. The widget's own `keys`
 come first, then its buttons', then list movement (`j`, `k`, `gg`, ...), so

@@ -51,6 +51,7 @@ gui.widget({
 | `row_actions` | buttons on the hovered and selected row ([Row actions](#row-actions)) |
 | `empty` | text shown when there are no items |
 | `max_rows` | as tall as its rows, up to this many ([Fitting a list to its rows](#fitting-a-list-to-its-rows)) |
+| `on_move(args)` | lists: the user dragged a row to another place ([Reordering](#reordering)) |
 | `grow` | fill the space left (`true` by default) |
 
 ## Items
@@ -313,6 +314,70 @@ run in progress is a `busy` field:
 
 ```lua
 tree:update({ key = "2025/3", text = "Day 3", busy = true, actions = {} })
+```
+
+## Tables
+
+<img src="../images/table.png" alt="A table sorted by a column, with a row action" width="361">
+
+```lua
+local users = gui.list_model()
+users:set({
+  { key = 1, icon = "user", cells = { name = "grace", email = { { "grace@example.com", "gui.muted" } }, posts = "148" } },
+  -- ...
+})
+
+gui.table({
+  id = "users",            -- keeps the widths the user drags
+  model = users,
+  columns = {
+    { key = "name", label = "Name", width = 110 },
+    { key = "email", label = "Email" },                     -- no width: takes the space left
+    { key = "posts", label = "Posts", width = 48, align = "end" },
+  },
+  sort = sort,             -- { key, desc }: an arrow on that column
+  on_sort = function(args) -- a header was clicked
+    sort = { key = args.key, desc = args.desc }
+    fill()                 -- sort your rows and set the model again
+    w:render()
+  end,
+  row_actions = { { id = "copy", icon = "copy", label = "Copy row", key = "y", on_click = copy } },
+})
+```
+
+A table is a list whose items give their text by column in `cells` (a
+string or chunks per column), drawn under a header. Everything else is a
+list's: the model, `on_open`, `on_select`, menus, row actions, `max_rows`
+and the keys. The item's `icon` goes in the first column.
+
+| Column | |
+| --- | --- |
+| `key` | names the cell in each item's `cells` |
+| `label` | the header |
+| `width` | pixels, before the user drags its edge (120 by default) |
+| `align = "end"` | for numbers |
+| `grow` | takes the space left. Without one, the first column with no `width` does |
+
+Dragging the edge between two headers resizes a column (double-click it to
+go back to `width`), and the width is kept by the table's `id`. A click on
+a header calls `on_sort` with that column's `key` and `desc`, which is true
+when the column was sorted ascending already: the plugin sorts, since only
+it knows how its values compare. Cells are cut off with an ellipsis; a
+table doesn't scroll sideways, so give the column that can take it the
+space left.
+
+## Reordering
+
+A list (not a tree) with `on_move` lets the user drag a row onto another.
+`args.key` is the row dragged, `args.index` the place it should take (from
+1) and `args.target` the row it was dropped on; move it in your model:
+
+```lua
+on_move = function(args)
+  table.remove(marks, index_of(args.key))
+  table.insert(marks, args.index, args.key)
+  model:set(items(marks))
+end
 ```
 
 ## Fitting a list to its rows

@@ -204,7 +204,54 @@ gui.col({ gap = 8, pad = 8, grow = true,
 | `multiline` | wraps; Enter submits and Shift+Enter adds a line |
 | `autofocus` | takes the keyboard when the dock gets focus; Escape goes back to the editor |
 | `mono` | the typed text in the editor's font, for keys and code |
+| `history` | earlier entries, oldest first: Up and Down walk them in a one-line field, and Down past the newest brings back what was typed |
 | `grow` | |
+
+A one-line field with a `history` keeps its own place in it; give the list
+again when it changes:
+
+```lua
+gui.input({ key = "url", history = sent_urls, clear_on_submit = false, on_submit = send })
+```
+
+## Progress and checkboxes
+
+<img src="../images/progress.png" alt="Progress bars and checkboxes" width="361">
+
+```lua
+gui.col({ gap = 12, pad = 12,
+  gui.progress({ value = 0.62, label = "Indexing workspace" }),
+  gui.progress({ label = "Downloading rust-analyzer" }),  -- no value: unknown length
+  gui.progress({ value = 1, hl = "gui.ok" }),
+  gui.divider(),
+  gui.col({ gap = 2,
+    gui.checkbox({
+      label = "Format on save", desc = "Run the formatter when a buffer is written",
+      checked = opts.format, key = "f",
+      on_change = function(checked) opts.format = checked; w:render() end,
+    }),
+    gui.checkbox({ label = "Inlay hints", desc = "Show types and parameter names in the code",
+      checked = opts.hints, on_change = function(v) opts.hints = v; w:render() end }),
+    gui.checkbox({ label = "Needs a language server", disabled = true }),
+  }),
+})
+```
+
+| Prop | `gui.progress{}` |
+| --- | --- |
+| `value` | 0 to 1; without one, a segment moves along the bar for work of unknown length |
+| `label` | above the bar, with the percent at the right |
+| `hl` | its colour (the accent by default) |
+
+For a task the status bar should show, use a
+[progress message](status-bar.md#progress) instead.
+
+| Prop | `gui.checkbox{}` |
+| --- | --- |
+| `label`, `desc` | the label, and quieter text under it; both are part of what you click |
+| `checked`, `on_change(checked)` | |
+| `disabled`, `tooltip` | |
+| `key` | toggles it while the widget has focus; shown in the tooltip |
 
 ## Sections
 
@@ -251,9 +298,10 @@ A section is a collapsible header like VS Code's side bar views.
 | `gui.text`, `gui.icon`, `gui.badge`, `gui.dot`, `gui.spinner` | [Text](#text) |
 | `gui.button` | [Buttons](#buttons) |
 | `gui.select` | [Select](#select) |
+| `gui.progress`, `gui.checkbox` | [Progress and checkboxes](#progress-and-checkboxes) |
 | `gui.input` | [Text fields](#text-fields) |
 | `gui.section` | [Sections](#sections) |
-| `gui.list`, `gui.tree` | [Lists and trees](lists-and-trees.md) |
+| `gui.list`, `gui.tree`, `gui.table` | [Lists and trees](lists-and-trees.md) |
 | `gui.markdown` | [Markdown](markdown.md) |
 | `gui.log` | [Logs](logs.md) |
 | `gui.split`, `gui.tab_view`, `gui.buffer` | [Layout](layout.md) |

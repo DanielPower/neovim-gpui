@@ -27,7 +27,7 @@ assert(t:find("my-plugin.panel", { t = "text", text = "Day 1" }))
 | `t:show(id, visible)` | the widget's tab is shown (or hidden, with `false`) |
 | `t:tree(id)` | the widget's element tree as the GUI got it: text props are chunks, functions `{ ["$fn"] = id }` |
 | `t:find(id, want)`, `t:find_all(id, want)` | elements whose props match `want` (text props as plain text), or for which `want(el)` is true |
-| `t:click(id, want)` | click the element that matches (a string matches a `label`); a button gets `via = "mouse"` |
+| `t:click(id, want)` | click the element that matches (a string matches a `label`); a button gets `via = "mouse"`, a checkbox toggles |
 | `t:choose(id, want, value)` | pick a value in a `gui.select` |
 | `t:type(id, key, text, submit)` | type in a `gui.input` (by its `key`): `on_change`, and `on_submit` if `submit` |
 | `t:key(id, lhs)` | press a key in the widget (its `keys`, a button's `key`, or a row action's `key` on the selected row); returns whether anything took it |
@@ -40,6 +40,9 @@ assert(t:find("my-plugin.panel", { t = "text", text = "Day 1" }))
 | `t:selected(model)` | the selected item's key (from `t:select`, `t:open` or a reveal), or `nil` |
 | `t:current(model)` | the key `model:set_current()` marked, or `nil` (its parents are opened as in the window) |
 | `t:actions(model, key)`, `t:action(model, key, which)` | the row actions an item shows, and clicking one (by `id` or label) |
+| `t:sort(id, column)` | click a table's column header: `on_sort` with `{ key, desc }` |
+| `t:move(model, key, index)` | drag a row to place `index`: `on_move` with `{ key, index, target }` |
+| `t:status_menu(id)`, `t:status_menu_click(id, label)` | a status item's right-click menu, and picking from it |
 | `t:tab(id, key)`, `t:close_tab(id, key)` | pick or close a tab in a `gui.tab_view` (`on_select`, `on_close`) |
 | `t:log(model)` | a log's text as lines, without its colours, carriage returns played out |
 | `t:link(model, path, line, col)` | click a source location in a log, as if it were in the text |

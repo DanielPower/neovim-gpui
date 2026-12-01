@@ -945,6 +945,28 @@ pub fn element(el: &Element, ctx: &Ctx, path: &str) -> AnyElement {
                 .into_any_element(),
             Element::Spinner => spinner(format!("{}:{path}", ctx.widget), chrome.muted),
             Element::List { .. } => list(el, ctx, path),
+            Element::Progress { value, label, hl } => progress(ctx, path, *value, label, hl),
+            Element::Checkbox {
+                label,
+                desc,
+                checked,
+                on_change,
+                disabled,
+                tooltip: tip,
+                key,
+            } => checkbox(
+                ctx,
+                path,
+                Checkbox {
+                    label,
+                    desc,
+                    checked: *checked,
+                    on_change: *on_change,
+                    disabled: *disabled,
+                    tooltip: tip.as_deref(),
+                    key: key.as_deref(),
+                },
+            ),
             Element::Markdown {
                 model,
                 grow,
@@ -1908,6 +1930,165 @@ fn log_row(
 }
 
 /// A small pulsing dot, for work in progress.
+/// A bar that fills as work gets done: a 4px track in `badge_bg` with the
+/// done part in the accent (like a busy row's spinner), or a moving
+/// segment when how much is done isn't known. A label goes above it, with
+/// the percent at the right.
+fn progress(
+    ctx: &Ctx,
+    path: &str,
+    value: Option<f32>,
+    label: &[Span],
+    hl: &Option<String>,
+) -> AnyElement {
+    let chrome = ctx.chrome;
+    let ui = ctx.host.ui;
+    let fill = token(&chrome, hl.as_deref())
+        .or_else(|| ctx.host.style(hl.as_deref()).and_then(|s| s.fg).map(color))
+        .unwrap_or(chrome.accent);
+    let track = div()
+        .relative()
+        .h(px(4.))
+        .w_full()
+        .flex_none()
+        .rounded_full()
+        .bg(chrome.badge_bg)
+        .overflow_hidden();
+    let bar = match value {
+        Some(v) => track.child(div().h_full().w(gpui::relative(v)).rounded_full().bg(fill)),
+        None => track.child(
+            div()
+                .absolute()
+                .top_0()
+                .h_full()
+                .w(gpui::relative(0.3))
+                .rounded_full()
+                .bg(fill)
+                .with_animation(
+                    SharedString::from(format!("{}:{path}:progress", ctx.widget)),
+                    Animation::new(Duration::from_millis(1400)).repeat(),
+                    |d, t| d.left(gpui::relative(-0.3 + 1.3 * t)),
+                ),
+        ),
+    };
+    if label.is_empty() {
+        return bar.into_any_element();
+    }
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(4.))
+        .w_full()
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .whitespace_nowrap()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .child(styled(ctx.host, label)),
+                )
+                .when_some(value, |d, v| {
+                    d.child(
+                        div()
+                            .flex_none()
+                            .text_size(ui.small)
+                            .text_color(chrome.muted)
+                            .child(format!("{}%", (v * 100.).round() as i32)),
+                    )
+                }),
+        )
+        .child(bar)
+        .into_any_element()
+}
+
+struct Checkbox<'a> {
+    label: &'a [Span],
+    desc: &'a [Span],
+    checked: bool,
+    on_change: Option<HandlerId>,
+    disabled: bool,
+    tooltip: Option<&'a str>,
+    key: Option<&'a str>,
+}
+
+/// A checkbox: a 14px box and its label (and a quieter description under
+/// it), all of it the click target. Checked is the selected look, like a
+/// toggle button that's on, not the accent.
+fn checkbox(ctx: &Ctx, path: &str, c: Checkbox) -> AnyElement {
+    let chrome = ctx.chrome;
+    let ui = ctx.host.ui;
+    let line = (ui.text * 1.25).round();
+    let mut b = div()
+        .size(px(14.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(3.))
+        .border_1();
+    b = if c.checked {
+        b.bg(chrome.selection_bg)
+            .border_color(chrome.selection_bg)
+            .child(icon_sized(ctx.host, "check", px(12.), chrome.selection_fg))
+    } else {
+        b.bg(chrome.raised_bg).border_color(chrome.border_strong)
+    };
+    let mut row = div()
+        .id(SharedString::from(format!("{}:{path}", ctx.widget)))
+        .flex()
+        .flex_row()
+        .items_start()
+        .gap(px(8.))
+        .px(px(4.))
+        .py(px(3.))
+        .rounded(crate::theme::RADIUS_ROW)
+        .line_height(line)
+        .child(div().h(line).flex().items_center().flex_none().child(b))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .child(styled(ctx.host, c.label))
+                .when(!c.desc.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .text_size(ui.small)
+                            .text_color(chrome.muted)
+                            .child(styled(ctx.host, c.desc)),
+                    )
+                }),
+        );
+    if c.tooltip.is_some() || c.key.is_some() {
+        let text = c
+            .tooltip
+            .map(str::to_string)
+            .unwrap_or_else(|| gui_model::protocol::spans_text(c.label));
+        row = row.tooltip(tooltip_with_key(text, c.key, chrome));
+    }
+    if c.disabled {
+        row = row.opacity(0.45);
+    } else if let Some(handler) = c.on_change {
+        let host = ctx.entity.clone();
+        let next = !c.checked;
+        row = row
+            .cursor_pointer()
+            .hover(move |s| s.bg(chrome.hover_bg))
+            .on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                host.update(cx, |h, cx| h.fire(handler, Value::Boolean(next), cx));
+            });
+    }
+    row.into_any_element()
+}
+
 pub fn spinner(id: String, color: Hsla) -> AnyElement {
     div()
         .flex_none()

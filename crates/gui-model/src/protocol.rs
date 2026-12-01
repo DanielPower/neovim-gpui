@@ -236,6 +236,22 @@ pub struct Choice {
     pub tooltip: Option<String>,
 }
 
+/// A column of a table (`gui.table`): a list whose items have `cells`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Column {
+    /// Names the cell in each item's `cells`, and the width the user
+    /// dragged it to.
+    pub key: String,
+    pub label: Vec<Span>,
+    /// Pixels, before the user drags it. A column without one takes the
+    /// space left (the first such column, if none `grow`s).
+    pub width: Option<f32>,
+    /// `align = "end"`: numbers.
+    pub align_end: bool,
+    /// Takes the space left over.
+    pub grow: bool,
+}
+
 /// A widget's content: a tree of these.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Element {
@@ -328,6 +344,37 @@ pub enum Element {
         /// As tall as its rows up to this many, then it scrolls (and doesn't
         /// grow). An empty list is one row tall.
         max_rows: Option<usize>,
+        /// A table (`gui.table`): a header, and each row's `cells` in these
+        /// columns instead of its text.
+        columns: Vec<Column>,
+        /// The column the rows are sorted by, and whether descending: an
+        /// arrow in its header.
+        sort: Option<(String, bool)>,
+        /// A header was clicked: `{ key, desc }`, the plugin sorts.
+        on_sort: Option<HandlerId>,
+        /// Names the table, for the column widths the user drags.
+        id: Option<String>,
+        /// Rows can be dragged to another place in the list (not into a
+        /// tree node): `{ key, index }`, the plugin moves it.
+        on_move: Option<HandlerId>,
+    },
+    /// A bar that fills as work gets done.
+    Progress {
+        /// 0 to 1, or `None` for work of unknown length (a moving bar).
+        value: Option<f32>,
+        label: Vec<Span>,
+        hl: Option<String>,
+    },
+    /// A box with a label that turns an option on or off.
+    Checkbox {
+        label: Vec<Span>,
+        /// Quieter text under the label.
+        desc: Vec<Span>,
+        checked: bool,
+        on_change: Option<HandlerId>,
+        disabled: bool,
+        tooltip: Option<String>,
+        key: Option<String>,
     },
     /// Rendered Markdown from a text model.
     Markdown {
@@ -381,6 +428,9 @@ pub enum Element {
         mono: bool,
         /// Empty the field on submit (default true).
         clear_on_submit: bool,
+        /// Earlier entries, oldest first: Up and Down walk them in a
+        /// one-line field.
+        history: Vec<String>,
     },
     /// A Neovim window: an external window (`gui.buffer{}` opens one) drawn
     /// here and sized to fit. `None` while the widget is hidden.
@@ -515,7 +565,7 @@ impl Element {
                 mono: get_bool(v, "mono"),
                 small: get_str(v, "size").as_deref() == Some("small"),
                 align: Align::decode(v, "align"),
-                tooltip: get(v, "tooltip").map(|t| spans_text(&decode_spans(Some(t)))),
+                tooltip: get_tooltip(v),
             },
             "icon" => Element::Icon {
                 glyph: get_str(v, "glyph").unwrap_or_default(),
@@ -594,6 +644,39 @@ impl Element {
                 empty: decode_spans(get(v, "empty")),
                 grow: get(v, "grow").and_then(Value::as_bool).unwrap_or(true),
                 max_rows: get_f32(v, "max_rows").map(|n| n.max(1.) as usize),
+                columns: match get(v, "columns") {
+                    Some(Value::Array(cols)) => cols
+                        .iter()
+                        .filter_map(|c| {
+                            Some(Column {
+                                key: get_key(c, "key")?,
+                                label: decode_spans(get(c, "label")),
+                                width: get_f32(c, "width").map(|w| w.max(16.)),
+                                align_end: get_str(c, "align").as_deref() == Some("end"),
+                                grow: get_bool(c, "grow"),
+                            })
+                        })
+                        .collect(),
+                    _ => Vec::new(),
+                },
+                sort: get(v, "sort").and_then(|s| Some((get_key(s, "key")?, get_bool(s, "desc")))),
+                on_sort: get_handler(v, "on_sort"),
+                id: get_key(v, "id"),
+                on_move: get_handler(v, "on_move"),
+            },
+            "progress" => Element::Progress {
+                value: get_f32(v, "value").map(|x| x.clamp(0., 1.)),
+                label: decode_spans(get(v, "label")),
+                hl: get_str(v, "hl"),
+            },
+            "checkbox" => Element::Checkbox {
+                label: decode_spans(get(v, "label")),
+                desc: decode_spans(get(v, "desc")),
+                checked: get_bool(v, "checked"),
+                on_change: get_handler(v, "on_change"),
+                disabled: get_bool(v, "disabled"),
+                tooltip: get_tooltip(v),
+                key: get_str(v, "key"),
             },
             "markdown" => Element::Markdown {
                 model: get_model(v),
@@ -625,6 +708,13 @@ impl Element {
                 clear_on_submit: get(v, "clear_on_submit")
                     .and_then(Value::as_bool)
                     .unwrap_or(true),
+                history: match get(v, "history") {
+                    Some(Value::Array(h)) => h
+                        .iter()
+                        .filter_map(|e| e.as_str().map(str::to_string))
+                        .collect(),
+                    _ => Vec::new(),
+                },
             },
             "buffer" => Element::Buffer {
                 win: get(v, "win").and_then(Value::as_u64),
@@ -679,6 +769,17 @@ pub struct WidgetSpec {
     pub keys: Vec<String>,
     /// What some of those keys do, for the widget's key help: (lhs, desc).
     pub key_descs: Vec<(String, String)>,
+    /// A count or a dot on its dock tab (problems found, changes).
+    pub badge: Option<TabBadge>,
+    /// The badge's colour (a `gui.*` token or a group).
+    pub badge_hl: Option<String>,
+}
+
+/// What a widget's dock tab shows beside its icon (`w:update{ badge }`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum TabBadge {
+    Count(String),
+    Dot,
 }
 
 /// One buffer tab of a window's strip.
@@ -780,6 +881,8 @@ pub struct StatusSpec {
     pub on_click: Option<HandlerId>,
     /// Work in progress: a spinner in place of the icon.
     pub busy: bool,
+    /// Right-click menu entries.
+    pub menu: Vec<MenuItem>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -902,6 +1005,12 @@ impl Op {
                     }
                     _ => Vec::new(),
                 },
+                badge: match get(v, "badge") {
+                    Some(Value::Boolean(true)) => Some(TabBadge::Dot),
+                    Some(Value::String(t)) => t.as_str().map(|t| TabBadge::Count(t.to_string())),
+                    _ => None,
+                },
+                badge_hl: get_str(v, "badge_hl"),
             }),
             "unwidget" => Op::Unwidget(id()?),
             "tree" => Op::Tree {
@@ -928,6 +1037,7 @@ impl Op {
                 tooltip: get_str(v, "tooltip"),
                 on_click: get_handler(v, "on_click"),
                 busy: get_bool(v, "busy"),
+                menu: decode_menu(v, "menu"),
             }),
             "unstatus" => Op::Unstatus(id()?),
             "dock" => Op::Dock {

@@ -891,6 +891,74 @@ impl Workspace {
         .into_any_element()
     }
 
+    /// A status item's right-click menu, while it's open: the docks'
+    /// context menu, at the pointer.
+    fn status_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let host = self.host.read(cx);
+        let (at, entries) = host.status_menu.as_ref()?;
+        let chrome = host.chrome;
+        let ui = host.ui;
+        let any_icon = entries.iter().any(|e| e.icon.is_some());
+        let mut panel = crate::elements::menu_panel("status-menu", chrome).on_mouse_down_out(
+            cx.listener(|this, _, _, cx| {
+                this.host.update(cx, |h, cx| {
+                    h.status_menu = None;
+                    cx.notify();
+                });
+            }),
+        );
+        for (i, entry) in entries.iter().enumerate() {
+            let (mut row, fg) = crate::elements::menu_row(
+                ("status-menu-item", i),
+                chrome,
+                ui,
+                false,
+                entry.disabled,
+            );
+            if any_icon {
+                row = row.child(
+                    div()
+                        .w(ui.icon)
+                        .flex_none()
+                        .when_some(entry.icon.as_deref(), |d, g| {
+                            d.child(crate::elements::icon_view(host, g, fg))
+                        }),
+                );
+            }
+            row = row.child(
+                div()
+                    .flex_1()
+                    .child(crate::elements::styled(host, &entry.label)),
+            );
+            if let Some(key) = &entry.key {
+                row = row.child(
+                    div()
+                        .text_size(ui.small)
+                        .text_color(chrome.muted)
+                        .child(crate::elements::key_label(key)),
+                );
+            }
+            if !entry.disabled {
+                let fire = entry.on_click;
+                row = row.on_click(cx.listener(move |this, _, _, cx| {
+                    this.host.update(cx, |h, cx| {
+                        h.status_menu = None;
+                        if let Some(handler) = fire {
+                            h.fire(handler, Value::Nil, cx);
+                        }
+                        cx.notify();
+                    });
+                }));
+            }
+            panel = panel.child(row);
+        }
+        Some(
+            gpui::deferred(gpui::anchored().position(*at).child(panel))
+                .with_priority(1)
+                .into_any_element(),
+        )
+    }
+
     /// One status bar item, built-in or a plugin's, or None when it has
     /// nothing to show.
     #[allow(clippy::too_many_arguments)]
@@ -904,6 +972,11 @@ impl Workspace {
         let ui = editor.ui();
         let mono = editor.mono_font();
         let metrics = editor.ui_metrics();
+        let menu = host
+            .status
+            .get(id)
+            .map(|s| s.menu.clone())
+            .unwrap_or_default();
         let (content, on_click, tooltip) = if let Some(spec) = host.status.get(id) {
             let StatusSpec {
                 icon,
@@ -1075,6 +1148,22 @@ impl Workspace {
                 .cursor_pointer()
                 .hover(move |s| s.bg(chrome.hover_bg).text_color(chrome.panel_fg))
                 .on_click(move |_, _, cx| host.update(cx, |h, cx| h.fire(handler, Value::Nil, cx)));
+        }
+        if !menu.is_empty() {
+            let host = self.host.clone();
+            item = item
+                .when(on_click.is_none(), |d| {
+                    d.hover(move |s| s.bg(chrome.hover_bg).text_color(chrome.panel_fg))
+                })
+                .on_mouse_down(MouseButton::Right, move |e, _, cx| {
+                    cx.stop_propagation();
+                    let at = e.position;
+                    let menu = menu.clone();
+                    host.update(cx, |h, cx| {
+                        h.status_menu = Some((at, menu));
+                        cx.notify();
+                    });
+                });
         }
         if let Some(tip) = tooltip {
             item = item.tooltip(crate::elements::tooltip(tip, chrome));
@@ -1565,7 +1654,8 @@ impl Render for Workspace {
             .child(title_bar)
             .child(row)
             .children(status_bar)
-            .children(self.picker.as_ref().map(|(view, _, _)| view.clone()));
+            .children(self.picker.as_ref().map(|(view, _, _)| view.clone()))
+            .children(self.status_menu(cx));
         crate::titlebar::frame(content.into_any_element(), chrome.border_strong, window)
     }
 }

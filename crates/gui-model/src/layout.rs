@@ -217,6 +217,14 @@ pub struct Saved {
     /// Ratios the user dragged `gui.split` dividers to, by widget and
     /// split id ([`split_key`]).
     pub splits: HashMap<String, f32>,
+    /// Widths in pixels the user dragged table columns to, by widget,
+    /// table and column ([`column_key`]).
+    pub columns: HashMap<String, f32>,
+}
+
+/// The name a table column's width is saved under.
+pub fn column_key(widget: &str, table: &str, column: &str) -> String {
+    format!("{widget}/{table}/{column}")
 }
 
 /// The name a split's ratio is saved under.

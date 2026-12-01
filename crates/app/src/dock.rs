@@ -16,7 +16,7 @@ use gpui::{
     uniform_list,
 };
 use gui_model::layout::Side;
-use gui_model::protocol::{Element, HandlerId, MenuItem, Span, spans_text};
+use gui_model::protocol::{Column, Element, HandlerId, MenuItem, Span, spans_text};
 use rmpv::Value;
 
 use crate::elements::{Ctx, element, icon, styled, styled_on};
@@ -148,6 +148,9 @@ pub struct DockState {
     pub widths: HashMap<String, gpui::Pixels>,
     /// The split whose divider is being dragged (its ratio's key).
     pub split_drag: Option<String>,
+    /// The table column being resized: its saved width's key, and the
+    /// pointer's x and the column's width when the drag started.
+    col_drag: Option<(String, Pixels, Pixels)>,
     /// Markdown scrolled to a source line: by element, the line and text
     /// version last scrolled for, and where its blocks were drawn.
     pub md_scroll: HashMap<String, crate::markdown::ScrollState>,
@@ -387,11 +390,47 @@ pub fn list(el: &Element, ctx: &Ctx, path: &str) -> AnyElement {
         empty,
         grow,
         max_rows,
+        columns,
+        sort,
+        on_sort,
+        id: table_id,
+        on_move,
     } = el
     else {
         return div().into_any_element();
     };
     let model = *model;
+    // A table: the header goes above the rows, whatever their number.
+    let table = (!columns.is_empty()).then(|| {
+        let id = table_id.clone().unwrap_or_else(|| path.to_string());
+        Table {
+            actions: row_actions.len(),
+            widths: column_widths(ctx.host, ctx.widget, &id, columns),
+            columns: columns.clone(),
+            id,
+        }
+    });
+    let header = table
+        .as_ref()
+        .map(|t| table_header(ctx, t, sort.as_ref(), *on_sort));
+    let with_header = |list: AnyElement, grows: bool| -> AnyElement {
+        match header {
+            Some(header) => div()
+                .flex()
+                .flex_col()
+                .w_full()
+                .min_h_0()
+                .map(|d| if grows { d.flex_1() } else { d.flex_none() })
+                .child(header)
+                .child(list)
+                .into_any_element(),
+            None => list,
+        }
+    };
+    let extra = RowExtra {
+        table,
+        on_move: on_move.filter(|_| !*tree),
+    };
     let info = ListInfo {
         model,
         widget: ctx.widget.to_string(),
@@ -410,19 +449,23 @@ pub fn list(el: &Element, ctx: &Ctx, path: &str) -> AnyElement {
         let d = div()
             .text_color(chrome.muted)
             .child(styled(ctx.host, empty));
-        return match max_rows {
-            // Fitted to its rows: the empty state takes one row, like a row.
-            Some(_) => d
-                .flex()
-                .flex_none()
-                .items_center()
-                .h(ctx.host.ui.row)
-                .px_2()
-                .whitespace_nowrap()
-                .overflow_hidden()
-                .into_any_element(),
-            None => d.p_2().into_any_element(),
-        };
+        let fitted = max_rows.is_some();
+        return with_header(
+            match max_rows {
+                // Fitted to its rows: the empty state takes one row, like a row.
+                Some(_) => d
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .h(ctx.host.ui.row)
+                    .px_2()
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .into_any_element(),
+                None => d.p_2().into_any_element(),
+            },
+            !fitted && *grow,
+        );
     }
     let Some(m) = m else {
         return div().into_any_element();
@@ -483,7 +526,9 @@ pub fn list(el: &Element, ctx: &Ctx, path: &str) -> AnyElement {
                 let host = host.clone();
                 cx.defer(move |cx| host.update(cx, |h, cx| h.fire(handler, Value::Nil, cx)));
             }
-            row(&host, &dock, &state, &info, tree, &menu, ix, row_height, cx)
+            row(
+                &host, &dock, &state, &info, tree, &menu, &extra, ix, row_height, cx,
+            )
         })
         .w_full();
         if let Some(max) = max_rows {
@@ -497,16 +542,21 @@ pub fn list(el: &Element, ctx: &Ctx, path: &str) -> AnyElement {
                         .map_or(row_height, |b| b.size.height)
                 })
                 .fold(px(0.), |a, b| a + b);
-            return list
-                .with_sizing_behavior(gpui::ListSizingBehavior::Infer)
-                .flex_none()
-                .max_h(cap.max(row_height))
-                .into_any_element();
+            return with_header(
+                list.with_sizing_behavior(gpui::ListSizingBehavior::Infer)
+                    .flex_none()
+                    .max_h(cap.max(row_height))
+                    .into_any_element(),
+                false,
+            );
         }
         return if *grow {
-            list.flex_1().min_h_0().into_any_element()
+            with_header(list.flex_1().min_h_0().into_any_element(), true)
         } else {
-            list.h(row_height * count.min(12) as f32).into_any_element()
+            with_header(
+                list.h(row_height * count.min(12) as f32).into_any_element(),
+                false,
+            )
         };
     }
     let handle = ctx
@@ -529,22 +579,342 @@ pub fn list(el: &Element, ctx: &Ctx, path: &str) -> AnyElement {
                 cx.defer(move |cx| host.update(cx, |h, cx| h.fire(handler, Value::Nil, cx)));
             }
             range
-                .map(|ix| row(&host, &dock, &state, &info, tree, &menu, ix, row_height, cx))
+                .map(|ix| {
+                    row(
+                        &host, &dock, &state, &info, tree, &menu, &extra, ix, row_height, cx,
+                    )
+                })
                 .collect::<Vec<_>>()
         },
     )
     .track_scroll(&handle)
     .w_full();
     if let Some(max) = max_rows {
-        list.flex_none()
-            .h(row_height * count.min(*max) as f32)
-            .into_any_element()
+        with_header(
+            list.flex_none()
+                .h(row_height * count.min(*max) as f32)
+                .into_any_element(),
+            false,
+        )
     } else if *grow {
-        list.flex_1().min_h_0().into_any_element()
+        with_header(list.flex_1().min_h_0().into_any_element(), true)
     } else {
         // Not growing: as tall as its rows, up to a dozen.
-        list.h(row_height * count.min(12) as f32).into_any_element()
+        with_header(
+            list.h(row_height * count.min(12) as f32).into_any_element(),
+            false,
+        )
     }
+}
+
+/// A count or a dot at the top right of a widget's dock tab: a small
+/// pill in `badge_bg` (or its colour at 16%, as coloured badges are), or a
+/// 6px dot.
+fn tab_badge(host: &Host, badge: &gui_model::protocol::TabBadge, hl: Option<&str>) -> AnyElement {
+    let chrome = host.chrome;
+    let tok = crate::elements::token(&chrome, hl).or_else(|| {
+        host.style(hl)
+            .and_then(|s| s.fg)
+            .map(crate::elements::color)
+    });
+    let at = div().absolute().top(px(5.)).right(px(2.));
+    match badge {
+        gui_model::protocol::TabBadge::Dot => at
+            .size(px(6.))
+            .rounded_full()
+            .bg(tok.unwrap_or(chrome.panel_fg))
+            .into_any_element(),
+        gui_model::protocol::TabBadge::Count(text) => {
+            let (bg, fg) = match tok {
+                Some(c) => (crate::theme::alpha(c, 0.16), c),
+                None => (chrome.badge_bg, chrome.panel_fg),
+            };
+            let h = (host.ui.small * 1.15).round();
+            at.flex()
+                .items_center()
+                .justify_center()
+                .h(h)
+                .min_w(h)
+                .px(px(3.))
+                .rounded_full()
+                .bg(bg)
+                .text_color(fg)
+                .text_size(host.ui.small * 0.85)
+                .line_height(h)
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child(SharedString::from(text.clone()))
+                .into_any_element()
+        }
+    }
+}
+
+/// A table's columns and their widths (`None`: the one that takes the
+/// space left).
+#[derive(Clone)]
+struct Table {
+    id: String,
+    /// How many row actions the table has: room is kept for them.
+    actions: usize,
+    columns: Vec<Column>,
+    widths: Vec<Option<Pixels>>,
+}
+
+/// What a list's rows need besides the list's own handlers.
+struct RowExtra {
+    table: Option<Table>,
+    /// Rows drag to another place (`on_move`), in lists, not trees.
+    on_move: Option<HandlerId>,
+}
+
+/// The room `n` row actions take at the end of a row.
+fn actions_width(n: usize, row_height: Pixels) -> Pixels {
+    (row_height - px(4.)) * n as f32 + px(2.) * n.saturating_sub(1) as f32
+}
+
+/// Space between a table's columns.
+const COLUMN_GAP: f32 = 12.;
+/// The narrowest a column can be dragged to.
+const MIN_COLUMN: f32 = 32.;
+
+/// Each column's width: what the user dragged it to, else its own, else
+/// 120; one column (the first with `grow`, else the first without a
+/// width, else the last) takes the space left instead.
+fn column_widths(host: &Host, widget: &str, table: &str, cols: &[Column]) -> Vec<Option<Pixels>> {
+    let grow = cols
+        .iter()
+        .position(|c| c.grow)
+        .or_else(|| cols.iter().position(|c| c.width.is_none()))
+        .unwrap_or(cols.len().saturating_sub(1));
+    cols.iter()
+        .enumerate()
+        .map(|(i, c)| {
+            (i != grow).then(|| {
+                let key = gui_model::layout::column_key(widget, table, &c.key);
+                px(host
+                    .layout
+                    .saved
+                    .columns
+                    .get(&key)
+                    .copied()
+                    .or(c.width)
+                    .unwrap_or(120.))
+            })
+        })
+        .collect()
+}
+
+/// Cells laid out in a table's columns, for its header and its rows alike
+/// so they line up.
+fn table_cells(widths: &[Option<Pixels>], mut cell: impl FnMut(usize) -> AnyElement) -> gpui::Div {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .gap(px(COLUMN_GAP))
+        .overflow_hidden()
+        .children(widths.iter().enumerate().map(|(i, w)| {
+            let d = div().relative().h_full().flex().items_center().min_w_0();
+            match w {
+                Some(w) => d.w(*w).flex_none(),
+                None => d.flex_1().min_w(px(MIN_COLUMN)),
+            }
+            .child(cell(i))
+        }))
+}
+
+/// One cell's text: cut off with an ellipsis, numbers at the end.
+fn cell_text(host: &Host, spans: &[Span], align_end: bool, fill: Option<gpui::Hsla>) -> AnyElement {
+    let mono = crate::elements::any_mono(spans);
+    div()
+        .w_full()
+        .min_w_0()
+        .whitespace_nowrap()
+        .overflow_hidden()
+        .text_ellipsis()
+        .when(align_end, |d| d.text_right())
+        .when_some(host.mono.clone().filter(|_| mono), |d, f| d.font(f))
+        .child(if mono {
+            crate::elements::styled_in_mono(host, spans, fill)
+        } else {
+            styled_on(host, spans, fill)
+        })
+        .into_any_element()
+}
+
+/// A table's header: the column labels in `muted` medium weight over a
+/// hairline. A click sorts (`on_sort`), with an arrow on the sorted
+/// column; the edge between two columns drags to resize them (a
+/// double-click puts the width back).
+fn table_header(
+    ctx: &Ctx,
+    t: &Table,
+    sort: Option<&(String, bool)>,
+    on_sort: Option<HandlerId>,
+) -> AnyElement {
+    let chrome = ctx.chrome;
+    let ui = ctx.host.ui;
+    let header_id = format!("{}:{}:header", ctx.widget, t.id);
+    let cells = table_cells(&t.widths, |i| {
+        let col = &t.columns[i];
+        let sorted = sort.filter(|(k, _)| *k == col.key).map(|(_, desc)| *desc);
+        let mut label = div()
+            .id(SharedString::from(format!("{header_id}:{i}")))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(4.))
+            .w_full()
+            .min_w_0()
+            .h_full()
+            .when(col.align_end, |d| d.justify_end())
+            .child(
+                div()
+                    .min_w_0()
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .child(styled(ctx.host, &col.label)),
+            )
+            .when_some(sorted, |d, desc| {
+                d.child(crate::elements::icon_sized(
+                    ctx.host,
+                    if desc { "chevron-down" } else { "chevron-up" },
+                    px(12.),
+                    chrome.muted,
+                ))
+            });
+        if let Some(handler) = on_sort {
+            let host = ctx.entity.clone();
+            let key = col.key.clone();
+            let desc = sorted == Some(false);
+            label = label
+                .cursor_pointer()
+                .hover(move |s| s.text_color(chrome.panel_fg))
+                .on_click(move |_, _, cx| {
+                    let args = Value::Map(vec![
+                        ("key".into(), key.as_str().into()),
+                        ("desc".into(), desc.into()),
+                    ]);
+                    host.update(cx, |h, cx| h.fire(handler, args, cx));
+                });
+        }
+        let mut cell = div().w_full().h_full().child(label);
+        if let Some(width) = t.widths[i] {
+            let save = gui_model::layout::column_key(ctx.widget, &t.id, &col.key);
+            let state = ctx.state.clone();
+            let host = ctx.entity.clone();
+            let reset = save.clone();
+            let group = SharedString::from(format!("{header_id}:{i}:grip"));
+            let accent = chrome.accent;
+            cell = cell.child(
+                div()
+                    .id(group.clone())
+                    .group(group.clone())
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .right(px(-(COLUMN_GAP / 2. + 3.)))
+                    .w(px(6.))
+                    .flex()
+                    .justify_center()
+                    .cursor(gpui::CursorStyle::ResizeLeftRight)
+                    .child(
+                        div()
+                            .w(px(1.))
+                            .h_full()
+                            .group_hover(group, move |s| s.bg(accent)),
+                    )
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_drag(DraggedColumn, move |_, _, window, cx| {
+                        state.borrow_mut().col_drag =
+                            Some((save.clone(), window.mouse_position().x, width));
+                        cx.new(|_| crate::panes::NoPreview)
+                    })
+                    .on_click(move |e: &gpui::ClickEvent, _, cx| {
+                        if e.click_count() == 2 {
+                            host.update(cx, |h, cx| {
+                                if h.layout.saved.columns.remove(&reset).is_some() {
+                                    h.layout_changed(cx);
+                                }
+                            });
+                        }
+                    }),
+            );
+        }
+        cell.into_any_element()
+    });
+    // Resizing: the column follows the pointer; the width is saved when
+    // the button goes up, wherever that is.
+    let on_drag_move = {
+        let (state, host, dock) = (ctx.state.clone(), ctx.entity.clone(), ctx.dock.clone());
+        move |e: &gpui::DragMoveEvent<DraggedColumn>, _: &mut Window, cx: &mut App| {
+            let Some((key, x, width)) = state.borrow().col_drag.clone() else {
+                return;
+            };
+            let w = (width + (e.event.position.x - x)).max(px(MIN_COLUMN));
+            host.update(cx, |h, _| {
+                h.layout.saved.columns.insert(key, f32::from(w).round());
+            });
+            dock.update(cx, |_, cx| cx.notify()).ok();
+        }
+    };
+    let end_drag = {
+        let (state, host) = (ctx.state.clone(), ctx.entity.clone());
+        gpui::canvas(
+            |_, _, _| (),
+            move |_, _, window, _| {
+                let (state, host) = (state.clone(), host.clone());
+                window.on_mouse_event(move |_: &gpui::MouseUpEvent, phase, _, cx| {
+                    if phase != gpui::DispatchPhase::Capture || state.borrow().col_drag.is_none() {
+                        return;
+                    }
+                    state.borrow_mut().col_drag = None;
+                    host.update(cx, |h, cx| h.layout_changed(cx));
+                });
+            },
+        )
+        .absolute()
+        .size_0()
+    };
+    div()
+        .id(SharedString::from(header_id))
+        .relative()
+        .flex()
+        .flex_row()
+        .flex_none()
+        .items_center()
+        .w_full()
+        .h(ui.row)
+        .pl(px(8.))
+        .pr(px(8.))
+        .text_size(ui.small)
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .text_color(chrome.muted)
+        .border_b_1()
+        .border_color(chrome.border)
+        .gap(px(6.))
+        .child(end_drag)
+        .child(cells)
+        .when(t.actions > 0, |d| {
+            d.child(div().flex_none().w(actions_width(t.actions, ui.row)))
+        })
+        .on_drag_move(on_drag_move)
+        .into_any_element()
+}
+
+/// A table column's edge being dragged (what's dragged is in
+/// `DockState::col_drag`).
+struct DraggedColumn;
+
+/// A list row being dragged to another place (`on_move`).
+#[derive(Clone)]
+struct DraggedRow {
+    model: u64,
+    key: String,
+    ix: usize,
 }
 
 /// Bring a measured list's state up to date with its model: the rows
@@ -628,6 +998,7 @@ fn row(
     info: &ListInfo,
     tree: bool,
     menu: &Menu,
+    extra: &RowExtra,
     ix: usize,
     row_height: Pixels,
     cx: &App,
@@ -793,8 +1164,9 @@ fn row(
                 .into_any_element(),
         ));
     }
-    if item.busy {
-        el = el.child(lead(
+    // A spinner while it's busy, in the icon's place.
+    let icon_el = if item.busy {
+        Some(
             div()
                 .w(host.ui.icon)
                 .flex_none()
@@ -805,90 +1177,113 @@ fn row(
                     chrome.accent,
                 ))
                 .into_any_element(),
-        ));
-    } else if let Some(glyph) = &item.icon {
-        el = el.child(lead(icon(
-            host,
-            glyph,
-            item.icon_hl.as_deref(),
-            chrome.panel_fg,
-        )));
-    }
-    // `mono` sets the item's own text in the editor's font; its desc stays
-    // in the UI font.
-    let text: Vec<Span> = if item.mono {
-        item.text
-            .iter()
-            .map(|s| Span {
-                mono: true,
-                ..s.clone()
-            })
-            .collect()
-    } else {
-        item.text.clone()
-    };
-    if wrap {
-        // One paragraph: the text, then the desc in muted, wrapping
-        // together.
-        let mut spans = text;
-        if !item.desc.is_empty() {
-            spans.push(Span::plain("  "));
-            spans.extend(item.desc.iter().map(|s| Span {
-                hl: s.hl.clone().or_else(|| Some("gui.muted".into())),
-                ..s.clone()
-            }));
-        }
-        el = el.child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .child(styled_on(host, &spans, fill)),
-        );
-    } else {
-        // The label shrinks (with an ellipsis) only once the description,
-        // which takes the space left over, is gone. Truncation measures
-        // the text in its container's font, so mono text goes in a mono
-        // container to be cut with an ellipsis in the right place.
-        let mono = crate::elements::any_mono(&text);
-        el = el.child(
-            div()
-                .flex_shrink(1.)
-                .min_w_0()
-                .whitespace_nowrap()
-                .overflow_hidden()
-                .text_ellipsis()
-                .when_some(host.mono.clone().filter(|_| mono), |d, f| d.font(f))
-                .child(if mono {
-                    crate::elements::styled_in_mono(host, &text, fill)
-                } else {
-                    styled_on(host, &text, fill)
-                }),
-        );
-    }
-    el = if wrap {
-        el
-    } else if item.desc.is_empty() {
-        el.child(div().flex_1())
-    } else {
-        el.child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .overflow_hidden()
-                .text_ellipsis()
-                .text_color(muted)
-                .map(|d| {
-                    if crate::elements::any_mono(&item.desc)
-                        && let Some(f) = host.mono.clone()
-                    {
-                        d.font(f)
-                            .child(crate::elements::styled_in_mono(host, &item.desc, fill))
-                    } else {
-                        d.child(styled_on(host, &item.desc, fill))
-                    }
-                }),
         )
+    } else {
+        item.icon
+            .as_ref()
+            .map(|glyph| icon(host, glyph, item.icon_hl.as_deref(), chrome.panel_fg))
     };
+    if let Some(t) = &extra.table {
+        // A table's row: its cells in the columns, the icon in the first.
+        let mut icon_el = icon_el;
+        el = el.child(table_cells(&t.widths, |i| {
+            let col = &t.columns[i];
+            let spans = item.cells.get(&col.key).cloned().unwrap_or_default();
+            let text = cell_text(host, &spans, col.align_end, fill);
+            match icon_el.take().filter(|_| i == 0) {
+                Some(icon) => div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.))
+                    .w_full()
+                    .min_w_0()
+                    .child(icon)
+                    .child(text)
+                    .into_any_element(),
+                None => text,
+            }
+        }));
+    } else {
+        if let Some(icon) = icon_el {
+            el = el.child(lead(icon));
+        }
+        // `mono` sets the item's own text in the editor's font; its desc stays
+        // in the UI font.
+        let text: Vec<Span> = if item.mono {
+            item.text
+                .iter()
+                .map(|s| Span {
+                    mono: true,
+                    ..s.clone()
+                })
+                .collect()
+        } else {
+            item.text.clone()
+        };
+        if wrap {
+            // One paragraph: the text, then the desc in muted, wrapping
+            // together.
+            let mut spans = text;
+            if !item.desc.is_empty() {
+                spans.push(Span::plain("  "));
+                spans.extend(item.desc.iter().map(|s| Span {
+                    hl: s.hl.clone().or_else(|| Some("gui.muted".into())),
+                    ..s.clone()
+                }));
+            }
+            el = el.child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(styled_on(host, &spans, fill)),
+            );
+        } else {
+            // The label shrinks (with an ellipsis) only once the description,
+            // which takes the space left over, is gone. Truncation measures
+            // the text in its container's font, so mono text goes in a mono
+            // container to be cut with an ellipsis in the right place.
+            let mono = crate::elements::any_mono(&text);
+            el = el.child(
+                div()
+                    .flex_shrink(1.)
+                    .min_w_0()
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .when_some(host.mono.clone().filter(|_| mono), |d, f| d.font(f))
+                    .child(if mono {
+                        crate::elements::styled_in_mono(host, &text, fill)
+                    } else {
+                        styled_on(host, &text, fill)
+                    }),
+            );
+        }
+        el = if wrap {
+            el
+        } else if item.desc.is_empty() {
+            el.child(div().flex_1())
+        } else {
+            el.child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .text_color(muted)
+                    .map(|d| {
+                        if crate::elements::any_mono(&item.desc)
+                            && let Some(f) = host.mono.clone()
+                        {
+                            d.font(f)
+                                .child(crate::elements::styled_in_mono(host, &item.desc, fill))
+                        } else {
+                            d.child(styled_on(host, &item.desc, fill))
+                        }
+                    }),
+            )
+        };
+    }
     // Row actions: icon buttons on the hovered and the selected row.
     let actions: Vec<&MenuItem> = menu
         .row_actions
@@ -940,9 +1335,21 @@ fn row(
             }
             bar = bar.child(b);
         }
-        el = el.group(group).child(lead(bar.into_any_element()));
+        el = match &extra.table {
+            // A table keeps room for all its actions at the end of every
+            // row (and its header), so the columns line up.
+            Some(t) => el.group(group).child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .justify_end()
+                    .w(actions_width(t.actions, row_height))
+                    .child(bar),
+            ),
+            None => el.group(group).child(lead(bar.into_any_element())),
+        };
     }
-    if !item.badge.is_empty() {
+    if !item.badge.is_empty() && extra.table.is_none() {
         // Badges are short codes (git status letters, counts): monospace.
         // They can hold icons and status dots too.
         el = el.child(lead(
@@ -988,6 +1395,45 @@ fn row(
                 open(&host, &info, &key, Via::of_clicks(e.click_count()), cx);
             }
         });
+    }
+    if let Some(handler) = extra.on_move {
+        // Dragging a row to another: it takes that row's place, so the
+        // line shows on the side it goes in on.
+        let accent = chrome.accent;
+        let label = spans_text(&item.text);
+        let host = host_entity.clone();
+        let target = key.clone();
+        el = el
+            .on_drag(
+                DraggedRow {
+                    model,
+                    key: key.clone(),
+                    ix,
+                },
+                move |_, _, window, cx| {
+                    cx.new(|_| crate::elements::DragGhost::new(label.clone(), chrome, window))
+                },
+            )
+            .drag_over::<DraggedRow>(move |s, d, _, _| {
+                if d.model != model || d.ix == ix {
+                    s
+                } else if d.ix < ix {
+                    s.border_b_2().border_color(accent)
+                } else {
+                    s.border_t_2().border_color(accent)
+                }
+            })
+            .on_drop(move |d: &DraggedRow, _, cx| {
+                if d.model != model || d.ix == ix {
+                    return;
+                }
+                let args = Value::Map(vec![
+                    ("key".into(), d.key.as_str().into()),
+                    ("index".into(), (ix as u64 + 1).into()),
+                    ("target".into(), target.as_str().into()),
+                ]);
+                host.update(cx, |h, cx| h.fire(handler, args, cx));
+            });
     }
     if !menu.items.is_empty() || menu.function.is_some() {
         let (host, dock, state, info, menu) = (
@@ -1136,6 +1582,7 @@ impl DockView {
                     autofocus,
                     mono,
                     clear_on_submit,
+                    history,
                     ..
                 } = el
                 {
@@ -1149,7 +1596,7 @@ impl DockView {
                             on_submit: *on_submit,
                         },
                         *autofocus,
-                        (*mono, *clear_on_submit),
+                        (*mono, *clear_on_submit, history.clone()),
                     ));
                 }
             });
@@ -1172,7 +1619,9 @@ impl DockView {
             self.field_handlers.borrow_mut().remove(&name);
         }
         let mono_font = host.mono.clone();
-        for (name, value, placeholder, multiline, handlers, autofocus, (mono, clear)) in found {
+        for (name, value, placeholder, multiline, handlers, autofocus, (mono, clear, history)) in
+            found
+        {
             self.field_handlers
                 .borrow_mut()
                 .insert(name.clone(), handlers);
@@ -1220,6 +1669,7 @@ impl DockView {
                 f.chrome = chrome;
                 f.font = mono.then(|| mono_font.clone()).flatten();
                 f.clear_on_submit = clear;
+                f.set_history(history);
                 f.placeholder = placeholder.into();
                 if value != f.last_value {
                     if let Some(v) = &value {
@@ -1345,6 +1795,9 @@ impl DockView {
                     }),
                 None => tab.child(title),
             };
+            if let Some(badge) = &w.spec.badge {
+                tab = tab.child(tab_badge(host, badge, w.spec.badge_hl.as_deref()));
+            }
             bar = bar.child(tab);
         }
         bar.into_any_element()
@@ -2154,6 +2607,13 @@ fn element_key(
                     .and_then(|a| a.on_click)
                     .map(|h| (h, args_key(selected)));
             }
+            Element::Checkbox {
+                key: Some(k),
+                on_change: Some(h),
+                disabled: false,
+                checked,
+                ..
+            } if k == lhs => found = Some((*h, Value::Boolean(!checked))),
             Element::Select {
                 key: Some(k),
                 on_change: Some(h),

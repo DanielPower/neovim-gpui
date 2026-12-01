@@ -391,6 +391,7 @@ local function with_items(owner, el)
       end
     or open
   copy.on_select = wrap(el.on_select)
+  copy.on_move = wrap(el.on_move)
   if type(el.row_actions) == "table" then
     local actions = {}
     for i = 1, table.maxn(el.row_actions) do
@@ -561,7 +562,7 @@ serialize = function(owner, el)
     elseif k == "hl" or k:match("_hl$") then
       use_group(v)
       out[k] = v
-    elseif k == "actions" or k == "items" or k == "menu" or k == "row_actions" then
+    elseif k == "actions" or k == "items" or k == "menu" or k == "row_actions" or k == "columns" then
       local list = {}
       for i = 1, table.maxn(v) do
         list[#list + 1] = v[i] and serialize(owner, v[i]) or nil
@@ -656,6 +657,28 @@ M.list = element("list")
 --- A tree showing a tree_model. Same props as gui.list; clicking a node
 --- with children expands it, double-clicking opens it.
 M.tree = element("tree")
+
+--- A table: a list_model's items in columns, under a header. Props are a
+--- list's, and: columns ({ key, label, width (pixels), align = "end",
+--- grow }), id (names it, so the widths the user drags are kept), sort
+--- ({ key, desc }: an arrow on that column) and on_sort(args) (a header was
+--- clicked: args.key and args.desc; sort the model and set `sort`). Items
+--- give each column's text in `cells`: { name = "a.rs", size = "4 KB" }.
+function M.table(props)
+  props = props or {}
+  props.t = "list"
+  return props
+end
+
+--- A bar that fills as work gets done. Props: value (0 to 1, or nil for
+--- work of unknown length), label (above it, with the percent), hl (its
+--- colour; the accent by default).
+M.progress = element("progress")
+
+--- A checkbox. Props: label, desc (quieter text under it), checked,
+--- on_change(checked), disabled, tooltip, key (toggles it while the widget
+--- has focus).
+M.checkbox = element("checkbox")
 --- Rendered Markdown from a text_model, or from `text` (a string) for
 --- Markdown that isn't streamed. Props: model or text, grow, scroll (fill
 --- the space left and scroll by itself), scroll_to_line (scroll so the
@@ -850,7 +873,22 @@ local function register(w)
     icon = w.icon,
     keys = w._keys,
     key_descs = next(w._key_descs) and w._key_descs or vim.empty_dict(),
+    badge = w.badge,
+    badge_hl = w.badge_hl,
   })
+  use_group(w.badge_hl)
+end
+
+-- A dock tab's badge as the GUI takes it: a count as text, true for a
+-- dot, nothing for false, nil, 0 or "".
+local function tab_badge(b)
+  if b == true then
+    return true
+  elseif type(b) == "number" then
+    return b ~= 0 and tostring(b) or nil
+  elseif type(b) == "string" and b ~= "" then
+    return b
+  end
 end
 
 --- Make a widget (a panel) for the docks around the editor. It shows
@@ -893,6 +931,8 @@ function M.widget(spec)
     visible = false,
     _key_fns = {},
     _keys = {},
+    badge = tab_badge(spec.badge),
+    badge_hl = spec.badge_hl,
     _md = {},
     _key_descs = {},
   }, Widget)
@@ -971,6 +1011,12 @@ end
 function Widget:update(props)
   self.title = props.title or self.title
   self.icon = props.icon or self.icon
+  if props.badge ~= nil then
+    self.badge = tab_badge(props.badge)
+  end
+  if props.badge_hl ~= nil then
+    self.badge_hl = props.badge_hl or nil
+  end
   register(self)
 end
 
@@ -1199,6 +1245,7 @@ function StatusItem:set(content)
     tooltip = content.tooltip,
     on_click = content.on_click and handler(self, content.on_click) or nil,
     busy = content.busy and true or nil,
+    menu = content.menu and serialize(self, { t = "status_menu", menu = content.menu }).menu or nil,
   })
 end
 
@@ -1785,6 +1832,13 @@ local function norm_item(item)
     mono = item.mono or nil,
     wrap = item.wrap or nil,
   }
+  if item.cells then
+    local cells = {}
+    for k, v in pairs(item.cells) do
+      cells[tostring(k)] = spans(v)
+    end
+    out.cells = cells
+  end
   if item.actions then
     local ids = {}
     for i, id in ipairs(item.actions) do

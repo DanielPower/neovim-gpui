@@ -71,6 +71,12 @@ pub struct TextField {
     line_height: Pixels,
     /// The x a run of Up/Down presses keeps to.
     goal_x: Option<Pixels>,
+    /// Earlier entries, oldest first (`gui.input{ history }`), that Up and
+    /// Down walk in a one-line field; which one shows, and what was typed
+    /// before Up was first pressed.
+    history: Vec<String>,
+    history_at: Option<usize>,
+    draft: String,
 }
 
 impl TextField {
@@ -94,7 +100,43 @@ impl TextField {
             bounds: None,
             line_height: px(16.),
             goal_x: None,
+            history: Vec::new(),
+            history_at: None,
+            draft: String::new(),
         }
+    }
+
+    /// The entries Up and Down walk. A new list stops a walk in progress.
+    pub fn set_history(&mut self, history: Vec<String>) {
+        if history != self.history {
+            self.history = history;
+            self.history_at = None;
+        }
+    }
+
+    /// Up (`back`) or Down in the history: returns whether it moved. Down
+    /// past the newest entry brings back what was typed.
+    fn walk_history(&mut self, back: bool, cx: &mut Context<Self>) -> bool {
+        if self.multiline || self.history.is_empty() {
+            return false;
+        }
+        let next = match (self.history_at, back) {
+            (None, true) => {
+                self.draft = self.text.clone();
+                Some(self.history.len() - 1)
+            }
+            (None, false) => return false,
+            (Some(i), true) => Some(i.saturating_sub(1)),
+            (Some(i), false) => (i + 1 < self.history.len()).then_some(i + 1),
+        };
+        let text = match next {
+            Some(i) => self.history[i].clone(),
+            None => std::mem::take(&mut self.draft),
+        };
+        self.set_text(text.clone(), cx);
+        self.history_at = next;
+        cx.emit(FieldEvent::Changed(text));
+        true
     }
 
     /// Replace the text, cursor at the end, without telling the owner.
@@ -197,6 +239,7 @@ impl TextField {
             .or_else(|| self.marked.clone())
             .unwrap_or_else(|| self.selected.clone());
         self.text.replace_range(range.clone(), &new);
+        self.history_at = None;
         let at = range.start + new.len();
         self.selected = at..at;
         self.reversed = false;
@@ -211,6 +254,7 @@ impl TextField {
     }
 
     fn submit(&mut self, cx: &mut Context<Self>) {
+        self.history_at = None;
         if !self.clear_on_submit {
             self.marked = None;
             cx.emit(FieldEvent::Submitted(self.text.clone()));
@@ -263,6 +307,9 @@ impl TextField {
                 };
                 self.move_or_select(to, shift, cx);
                 true
+            }
+            "up" | "down" if self.walk_history(k.key == "up", cx) => {
+                return cx.stop_propagation();
             }
             "up" | "down" if self.multiline => {
                 let down = k.key == "down";
