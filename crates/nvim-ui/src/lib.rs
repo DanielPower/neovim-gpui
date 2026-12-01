@@ -644,6 +644,10 @@ local function default_mappings()
     map(all, "<C-0>", zoom(0), "reset zoom")
     map(all, "<C-S-n>", function() gui.new_window() end, "new window")
     map(all, "<C-S-o>", function() gui.open_folder() end, "open folder")
+    -- Ctrl+B and Ctrl+J are Neovim's own keys, so these take Shift too.
+    map(all, "<C-S-b>", function() gui.dock("toggle", "left") end, "toggle left panel")
+    map(all, "<C-M-S-b>", function() gui.dock("toggle", "right") end, "toggle right panel")
+    map(all, "<C-S-j>", function() gui.dock("toggle", "bottom") end, "toggle bottom panel")
   end
 end
 

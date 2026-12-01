@@ -60,8 +60,9 @@ as shapes, so borders and statuslines join up even with `'linespace'`.
 - Alt sends `<M-…>` on Linux. On macOS, Option types characters (é, ß),
   except on special keys like arrows, where it's `<M-…>`. Option counts as
   Meta whenever Cmd or Ctrl is held, so Cmd+Option+B is `<D-M-b>`.
-- Cmd+B, Cmd+Option+B and Cmd+J toggle the left, right and bottom docks on
-  macOS (`:Gpui toggle left|right|bottom` everywhere).
+- Cmd+B, Cmd+Option+B and Cmd+J toggle the left, right and bottom docks
+  (Ctrl+Shift+B, Ctrl+Shift+Alt+B and Ctrl+Shift+J on Linux and Windows;
+  `:Gpui toggle left|right|bottom` everywhere).
 - Cmd+= / Cmd+- / Cmd+0 zoom (Ctrl on Linux).
 - Cmd+N opens another window (Ctrl+Shift+N on Linux), Cmd+O opens a folder
   in a new window (Ctrl+Shift+O).

@@ -106,7 +106,7 @@ terminal. On top of that:
 
 | | macOS | Linux and Windows |
 | --- | --- | --- |
-| Toggle the left, right, bottom dock | Cmd+B, Cmd+Option+B, Cmd+J | `:Gpui toggle left\|right\|bottom` |
+| Toggle the left, right, bottom dock | Cmd+B, Cmd+Option+B, Cmd+J | Ctrl+Shift+B, Ctrl+Shift+Alt+B, Ctrl+Shift+J |
 | New window | Cmd+N | Ctrl+Shift+N |
 | Open a folder in a new window | Cmd+O | Ctrl+Shift+O |
 | Copy, paste | Cmd+C, Cmd+V | Ctrl+Shift+C, Ctrl+Shift+V |
