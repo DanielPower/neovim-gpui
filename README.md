@@ -193,6 +193,9 @@ Add `"hello"` to a dock in your layout and it's there. See
 - [Writing plugins](docs/plugins.md): the Lua API, with a screenshot of each element
 - [Design](docs/design.md): the visual rules for the app's chrome
 
+Inside the app, `:help neovim-gpui` has the essentials and
+`:checkhealth neovim_gpui` checks your setup.
+
 ## Development
 
 ```sh

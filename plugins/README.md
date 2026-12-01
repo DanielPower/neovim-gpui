@@ -35,8 +35,8 @@ end
 
 Each plugin's options are at the top of its `lua/gpui/<name>/init.lua`.
 Keys listed below work while the panel has focus; every button's tooltip
-shows its key too, and `?` in a panel lists them all. Outside neovim-gpui there's no `gpui` module, so keep
-the `setup()` calls inside the `if`.
+shows its key too, and `?` in a panel lists them all. Outside neovim-gpui
+there's no `gpui` module, so keep the `setup()` calls inside the `if`.
 
 ## File tree
 
@@ -229,7 +229,8 @@ beside it. Failures show in Problems. Add it to neotest's setup with
 
 Keys: `a` run all, `F` the current file, `n` the nearest test, `f` the
 failed ones, `d` debug the nearest (nvim-dap), `x` stop, `w` run on save;
-on a row `r` runs and `D` debugs it. `:Tests` focuses it.
+`R` looks again; on a row `r` runs and `D` debugs it. `:Tests` focuses
+it.
 
 ## Tasks
 
