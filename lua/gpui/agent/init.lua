@@ -2591,8 +2591,11 @@ local function view()
     others_waiting > 0 and gui.badge({ text = tostring(others_waiting), hl = "gui.warn" }) or nil,
     gui.spacer(),
     T.status == "running" and gui.button({ icon = "square", tooltip = "Stop", on_click = M.stop }) or nil,
-    gui.button({ icon = "history", tooltip = "All threads", on_click = M.history }),
-    gui.button({ icon = "plus", tooltip = "New thread", on_click = function()
+    -- Ctrl chords, so they work from the prompt too.
+    gui.button({ icon = "history", tooltip = "All threads", key = "<C-t>", on_click = function()
+      M.history()
+    end }),
+    gui.button({ icon = "plus", tooltip = "New thread", key = "<C-n>", on_click = function()
       M.new_thread()
     end }),
   })
