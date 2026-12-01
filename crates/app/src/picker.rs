@@ -131,7 +131,13 @@ impl PickerView {
             return;
         }
         let n = self.matches.len() as isize;
-        self.selected = ((self.selected as isize + delta).rem_euclid(n)) as usize;
+        let to = self.selected as isize + delta;
+        // A step wraps around the ends; a page stops at them.
+        self.selected = if delta.abs() == 1 {
+            to.rem_euclid(n)
+        } else {
+            to.clamp(0, n - 1)
+        } as usize;
         self.scroll
             .scroll_to_item(self.selected, ScrollStrategy::Nearest);
         cx.notify();
