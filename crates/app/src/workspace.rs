@@ -1077,11 +1077,11 @@ fn chunks_text(ui: &UiState, chunks: &[StyledChunk], chrome: Chrome) -> StyledTe
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (font, size) = {
+        let (font, font_size) = {
             let editor = self.editor.read(cx);
             (editor.ui_font(), editor.ui_metrics().text)
         };
-        crate::elements::set_tooltip_font(window, font, size, cx);
+        crate::elements::set_tooltip_font(window, font.clone(), font_size, cx);
         let editor = self.editor.read(cx);
         let tabs = buftabs::overlay(
             &self.host,
@@ -1094,8 +1094,6 @@ impl Render for Workspace {
             cx,
         );
         let chrome = Chrome::from_ui(editor.ui());
-        let font = editor.ui_font();
-        let font_size = editor.ui_metrics().text;
         let status_bar = self
             .host
             .read(cx)

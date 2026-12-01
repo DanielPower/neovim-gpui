@@ -5,7 +5,7 @@
 
 use gpui::{Bounds, Hsla, Pixels, Point, point, px, size};
 
-use super::{Item, Shape as PathBuilder};
+use super::{Item, Shape};
 
 /// Whether `c` is drawn by [`draw`] rather than by the font.
 pub fn is_drawn(c: char) -> bool {
@@ -123,7 +123,7 @@ impl<'a> Drawer<'a> {
         self.o + point(px(x), px(y))
     }
 
-    fn path(&mut self, path: PathBuilder) {
+    fn path(&mut self, path: Shape) {
         self.items.push(Item::Path(path, self.color));
     }
 
@@ -253,7 +253,7 @@ impl<'a> Drawer<'a> {
         };
         let dy = if vy_end > y { r } else { -r };
         let dx = if hx_end > x { r } else { -r };
-        let mut path = PathBuilder::stroke(px(t));
+        let mut path = Shape::stroke(px(t));
         path.move_to(self.p(x, vy_end));
         path.line_to(self.p(x, y + dy));
         path.arc_to(point(px(r), px(r)), px(0.), false, sweep, self.p(x + dx, y));
@@ -264,13 +264,13 @@ impl<'a> Drawer<'a> {
     fn diagonals(&mut self, c: char) {
         let (w, h) = (self.w, self.h);
         if c != '\u{2572}' {
-            let mut path = PathBuilder::stroke(px(self.light));
+            let mut path = Shape::stroke(px(self.light));
             path.move_to(self.p(0., h));
             path.line_to(self.p(w, 0.));
             self.path(path);
         }
         if c != '\u{2571}' {
-            let mut path = PathBuilder::stroke(px(self.light));
+            let mut path = Shape::stroke(px(self.light));
             path.move_to(self.p(0., 0.));
             path.line_to(self.p(w, h));
             self.path(path);
@@ -335,11 +335,11 @@ impl<'a> Drawer<'a> {
         };
         let points = [self.p(base, 0.), self.p(tip, h / 2.), self.p(base, h)];
         if matches!(c, '\u{E0B0}' | '\u{E0B2}') {
-            let mut path = PathBuilder::fill();
+            let mut path = Shape::fill();
             path.add_polygon(&points, true);
             self.path(path);
         } else {
-            let mut path = PathBuilder::stroke(px(self.light));
+            let mut path = Shape::stroke(px(self.light));
             path.add_polygon(&points, false);
             self.path(path);
         }

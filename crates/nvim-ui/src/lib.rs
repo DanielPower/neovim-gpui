@@ -687,10 +687,7 @@ pub fn config_disabled_extensions(config: &Value) -> Vec<String> {
 }
 
 fn int_param(params: &[Value], i: usize) -> Option<i64> {
-    match params.get(i)? {
-        Value::Ext(_, data) => rmpv::decode::read_value(&mut &data[..]).ok()?.as_i64(),
-        v => v.as_i64(),
-    }
+    params.get(i).and_then(redraw::decode_handle).map(|h| h.0)
 }
 
 /// A `leftcol` limit as the Lua sends it: negative (or absurdly large, with
@@ -734,7 +731,6 @@ pub fn decode_scrolled(params: &[Value]) -> Option<Scrolled> {
     })
 }
 
-/// Decode a [`VIEW_NOTIFICATION`]'s params: window, `leftcol`, its limit.
 /// The window and font scale from a [`HOVER_NOTIFICATION`].
 pub fn decode_hover(params: &[Value]) -> Option<(Handle, f32)> {
     let win = Handle(int_param(params, 0)?);
@@ -744,6 +740,7 @@ pub fn decode_hover(params: &[Value]) -> Option<(Handle, f32)> {
     (scale.is_finite() && scale > 0.0).then_some((win, scale))
 }
 
+/// Decode a [`VIEW_NOTIFICATION`]'s params: window, `leftcol`, its limit.
 pub fn decode_view(params: &[Value]) -> Option<(Handle, i64, Option<i64>)> {
     let int = |i| int_param(params, i);
     Some((Handle(int(0)?), int(1)?, max_leftcol(int(2)?)))

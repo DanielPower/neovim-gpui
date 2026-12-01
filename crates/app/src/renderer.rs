@@ -566,100 +566,97 @@ fn paint_items(
     window: &mut Window,
     cx: &mut App,
 ) {
-    {
-        for item in items {
-            match item {
-                Item::Rect(bounds, color) => window.paint_quad(fill(*bounds + origin, *color)),
-                Item::Panel {
-                    bounds,
-                    background,
-                    border,
-                    radius,
-                    shadow,
-                } => {
-                    if let Some(shadow) = *shadow {
-                        window.paint_drop_shadows(
-                            *bounds + origin,
-                            Corners::all(*radius),
-                            &[gpui::BoxShadow {
-                                color: shadow,
-                                offset: point(px(0.), px(8.)),
-                                blur_radius: px(24.),
-                                spread_radius: px(-4.),
-                                inset: false,
-                            }],
-                        );
-                    }
-                    window.paint_quad(quad(
+    for item in items {
+        match item {
+            Item::Rect(bounds, color) => window.paint_quad(fill(*bounds + origin, *color)),
+            Item::Panel {
+                bounds,
+                background,
+                border,
+                radius,
+                shadow,
+            } => {
+                if let Some(shadow) = *shadow {
+                    window.paint_drop_shadows(
                         *bounds + origin,
                         Corners::all(*radius),
-                        *background,
-                        Edges::all(px(1.)),
-                        *border,
-                        BorderStyle::Solid,
-                    ))
+                        &[gpui::BoxShadow {
+                            color: shadow,
+                            offset: point(px(0.), px(8.)),
+                            blur_radius: px(24.),
+                            spread_radius: px(-4.),
+                            inset: false,
+                        }],
+                    );
                 }
-                Item::Rounded(bounds, radius, color) => {
-                    window.paint_quad(fill(*bounds + origin, *color).corner_radii(*radius))
+                window.paint_quad(quad(
+                    *bounds + origin,
+                    Corners::all(*radius),
+                    *background,
+                    Edges::all(px(1.)),
+                    *border,
+                    BorderStyle::Solid,
+                ))
+            }
+            Item::Rounded(bounds, radius, color) => {
+                window.paint_quad(fill(*bounds + origin, *color).corner_radii(*radius))
+            }
+            Item::Icon(bounds, name, color) => {
+                if let Err(err) = window.paint_svg(
+                    *bounds + origin,
+                    crate::icons::path(name),
+                    crate::icons::get(name),
+                    gpui::TransformationMatrix::unit(),
+                    *color,
+                    cx,
+                ) {
+                    log::warn!("icon {name}: {err:#}");
                 }
-                Item::Icon(bounds, name, color) => {
-                    if let Err(err) = window.paint_svg(
-                        *bounds + origin,
-                        crate::icons::path(name),
-                        crate::icons::get(name),
-                        gpui::TransformationMatrix::unit(),
-                        *color,
-                        cx,
-                    ) {
-                        log::warn!("icon {name}: {err:#}");
-                    }
+            }
+            Item::Pill(bounds, color) => {
+                let radius = bounds.size.width.min(bounds.size.height) / 2.;
+                window.paint_quad(fill(*bounds + origin, *color).corner_radii(radius))
+            }
+            Item::Clip(bounds, items) => {
+                let mask = ContentMask {
+                    bounds: *bounds + origin,
+                };
+                window.with_content_mask(Some(mask), |window| {
+                    paint_items(items, origin, line_height, window, cx)
+                });
+            }
+            Item::Path(shape, color) => match shape.build(origin).build() {
+                Ok(path) => window.paint_path(path, *color),
+                Err(err) => log::warn!("failed to build a path: {err}"),
+            },
+            Item::CellText(pos, line, line_height) => {
+                if let Err(err) = line.paint(
+                    origin + *pos,
+                    *line_height,
+                    TextAlign::Left,
+                    None,
+                    window,
+                    cx,
+                ) {
+                    log::warn!("failed to paint text: {err}");
                 }
-                Item::Pill(bounds, color) => {
-                    let radius = bounds.size.width.min(bounds.size.height) / 2.;
-                    window.paint_quad(fill(*bounds + origin, *color).corner_radii(radius))
-                }
-                Item::Clip(bounds, items) => {
-                    let mask = ContentMask {
-                        bounds: *bounds + origin,
-                    };
-                    window.with_content_mask(Some(mask), |window| {
-                        paint_items(items, origin, line_height, window, cx)
-                    });
-                }
-                Item::Path(shape, color) => match shape.build(origin).build() {
-                    Ok(path) => window.paint_path(path, *color),
-                    Err(err) => log::warn!("failed to build a path: {err}"),
-                },
-                Item::CellText(pos, line, line_height) => {
-                    if let Err(err) = line.paint(
-                        origin + *pos,
-                        *line_height,
-                        TextAlign::Left,
-                        None,
-                        window,
-                        cx,
-                    ) {
-                        log::warn!("failed to paint text: {err}");
-                    }
-                }
-                Item::Text(pos, line) => {
-                    if let Err(err) = line.paint(
-                        origin + *pos,
-                        line_height,
-                        TextAlign::Left,
-                        None,
-                        window,
-                        cx,
-                    ) {
-                        log::warn!("failed to paint text: {err}");
-                    }
+            }
+            Item::Text(pos, line) => {
+                if let Err(err) = line.paint(
+                    origin + *pos,
+                    line_height,
+                    TextAlign::Left,
+                    None,
+                    window,
+                    cx,
+                ) {
+                    log::warn!("failed to paint text: {err}");
                 }
             }
         }
     }
 }
 
-/// A cell holding one character that [`boxdraw`] draws.
 /// A mid-scroll row's prefix and text without the border cells at each
 /// end (when `inset`), and the column the prefix then starts at.
 fn inset_parts<'r>(
@@ -993,7 +990,10 @@ impl Builder<'_> {
             );
             let text_area = Bounds::new(
                 row_origin(top as f32) + point(x0, px(0.)),
-                size(m.cell_width * (grid.width - rows.textoff) as f32, height),
+                size(
+                    m.cell_width * grid.width.saturating_sub(rows.textoff) as f32,
+                    height,
+                ),
             );
             let at = |y: f32, x: f32| row_origin(y) + point(m.cell_width * x, px(0.));
             let outer = std::mem::take(&mut self.frame.items);
@@ -1126,7 +1126,10 @@ impl Builder<'_> {
         while start < row.len() {
             let bg = self.ui.colors(row[start].hl).bg;
             let mut end = start + 1;
-            while end < row.len() && self.ui.colors(row[end].hl).bg == bg {
+            // Most neighbours share the highlight, which saves the lookup.
+            while end < row.len()
+                && (row[end].hl == row[end - 1].hl || self.ui.colors(row[end].hl).bg == bg)
+            {
                 end += 1;
             }
             if bg != default_bg {
@@ -1393,7 +1396,6 @@ impl Builder<'_> {
         }
     }
 
-    /// Draw the cursor at `(row, col)`, in cells from the frame's offset.
     /// The cursor's grid, and where its cell is drawn (riding along with a
     /// smooth scroll).
     fn cursor_box(&self) -> Option<(GridBox, Point<Pixels>)> {

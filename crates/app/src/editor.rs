@@ -34,6 +34,16 @@ use crate::renderer::{
 /// The smallest font zooming out goes to, in points.
 const MIN_FONT_SIZE: f32 = 6.0;
 
+/// What Neovim calls a mouse button (`nvim_input_mouse`), if it knows it.
+fn button_name(button: MouseButton) -> Option<&'static str> {
+    match button {
+        MouseButton::Left => Some("left"),
+        MouseButton::Right => Some("right"),
+        MouseButton::Middle => Some("middle"),
+        MouseButton::Navigate(_) => None,
+    }
+}
+
 /// A mouse button being held, and the grid the press landed on. Drags keep
 /// reporting against that grid, which is how Neovim resizes splits.
 #[derive(Clone, Copy)]
@@ -484,7 +494,6 @@ impl Editor {
         cx.notify();
     }
 
-    /// Run a command for a menu item, in whatever mode Neovim is in.
     /// Ask Neovim to quit, which closes the window (or just close it if
     /// Neovim isn't running).
     pub fn quit(&mut self, window: &mut Window) {
@@ -695,7 +704,7 @@ impl Editor {
                     .ui
                     .messages
                     .iter()
-                    .any(|m| m.serial == serial && !m.is_prompt())
+                    .any(|m| m.serial == serial && !m.is_confirm())
                 && self.ui.dismiss_message(serial)
             {
                 cx.notify();
@@ -718,11 +727,8 @@ impl Editor {
             self.send(|nvim| nvim.send_input(&format!("<Cmd>{command}<CR>")));
             return;
         }
-        let button = match event.button {
-            MouseButton::Left => "left",
-            MouseButton::Right => "right",
-            MouseButton::Middle => "middle",
-            MouseButton::Navigate(_) => return,
+        let Some(button) = button_name(event.button) else {
+            return;
         };
         if !self.ui.mouse_enabled {
             return;
@@ -757,9 +763,13 @@ impl Editor {
             self.report_mouse_move(event);
             return;
         };
-        let Some((r, c)) = self.cell_in_grid(drag.grid, self.local(event.position)) else {
-            return;
-        };
+        if let Some(cell) = self.cell_in_grid(drag.grid, self.local(event.position)) {
+            self.drag_to(drag, cell, event);
+        }
+    }
+
+    /// Tell Neovim a held button moved onto `cell` of the drag's grid.
+    fn drag_to(&mut self, drag: MouseDrag, (r, c): (i64, i64), event: &MouseMoveEvent) {
         if (r, c) == drag.last_cell {
             return;
         }
@@ -770,6 +780,13 @@ impl Editor {
             last_cell: (r, c),
             ..drag
         });
+    }
+
+    /// Tell Neovim the drag's button was let go over `cell` of its grid.
+    fn release(&mut self, drag: MouseDrag, (r, c): (i64, i64), event: &MouseUpEvent) {
+        let mods = mouse_modifiers(&event.modifiers);
+        let (row, col) = (r.max(0) as u64, c.max(0) as u64);
+        self.send(|nvim| nvim.send_mouse(drag.button, "release", &mods, drag.grid, row, col));
     }
 
     fn tab_hit(&self, position: Point<Pixels>) -> Option<TabHit> {
@@ -820,12 +837,10 @@ impl Editor {
     fn mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         let Some(drag) = self.drag.take() else { return };
         cx.notify();
-        let (r, c) = self
+        let cell = self
             .cell_in_grid(drag.grid, self.local(event.position))
             .unwrap_or(drag.last_cell);
-        let mods = mouse_modifiers(&event.modifiers);
-        let (row, col) = (r.max(0) as u64, c.max(0) as u64);
-        self.send(|nvim| nvim.send_mouse(drag.button, "release", &mods, drag.grid, row, col));
+        self.release(drag, cell, event);
     }
 
     /// A window position as a cell of `grid`, which may lie outside it.
@@ -1053,11 +1068,11 @@ impl Editor {
     /// Start a timer for each new message that should go away on its own.
     /// Prompts (like "Press ENTER" or `confirm()`) stay until Neovim clears them.
     fn schedule_message_dismissal(&mut self, cx: &mut Context<Self>) {
-        let live: std::collections::HashSet<u64> =
-            self.ui.messages.iter().map(|m| m.serial).collect();
-        self.timed_messages.retain(|s| live.contains(s));
+        let messages = &self.ui.messages;
+        self.timed_messages
+            .retain(|s| messages.iter().any(|m| m.serial == *s));
         for message in &self.ui.messages {
-            if message.is_prompt()
+            if message.is_confirm()
                 || message.stays_until_key()
                 || !self.timed_messages.insert(message.serial)
             {
@@ -1159,11 +1174,8 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         self.focus_handle.focus(window, cx);
-        let button = match event.button {
-            MouseButton::Left => "left",
-            MouseButton::Right => "right",
-            MouseButton::Middle => "middle",
-            MouseButton::Navigate(_) => return,
+        let Some(button) = button_name(event.button) else {
+            return;
         };
         if !self.ui.mouse_enabled {
             return;
@@ -1179,33 +1191,21 @@ impl Editor {
     }
 
     /// The mouse moved over an external window's grid, maybe dragging.
-    pub fn grid_mouse_move(&mut self, event: &MouseMoveEvent, grid: GridId, (r, c): (i64, i64)) {
-        let Some(drag) = self.drag.filter(|d| d.grid == grid) else {
-            return;
-        };
-        if (r, c) == drag.last_cell {
-            return;
+    pub fn grid_mouse_move(&mut self, event: &MouseMoveEvent, grid: GridId, cell: (i64, i64)) {
+        if let Some(drag) = self.drag.filter(|d| d.grid == grid) {
+            self.drag_to(drag, cell, event);
         }
-        let mods = mouse_modifiers(&event.modifiers);
-        let (row, col) = (r.max(0) as u64, c.max(0) as u64);
-        self.send(|nvim| nvim.send_mouse(drag.button, "drag", &mods, drag.grid, row, col));
-        self.drag = Some(MouseDrag {
-            last_cell: (r, c),
-            ..drag
-        });
     }
 
     /// A button let go over an external window's grid.
-    pub fn grid_mouse_up(&mut self, event: &MouseUpEvent, grid: GridId, (r, c): (i64, i64)) {
+    pub fn grid_mouse_up(&mut self, event: &MouseUpEvent, grid: GridId, cell: (i64, i64)) {
         let Some(drag) = self.drag.take() else { return };
-        let (r, c) = if drag.grid == grid {
-            (r, c)
+        let cell = if drag.grid == grid {
+            cell
         } else {
             drag.last_cell
         };
-        let mods = mouse_modifiers(&event.modifiers);
-        let (row, col) = (r.max(0) as u64, c.max(0) as u64);
-        self.send(|nvim| nvim.send_mouse(drag.button, "release", &mods, drag.grid, row, col));
+        self.release(drag, cell, event);
     }
 
     /// Tell Neovim where the completion menu is when that changes, so it
@@ -1569,7 +1569,7 @@ impl Render for Editor {
             && neovim_size != Some(self.requested_size)
             && let Some(frame) = self.last_frame.clone()
         {
-            return self.frame_view(frame, window, cx);
+            return self.frame_view(frame, cx);
         }
         self.hold_until = None;
         self.schedule_message_dismissal(cx);
@@ -1618,7 +1618,7 @@ impl Render for Editor {
         self.grid_boxes = std::mem::take(&mut frame.grid_boxes);
         let frame = Rc::new(frame);
         self.last_frame = Some(frame.clone());
-        self.frame_view(frame, window, cx)
+        self.frame_view(frame, cx)
     }
 }
 
@@ -1628,13 +1628,7 @@ const HOLD_FOR_LAYOUT: Duration = Duration::from_millis(150);
 
 impl Editor {
     /// The editor's element: input handling, and `frame` painted.
-    fn frame_view(
-        &mut self,
-        frame: Rc<Frame>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> gpui::AnyElement {
-        let _ = window;
+    fn frame_view(&mut self, frame: Rc<Frame>, cx: &mut Context<Self>) -> gpui::AnyElement {
         let entity = cx.entity();
         let focus_handle = self.focus_handle.clone();
         let pointer = self.pointer;

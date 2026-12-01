@@ -164,7 +164,6 @@ pub enum RedrawEvent {
     HlAttrDefine {
         id: HlId,
         attrs: HlAttrs,
-        info: Vec<Value>,
     },
     HlGroupSet {
         name: String,
@@ -347,10 +346,9 @@ pub enum RedrawEvent {
         buffers: Vec<BufferInfo>,
     },
 
-    /// An event we don't decode yet. `args` holds each invocation's argument list.
+    /// An event we don't decode yet.
     Unknown {
         name: String,
-        args: Vec<Value>,
     },
 }
 
@@ -440,12 +438,7 @@ fn decode_event(name: &str, args: &[Value]) -> Result<RedrawEvent, DecodeError> 
         "hl_attr_define" => {
             let id = a.u64()?;
             let attrs = decode_hl_attrs(a.value()?);
-            let _cterm = a.value()?;
-            let info = a
-                .opt_value()
-                .and_then(|v| v.as_array().cloned())
-                .unwrap_or_default();
-            E::HlAttrDefine { id, attrs, info }
+            E::HlAttrDefine { id, attrs }
         }
         "hl_group_set" => E::HlGroupSet {
             name: a.string()?,
@@ -543,7 +536,7 @@ fn decode_event(name: &str, args: &[Value]) -> Result<RedrawEvent, DecodeError> 
         },
 
         "cmdline_show" => E::CmdlineShow {
-            content: decode_styled(name, a.clone_value()?)?,
+            content: decode_styled(name, a.value()?)?,
             pos: a.u64()?,
             firstc: a.string()?,
             prompt: a.string()?,
@@ -572,7 +565,7 @@ fn decode_event(name: &str, args: &[Value]) -> Result<RedrawEvent, DecodeError> 
             E::CmdlineBlockShow { lines }
         }
         "cmdline_block_append" => E::CmdlineBlockAppend {
-            line: decode_styled(name, a.clone_value()?)?,
+            line: decode_styled(name, a.value()?)?,
         },
         "cmdline_block_hide" => E::CmdlineBlockHide,
 
@@ -610,7 +603,7 @@ fn decode_event(name: &str, args: &[Value]) -> Result<RedrawEvent, DecodeError> 
 
         "msg_show" => E::MsgShow {
             kind: a.string()?,
-            content: decode_styled(name, a.clone_value()?)?,
+            content: decode_styled(name, a.value()?)?,
             replace_last: a.bool()?,
             history: a.opt_value().and_then(Value::as_bool).unwrap_or(false),
             append: a.opt_value().and_then(Value::as_bool).unwrap_or(false),
@@ -623,13 +616,13 @@ fn decode_event(name: &str, args: &[Value]) -> Result<RedrawEvent, DecodeError> 
         },
         "msg_clear" => E::MsgClear,
         "msg_showmode" => E::MsgShowmode {
-            content: decode_styled(name, a.clone_value()?)?,
+            content: decode_styled(name, a.value()?)?,
         },
         "msg_showcmd" => E::MsgShowcmd {
-            content: decode_styled(name, a.clone_value()?)?,
+            content: decode_styled(name, a.value()?)?,
         },
         "msg_ruler" => E::MsgRuler {
-            content: decode_styled(name, a.clone_value()?)?,
+            content: decode_styled(name, a.value()?)?,
         },
         "msg_history_show" => {
             let raw = a.array()?;
@@ -707,7 +700,6 @@ fn decode_event(name: &str, args: &[Value]) -> Result<RedrawEvent, DecodeError> 
 
         _ => E::Unknown {
             name: name.to_owned(),
-            args: args.to_vec(),
         },
     };
     Ok(event)
@@ -740,8 +732,7 @@ fn decode_cells(a: &Args, raw: &[Value]) -> Result<Vec<GridLineCell>, DecodeErro
     Ok(cells)
 }
 
-/// Decode `[[attr, text, hl_id], ...]` chunks. `attr` is an attribute id with
-/// `ext_linegrid`; older-style attribute dicts are treated as the default.
+/// Decode `[[attr, text, hl_id], ...]` chunks, `attr` being an attribute id.
 fn decode_styled(event: &str, value: &Value) -> Result<StyledText, DecodeError> {
     let err = |reason: &str| DecodeError {
         event: event.to_owned(),
@@ -842,11 +833,6 @@ impl<'a> Args<'a> {
             event: self.event.to_owned(),
             reason: reason.into(),
         }
-    }
-
-    /// The next argument, without tying it to a mutable borrow of `self`.
-    fn clone_value(&mut self) -> Result<&'a Value, DecodeError> {
-        self.value()
     }
 
     fn value(&mut self) -> Result<&'a Value, DecodeError> {

@@ -340,17 +340,13 @@ impl Message {
 
     /// The question of a `confirm()` or `:s///c` prompt, answered on the
     /// command line.
+    /// Prompts wait for an answer, so they must stay up until Neovim clears them.
     pub fn is_confirm(&self) -> bool {
         matches!(self.kind.as_str(), "confirm" | "confirm_sub")
     }
 
     pub fn is_search_count(&self) -> bool {
         self.kind == "search_count"
-    }
-
-    /// Prompts wait for an answer, so they must stay up until Neovim clears them.
-    pub fn is_prompt(&self) -> bool {
-        matches!(self.kind.as_str(), "confirm" | "confirm_sub")
     }
 
     /// What a typed command was asked to show (`:ls`, `:echo`, `:!cmd`,
@@ -370,7 +366,7 @@ impl Message {
                     | "shell_out"
                     | "shell_err"
                     | "shell_ret"
-            ) || crate::redraw::styled_plain(&self.content).contains('\n'))
+            ) || self.content.iter().any(|c| c.text.contains('\n')))
     }
 }
 
@@ -973,19 +969,6 @@ impl UiState {
         }
     }
 
-    /// The topmost grid at a position given in global-grid cells, with the cell
-    /// relative to that grid. Falls back to the global grid.
-    pub fn grid_at(&self, row: f64, col: f64) -> Option<(GridId, u64, u64)> {
-        for (grid_id, (r0, c0)) in self.draw_order().into_iter().rev() {
-            let grid = &self.grids[&grid_id];
-            let (r, c) = (row - r0, col - c0);
-            if r >= 0.0 && c >= 0.0 && r < grid.height as f64 && c < grid.width as f64 {
-                return Some((grid_id, r as u64, c as u64));
-            }
-        }
-        None
-    }
-
     /// What kind of window border a global-grid cell is, worked out from the
     /// window layout rather than highlights: with `laststatus=3` the borders
     /// between stacked windows use `WinSeparator` just like side-by-side ones,
@@ -1126,11 +1109,7 @@ impl UiState {
     /// The cursor's position in global-grid cells, if its grid is visible.
     pub fn cursor_screen_pos(&self) -> Option<(f64, f64)> {
         let cursor = self.cursor?;
-        let (row, col) = if cursor.grid == GLOBAL_GRID {
-            (0.0, 0.0)
-        } else {
-            self.grid_origin(cursor.grid)?
-        };
+        let (row, col) = self.grid_origin(cursor.grid)?;
         // The cursor rides along with a smooth scroll.
         let visual_row = self.visual_row(cursor.grid, cursor.row as usize) as f64;
         let visual_col = self.visual_col(cursor.grid, cursor.row as usize, cursor.col as usize);
@@ -1290,7 +1269,6 @@ mod tests {
                 reverse: true,
                 ..Default::default()
             },
-            info: vec![],
         });
         assert_eq!(
             ui.colors(0),
@@ -1338,51 +1316,6 @@ mod tests {
         }
         let order: Vec<_> = ui.draw_order().into_iter().map(|(g, _)| g).collect();
         assert_eq!(order, vec![1, 6, 5]);
-    }
-
-    #[test]
-    fn grid_at_finds_the_topmost_grid() {
-        let mut ui = UiState::new();
-        ui.apply(RedrawEvent::GridResize {
-            grid: 1,
-            width: 80,
-            height: 24,
-        });
-        ui.apply(RedrawEvent::GridResize {
-            grid: 2,
-            width: 80,
-            height: 22,
-        });
-        ui.apply(RedrawEvent::GridResize {
-            grid: 4,
-            width: 10,
-            height: 3,
-        });
-        ui.apply(RedrawEvent::WinPos {
-            grid: 2,
-            win: Handle(1000),
-            start_row: 0,
-            start_col: 0,
-            width: 80,
-            height: 22,
-        });
-        ui.apply(RedrawEvent::WinFloatPos {
-            grid: 4,
-            win: Handle(1001),
-            anchor: "NW".into(),
-            anchor_grid: 1,
-            anchor_row: 5.0,
-            anchor_col: 20.0,
-            mouse_enabled: true,
-            zindex: 50,
-            compindex: 1,
-            screen_pos: (5, 20),
-        });
-        assert_eq!(ui.grid_at(6.5, 21.2), Some((4, 1, 1)));
-        assert_eq!(ui.grid_at(3.0, 4.0), Some((2, 3, 4)));
-        // The statusline row belongs to the global grid.
-        assert_eq!(ui.grid_at(22.0, 4.0), Some((1, 22, 4)));
-        assert_eq!(ui.grid_at(30.0, 4.0), None);
     }
 
     #[test]

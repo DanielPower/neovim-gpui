@@ -235,13 +235,12 @@ fn is_zero_width(c: char) -> bool {
 }
 
 /// Lay out highlighted text as rows of cells, wrapping at `width` (and at
-/// newlines). Highlight 0 ("no highlight") becomes `base`.
+/// newlines).
 ///
 /// If `mark` is a byte offset into the text, returns the cell it lands on, for
 /// placing a cursor.
 fn layout_cells(
     chunks: &[StyledChunk],
-    base: HlId,
     width: usize,
     mark: Option<usize>,
 ) -> (Vec<Vec<Cell>>, Option<(usize, usize)>) {
@@ -250,7 +249,7 @@ fn layout_cells(
     let mut byte = 0;
     let mut marked = None;
     for chunk in chunks {
-        let hl = if chunk.hl == 0 { base } else { chunk.hl };
+        let hl = chunk.hl;
         for c in chunk.text.chars() {
             if mark == Some(byte) {
                 marked = Some((rows.len() - 1, rows.last().unwrap().len()));
@@ -309,10 +308,6 @@ fn layout_cells(
         rows.pop();
     }
     (rows, marked)
-}
-
-fn row_width(row: &[Cell]) -> usize {
-    row.len()
 }
 
 impl Builder<'_> {
@@ -647,7 +642,6 @@ impl Builder<'_> {
         let ui = self.ui;
         let cmdline = ui.active_cmdline()?;
         let c = self.chrome;
-        let base = 0;
 
         // What the prompt asks, shown above the input line, and its choices.
         let choices = prompt_choices(&cmdline.prompt);
@@ -703,13 +697,13 @@ impl Builder<'_> {
         let block: Vec<Vec<Cell>> = confirm
             .map(|m| &m.content)
             .chain(&self.ui.cmdline_block)
-            .flat_map(|line| layout_cells(line, base, max_cols, None).0)
+            .flat_map(|line| layout_cells(line, max_cols, None).0)
             .collect();
-        let (lines, cursor) = layout_cells(&chunks, base, max_cols, Some(cursor_byte));
+        let (lines, cursor) = layout_cells(&chunks, max_cols, Some(cursor_byte));
         let content_cols = block
             .iter()
             .chain(&lines)
-            .map(|r| row_width(r))
+            .map(|r| r.len())
             .max()
             .unwrap_or(0)
             + 1;
@@ -1252,7 +1246,6 @@ impl Builder<'_> {
             return;
         }
         let c = self.chrome;
-        let base = 0;
         let max_w = (self.area_right() * 0.6).clamp(px(240.), px(720.));
         let max_cols =
             ((max_w / self.m.cell_width).floor() as usize).min(self.cols.saturating_sub(8).max(10));
@@ -1273,7 +1266,7 @@ impl Builder<'_> {
             return;
         }
         for message in shown {
-            let (mut rows, _) = layout_cells(&message.content, base, max_cols, None);
+            let (mut rows, _) = layout_cells(&message.content, max_cols, None);
             // Keep huge outputs (`:ls`, `:set all`) to their last lines, and
             // say how much was left out.
             let max_rows = (self.rows / 2).max(3);
@@ -1286,7 +1279,7 @@ impl Builder<'_> {
                 (Some(ICON_ERROR), c.error)
             } else if message.is_warning() {
                 (Some(ICON_WARNING), c.warn)
-            } else if message.is_prompt() {
+            } else if message.is_confirm() {
                 (Some(ICON_QUESTION), c.accent)
             } else {
                 (None, c.muted)
@@ -1301,7 +1294,7 @@ impl Builder<'_> {
             let note = (hidden > 0).then(|| format!("\u{2026} {hidden} more lines, see :messages"));
             let extra_lines = note.is_some() as usize;
             let line_h = self.uim.small + px(8.);
-            let cols = rows.iter().map(|r| row_width(r)).max().unwrap_or(1).max(1);
+            let cols = rows.iter().map(|r| r.len()).max().unwrap_or(1).max(1);
             let mut text_w = self.m.cell_width * cols as f32;
             // The note is a line of its own: room for it too.
             if let Some(note) = &note {
@@ -1367,11 +1360,10 @@ impl Builder<'_> {
             return;
         };
         let c = self.chrome;
-        let base = 0;
         let cols = self.cols.saturating_sub(8).clamp(10, 120);
         let mut rows: Vec<Vec<Cell>> = entries
             .iter()
-            .flat_map(|(_, content)| layout_cells(content, base, cols, None).0)
+            .flat_map(|(_, content)| layout_cells(content, cols, None).0)
             .collect();
         if rows.is_empty() {
             rows.push(Vec::new());
@@ -1559,14 +1551,13 @@ mod tests {
 
     #[test]
     fn wraps_at_width_and_newlines() {
-        let (rows, _) = layout_cells(&[chunk("abcdef\ngh")], 5, 4, None);
+        let (rows, _) = layout_cells(&[chunk("abcdef\ngh")], 4, None);
         assert_eq!(text(&rows), ["abcd", "ef", "gh"]);
-        assert!(rows.iter().flatten().all(|c| c.hl == 5));
     }
 
     #[test]
     fn wide_characters_take_two_cells_and_wrap_whole() {
-        let (rows, _) = layout_cells(&[chunk("ab日本")], 0, 3, None);
+        let (rows, _) = layout_cells(&[chunk("ab日本")], 3, None);
         assert_eq!(text(&rows), ["ab", "日", "本"]);
         assert_eq!(rows[1].len(), 2);
     }
@@ -1575,13 +1566,10 @@ mod tests {
     fn mark_finds_the_cursor_cell() {
         let chunks = [chunk(":"), chunk("e 日x")];
         // Byte offsets: ':'=0 'e'=1 ' '=2 '日'=3..6 'x'=6, end=7.
-        assert_eq!(layout_cells(&chunks, 0, 80, Some(6)).1, Some((0, 5)));
-        assert_eq!(layout_cells(&chunks, 0, 80, Some(7)).1, Some((0, 6)));
+        assert_eq!(layout_cells(&chunks, 80, Some(6)).1, Some((0, 5)));
+        assert_eq!(layout_cells(&chunks, 80, Some(7)).1, Some((0, 6)));
         // At the end of a row that wrapped, the cursor goes to the next row.
-        assert_eq!(
-            layout_cells(&[chunk("abcd")], 0, 4, Some(4)).1,
-            Some((1, 0))
-        );
+        assert_eq!(layout_cells(&[chunk("abcd")], 4, Some(4)).1, Some((1, 0)));
     }
 
     #[test]
