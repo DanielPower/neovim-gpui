@@ -682,6 +682,7 @@ end)
 test("markdown links: on_link, or a path opens at its heading", function()
   local dir = vim.fn.tempname()
   vim.fn.mkdir(dir, "p")
+  dir = vim.uv.fs_realpath(dir)
   vim.fn.writefile({ "# Top", "", "text", "", "## Second part", "more" }, dir .. "/b.md")
   local doc = gui.text_model()
   local got = {}
