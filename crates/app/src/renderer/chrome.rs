@@ -644,7 +644,8 @@ impl Builder<'_> {
     /// question goes above that line, and a prompt's choices are key hints
     /// under it. Returns the palette's bounds, for the completion menu.
     pub(super) fn cmdline(&mut self, was_below: bool) -> Option<CmdlineAnchor> {
-        let cmdline = self.ui.active_cmdline()?.clone();
+        let ui = self.ui;
+        let cmdline = ui.active_cmdline()?;
         let c = self.chrome;
         let base = 0;
 
@@ -1059,7 +1060,8 @@ impl Builder<'_> {
 
     /// Command-line completion: rows under the palette, its width.
     fn wildmenu(&mut self, anchor: CmdlineAnchor) {
-        let Some(pum) = self.ui.popupmenu.clone() else {
+        let ui = self.ui;
+        let Some(pum) = &ui.popupmenu else {
             return;
         };
         let c = self.chrome;
@@ -1122,7 +1124,8 @@ impl Builder<'_> {
     /// Completion in the editor: kind icon, the word in the editor's font,
     /// and the kind or menu text on the right.
     fn completion(&mut self, anchor: Point<Pixels>) {
-        let Some(pum) = self.ui.popupmenu.clone() else {
+        let ui = self.ui;
+        let Some(pum) = &ui.popupmenu else {
             return;
         };
         let c = self.chrome;

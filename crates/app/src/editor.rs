@@ -74,6 +74,8 @@ pub struct Editor {
     /// The 'guifont' value last checked for missing fonts, so each is
     /// reported once.
     warned_guifont: Option<String>,
+    /// `guifont`, zoom and `linespace` that `metrics` was made for.
+    metrics_key: Option<(String, i32, i64)>,
     /// Font size change from zooming, in points.
     zoom: i32,
     /// The UI font and density from `g:neovim_gpui`.
@@ -86,12 +88,18 @@ pub struct Editor {
     buffer_state: BufferState,
     /// What the window title, edited marker and document path were last set to.
     shown_title: Option<(String, bool, Option<std::path::PathBuf>)>,
+    /// What `shown_title` was worked out from: Neovim's title, the buffer's
+    /// name and type, and whether it's modified.
+    title_key: Option<(Option<String>, String, String, bool)>,
     /// The mouse pointer for where it is now.
     pointer: CursorStyle,
     /// Last cell a plain mouse move was reported in, for 'mousemoveevent'.
     last_move_cell: Option<(GridId, u64, u64)>,
     /// Wakes the view for the next blink.
     _blink_task: Option<gpui::Task<()>>,
+    /// When `_blink_task` wakes: the cursor activity it was timed from and
+    /// milliseconds after it, so frames in between don't respawn it.
+    blink_due: Option<(Instant, u128)>,
     default_font: FontSettings,
     installed_fonts: Vec<String>,
     metrics: Metrics,
@@ -243,14 +251,17 @@ impl Editor {
             zoom: 0,
             ui_settings: Default::default(),
             warned_guifont: None,
+            metrics_key: None,
             focused: true,
             cursor_on: true,
             scrollbars: HashMap::new(),
             external_sizes: HashMap::new(),
             cursor_activity: Instant::now(),
             _blink_task: None,
+            blink_due: None,
             buffer_state: BufferState::default(),
             shown_title: None,
+            title_key: None,
             pointer: CursorStyle::Arrow,
             last_move_cell: None,
             default_font,
@@ -348,7 +359,19 @@ impl Editor {
 
     /// Recompute cell metrics if `guifont` or `linespace` changed.
     fn update_metrics(&mut self, window: &Window) {
-        let guifont = self.ui.option_str("guifont").unwrap_or("").to_string();
+        let guifont = self.ui.option_str("guifont").unwrap_or("");
+        let linespace = self.ui.option_i64("linespace").unwrap_or(0);
+        // Resolving fonts walks the installed list, so skip it on frames
+        // where nothing it depends on changed.
+        if let Some((font, zoom, space)) = &self.metrics_key
+            && font == guifont
+            && *zoom == self.zoom
+            && *space == linespace
+        {
+            return;
+        }
+        let guifont = guifont.to_string();
+        self.metrics_key = Some((guifont.clone(), self.zoom, linespace));
         let (settings, missing) = match FontSettings::from_guifont(&guifont) {
             Some(f) => f.split_installed(&self.installed_fonts),
             None => (None, Vec::new()),
@@ -369,7 +392,6 @@ impl Editor {
         }
         let mut settings = settings;
         settings.size = (settings.size + px(self.zoom as f32)).max(px(MIN_FONT_SIZE));
-        let linespace = self.ui.option_i64("linespace").unwrap_or(0);
         if settings != self.metrics.settings || linespace != self.metrics.linespace {
             log::info!(
                 "font: {} at {} (linespace {linespace})",
@@ -395,6 +417,22 @@ impl Editor {
     /// the current buffer. A user who sets 'title' gets Neovim's title.
     fn sync_title(&mut self, window: &mut Window) {
         let state = &self.buffer_state;
+        // Checking the path touches the disk, so only redo this when its
+        // inputs change.
+        if let Some((title, name, buftype, modified)) = &self.title_key
+            && *title == self.ui.title
+            && *name == state.name
+            && *buftype == state.buftype
+            && *modified == state.modified
+        {
+            return;
+        }
+        self.title_key = Some((
+            self.ui.title.clone(),
+            state.name.clone(),
+            state.buftype.clone(),
+            state.modified,
+        ));
         // Neovim only sends a title when 'title' is set.
         let title = match &self.ui.title {
             Some(title) if !title.is_empty() => title.clone(),
@@ -419,9 +457,16 @@ impl Editor {
         let blink = self.ui.cursor_style().blink.filter(|_| self.focused);
         let Some(blink) = blink else {
             self._blink_task = None;
+            self.blink_due = None;
             return true;
         };
-        let (on, wait) = blink.phase(self.cursor_activity.elapsed());
+        let elapsed = self.cursor_activity.elapsed();
+        let (on, wait) = blink.phase(elapsed);
+        let due = (self.cursor_activity, (elapsed + wait).as_millis());
+        if self.blink_due == Some(due) {
+            return on;
+        }
+        self.blink_due = Some(due);
         self._blink_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(wait).await;
             this.update(cx, |_, cx| cx.notify()).ok();
