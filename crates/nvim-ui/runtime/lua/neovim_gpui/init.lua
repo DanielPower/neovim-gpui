@@ -849,6 +849,7 @@ local function register(w)
     title = w.title,
     icon = w.icon,
     keys = w._keys,
+    key_descs = next(w._key_descs) and w._key_descs or vim.empty_dict(),
   })
 end
 
@@ -860,7 +861,9 @@ end
 ---   title     tab title
 ---   icon      a glyph for the tab
 ---   keys      { [lhs] = function() end } for when the widget has focus,
----             in Neovim key notation ("<CR>", "j", "<C-r>")
+---             in Neovim key notation ("<CR>", "j", "<C-r>"); an entry can
+---             also be { function() end, desc = "Rename" }, and the desc
+---             lists the key in the widget's key help (`?`)
 ---   on_show   called when the widget's tab becomes visible
 ---   on_hide   called when it's hidden
 ---   on_focus  called when the keyboard comes into the widget (its dock,
@@ -891,11 +894,17 @@ function M.widget(spec)
     _key_fns = {},
     _keys = {},
     _md = {},
+    _key_descs = {},
   }, Widget)
   for lhs, fn in pairs(spec.keys or {}) do
+    if type(fn) == "table" then
+      w._key_descs[lhs] = fn.desc
+      fn = fn[1]
+    end
     w._key_fns[lhs] = fn
     w._keys[#w._keys + 1] = lhs
   end
+  table.sort(w._keys)
   widgets[w.id] = w
   owner_handlers[w] = {}
   register(w)

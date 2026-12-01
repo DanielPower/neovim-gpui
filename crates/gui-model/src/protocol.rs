@@ -677,6 +677,8 @@ pub struct WidgetSpec {
     pub icon: Option<String>,
     /// Keys (Neovim notation) the widget handles itself while focused.
     pub keys: Vec<String>,
+    /// What some of those keys do, for the widget's key help: (lhs, desc).
+    pub key_descs: Vec<(String, String)>,
 }
 
 /// One buffer tab of a window's strip.
@@ -877,6 +879,17 @@ impl Op {
                         .collect(),
                     _ => Vec::new(),
                 },
+                key_descs: match get(v, "key_descs") {
+                    Some(Value::Map(descs)) => {
+                        let mut descs: Vec<(String, String)> = descs
+                            .iter()
+                            .filter_map(|(k, d)| Some((k.as_str()?.into(), d.as_str()?.into())))
+                            .collect();
+                        descs.sort();
+                        descs
+                    }
+                    _ => Vec::new(),
+                },
             }),
             "unwidget" => Op::Unwidget(id()?),
             "tree" => Op::Tree {
@@ -1074,6 +1087,7 @@ mod tests {
             ("title", chunks(&[("Git", None)])),
             ("icon", "\u{e702}".into()),
             ("keys", Value::Array(vec!["<CR>".into(), "s".into()])),
+            ("key_descs", Value::Map(vec![("s".into(), "Stage".into())])),
         ]);
         let Some(Op::Widget(w)) = Op::decode(&op) else {
             panic!("not a widget op");
@@ -1081,6 +1095,7 @@ mod tests {
         assert_eq!(w.id, "git");
         assert_eq!(spans_text(&w.title), "Git");
         assert_eq!(w.keys, ["<CR>", "s"]);
+        assert_eq!(w.key_descs, [("s".to_string(), "Stage".to_string())]);
     }
 
     #[test]
