@@ -1346,23 +1346,24 @@ function M.setup(opts)
     id = "outline",
     title = "Outline",
     icon = "list-tree",
+    -- W and E work whichever of them the expand button shows.
     keys = {
-      R = function()
+      R = { function()
         M.refresh(true)
-      end,
-      ["/"] = function()
+      end, desc = "Ask for the symbols again" },
+      ["/"] = { function()
         vim.ui.input({ prompt = "Filter symbols", default = state.filter }, function(text)
           if text then
             M.set_filter(text)
           end
         end)
-      end,
-      W = function()
+      end, desc = "Filter symbols" },
+      W = { function()
         M.collapse_all()
-      end,
-      E = function()
+      end, desc = "Collapse all" },
+      E = { function()
         M.expand_all()
-      end,
+      end, desc = "Expand all" },
     },
     on_show = function()
       track()

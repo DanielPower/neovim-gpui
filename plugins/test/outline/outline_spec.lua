@@ -400,8 +400,9 @@ vim.lsp.buf.rename = function()
 end
 t:action(tree, "mix:Function", "refs")
 eq(calls[1], { "refs", { 11, 15 } }, "references from the symbol's name")
--- (testing's t:key doesn't press row actions' keys, so click it)
-t:action(tree, "Source:Struct/bg:Field", "rename")
+-- The row action's key, on the selected row.
+t:select(tree, "Source:Struct/bg:Field")
+assert(t:key(ID, "c"))
 eq(calls[2], { "rename", { 9, 25 } }, "rename from the symbol's name")
 local menu = t:menu(tree, "mix:Function")
 eq(vim.tbl_map(function(e)
