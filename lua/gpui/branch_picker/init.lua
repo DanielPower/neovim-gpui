@@ -172,8 +172,14 @@ function M.pick()
         if c.create then
           return "+ Create a new branch..."
         end
-        local s = (c.current and "* " or "  ") .. c.name
-        return c.when and (s .. "  (" .. c.when .. ")") or s
+        local notes = {}
+        if c.current then
+          table.insert(notes, "current")
+        end
+        if c.when then
+          table.insert(notes, c.when)
+        end
+        return #notes > 0 and ("%s  (%s)"):format(c.name, table.concat(notes, ", ")) or c.name
       end,
     }, function(choice)
       if not choice or choice.current then
