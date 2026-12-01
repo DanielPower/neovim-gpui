@@ -135,6 +135,9 @@ pub struct Editor {
     requested_size: (u64, u64),
     /// The room made for buffer tab strips in the last frame.
     strips: Strips,
+    /// The newest message when an error-only "Press any key" prompt was
+    /// last answered for the user (see `skip_error_prompt`).
+    skipped_prompt: Option<u64>,
     /// While Neovim lays its windows out again for a new number of strip
     /// bands (a split above or below another), the last frame is shown
     /// instead of one with no room for the new strip, until this deadline.
@@ -297,6 +300,7 @@ impl Editor {
             grid_boxes: Vec::new(),
             requested_size: initial_size,
             strips: Strips::none(),
+            skipped_prompt: None,
             hold_until: None,
             last_frame: None,
             focus_handle,
@@ -381,7 +385,39 @@ impl Editor {
             }
             flushed |= self.ui.apply(event);
         }
+        if flushed {
+            self.skip_error_prompt();
+        }
         flushed
+    }
+
+    /// Neovim's "Press any key to continue" after a command that only
+    /// failed (`:q` with unsaved changes says E37, then E162): the errors
+    /// already show as toasts, which stay up, so answer the prompt rather
+    /// than make the user press a key that's then thrown away. A prompt
+    /// after anything else (output to read) is left alone.
+    fn skip_error_prompt(&mut self) {
+        let ui = &self.ui;
+        let prompt = ui.cmdlines.len() == 1
+            && ui.cmdlines.values().all(|c| {
+                c.firstc.is_empty()
+                    && c.content.iter().all(|chunk| chunk.text.is_empty())
+                    && c.prompt.starts_with("Press any key")
+            });
+        let shown: Vec<_> = ui
+            .messages
+            .iter()
+            .filter(|m| !m.is_search_count())
+            .collect();
+        let serial = shown.iter().map(|m| m.serial).max();
+        if prompt
+            && !shown.is_empty()
+            && shown.iter().all(|m| m.is_error())
+            && serial != self.skipped_prompt
+        {
+            self.skipped_prompt = serial;
+            self.send(|nvim| nvim.send_input("<Esc>"));
+        }
     }
 
     /// Recompute cell metrics if `guifont` or `linespace` changed.
