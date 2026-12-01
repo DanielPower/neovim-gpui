@@ -1,12 +1,18 @@
 #!/bin/sh
 # Install neovim-gpui for the current user: the binary, the desktop entry and
-# the icons, under $PREFIX (default ~/.local). Build first with
-# `cargo build --release`.
+# the icons, under $PREFIX (default ~/.local). Run it from a release tarball,
+# or from a checkout after `cargo build --release`.
 set -eu
 cd "$(dirname "$0")/.."
 PREFIX="${PREFIX:-$HOME/.local}"
 
-install -Dm755 target/release/neovim-gpui "$PREFIX/bin/neovim-gpui"
+if [ -f neovim-gpui ]; then
+  BIN=neovim-gpui # a release tarball
+else
+  BIN=target/release/neovim-gpui
+fi
+
+install -Dm755 "$BIN" "$PREFIX/bin/neovim-gpui"
 install -Dm644 packaging/linux/neovim-gpui.desktop \
   "$PREFIX/share/applications/neovim-gpui.desktop"
 (cd packaging/linux/icons && find hicolor -type f) | while read -r icon; do

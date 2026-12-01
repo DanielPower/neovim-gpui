@@ -39,11 +39,28 @@ from Lua.
 
 ## Installing
 
-There are no releases yet, so build it from source. You need Neovim 0.12 or
-newer on `PATH` (or in `NVIM_GPUI_NVIM`), and Rust (the toolchain is pinned
-in `rust-toolchain.toml`). Distributions with older Neovim packages (Debian,
+You need Neovim 0.12 or newer on `PATH` (or in `NVIM_GPUI_NVIM`); the app
+doesn't bundle it. Distributions with older Neovim packages (Debian,
 Ubuntu) can use the release tarball from
 [Neovim's releases](https://github.com/neovim/neovim/releases).
+
+Builds for Linux (x86_64 and arm64), macOS (Apple silicon and Intel) and
+Windows (x86_64) are on the [releases page](https://github.com/DanielPower/neovim-gpui/releases):
+
+- **Linux**: unpack the `.tar.gz` and run `neovim-gpui`, or
+  `scripts/install-linux.sh` in it to install the binary, a desktop entry
+  and the icons under `~/.local`.
+- **macOS**: open the `.dmg` and drag Neovim GPUI to Applications. The app
+  isn't notarized yet, so macOS refuses to open it the first time: allow it
+  under System Settings > Privacy & Security, or run
+  `xattr -d com.apple.quarantine "/Applications/Neovim GPUI.app"`.
+- **Windows**: unpack the `.zip` and run `neovim-gpui.exe`. It isn't signed
+  yet, so SmartScreen asks before the first run (More info > Run anyway).
+  It finds `nvim` from the Neovim installer, winget, Scoop or Chocolatey.
+
+### Building from source
+
+You need Rust (the toolchain is pinned in `rust-toolchain.toml`).
 
 On Linux, install GPUI's system dependencies first (Debian/Ubuntu):
 
@@ -63,6 +80,9 @@ xcodebuild -downloadComponent MetalToolchain   # Xcode 26 and later
 Without Xcode, build with `--features runtime-shaders` and the Command Line
 Tools are enough.
 
+On Windows, install the Visual Studio Build Tools with the "Desktop
+development with C++" workload (for the MSVC linker and the Windows SDK).
+
 Then:
 
 ```sh
@@ -76,13 +96,13 @@ To get it in your launcher with its icon:
   and the icons under `~/.local` (set `PREFIX` for elsewhere).
 - **macOS**: `scripts/bundle-macos.sh` builds `target/release/Neovim GPUI.app`;
   drag it to Applications. Launched from Finder, it finds `nvim` through your
-  login shell's `PATH`.
+  login shell's `PATH`. `--universal` builds it for Apple silicon and Intel.
 
 ## Using it
 
 It's Neovim: everything you know works. On top of that:
 
-| | macOS | Linux |
+| | macOS | Linux and Windows |
 | --- | --- | --- |
 | Toggle the left, right, bottom dock | Cmd+B, Cmd+Option+B, Cmd+J | `:Gpui toggle left\|right\|bottom` |
 | New window | Cmd+N | Ctrl+Shift+N |
@@ -203,9 +223,15 @@ cargo fmt
   and native UI.
 
 The app icon is rendered by `scripts/build-app-icon.py`, which models the
-folded N in 3D and writes the macOS, Linux and window icons. The folded N is
+folded N in 3D and writes the macOS, Linux, Windows and window icons. The folded N is
 a nod to the [Neovim logo](https://neovim.io) by Jason Long (CC BY 3.0), with
 Rust's colour on the back of the sheet.
+
+To release, set the version in `crates/app/Cargo.toml` and push a matching
+tag (`git tag v0.2.0 && git push origin v0.2.0`). The Release workflow
+builds every platform, starts each build against a real Neovim, and
+publishes a GitHub release with the files and their checksums. Running the
+workflow by hand builds the same files without a release.
 
 `RUST_LOG=debug` logs RPC traffic. [AGENTS.md](AGENTS.md) has notes for
 contributors, and `scripts/doc-screenshots` retakes the screenshots in the

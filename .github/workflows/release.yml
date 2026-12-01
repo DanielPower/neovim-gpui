@@ -1,0 +1,182 @@
+name: Release
+
+# Pushing a version tag (v0.1.0) builds every platform and publishes a GitHub
+# release with the builds attached. Running it by hand (Actions > Release >
+# Run workflow) builds the same files as workflow artifacts, without a release.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The oldest Ubuntu runner, so the binary runs on older glibc too.
+          - { name: linux-x86_64, os: ubuntu-22.04 }
+          - { name: linux-aarch64, os: ubuntu-22.04-arm }
+          - { name: macos-universal, os: macos-latest }
+          - { name: windows-x86_64, os: windows-latest }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Version
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            version="${GITHUB_REF_NAME#v}"
+            crate=$(sed -n 's/^version = "\(.*\)"/\1/p' crates/app/Cargo.toml | head -1)
+            if [ "$version" != "$crate" ]; then
+              echo "::warning::tag $GITHUB_REF_NAME doesn't match crates/app/Cargo.toml ($crate)"
+            fi
+          else
+            version="dev-${GITHUB_SHA::7}"
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "PACKAGE=neovim-gpui-$version-${{ matrix.name }}" >> "$GITHUB_ENV"
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang cmake libasound2-dev libfontconfig-dev libfreetype-dev libssl-dev \
+            libvulkan-dev libwayland-dev libx11-xcb-dev libxcb1-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libzstd-dev
+
+      # rustup reads rust-toolchain.toml and installs the pinned toolchain.
+      - name: Install Rust
+        shell: bash
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          if [ "${{ matrix.name }}" = macos-universal ]; then
+            rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          fi
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release
+
+      - name: Build (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          cargo build --release --locked
+          mkdir -p "dist/$PACKAGE/scripts" "dist/$PACKAGE/packaging"
+          cp target/release/neovim-gpui README.md "dist/$PACKAGE/"
+          cp scripts/install-linux.sh "dist/$PACKAGE/scripts/"
+          cp -r packaging/linux "dist/$PACKAGE/packaging/"
+          tar -C dist -czf "dist/$PACKAGE.tar.gz" "$PACKAGE"
+
+      # GPUI compiles its Metal shaders at build time with Xcode's toolchain.
+      - name: Build (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          xcrun --find metal || xcodebuild -downloadComponent MetalToolchain
+          scripts/bundle-macos.sh --universal --locked
+          lipo -info target/release/neovim-gpui
+          mkdir -p dist/dmg
+          cp -R "target/release/Neovim GPUI.app" dist/dmg/
+          ln -s /Applications dist/dmg/Applications
+          hdiutil create -volname "Neovim GPUI" -srcfolder dist/dmg \
+            -format UDZO -ov "dist/$PACKAGE.dmg"
+
+      - name: Build (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          cargo build --release --locked
+          mkdir -p "dist/$PACKAGE"
+          cp target/release/neovim-gpui.exe README.md "dist/$PACKAGE/"
+          (cd dist && 7z a "$PACKAGE.zip" "$PACKAGE")
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.PACKAGE }}
+          path: |
+            dist/*.tar.gz
+            dist/*.dmg
+            dist/*.zip
+          if-no-files-found: error
+
+      # Start the packaged app with a real Neovim and have Neovim quit after a
+      # moment, which closes the app: proof the binary loads, its renderer
+      # starts on this OS and it can drive nvim.
+      - name: Install Neovim for the smoke test
+        shell: bash
+        run: |
+          case "${{ matrix.name }}" in
+            linux-*)
+              sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers xvfb
+              arch=$([ "${{ matrix.name }}" = linux-aarch64 ] && echo arm64 || echo x86_64)
+              curl -fsSL "https://github.com/neovim/neovim/releases/download/stable/nvim-linux-$arch.tar.gz" \
+                | tar xz -C "$RUNNER_TEMP"
+              echo "$RUNNER_TEMP/nvim-linux-$arch/bin" >> "$GITHUB_PATH" ;;
+            macos-*)
+              brew install neovim ;;
+            windows-*)
+              curl -fsSL -o "$RUNNER_TEMP/nvim.zip" \
+                https://github.com/neovim/neovim/releases/download/stable/nvim-win64.zip
+              7z x -o"$RUNNER_TEMP" "$RUNNER_TEMP/nvim.zip" > /dev/null
+              echo "$RUNNER_TEMP/nvim-win64/bin" >> "$GITHUB_PATH" ;;
+          esac
+
+      - name: Smoke test
+        timeout-minutes: 5
+        shell: bash
+        env:
+          RUST_LOG: info
+        run: |
+          nvim --version | head -1
+          case "${{ matrix.name }}" in
+            linux-*)
+              objdump -T "dist/$PACKAGE/neovim-gpui" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1
+              app=(xvfb-run -a "dist/$PACKAGE/neovim-gpui") ;;
+            macos-*)
+              hdiutil attach -nobrowse -mountpoint /tmp/dmg "dist/$PACKAGE.dmg"
+              app=("/tmp/dmg/Neovim GPUI.app/Contents/MacOS/neovim-gpui") ;;
+            windows-*)
+              app=("dist/$PACKAGE/neovim-gpui.exe") ;;
+          esac
+          # Quit from a timer, so Neovim is attached and has drawn by then
+          # (quitting during startup races the attach). perl's alarm, since
+          # macOS has no `timeout`.
+          perl -e 'alarm 90; exec @ARGV' "${app[@]}" -u NONE \
+            -c "call timer_start(3000, {-> execute('qa!')})" 2>&1 | tee smoke.log
+          grep -q "attached to Neovim" smoke.log
+          echo "The app started, attached to Neovim and exited cleanly"
+
+  release:
+    name: Publish release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Checksums
+        run: cd dist && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          prerelease=
+          case "$GITHUB_REF_NAME" in *-*) prerelease=--prerelease ;; esac
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" \
+            --generate-notes --verify-tag $prerelease
