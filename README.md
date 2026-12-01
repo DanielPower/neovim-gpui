@@ -218,3 +218,9 @@ contributors, including how releases are cut.
 The folded N of the icon (rendered by `scripts/build-app-icon.py`) is a nod
 to the [Neovim logo](https://neovim.io) by Jason Long (CC BY 3.0), with
 Rust's colour on the back of the sheet.
+
+## License
+
+MIT, see [LICENSE](LICENSE). The bundled fonts and icons keep their own
+licences: Inter (SIL OFL 1.1), Nerd Fonts' symbols (MIT) and Lucide (ISC),
+in `crates/app/assets`.

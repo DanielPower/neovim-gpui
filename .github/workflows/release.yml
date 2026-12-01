@@ -84,7 +84,7 @@ jobs:
         run: |
           cargo build --release --locked
           mkdir -p "dist/$PACKAGE/scripts" "dist/$PACKAGE/packaging"
-          cp target/release/neovim-gpui README.md "dist/$PACKAGE/"
+          cp target/release/neovim-gpui README.md LICENSE "dist/$PACKAGE/"
           cp scripts/install-linux.sh "dist/$PACKAGE/scripts/"
           cp -r packaging/linux "dist/$PACKAGE/packaging/"
           tar -C dist -czf "dist/$PACKAGE.tar.gz" "$PACKAGE"
@@ -108,7 +108,7 @@ jobs:
         run: |
           cargo build --release --locked
           mkdir -p "dist/$PACKAGE"
-          cp target/release/neovim-gpui.exe README.md "dist/$PACKAGE/"
+          cp target/release/neovim-gpui.exe README.md LICENSE "dist/$PACKAGE/"
           (cd dist && 7z a "$PACKAGE.zip" "$PACKAGE")
 
       - uses: actions/upload-artifact@v4

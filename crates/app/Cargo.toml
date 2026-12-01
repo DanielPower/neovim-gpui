@@ -4,6 +4,7 @@ version = "0.0.1"
 description = "A Neovim GUI built on GPUI"
 edition.workspace = true
 repository.workspace = true
+license.workspace = true
 
 [features]
 # Compile GPUI's Metal shaders when the app starts instead of at build time. Only

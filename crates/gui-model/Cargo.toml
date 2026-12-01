@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "GPUI-free state for neovim-gpui's docks, status bar and Lua widgets: layout, the widget protocol and data models"
 edition.workspace = true
 repository.workspace = true
+license.workspace = true
 
 [dependencies]
 log.workspace = true

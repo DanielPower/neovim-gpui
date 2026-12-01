@@ -6,6 +6,7 @@ default-members = ["crates/app"]
 [workspace.package]
 edition = "2024"
 repository = "https://github.com/DanielPower/neovim-gpui"
+license = "MIT"
 
 [workspace.dependencies]
 anyhow = "1.0"
