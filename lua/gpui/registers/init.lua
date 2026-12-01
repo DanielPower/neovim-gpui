@@ -655,6 +655,7 @@ render = function()
             id = "run",
             icon = "play",
             label = "Run on the current line",
+            key = "@",
             on_click = function(args)
               actions.run(args.key, state.count)
             end,
@@ -669,10 +670,10 @@ render = function()
           return {
             { label = "Paste after the cursor", icon = "clipboard", key = "p", disabled = NO_PASTE[r], on_click = function() actions.paste(r) end },
             { label = "Paste before the cursor", icon = "clipboard", key = "P", disabled = NO_PASTE[r], on_click = function() actions.paste(r, true) end },
-            { label = "Run", icon = "play", disabled = NO_RUN[r], on_click = function() actions.run(r, state.count) end },
-            { label = "Run on lines…", icon = "list", disabled = NO_RUN[r], on_click = function() actions.run_on_lines(r) end },
-            { label = "Copy to the clipboard", icon = "copy", disabled = r == "+", on_click = function() actions.copy(r) end },
-            { label = "Clear", icon = "trash-2", disabled = READ_ONLY[r], on_click = function() actions.clear(r) end },
+            { label = "Run", icon = "play", key = "@", disabled = NO_RUN[r], on_click = function() actions.run(r, state.count) end },
+            { label = "Run on lines…", icon = "list", key = "L", disabled = NO_RUN[r], on_click = function() actions.run_on_lines(r) end },
+            { label = "Copy to the clipboard", icon = "copy", key = "y", disabled = r == "+", on_click = function() actions.copy(r) end },
+            { label = "Clear", icon = "trash-2", key = "X", disabled = READ_ONLY[r], on_click = function() actions.clear(r) end },
           }
         end,
       }),
@@ -698,11 +699,11 @@ function M.setup(opts)
       M.refresh()
     end,
     keys = {
-      P = function()
+      P = { function()
         if state.selected then
           actions.paste(state.selected, true)
         end
-      end,
+      end, desc = "Paste the selected register before the cursor" },
     },
   })
   render()
