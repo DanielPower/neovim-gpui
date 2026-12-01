@@ -63,6 +63,23 @@ as shapes, so borders and statuslines join up even with `'linespace'`.
 - Cmd+B, Cmd+Option+B and Cmd+J toggle the left, right and bottom docks
   (Ctrl+Shift+B, Ctrl+Shift+Alt+B and Ctrl+Shift+J on Linux and Windows;
   `:Gpui toggle left|right|bottom` everywhere).
+- Ctrl+W h, j or l at the edge of Neovim's windows moves the keyboard into
+  the dock that way (the bottom dock is below), and Ctrl+W h, k or l moves
+  it back, as do Esc and Ctrl+W p. That works from a terminal in a dock
+  too, in Normal mode. If you map `<C-h>` and friends to `<C-w>h`, use
+  `require("neovim_gpui").wincmd("h")` instead to keep the docks in reach.
+- In a dock: `?` lists the keys that work there, `gt`/`gT` (or
+  Ctrl+PageDown/PageUp) switch its tabs, Shift+F10 opens the selected row's
+  menu, and Ctrl+W c closes the dock.
+- Map your own keys to the `<Plug>` mappings below and they show in the
+  tooltips of the buttons and tabs that do the same:
+  `<Plug>(gpui-toggle-left)` (and `-open-`, `-close-`, for `right` and
+  `bottom` too), `<Plug>(gpui-focus-left)` (open a dock with the keyboard in
+  it), and `<Plug>(gpui-focus-{widget})`:
+
+  ```lua
+  vim.keymap.set("n", "<leader>e", "<Plug>(gpui-focus-file-tree)")
+  ```
 - Cmd+= / Cmd+- / Cmd+0 zoom (Ctrl on Linux).
 - Cmd+N opens another window (Ctrl+Shift+N on Linux), Cmd+O opens a folder
   in a new window (Ctrl+Shift+O).
@@ -78,6 +95,7 @@ The clipboard uses Neovim's own providers (`pbcopy` on macOS, `wl-copy` or
 | --- | --- |
 | `:Gpui toggle\|open\|close left\|right\|bottom` | show or hide a dock (one with panels in it) |
 | `:Gpui focus {widget}` | show a panel and give it the keyboard |
+| `:Gpui focus left\|right\|bottom` | open a dock and give its panel the keyboard |
 | `:Gpui layout [{module}]` | open the layout module in use, or switch to another |
 | `:Gpui window` | open another window, with its own Neovim, in the same folder |
 | `:Gpui folder [{dir}]` | open a window in another folder; with no `{dir}`, pick one |

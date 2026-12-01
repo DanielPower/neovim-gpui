@@ -25,7 +25,10 @@ radius and spacing constants). Use them instead of literal colours and sizes.
    it, with a contrast check, so every theme works without its own GUI
    theme.
 6. **Keyboard parity.** Anything you can click has a key, and the keyboard's
-   location is always visible.
+   location is always visible. Keys show where the mouse looks: in the
+   tooltip of the button, tab or toggle that does the same
+   (`tooltip_with_key`; the user's keys for the docks' and widgets'
+   commands come from `Host::shortcuts`), and `?` in a dock lists them all.
 
 ## Typography
 
@@ -332,7 +335,9 @@ the frame (`renderer/floats.rs`):
   build them with `elements::tooltip`/`tooltip_with_key`.
 - **Key hints:** a button or select with a `key` shows it after its tooltip
   text, in a `badge_bg` chip in `muted` (`elements::key_label` turns
-  Neovim's notation into symbols: ⏎, ⎋, ⌃R or Ctrl+R).
+  Neovim's notation into symbols: ⏎, ⎋, ⌃R or Ctrl+R; typed characters
+  keep their case, since `s` and `S` differ, and sequences read `gt`,
+  `Ctrl+W l`).
 - **Selects:** a dropdown is a text button (raised, `border_strong`
   hairline) with the current choice and a `muted` chevron; its menu is a
   context menu with the current choice checked in the accent. A segmented

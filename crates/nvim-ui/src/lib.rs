@@ -465,7 +465,7 @@ require("neovim_gpui.pum")._setup(function(win)
   if scale then vim.rpcnotify(chan, hover_method, win, scale) end
 end)
 local sides = { left = true, right = true, bottom = true }
-local usage = "usage: :Gpui toggle|open|close left|right|bottom, :Gpui focus {widget}, "
+local usage = "usage: :Gpui toggle|open|close left|right|bottom, :Gpui focus {widget}|left|right|bottom, "
   .. ":Gpui layout [{module}], :Gpui window, :Gpui folder [{dir}]"
 vim.api.nvim_create_user_command("Gpui", function(opts)
   local sub, a = opts.fargs[1], opts.fargs[2]
@@ -475,6 +475,8 @@ vim.api.nvim_create_user_command("Gpui", function(opts)
     gui.new_window()
   elseif sub == "folder" then
     gui.open_folder(a and table.concat(vim.list_slice(opts.fargs, 2), " ") or nil)
+  elseif sub == "focus" and sides[a] then
+    gui.focus_dock(a)
   elseif sub == "focus" and a then
     local w = gui.get_widget(a)
     if not w then
@@ -511,7 +513,7 @@ end, {
     elseif sub == "folder" then
       return vim.fn.getcompletion(arg, "dir")
     elseif n == 3 and sub == "focus" then
-      choices = gui.widget_ids()
+      choices = vim.list_extend({ "left", "right", "bottom" }, gui.widget_ids())
     elseif n == 3 and sub == "layout" then
       choices = {}
     elseif n == 3 then
@@ -599,7 +601,10 @@ local function default_mappings()
   local function map(modes, lhs, rhs, desc)
     for _, mode in ipairs(modes) do
       if vim.fn.maparg(lhs, mode) == "" then
-        vim.keymap.set(mode, lhs, rhs, { desc = "neovim-gpui: " .. desc, silent = true })
+        -- <Plug> mappings need remapping; they also name the key in the
+        -- tooltips of the buttons that do the same.
+        local plug = type(rhs) == "string" and rhs:find("^<Plug>") ~= nil
+        vim.keymap.set(mode, lhs, rhs, { desc = "neovim-gpui: " .. desc, silent = true, remap = plug })
       end
     end
   end
@@ -644,9 +649,9 @@ local function default_mappings()
     map(all, "<D-0>", zoom(0), "reset zoom")
     map(all, "<D-n>", function() gui.new_window() end, "new window")
     map(all, "<D-o>", function() gui.open_folder() end, "open folder")
-    map(all, "<D-b>", function() gui.dock("toggle", "left") end, "toggle left panel")
-    map(all, "<D-M-b>", function() gui.dock("toggle", "right") end, "toggle right panel")
-    map(all, "<D-j>", function() gui.dock("toggle", "bottom") end, "toggle bottom panel")
+    map(all, "<D-b>", "<Plug>(gpui-toggle-left)", "toggle left panel")
+    map(all, "<D-M-b>", "<Plug>(gpui-toggle-right)", "toggle right panel")
+    map(all, "<D-j>", "<Plug>(gpui-toggle-bottom)", "toggle bottom panel")
   else
     map({ "v" }, "<C-S-c>", '"+y', "copy")
     map(all, "<C-S-v>", paste, "paste")
@@ -657,9 +662,9 @@ local function default_mappings()
     map(all, "<C-S-n>", function() gui.new_window() end, "new window")
     map(all, "<C-S-o>", function() gui.open_folder() end, "open folder")
     -- Ctrl+B and Ctrl+J are Neovim's own keys, so these take Shift too.
-    map(all, "<C-S-b>", function() gui.dock("toggle", "left") end, "toggle left panel")
-    map(all, "<C-M-S-b>", function() gui.dock("toggle", "right") end, "toggle right panel")
-    map(all, "<C-S-j>", function() gui.dock("toggle", "bottom") end, "toggle bottom panel")
+    map(all, "<C-S-b>", "<Plug>(gpui-toggle-left)", "toggle left panel")
+    map(all, "<C-M-S-b>", "<Plug>(gpui-toggle-right)", "toggle right panel")
+    map(all, "<C-S-j>", "<Plug>(gpui-toggle-bottom)", "toggle bottom panel")
   end
 end
 
@@ -669,6 +674,7 @@ local function on_enter()
   if config.default_mappings ~= false then
     default_mappings()
   end
+  gui._shortcuts_changed()
   vim.rpcnotify(chan, method, vim.tbl_isempty(config) and vim.empty_dict() or config)
 end
 if vim.v.vim_did_enter == 1 then

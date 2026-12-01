@@ -829,8 +829,11 @@ impl Workspace {
                 .rounded(crate::theme::RADIUS_SM)
                 .cursor_pointer()
                 .hover(move |s| s.bg(chrome.hover_bg))
-                .tooltip(crate::elements::tooltip(
+                .tooltip(crate::elements::tooltip_with_key(
                     format!("{} the {label} dock", if on { "Hide" } else { "Show" }),
+                    host.shortcuts
+                        .get(&format!("toggle-{}", side.name()))
+                        .map(String::as_str),
                     chrome,
                 ))
                 .on_click(move |_, _, cx| {

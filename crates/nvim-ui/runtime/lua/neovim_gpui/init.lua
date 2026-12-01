@@ -908,6 +908,14 @@ function M.widget(spec)
   widgets[w.id] = w
   owner_handlers[w] = {}
   register(w)
+  local id = w.id
+  vim.keymap.set({ "n", "v", "i", "t" }, "<Plug>(gpui-focus-" .. id .. ")", function()
+    local current = widgets[id]
+    if current then
+      current:focus()
+    end
+  end, { desc = "neovim-gpui: focus " .. id })
+  M._shortcuts_changed()
   if w.render_fn then
     w:render()
   end
@@ -1285,6 +1293,79 @@ function M._to_editor()
     end
   end
   M.focus_editor()
+end
+
+-- Keys for the docks and widgets, shown in the tooltips of their buttons
+-- and tabs: normal-mode mappings to <Plug>(gpui-toggle-left),
+-- <Plug>(gpui-focus-{widget}) and so on, or to the same :Gpui commands.
+local shortcuts_pending = false
+
+local function shortcut_action(rhs)
+  if type(rhs) ~= "string" then
+    return nil
+  end
+  local plug = rhs:match("^<Plug>%(gpui%-(.+)%)$")
+  if plug then
+    return plug
+  end
+  local verb, arg = rhs:match("^<[Cc][Mm][Dd]>Gpui (%a+) ([%w%-_%.]+)<[Cc][Rr]>$")
+  if not verb then
+    verb, arg = rhs:match("^:Gpui (%a+) ([%w%-_%.]+)<[Cc][Rr]>$")
+  end
+  return verb and (verb .. "-" .. arg) or nil
+end
+
+local function send_shortcuts()
+  shortcuts_pending = false
+  local keys, ours = {}, {}
+  for _, m in ipairs(vim.api.nvim_get_keymap("n")) do
+    local action = shortcut_action(m.rhs)
+    if action then
+      local lhs = m.lhsraw and vim.fn.keytrans(m.lhsraw) or m.lhs
+      -- The user's own key wins over the app's default, then the shortest:
+      -- <D-b> over <Leader>tb.
+      local default = (m.desc or ""):find("^neovim%-gpui: ") ~= nil
+      local old = keys[action]
+      if not old or (ours[action] and not default)
+        or (ours[action] == default and #lhs < #old) then
+        keys[action], ours[action] = lhs, default
+      end
+    end
+  end
+  M._send({ op = "shortcuts", keys = next(keys) and keys or vim.empty_dict() })
+end
+
+--- Mappings may have changed: tell the GUI the docks' and widgets' keys
+--- again, once this event-loop turn is over.
+function M._shortcuts_changed()
+  if not shortcuts_pending then
+    shortcuts_pending = true
+    vim.schedule(send_shortcuts)
+  end
+end
+
+vim.api.nvim_create_autocmd({ "SourcePost", "FocusGained" }, {
+  group = vim.api.nvim_create_augroup("neovim_gpui.shortcuts", { clear = true }),
+  callback = function()
+    M._shortcuts_changed()
+  end,
+})
+
+for _, side in ipairs({ "left", "right", "bottom" }) do
+  for _, action in ipairs({ "toggle", "open", "close" }) do
+    vim.keymap.set({ "n", "v", "i", "c", "t" }, ("<Plug>(gpui-%s-%s)"):format(action, side), function()
+      M.dock(action, side)
+    end, { desc = ("neovim-gpui: %s the %s dock"):format(action, side) })
+  end
+  vim.keymap.set({ "n", "v", "i", "c", "t" }, "<Plug>(gpui-focus-" .. side .. ")", function()
+    M.focus_dock(side)
+  end, { desc = "neovim-gpui: focus the " .. side .. " dock" })
+end
+
+--- Open a dock (left, right or bottom) and give the keyboard to the panel
+--- showing in it, as `:Gpui focus left` does.
+function M.focus_dock(side)
+  M._send({ op = "focus_dock", side = side })
 end
 
 --- Show, hide or toggle a dock: action is "toggle" | "open" | "close", side

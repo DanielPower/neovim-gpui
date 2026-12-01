@@ -412,9 +412,12 @@ fn gpui_command_focuses_widgets() {
     gui.ops_until(|ops| ops.iter().any(|op| matches!(op, Op::Layout(_))));
     block_on(gui.nvim.command("Gpui focus files")).expect("focus");
     block_on(gui.nvim.command("Gpui toggle right")).expect("toggle");
-    let ops = gui
+    let ops: Vec<Op> = gui
         .ops_until(|ops| ops.iter().any(|op| matches!(op, Op::Dock { .. })))
-        .concat();
+        .concat()
+        .into_iter()
+        .filter(|op| !matches!(op, Op::Shortcuts(_)))
+        .collect();
     assert_eq!(
         ops,
         [
@@ -430,6 +433,62 @@ fn gpui_command_focuses_widgets() {
     );
     let completions = gui.lua("return vim.fn.getcompletion('Gpui focus f', 'cmdline')");
     assert_eq!(completions, Value::Array(vec!["files".into()]));
+}
+
+/// Ctrl+W at the edge of Neovim's windows goes on into the docks, and a
+/// key mapped to a dock's or widget's <Plug> shows in its tooltip.
+#[test]
+fn ctrl_w_reaches_the_docks_and_shortcuts_are_reported() {
+    let Some(gui) = start() else { return };
+    gui.lua(
+        r#"local gui = require("neovim_gpui")
+        vim.g.mapleader = " "
+        gui.widget({ id = "files", title = "Files" })
+        gui.layout({ left = { "files" } })
+        vim.keymap.set("n", "<Leader>e", "<Plug>(gpui-focus-files)")
+        vim.keymap.set("n", "<Leader>b", "<Cmd>Gpui toggle bottom<CR>")
+        vim.cmd("vsplit")"#,
+    );
+    let ops = gui
+        .ops_until(|ops| {
+            ops.iter()
+                .any(|op| matches!(op, Op::Shortcuts(k) if k.contains_key("focus-files")))
+        })
+        .concat();
+    let Some(Op::Shortcuts(keys)) = ops.iter().rev().find(|op| matches!(op, Op::Shortcuts(_)))
+    else {
+        unreachable!()
+    };
+    assert_eq!(keys["focus-files"], "<Space>e");
+    assert_eq!(keys["toggle-bottom"], "<Space>b");
+    let wincmd = |keys: &str| {
+        block_on(gui.nvim.input(keys)).expect("input");
+        gui.ops_for(300)
+            .into_iter()
+            .filter(|op| matches!(op, Op::Wincmd { .. }))
+            .collect::<Vec<_>>()
+    };
+    // The left window of two: left of it is the dock.
+    assert_eq!(
+        wincmd("<C-w>h"),
+        [Op::Wincmd {
+            dir: "h".into(),
+            widget: None
+        }]
+    );
+    // To the right window, then past it.
+    assert_eq!(wincmd("<C-w>l"), []);
+    assert_eq!(gui.lua("return vim.fn.winnr()"), Value::from(2));
+    assert_eq!(
+        wincmd("<C-w><C-l>"),
+        [Op::Wincmd {
+            dir: "l".into(),
+            widget: None
+        }]
+    );
+    // With a count, it's Neovim's.
+    assert_eq!(wincmd("2<C-w>h"), []);
+    assert_eq!(gui.lua("return vim.fn.winnr()"), Value::from(1));
 }
 
 /// The bundled plugins load with no install: the GUI points `require` at them.

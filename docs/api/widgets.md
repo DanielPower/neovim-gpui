@@ -39,7 +39,7 @@ its dock. Name a panel after your plugin (`my-plugin`, or
 | `id` | unique and stable, e.g. `"my-plugin.panel"` |
 | `title`, `icon` | the dock tab |
 | `render()` | returns the element tree |
-| `keys` | `{ [lhs] = function() end }`, keys while the widget has focus (Neovim notation: `"r"`, `"<C-r>"`, `"<CR>"`) |
+| `keys` | `{ [lhs] = function() end }`, keys while the widget has focus (Neovim notation: `"r"`, `"<C-r>"`, `"<CR>"`). An entry can be `{ function() end, desc = "Rename" }`: the desc lists it in the key help |
 | `on_show()`, `on_hide()` | its tab became visible or hidden: skip expensive updates while hidden |
 | `on_focus(w)`, `on_blur(w)` | the keyboard came into the widget or left it |
 
@@ -89,9 +89,14 @@ end
 ## Keys
 
 A widget's `keys` work while it has focus. Buttons, selects and row actions
-can also take a `key`, which shows in their tooltip. The widget's own `keys`
+can also take a `key`, which shows in their tooltip. Prefer a button's `key`
+to a widget key that does the same, so the key is visible; give the rest a
+`desc`. `?` in a dock lists all of them (widget keys with a `desc`, then
+buttons' and row actions' keys named by their tooltips) with the dock's own
+keys, and picking one presses it. The widget's own `keys`
 come first, then its buttons', then list movement (`j`, `k`, `gg`, ...), so
-don't take those in a widget with a list.
+don't take those in a widget with a list. The dock also takes `?`, `gt`,
+`gT`, `<C-w>`, Shift+F10 and Esc, after the widget's keys.
 
 Ctrl and Alt chords also work while a text field in the widget has the
 keyboard, unless the field uses them itself (Ctrl+U, Ctrl+W, Ctrl+arrows).
@@ -102,6 +107,11 @@ run Neovim's mapping for them, so shortcuts work wherever the keyboard is.
 
 `gui.dock(action, side)`, with `"toggle"`, `"open"` or `"close"` and
 `"left"`, `"right"` or `"bottom"`, does the same as `:Gpui toggle left`.
+`gui.focus_dock(side)` opens a dock and gives the keyboard to its panel,
+and `gui.wincmd(dir)` is `<C-w>` with the docks as neighbours (see
+[Keys](../configuration.md#keys)). Each widget gets a
+`<Plug>(gpui-focus-{id})` mapping; a key the user maps to it shows in its
+tab's tooltip.
 
 A dock the user's layout puts no loaded widget in can't be opened.
 

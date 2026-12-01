@@ -1980,7 +1980,11 @@ mod tests {
 
     #[test]
     fn key_labels() {
-        let ctrl = if cfg!(target_os = "macos") { "⌃" } else { "Ctrl+" };
+        let ctrl = if cfg!(target_os = "macos") {
+            "⌃"
+        } else {
+            "Ctrl+"
+        };
         assert_eq!(key_label("s"), "s");
         assert_eq!(key_label("S"), "S");
         assert_eq!(key_label("<CR>"), "⏎");

@@ -1324,7 +1324,13 @@ impl DockView {
             tab = match &w.spec.icon {
                 Some(glyph) => tab
                     .px(px(8.))
-                    .tooltip(crate::elements::tooltip(title.clone(), chrome))
+                    .tooltip(crate::elements::tooltip_with_key(
+                        title.clone(),
+                        host.shortcuts
+                            .get(&format!("focus-{id}"))
+                            .map(String::as_str),
+                        chrome,
+                    ))
                     .child(match crate::icons::get(glyph) {
                         Some(_) => gpui::svg()
                             .path(crate::icons::path(glyph))
@@ -1560,7 +1566,12 @@ impl DockView {
             .and_then(|a| ids.iter().position(|id| *id == a))
             .unwrap_or(0);
         let n = ids.len();
-        let next = ids[if forward { (at + 1) % n } else { (at + n - 1) % n }].to_string();
+        let next = ids[if forward {
+            (at + 1) % n
+        } else {
+            (at + n - 1) % n
+        }]
+        .to_string();
         let side = self.side;
         self.in_list = false;
         self.host.update(cx, |h, cx| {
@@ -1622,7 +1633,9 @@ impl DockView {
         let entries = self.help_entries(cx);
         let position = {
             let state = self.state.borrow();
-            state.dock_bounds.map(|b| b.origin + gpui::point(px(8.), px(8.)))
+            state
+                .dock_bounds
+                .map(|b| b.origin + gpui::point(px(8.), px(8.)))
         };
         let Some(position) = position else {
             return;

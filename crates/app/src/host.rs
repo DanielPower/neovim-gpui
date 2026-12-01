@@ -96,6 +96,9 @@ pub struct Host {
     notice_shown: HashMap<u64, u64>,
     /// The last menu a `menu` function answered with.
     pub menu_reply: Option<MenuReply>,
+    /// Keys mapped to the docks' and widgets' commands, by action
+    /// (`toggle-left`, `focus-file-tree`): see `Op::Shortcuts`.
+    pub shortcuts: HashMap<String, String>,
     editor: WeakEntity<Editor>,
     /// Widgets last reported visible to Lua.
     visible: HashSet<String>,
@@ -128,6 +131,7 @@ impl Host {
             selection: HashMap::new(),
             collapsed: HashMap::new(),
             menu_reply: None,
+            shortcuts: HashMap::new(),
             notices: Vec::new(),
             notice_seq: 0,
             notice_shown: HashMap::new(),
@@ -297,6 +301,16 @@ impl Host {
                     };
                     self.wincmd(from, &dir, cx);
                 }
+                Op::FocusDock(side) => {
+                    if self.layout.has_widgets(side) {
+                        self.layout.set_open(side, true);
+                        layout_changed = true;
+                        if let Some(id) = self.layout.active(side).map(str::to_string) {
+                            self.call("_focus", vec![id.into()], cx);
+                        }
+                    }
+                }
+                Op::Shortcuts(keys) => self.shortcuts = keys,
                 Op::Picker(spec) => cx.emit(HostEvent::Picker(spec)),
                 Op::NewWindow { cwd } => cx.emit(HostEvent::NewWindow(cwd)),
                 Op::OpenFolder => cx.emit(HostEvent::OpenFolder),

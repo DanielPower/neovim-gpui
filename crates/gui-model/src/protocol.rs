@@ -814,6 +814,11 @@ pub enum Op {
         dir: String,
         widget: Option<String>,
     },
+    /// Open a dock and give the keyboard to the widget showing in it.
+    FocusDock(crate::layout::Side),
+    /// The keys the user mapped to the docks' and widgets' commands, by
+    /// action (`toggle-left`, `focus-file-tree`), for tooltips.
+    Shortcuts(HashMap<String, String>),
     Status(StatusSpec),
     Unstatus(String),
     Dock {
@@ -929,6 +934,14 @@ impl Op {
                 action: get_str(v, "action")?,
                 side: crate::layout::Side::parse(get(v, "side")?.as_str()?)?,
             },
+            "focus_dock" => Op::FocusDock(crate::layout::Side::parse(get(v, "side")?.as_str()?)?),
+            "shortcuts" => Op::Shortcuts(match get(v, "keys") {
+                Some(Value::Map(keys)) => keys
+                    .iter()
+                    .filter_map(|(k, v)| Some((k.as_str()?.to_string(), v.as_str()?.to_string())))
+                    .collect(),
+                _ => HashMap::new(),
+            }),
             "layout" => Op::Layout(crate::layout::Composition::from_value(v)),
             "tabs" => Op::Tabs {
                 current: get(v, "current").and_then(Value::as_u64).unwrap_or(0),
