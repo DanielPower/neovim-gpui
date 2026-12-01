@@ -114,7 +114,13 @@ vim.api.nvim_create_autocmd("UILeave", {
 })
 "#;
 
-const SCROLL_WINDOW_LUA: &str = r#"
+/// Defines the functions behind [`Neovim::scroll_window`] and
+/// [`Neovim::scroll_window_sideways`] once, so each scroll (a trackpad sends
+/// many) runs a one-line call instead of sending and compiling all of this.
+const SCROLL_LUA: &str = r#"
+_G._neovim_gpui_scroll = {}
+
+function _neovim_gpui_scroll.window(...)
 local win, n, chan, method = ...
 if not vim.api.nvim_win_is_valid(win) then
   vim.rpcnotify(chan, method, win, false, n, 0, 0, 0, -1, false)
@@ -198,9 +204,9 @@ if not notified then
   vim.rpcnotify(chan, method, win, false, n, done, 0, 0, -1, false)
 end
 return done
-"#;
+end
 
-const SCROLL_SIDEWAYS_LUA: &str = r#"
+function _neovim_gpui_scroll.sideways(...)
 local win, n, chan, method = ...
 if not vim.api.nvim_win_is_valid(win) then
   vim.rpcnotify(chan, method, win, true, n, 0, 0, 0, -1, false)
@@ -230,6 +236,7 @@ local textoff = vim.fn.getwininfo(win)[1].textoff
 vim.rpcnotify(chan, method, win, true, n, done, textoff, leftcol, max, false)
 if done ~= 0 then vim.cmd("redraw") end
 return { done, textoff, leftcol, max }
+end
 "#;
 
 /// Notification sent by [`Neovim::scroll_window`] and
@@ -894,6 +901,8 @@ pub struct Neovim {
     owns_server: AtomicBool,
     /// Our channel id, once known (0 until then): Lua we run notifies us on it.
     channel: AtomicU64,
+    /// Whether [`SCROLL_LUA`] has been run in this Neovim.
+    scroll_defined: AtomicBool,
 }
 
 impl Neovim {
@@ -935,6 +944,7 @@ impl Neovim {
                 child: Mutex::new(Some(child)),
                 owns_server: AtomicBool::new(false),
                 channel: AtomicU64::new(0),
+                scroll_defined: AtomicBool::new(false),
             },
             notifications,
         ))
@@ -954,6 +964,7 @@ impl Neovim {
                 child: Mutex::new(None),
                 owns_server: AtomicBool::new(false),
                 channel: AtomicU64::new(0),
+                scroll_defined: AtomicBool::new(false),
             },
             notifications,
         ))
@@ -1051,14 +1062,23 @@ impl Neovim {
         .map(drop)
     }
 
+    /// Run `code`, a call into [`SCROLL_LUA`], defining it first if needed.
+    async fn exec_scroll(&self, code: &str, args: Vec<Value>) -> Result<Value, RpcError> {
+        if !self.scroll_defined.load(Ordering::Relaxed) {
+            self.exec_lua(SCROLL_LUA, Vec::new()).await?;
+            self.scroll_defined.store(true, Ordering::Relaxed);
+        }
+        self.exec_lua(code, args).await
+    }
+
     /// Scroll window `win` by `rows` lines (positive is down) without moving
     /// the cursor unless it would leave the view, like `<C-e>`/`<C-y>`. Works
     /// in any mode. Returns how many lines it actually scrolled, which is
     /// fewer at the top or bottom of the buffer.
     pub async fn scroll_window(&self, win: Handle, rows: i64) -> Result<i64, RpcError> {
         let done = self
-            .exec_lua(
-                SCROLL_WINDOW_LUA,
+            .exec_scroll(
+                "return _neovim_gpui_scroll.window(...)",
                 vec![
                     win.0.into(),
                     rows.into(),
@@ -1081,8 +1101,8 @@ impl Neovim {
         cols: i64,
     ) -> Result<(i64, u64), RpcError> {
         let result = self
-            .exec_lua(
-                SCROLL_SIDEWAYS_LUA,
+            .exec_scroll(
+                "return _neovim_gpui_scroll.sideways(...)",
                 vec![
                     win.0.into(),
                     cols.into(),
