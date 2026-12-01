@@ -293,12 +293,92 @@ pub const RUNTIME: &[(&str, &str)] = &[
     ),
 ];
 
+mod bundled {
+    include!(concat!(env!("OUT_DIR"), "/plugins.rs"));
+}
+pub use bundled::{PLUGINS, PLUGINS_HASH};
+
+/// The folder holding the bundled plugins (`lua/gpui/<name>/...`), which
+/// `require("gpui.<name>")` loads from.
+///
+/// A debug build run from its checkout uses the repository itself, so edits
+/// to a plugin show on the next start. Otherwise the plugins are unpacked to
+/// `$XDG_DATA_HOME/neovim-gpui/plugins-<hash>` (else
+/// `~/.local/share/neovim-gpui/...`) the first time this build runs, and
+/// other builds' folders are removed.
+pub fn plugins_dir() -> Option<std::path::PathBuf> {
+    use std::path::{Path, PathBuf};
+    if cfg!(debug_assertions) {
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        if repo.join("lua/gpui").is_dir() {
+            return repo.canonicalize().ok();
+        }
+    }
+    let base = match std::env::var_os("XDG_DATA_HOME").filter(|d| !d.is_empty()) {
+        Some(dir) => PathBuf::from(dir),
+        None => {
+            let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
+            PathBuf::from(home).join(".local/share")
+        }
+    }
+    .join("neovim-gpui");
+    unpack_plugins(&base)
+}
+
+/// Unpack the bundled plugins to `base/plugins-<hash>`, unless they're
+/// there already, and remove other builds' folders.
+fn unpack_plugins(base: &std::path::Path) -> Option<std::path::PathBuf> {
+    let name = format!("plugins-{PLUGINS_HASH}");
+    let dir = base.join(&name);
+    if dir.join(".complete").exists() {
+        return Some(dir);
+    }
+    // Write to a folder of our own, then move it into place, so a second
+    // window starting at the same time never sees half the files.
+    let tmp = base.join(format!(".{name}-{}", std::process::id()));
+    let unpack = || -> std::io::Result<()> {
+        let _ = std::fs::remove_dir_all(&tmp);
+        for (path, source) in PLUGINS {
+            let file = tmp.join(path);
+            std::fs::create_dir_all(file.parent().unwrap())?;
+            std::fs::write(file, source)?;
+        }
+        std::fs::write(tmp.join(".complete"), "")?;
+        Ok(())
+    };
+    if let Err(err) = unpack() {
+        log::error!(
+            "couldn't unpack the bundled plugins to {}: {err}",
+            tmp.display()
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
+        return None;
+    }
+    if std::fs::rename(&tmp, &dir).is_err() {
+        // Another window got there first.
+        let _ = std::fs::remove_dir_all(&tmp);
+        if !dir.join(".complete").exists() {
+            return None;
+        }
+    }
+    // Older builds' plugins.
+    if let Ok(entries) = std::fs::read_dir(base) {
+        for entry in entries.flatten() {
+            let old = entry.file_name().to_string_lossy().into_owned();
+            if old.starts_with("plugins-") && old != name {
+                let _ = std::fs::remove_dir_all(entry.path());
+            }
+        }
+    }
+    Some(dir)
+}
+
 /// Notification naming a floating window that shows hover docs (or another
 /// `open_floating_preview` float), with the font scale to draw it at.
 pub const HOVER_NOTIFICATION: &str = "neovim_gpui.hover";
 
 const CONFIG_HOOK_LUA: &str = r#"
-local chan, method, zoom_method, platform, state_method, view_method, ui_method, runtime, hover_method, shared = ...
+local chan, method, zoom_method, platform, state_method, view_method, ui_method, runtime, hover_method, shared, plugins_dir = ...
 vim.g.neovim_gpui_running = 1
 
 -- Hover docs, signature help and diagnostic floats all open through
@@ -353,6 +433,23 @@ for name, source in pairs(runtime) do
   package.preload[name] = function()
     return assert(loadstring(source, "@" .. name:gsub("%.", "/") .. ".lua"))()
   end
+end
+-- The bundled plugins (require("gpui.tasks") and so on), found after
+-- anything on 'runtimepath', so a copy of the user's own wins. A loader
+-- rather than a 'runtimepath' entry, which plugin managers often reset.
+if type(plugins_dir) == "string" then
+  table.insert(package.loaders, function(name)
+    if name ~= "gpui" and name:sub(1, 5) ~= "gpui." then
+      return nil
+    end
+    local rel = plugins_dir .. "/lua/" .. name:gsub("%.", "/")
+    for _, path in ipairs({ rel .. ".lua", rel .. "/init.lua" }) do
+      if vim.uv.fs_stat(path) then
+        return assert(loadfile(path))
+      end
+    end
+    return "\n\tno bundled plugin '" .. rel .. ".lua'"
+  end)
 end
 local gui = require("neovim_gpui")
 gui._setup(chan, ui_method)
@@ -937,6 +1034,9 @@ impl Neovim {
                 ),
                 HOVER_NOTIFICATION.into(),
                 self.is_shared().into(),
+                plugins_dir()
+                    .map(|d| d.to_string_lossy().into_owned().into())
+                    .unwrap_or(Value::Nil),
             ],
         )
         .await
@@ -1165,4 +1265,27 @@ fn parse_api_info(info: &Value) -> Option<ApiInfo> {
             patch: field("patch")?,
         },
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn bundled_plugins_unpack_once_and_replace_older_builds() {
+        let base = std::env::temp_dir().join(format!("nvim-ui-plugins-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("plugins-old")).unwrap();
+        let dir = super::unpack_plugins(&base).unwrap();
+        assert!(dir.join("lua/gpui/tasks/init.lua").is_file());
+        assert!(dir.join("lua/gpui/agent/mcp/bridge.lua").is_file());
+        assert!(
+            !base.join("plugins-old").exists(),
+            "older builds' plugins are removed"
+        );
+        // The second time it's there already.
+        let marker = dir.join("lua/gpui/tasks/init.lua");
+        std::fs::write(&marker, "-- left alone").unwrap();
+        assert_eq!(super::unpack_plugins(&base).unwrap(), dir);
+        assert_eq!(std::fs::read_to_string(&marker).unwrap(), "-- left alone");
+        std::fs::remove_dir_all(&base).unwrap();
+    }
 }

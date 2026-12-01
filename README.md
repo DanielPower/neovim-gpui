@@ -145,14 +145,13 @@ Save it and the window changes; there's no restart. See
 
 ## Plugins
 
-Panels are ordinary Neovim plugins written against the Lua API. This
-repository has examples you can use as they are: a file tree, a Git panel,
-a terminal panel, an agent panel for coding agents that speak the Agent
-Client Protocol, outline, problems, search, tests, tasks, a debugger, and
-more. Install the repository and set up the ones you want:
+Panels are ordinary Neovim plugins written against the Lua API. The app
+ships with a set of them: a file tree, a Git panel, a terminal panel, an
+agent panel for coding agents that speak the Agent Client Protocol,
+outline, problems, search, tests, tasks, a debugger, and more. There's
+nothing to install, and none of them runs until you set it up:
 
 ```lua
-vim.pack.add({ "https://github.com/danielpower/neovim-gpui" })
 if vim.g.neovim_gpui_running then
   require("gpui.file_tree").setup()
   require("gpui.terminal").setup()

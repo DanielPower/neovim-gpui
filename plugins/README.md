@@ -1,10 +1,10 @@
 # Example plugins
 
-Plugins for neovim-gpui, written against its Lua API
-([docs/plugins.md](../docs/plugins.md)). They all live in this repository's
-[`lua/gpui/`](../lua/gpui) folder, so installing the repository installs
-all of them, and each does nothing until you call its `setup()`. Their
-tests are in [`test/`](test).
+Plugins that ship with neovim-gpui, written against its Lua API
+([docs/plugins.md](../docs/plugins.md)). There's nothing to install: the
+app makes `require("gpui.<name>")` find them, and none of them runs until
+you call its `setup()`. Their source is in [`lua/gpui/`](../lua/gpui) and
+their tests in [`test/`](test).
 
 - **file-tree**: an Explorer panel like VS Code's. Folders load when opened
   and update as files change on disk (a folder of 30,000 files opens in about
@@ -255,14 +255,12 @@ only where your [layout](../docs/layout.md) puts it:
 | debug | `debug`, `debug.console` | `debug` (the session) |
 | markdown-preview | `markdown-preview` | |
 
-## Installing
+## Setting up
 
-Install the repository with your plugin manager, then set up the plugins
-you want. With `vim.pack`:
+Call `setup()` for the plugins you want, and list their ids in your
+[layout](../docs/layout.md):
 
 ```lua
-vim.pack.add({ "https://github.com/danielpower/neovim-gpui" })
-
 if vim.g.neovim_gpui_running then
   require("gpui.file_tree").setup()
   require("gpui.git_explorer").setup()
@@ -274,18 +272,12 @@ end
 
 Each plugin's module is `gpui.` and its name, with `_` for `-`
 (`gpui.tasks`, `gpui.file_tree`), and its options are at the top of its
-`lua/gpui/<name>/init.lua`. Outside neovim-gpui `setup()` does nothing, so
-the same config works in a terminal Neovim. A plugin you don't set up
-loads nothing; its id in your layout takes no room.
+`lua/gpui/<name>/init.lua`. Outside neovim-gpui there's no `gpui` module,
+so keep the calls inside the `if`.
 
-With lazy.nvim, one spec covers them all:
-
-```lua
-{
-  "danielpower/neovim-gpui",
-  config = function()
-    require("gpui.file_tree").setup()
-    require("gpui.terminal").setup()
-  end,
-}
-```
+The app unpacks the plugins to `~/.local/share/neovim-gpui/plugins-<hash>`
+(or under `$XDG_DATA_HOME`) the first time a build runs; a debug build run
+from its checkout loads them from the repository. A module of the same name
+on your `runtimepath` wins over the bundled one. To change a plugin, copy
+it under a name of your own (say `lua/me/tasks/`), rename its own
+`require("gpui.tasks...")` calls, and set that up instead.

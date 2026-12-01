@@ -432,6 +432,21 @@ fn gpui_command_focuses_widgets() {
     assert_eq!(completions, Value::Array(vec!["files".into()]));
 }
 
+/// The bundled plugins load with no install: the GUI points `require` at them.
+#[test]
+fn the_bundled_plugins_load_without_installing_them() {
+    let Some(gui) = start() else { return };
+    let loaded = gui.lua(
+        "local ok = pcall(require, 'gpui.tasks')
+        local ok2, err = pcall(require, 'gpui.nothing_here')
+        return { ok, ok2, err:find('no bundled plugin', 1, true) ~= nil }",
+    );
+    assert_eq!(
+        loaded,
+        Value::Array(vec![true.into(), false.into(), true.into()])
+    );
+}
+
 /// The example file tree plugin, driven as the GUI would drive it.
 #[test]
 fn file_tree_plugin_loads_watches_and_reveals() {
