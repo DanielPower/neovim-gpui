@@ -230,6 +230,9 @@ pub struct DockView {
     field_subscriptions: HashMap<String, gpui::Subscription>,
     /// The text field that takes focus when the dock gets it.
     autofocus: Option<Entity<TextField>>,
+    /// What the text fields were last synced for: the active widget,
+    /// `Host::trees_changed`, the colours and the editor's font.
+    fields_synced: Option<(String, u64, crate::theme::Chrome, Option<gpui::Font>)>,
     /// A text field to give the keyboard once it's drawn
     /// (`widget:focus_input(key)`), by [`input_name`].
     pub want_field: Option<String>,
@@ -1027,6 +1030,7 @@ impl DockView {
             field_handlers: Rc::default(),
             field_subscriptions: HashMap::new(),
             autofocus: None,
+            fields_synced: None,
             want_field: None,
             in_list: false,
             focus_reported: None,
@@ -1069,8 +1073,19 @@ impl DockView {
         let chrome = host.chrome;
         let Some(widget) = host.layout.active(self.side).map(str::to_string) else {
             self.autofocus = None;
+            self.fields_synced = None;
             return;
         };
+        let synced = (
+            widget.clone(),
+            host.trees_changed,
+            chrome,
+            host.mono.clone(),
+        );
+        if self.fields_synced.as_ref() == Some(&synced) {
+            return;
+        }
+        self.fields_synced = Some(synced);
         let mut found = Vec::new();
         if let Some(tree) = host.widgets.get(&widget).and_then(|w| w.tree.as_ref()) {
             tree.visit(&mut |el| {

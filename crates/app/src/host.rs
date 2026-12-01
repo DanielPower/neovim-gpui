@@ -55,6 +55,9 @@ pub struct Host {
     pub status: HashMap<String, StatusSpec>,
     pub theme: HashMap<String, Style>,
     pub models: Models,
+    /// Goes up whenever a widget or its element tree changes, so views can
+    /// skip work that depends only on the trees.
+    pub trees_changed: u64,
     /// Colours and fonts for the frame, from the editor.
     pub chrome: Chrome,
     /// The UI font, and its size (`ui.text`).
@@ -112,6 +115,7 @@ impl Host {
             widgets: HashMap::new(),
             status: HashMap::new(),
             theme: HashMap::new(),
+            trees_changed: 0,
             models: Models::default(),
             chrome,
             font: None,
@@ -208,6 +212,7 @@ impl Host {
                 Op::Theme(groups) => self.theme.extend(groups),
                 Op::TerminalColors(colors) => self.terminal_colors = colors,
                 Op::Widget(spec) => {
+                    self.trees_changed += 1;
                     self.layout.register_widget(&spec.id);
                     let id = spec.id.clone();
                     let tree = self.widgets.remove(&id).and_then(|w| w.tree);
@@ -215,6 +220,7 @@ impl Host {
                     layout_changed = true;
                 }
                 Op::Unwidget(id) => {
+                    self.trees_changed += 1;
                     self.widgets.remove(&id);
                     self.layout.unregister_widget(&id);
                     self.visible.remove(&id);
@@ -225,6 +231,7 @@ impl Host {
                     tree,
                     generation,
                 } => {
+                    self.trees_changed += 1;
                     if let Some(w) = self.widgets.get_mut(&id) {
                         w.tree = Some(tree);
                     }
