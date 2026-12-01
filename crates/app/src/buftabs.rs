@@ -239,17 +239,17 @@ fn strip(
     let win = tabs.win;
     let drop_host = host_entity.clone();
     let count = tabs.tabs.len();
+    let scroll = host.tab_scroll.get(&win);
+    let overflow = scroll
+        .map(|h| measure_overflow(h, count))
+        .unwrap_or_default();
     let mut row = div()
         .id(SharedString::from(format!("buftabs-{win}")))
-        .absolute()
-        .left(area.x)
-        .top(area.y)
-        .w(area.width)
-        .h(geo.strip)
+        .size_full()
         .flex()
         .flex_row()
         .overflow_x_scroll()
-        .when_some(host.tab_scroll.get(&win), |d, h| d.track_scroll(h))
+        .when_some(scroll, |d, h| d.track_scroll(h))
         .bg(chrome.tabbar_bg)
         .text_color(chrome.tab_fg)
         .text_size(host.ui.small)
@@ -297,7 +297,162 @@ fn strip(
             chrome,
         ));
     }
-    row.into_any_element()
+    let mut outer = div()
+        .absolute()
+        .left(area.x)
+        .top(area.y)
+        .w(area.width)
+        .h(geo.strip);
+    if overflow.any() {
+        // Room past the last tab, so it can scroll clear of the button.
+        row = row.child(div().flex_none().w(OVERFLOW_BUTTON).h_full());
+    }
+    outer = outer.child(row);
+    if overflow.left {
+        outer = outer.child(fade(chrome, false).left_0());
+    }
+    if overflow.any() {
+        outer = outer.child(overflow_button(
+            workspace,
+            menu_open,
+            host,
+            win,
+            overflow.hidden,
+            chrome,
+        ));
+    }
+    // What the strip draws comes from the scroll's last frame: if that
+    // turns out stale (a resize, a new tab), draw again.
+    if let Some(handle) = scroll.cloned() {
+        let workspace = workspace.clone();
+        outer = outer.child(
+            gpui::canvas(
+                move |_, window, _| {
+                    if measure_overflow(&handle, count) != overflow {
+                        let workspace = workspace.clone();
+                        window.on_next_frame(move |_, cx| {
+                            workspace.update(cx, |_, cx| cx.notify()).ok();
+                        });
+                    }
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size_0(),
+        );
+    }
+    outer.into_any_element()
+}
+
+/// The width of a strip's overflow button.
+const OVERFLOW_BUTTON: Pixels = px(36.);
+
+/// Whether a strip's tabs run past its edges, from its scroll's last
+/// frame.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct Overflow {
+    /// Scrolled: there are tabs off the left edge.
+    left: bool,
+    /// How many tabs aren't wholly in view (behind the button counts).
+    hidden: usize,
+}
+
+impl Overflow {
+    fn any(&self) -> bool {
+        self.left || self.hidden > 0
+    }
+}
+
+fn measure_overflow(handle: &gpui::ScrollHandle, count: usize) -> Overflow {
+    let view = handle.bounds();
+    let x = handle.offset().x;
+    let max = handle.max_offset().x;
+    if max <= px(1.) && x >= px(-1.) {
+        return Overflow::default();
+    }
+    // The button covers the strip's right end.
+    let right = view.right() - OVERFLOW_BUTTON;
+    let hidden = (0..count)
+        .filter_map(|i| handle.bounds_for_item(i))
+        .filter(|b| b.left() + x < view.left() - px(1.) || b.right() + x > right + px(1.))
+        .count();
+    Overflow {
+        left: x < px(-1.),
+        hidden,
+    }
+}
+
+/// A fade where tabs run under an edge of the strip.
+fn fade(chrome: Chrome, right: bool) -> gpui::Div {
+    let bg = chrome.tabbar_bg;
+    let clear = translucent(bg, 0.);
+    let (from, to) = if right { (clear, bg) } else { (bg, clear) };
+    div()
+        .absolute()
+        .top_0()
+        .bottom(px(1.))
+        .w(px(24.))
+        .bg(gpui::linear_gradient(
+            90.,
+            gpui::linear_color_stop(from, 0.),
+            gpui::linear_color_stop(to, 1.),
+        ))
+}
+
+/// The button at the right end of a strip whose tabs don't all fit: how
+/// many are out of view, and a click lists them all.
+fn overflow_button(
+    workspace: &gpui::WeakEntity<crate::workspace::Workspace>,
+    menu_open: bool,
+    host: &Host,
+    win: u64,
+    hidden: usize,
+    chrome: Chrome,
+) -> AnyElement {
+    let workspace = workspace.clone();
+    let label = if hidden > 0 {
+        format!("{hidden} more tabs")
+    } else {
+        "All tabs".to_string()
+    };
+    div()
+        .absolute()
+        .right_0()
+        .top_0()
+        .bottom(px(1.))
+        .flex()
+        .flex_row()
+        .child(fade(chrome, true).relative().flex_none())
+        .child(
+            div()
+                .id(SharedString::from(format!("buftabs-more-{win}")))
+                .flex_none()
+                .w(OVERFLOW_BUTTON)
+                .h_full()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_center()
+                .gap(px(2.))
+                .bg(chrome.tabbar_bg)
+                .text_color(chrome.tab_fg)
+                .cursor_pointer()
+                .hover(move |s| s.bg(chrome.hover_bg))
+                .when(hidden > 0, |d| d.child(hidden.to_string()))
+                .child(crate::elements::icon_view(
+                    host,
+                    "chevron-down",
+                    chrome.tab_fg,
+                ))
+                .when(!menu_open, |d| d.tooltip(tooltip(label, chrome)))
+                .on_mouse_down(MouseButton::Left, move |e, window, cx| {
+                    cx.stop_propagation();
+                    workspace
+                        .update(cx, |ws, cx| ws.open_tab_list(win, e.position, window, cx))
+                        .ok();
+                }),
+        )
+        .into_any_element()
 }
 
 /// The header of a window with no tabs (the quickfix list): drawn like its

@@ -28,6 +28,11 @@ undotree, aerial, Outline, Trouble, ...) or a scratch buffer in a window
 with a fixed width or height; set `b:neovim_gpui_tabs` to `false` or
 `true` to decide for a buffer.
 
+When a split has more tabs than fit, its strip scrolls (the wheel, or
+the active tab is brought into view), fades where tabs run under its
+edges, and ends in a button that says how many are out of view; click it
+for a list of the split's tabs.
+
 Right-click a tab for its menu: close it, the others, the ones to its
 right or the saved ones, show it in a split to the right or below as well,
 copy its path, or reveal it in the file tree. Up, Down and Enter work it

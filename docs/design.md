@@ -357,6 +357,12 @@ the frame (`renderer/floats.rs`):
   entry is on `selection_bg`. Build them with `elements::menu_panel`,
   `menu_row`, `menu_separator` and `menu_step`, so they all look and move
   alike.
+- **A strip with more tabs than fit** fades (`tabbar_bg` to clear, 24px)
+  where tabs run under an edge, and ends in an overflow button: the count
+  of tabs out of view and a chevron, on `tabbar_bg`, which lists the
+  split's tabs as a context menu with the active one checked. It's
+  measured from the strip's scroll as last drawn, and drawn again if that
+  was stale.
 - **A buffer tab's menu** (right-click) is one of these too, drawn by the
   workspace (`Workspace::tab_menu_element`): it takes the keyboard while
   open, hands it back to the editor when it closes, and the tab's tooltip

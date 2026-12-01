@@ -105,12 +105,24 @@ pub struct Workspace {
     _subscriptions: Vec<gpui::Subscription>,
 }
 
-/// A buffer tab's right-click menu, open at `position`.
+/// A buffer tab's right-click menu, open at `position`, or with `list`,
+/// the list of window `win`'s tabs.
+#[derive(Clone)]
 struct TabMenu {
     buf: u64,
     win: u64,
     position: Point<Pixels>,
     selected: Option<usize>,
+    list: bool,
+}
+
+/// An entry of a tab menu: the `_tab` action it runs on `buf`.
+struct TabMenuEntry {
+    label: SharedString,
+    hint: Option<SharedString>,
+    action: &'static str,
+    buf: u64,
+    checked: bool,
 }
 
 /// The entries of a buffer tab's menu: a label and the `_tab` action it
@@ -230,40 +242,104 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.tab_menu = Some(TabMenu {
-            buf,
+        self.show_tab_menu(
+            TabMenu {
+                buf,
+                win,
+                position,
+                selected: None,
+                list: false,
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Open the list of a window's tabs (from its strip's overflow button)
+    /// at `position`, with the keyboard on the active one.
+    pub fn open_tab_list(
+        &mut self,
+        win: u64,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut menu = TabMenu {
+            buf: 0,
             win,
             position,
             selected: None,
-        });
+            list: true,
+        };
+        let active = self
+            .host
+            .read(cx)
+            .tabs
+            .iter()
+            .find(|t| t.win == win)
+            .map(|t| t.active);
+        self.tab_menu = Some(menu.clone());
+        menu.selected = self
+            .tab_menu_entries(cx)
+            .iter()
+            .position(|e| e.as_ref().is_some_and(|e| Some(e.buf) == active));
+        self.show_tab_menu(menu, window, cx);
+    }
+
+    fn show_tab_menu(&mut self, menu: TabMenu, window: &mut Window, cx: &mut Context<Self>) {
+        self.tab_menu = Some(menu);
         self.tab_menu_focus.focus(window, cx);
         cx.notify();
     }
 
-    /// The tab menu's entries for the tab it's open on: no copying or
-    /// revealing for a buffer with no file, and no revealing without the
-    /// file tree.
-    fn tab_menu_entries(&self, cx: &App) -> Vec<Option<(&'static str, &'static str)>> {
+    /// The open tab menu's entries. A tab's menu leaves out what can't
+    /// apply (no path to copy without a file, no reveal without the file
+    /// tree); the list has one entry per tab of the window.
+    fn tab_menu_entries(&self, cx: &App) -> Vec<Option<TabMenuEntry>> {
         let Some(menu) = &self.tab_menu else {
             return Vec::new();
         };
         let host = self.host.read(cx);
-        let file = host
+        let Some(tabs) = host.tabs.iter().find(|t| t.win == menu.win) else {
+            return Vec::new();
+        };
+        if menu.list {
+            return tabs
+                .tabs
+                .iter()
+                .map(|t| {
+                    Some(TabMenuEntry {
+                        label: t.name.clone().into(),
+                        hint: t.desc.clone().map(Into::into),
+                        action: "select",
+                        buf: t.buf,
+                        checked: t.buf == tabs.active,
+                    })
+                })
+                .collect();
+        }
+        let file = tabs
             .tabs
             .iter()
-            .find(|t| t.win == menu.win)
-            .and_then(|t| t.tabs.iter().find(|t| t.buf == menu.buf))
+            .find(|t| t.buf == menu.buf)
             .and_then(|t| t.tooltip.as_deref())
             .is_some_and(|p| !p.is_empty());
         let tree = host.widgets.contains_key("file-tree");
-        let mut out: Vec<Option<(&str, &str)>> = Vec::new();
+        let mut out: Vec<Option<TabMenuEntry>> = Vec::new();
         for entry in TAB_MENU {
             match entry {
                 Some((_, "copy_path" | "copy_relative_path")) if !file => {}
                 Some((_, "reveal")) if !(file && tree) => {}
                 // No separator first, last or twice.
                 None if out.last().is_none_or(Option::is_none) => {}
-                e => out.push(*e),
+                None => out.push(None),
+                Some((label, action)) => out.push(Some(TabMenuEntry {
+                    label: SharedString::new_static(label),
+                    hint: None,
+                    action,
+                    buf: menu.buf,
+                    checked: false,
+                })),
             }
         }
         if out.last().is_some_and(Option::is_none) {
@@ -278,14 +354,16 @@ impl Workspace {
         cx.notify();
     }
 
-    fn run_tab_menu(&mut self, action: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn run_tab_menu(
+        &mut self,
+        action: &str,
+        buf: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(menu) = self.tab_menu.take() {
             self.host.update(cx, |h, cx| {
-                h.call(
-                    "_tab",
-                    vec![action.into(), menu.buf.into(), menu.win.into()],
-                    cx,
-                )
+                h.call("_tab", vec![action.into(), buf.into(), menu.win.into()], cx)
             });
         }
         self.focus_editor(window, cx);
@@ -312,8 +390,8 @@ impl Workspace {
                 menu.selected = crate::elements::menu_step(&selectable, menu.selected, false)
             }
             "enter" | "space" => {
-                if let Some(Some((_, action))) = menu.selected.and_then(|i| entries.get(i)) {
-                    return self.run_tab_menu(action, window, cx);
+                if let Some(Some(entry)) = menu.selected.and_then(|i| entries.get(i)) {
+                    return self.run_tab_menu(entry.action, entry.buf, window, cx);
                 }
             }
             "escape" => return self.close_tab_menu(window, cx),
@@ -324,8 +402,10 @@ impl Workspace {
 
     fn tab_menu_element(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let menu = self.tab_menu.as_ref()?;
+        let entries = self.tab_menu_entries(cx);
         let host = self.host.read(cx);
         let (chrome, ui) = (host.chrome, host.ui);
+        let any_check = entries.iter().flatten().any(|e| e.checked);
         let mut panel = crate::elements::menu_panel("tab-menu", chrome)
             .track_focus(&self.tab_menu_focus)
             .on_key_down(cx.listener(Self::tab_menu_key))
@@ -340,21 +420,38 @@ impl Workspace {
                 });
                 cx.notify();
             }));
-        for (i, entry) in self.tab_menu_entries(cx).into_iter().enumerate() {
-            let Some((label, action)) = entry else {
+        for (i, entry) in entries.into_iter().enumerate() {
+            let Some(entry) = entry else {
                 panel = panel.child(crate::elements::menu_separator(chrome));
                 continue;
             };
-            let (row, _) = crate::elements::menu_row(
+            let (mut row, _) = crate::elements::menu_row(
                 ("tab-menu-item", i),
                 chrome,
                 ui,
                 menu.selected == Some(i),
                 false,
             );
-            panel = panel.child(row.child(div().flex_1().child(label)).on_click(
-                cx.listener(move |this, _, window, cx| this.run_tab_menu(action, window, cx)),
-            ));
+            if any_check {
+                row = row.child(div().w(ui.icon).flex_none().when(entry.checked, |d| {
+                    d.child(crate::elements::icon_view(host, "check", chrome.accent))
+                }));
+            }
+            row = row.child(div().flex_1().whitespace_nowrap().child(entry.label));
+            if let Some(hint) = entry.hint {
+                row = row.child(
+                    div()
+                        .text_size(ui.small)
+                        .text_color(chrome.muted)
+                        .whitespace_nowrap()
+                        .child(hint),
+                );
+            }
+            let (action, buf) = (entry.action, entry.buf);
+            panel =
+                panel.child(row.on_click(cx.listener(move |this, _, window, cx| {
+                    this.run_tab_menu(action, buf, window, cx)
+                })));
         }
         Some(
             gpui::deferred(gpui::anchored().position(menu.position).child(panel))
