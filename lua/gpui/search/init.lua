@@ -1621,7 +1621,7 @@ function M.setup(opts)
     id = "search",
     title = "Search",
     icon = "search",
-    keys = { ["/"] = focus_query },
+    keys = { ["/"] = { focus_query, desc = "Go to the search field" } },
   })
   render()
 
