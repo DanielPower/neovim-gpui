@@ -499,9 +499,9 @@ local function render()
       title = basename(root) ~= "" and basename(root) or root,
       grow = true,
       actions = {
-        gui.button({ icon = "file-plus", tooltip = "New file", on_click = function() actions.new_file() end }),
-        gui.button({ icon = "refresh-cw", tooltip = "Refresh", on_click = actions.refresh }),
-        gui.button({ icon = "chevrons-down-up", tooltip = "Collapse folders", on_click = actions.collapse_all }),
+        gui.button({ icon = "file-plus", tooltip = "New file", key = "a", on_click = function() actions.new_file() end }),
+        gui.button({ icon = "refresh-cw", tooltip = "Refresh", key = "R", on_click = function() actions.refresh() end }),
+        gui.button({ icon = "chevrons-down-up", tooltip = "Collapse folders", key = "W", on_click = function() actions.collapse_all() end }),
       },
       gui.tree({
         model = tree,
@@ -586,12 +586,9 @@ function M.setup(opts)
     title = "Explorer",
     icon = "folder-tree",
     keys = {
-      a = function() actions.new_file() end,
-      r = function() actions.rename() end,
-      d = function() actions.delete() end,
-      y = function() actions.copy_path() end,
-      R = actions.refresh,
-      W = actions.collapse_all,
+      r = { function() actions.rename() end, desc = "Rename the selected file" },
+      d = { function() actions.delete() end, desc = "Delete the selected file" },
+      y = { function() actions.copy_path() end, desc = "Copy the selected file's path" },
     },
   })
   M.set_root()
