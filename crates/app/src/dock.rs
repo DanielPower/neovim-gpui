@@ -138,9 +138,29 @@ pub struct DockState {
     pub md_scroll: HashMap<String, crate::markdown::ScrollState>,
     /// What scrolls the Markdown drawn this frame, for the keyboard.
     pub md_drawn: Vec<gpui::ScrollHandle>,
+    /// `Models::drops` when the per-model maps were last pruned.
+    drops_seen: u64,
 }
 
 impl DockState {
+    /// Forget the view state of models Lua has dropped (a chat makes a text
+    /// model per message, so these would otherwise only grow).
+    fn prune(&mut self, models: &gui_model::model::Models) {
+        if self.drops_seen == models.drops {
+            return;
+        }
+        self.drops_seen = models.drops;
+        let live = |id: &u64| models.contains(*id);
+        self.scroll.retain(|id, _| live(id));
+        self.measured.retain(|id, _| live(id));
+        self.near_end.retain(|id, _| live(id));
+        self.revealed.retain(|id, _| live(id));
+        self.current_scrolled.retain(|id, _| live(id));
+        self.logs.retain(|id, _| live(id));
+        self.log_sel.retain(|id, _| live(id));
+        self.markdown.retain(|id, _| live(id));
+    }
+
     /// The list the keyboard drives: the last one clicked or tabbed to
     /// (if it's drawn), else the first drawn.
     pub fn keyboard_list(&self) -> Option<&ListInfo> {
@@ -1872,6 +1892,7 @@ impl Render for DockView {
             state.logs_drawn.clear();
             state.md_drawn.clear();
             state.has_view = false;
+            state.prune(&self.host.read(cx).models);
         }
         let focused_field = self.state.borrow().inputs.iter().find_map(|(name, f)| {
             f.read(cx)

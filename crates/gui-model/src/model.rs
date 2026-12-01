@@ -731,9 +731,19 @@ pub struct Models {
     pub trees: HashMap<u64, TreeModel>,
     pub texts: HashMap<u64, TextModel>,
     pub logs: HashMap<u64, crate::log::LogModel>,
+    /// Goes up each time a model is dropped, so views can forget their
+    /// per-model state.
+    pub drops: u64,
 }
 
 impl Models {
+    /// Whether a model with this id exists.
+    pub fn contains(&self, model: u64) -> bool {
+        self.trees.contains_key(&model)
+            || self.texts.contains_key(&model)
+            || self.logs.contains_key(&model)
+    }
+
     /// Apply an op. Returns what the GUI should do: the keys whose children
     /// to ask for, and so on.
     pub fn apply(&mut self, op: ModelOp) -> Effects {
@@ -742,6 +752,7 @@ impl Models {
             self.trees.remove(&op.model);
             self.texts.remove(&op.model);
             self.logs.remove(&op.model);
+            self.drops += 1;
             return load;
         }
         for change in op.changes {
