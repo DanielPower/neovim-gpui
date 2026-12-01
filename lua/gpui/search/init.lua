@@ -501,9 +501,20 @@ end
 -- Searching
 ---------------------------------------------------------------------------
 
+-- A search that takes a while shows in the status bar's progress item.
+local PROGRESS_AFTER = 500
+
+local function end_progress(run, status)
+  if run.progress then
+    run.progress:done(status)
+    run.progress = nil
+  end
+end
+
 local function cancel()
   local run = state.run
   if run and run.proc and run.status == "running" then
+    end_progress(run, "cancel")
     run.status = "cancelled"
     pcall(function()
       run.proc:kill("sigterm")
@@ -595,6 +606,7 @@ end
 
 local function finish(run, obj)
   if run ~= state.run or run.status == "cancelled" then
+    end_progress(run, "cancel")
     return
   end
   push_file(run)
@@ -605,6 +617,7 @@ local function finish(run, obj)
   else
     run.status = "done"
   end
+  end_progress(run, run.status == "error" and "failed" or "success")
   add_more(run)
   render()
 end
@@ -710,6 +723,25 @@ local function start(force)
     tree:set({})
   else
     run.proc = proc
+    vim.defer_fn(function()
+      if run ~= state.run or run.status ~= "running" or not (gui and gui.task) then
+        return
+      end
+      run.progress = gui.task({
+        title = "Search",
+        text = state.query,
+        source = "gpui.search",
+        -- The panel shows what went wrong.
+        notify = false,
+        on_cancel = function()
+          run.progress = nil
+          if run == state.run then
+            cancel()
+            render()
+          end
+        end,
+      })
+    end, PROGRESS_AFTER)
   end
   render()
 end
@@ -1323,6 +1355,9 @@ local function summary()
   end
   if shown < n or run.capped then
     text = text .. ": first " .. commas(shown) .. " shown"
+  end
+  if run.status == "cancelled" then
+    text = text .. " (stopped)"
   end
   return text
 end

@@ -785,12 +785,45 @@ local function open_pos(key, focus)
   show_location(n.pos.path, n.pos.range and (n.pos.range[1] + 1) or 1, 1, focus)
 end
 
+-- A run in progress, in the status bar's progress item, where it can be
+-- cancelled. false once we know this Neovim has no progress messages.
+local progress, progress_text
+
+local function update_progress(running, c)
+  if running and progress ~= false then
+    local text = c.running .. " running"
+    if c.failed > 0 then
+      text = text .. ", " .. c.failed .. " failed"
+    end
+    if not progress then
+      local p = gui.task and gui.task({
+        title = "Tests",
+        text = text,
+        source = "gpui.tests",
+        -- The panel and our own item show the results.
+        notify = false,
+        on_cancel = function()
+          M.stop()
+        end,
+      }) or {}
+      progress = p.id and p or false
+    elseif text ~= progress_text then
+      progress:update(text)
+    end
+    progress_text = text
+  elseif not running and progress then
+    progress:done(c.failed > 0 and "failed" or "success")
+    progress, progress_text = nil, nil
+  end
+end
+
 local function update_status()
   if not config.status or not gui then
     return
   end
   local c = total_counts()
   local running = any_running()
+  update_progress(running, c)
   if c.passed + c.failed + c.skipped == 0 and not running then
     if status then
       status:remove()
@@ -805,7 +838,9 @@ local function update_status()
   end
   text[#text + 1] = gui.dot("gui.ok", { tooltip = c.passed .. " passed" })
   text[#text + 1] = { " " .. c.passed }
-  if running then
+  -- A run reported as progress shows in the progress item instead.
+  local busy = running and not progress
+  if busy then
     text[#text + 1] = { "  running " .. c.running, "gui.muted" }
   end
   if not status then
@@ -813,7 +848,7 @@ local function update_status()
   end
   status:set({
     icon = "flask-conical",
-    busy = running or nil,
+    busy = busy or nil,
     text = text,
     tooltip = counts_tip(c) .. "\nClick to " .. ((widget and widget.visible) and "hide" or "show") .. " Tests",
     on_click = function()

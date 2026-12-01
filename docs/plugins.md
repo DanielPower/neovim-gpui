@@ -57,7 +57,7 @@ window.
 | [Layout](api/layout.md) | splits, tab views, and Neovim windows inside a panel |
 | [Markdown](api/markdown.md) | rendered Markdown that can be streamed in |
 | [Logs](api/logs.md) | a process's output with ANSI colours and clickable locations |
-| [Status bar and notifications](api/status-bar.md) | status bar items, `gui.notify` |
+| [Status bar and notifications](api/status-bar.md) | status bar items, progress (`gui.task`), `gui.notify` |
 | [Buffer tabs, windows and prompts](api/tabs-and-windows.md) | the `tabs` API, tab pages, `gui.new_window`, `gui.open_folder`, `vim.ui.select` |
 | [Colours and icons](api/colours-and-icons.md) | `gui.*` colour tokens, bundled icons, `gui.symbol_icon` |
 | [Testing](api/testing.md) | `neovim_gpui.testing`: test a plugin in `nvim --headless` |

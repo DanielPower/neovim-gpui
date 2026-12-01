@@ -76,8 +76,9 @@ local id = vim.api.nvim_echo({ { "src/main.rs" } }, false, {
 vim.api.nvim_echo({ { "done" } }, false, { id = id, kind = "progress", status = "success" })
 ```
 
-A task that ends with `status = "failed"` becomes an error notification.
-Language servers' `$/progress` is shown the same way (turn it off with the
+A task that ends with `status = "failed"` becomes an error notification,
+unless its messages pass `data = { notify = false }` because you tell the
+user yourself. Language servers' `$/progress` is shown the same way (turn it off with the
 `lsp_progress` [option](../configuration.md)).
 
 A task can be cancelled from the item when its first message passes
@@ -94,6 +95,26 @@ vim.api.nvim_create_autocmd("Progress", {
   end,
 })
 ```
+
+`gui.task(opts)` does the bookkeeping for you. It takes `title`, `text`,
+`percent`, `source`, `notify` (false to skip the failure notification) and
+`on_cancel`, which makes the task cancellable and is called when the user
+cancels it from the item. It returns a handle:
+
+```lua
+local task = gui.task({
+  title = "Indexing", source = "my-plugin",
+  on_cancel = function() job:kill() end,
+})
+task:update("src/main.rs", 40)
+task:done()            -- or task:done("failed", "rg exited with 2")
+```
+
+`done` takes `"success"` (the default), `"failed"` or `"cancel"`, and the
+handle does nothing after it. On a Neovim without progress messages (before
+0.12) the handle does nothing at all and its `id` is nil. The bundled Tasks,
+Tests and Search plugins report their runs this way (Search only once a
+search has taken half a second).
 
 To show that a buffer is being worked on (formatted, reloaded, written by
 an agent), set its `'busy'` option: its buffer tab's dot pulses until you

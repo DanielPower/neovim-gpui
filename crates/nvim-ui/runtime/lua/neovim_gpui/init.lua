@@ -642,6 +642,17 @@ M.spacer = element("spacer")
 M.divider = element("divider")
 --- A small highlighted label, e.g. a count. Props: text, hl.
 M.badge = element("badge")
+--- Report a long task in the status bar's progress item: a progress
+--- message (`:help progress-message`) without the bookkeeping. opts: title,
+--- text, percent, source, on_cancel (offers the task to cancel from the
+--- item, and is called when it is), notify (false when the plugin tells the
+--- user about a failure itself). Returns a handle with
+--- handle:update(text, percent) and handle:done(status, text), status being
+--- "success" (the default), "failed" or "cancel".
+function M.task(opts)
+  return require("neovim_gpui.progress").task(opts)
+end
+
 --- A pulsing dot, for work in progress.
 M.spinner = element("spinner")
 --- A list showing a list_model, drawing only the rows in view. Props:

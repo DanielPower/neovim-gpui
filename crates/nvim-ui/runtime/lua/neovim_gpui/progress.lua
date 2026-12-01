@@ -14,6 +14,7 @@ local ITEM = "progress"
 local MAX_TEXT = 60
 
 local tasks = {} -- [id] = { id, title, text, percent, source, cancellable, seq }
+local owners = {} -- [id] = fn(status), for tasks started with M.task()
 local seq = 0
 local item
 
@@ -150,7 +151,15 @@ function M._on_progress(data)
   else
     -- success, failed or cancel: it's over.
     tasks[id] = nil
-    if data.status == "failed" then
+    local extra = type(data.data) == "table" and data.data or {}
+    -- A task of M.task() that someone else ended: tell its handle.
+    local owner = owners[id]
+    if owner then
+      owners[id] = nil
+      owner(data.status)
+    end
+    -- An owner that tells the user itself passes data = { notify = false }.
+    if data.status == "failed" and extra.notify ~= false then
       local label = M.label({
         title = type(data.title) == "string" and data.title or (t and t.title or ""),
         source = type(data.source) == "string" and data.source or "",
@@ -225,6 +234,49 @@ function M._on_lsp_detach(client_id)
       end
     end
   end
+end
+
+--- Report a long task as a progress message (see M.task in init.lua).
+function M.task(opts)
+  opts = opts or {}
+  local base = {
+    kind = "progress",
+    title = opts.title,
+    source = opts.source,
+    data = { cancellable = opts.on_cancel ~= nil or nil, notify = opts.notify },
+  }
+  local function echo(text, extra)
+    local o = vim.tbl_extend("force", base, extra)
+    local ok, id = pcall(api.nvim_echo, { { text or "" } }, false, o)
+    return ok and id or nil
+  end
+  local id = echo(opts.text, { status = "running", percent = opts.percent })
+  if id == nil then
+    -- Not a Neovim with progress messages: a handle that does nothing.
+    return { update = function() end, done = function() end }
+  end
+  base.id = id
+  local over = false
+  owners[id] = function(status)
+    over = true
+    if status == "cancel" and opts.on_cancel then
+      opts.on_cancel()
+    end
+  end
+  local handle = { id = id }
+  function handle:update(text, percent)
+    if not over then
+      echo(text, { status = "running", percent = percent })
+    end
+  end
+  function handle:done(status, text)
+    if not over then
+      over = true
+      owners[id] = nil
+      echo(text, { status = status or "success" })
+    end
+  end
+  return handle
 end
 
 function M._setup()

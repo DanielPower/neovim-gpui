@@ -136,11 +136,11 @@ local function run_state(id)
   return r
 end
 
-local function any_running()
+local function any_running(unreported)
   local names = {}
   for _, t in ipairs(state.tasks) do
     local r = state.runs[t.id]
-    if r and r.running then
+    if r and r.running and not (unreported and r.progress) then
       names[#names + 1] = display_cmd(t, r.args)
     end
   end
@@ -402,7 +402,8 @@ local function update_status()
   if not config.status or not gui then
     return
   end
-  local names = any_running()
+  -- Runs reported as progress messages show in the shared progress item.
+  local names = any_running(true)
   local content
   if #names > 0 then
     content = {
@@ -466,7 +467,7 @@ end
 -- Running
 ---------------------------------------------------------------------------
 
-local start -- forward
+local start, stop -- forward
 
 local function append(r, text)
   if text ~= "" then
@@ -527,6 +528,10 @@ local function finish(r, code, signal)
   r.signal = signal
   r.duration = now() - r.started
   r.items = r.parser.items
+  if r.progress then
+    r.progress:done(r.stopped and "cancel" or (code ~= 0 and "failed" or "success"))
+    r.progress = nil
+  end
   if r.kill_timer then
     r.kill_timer:stop()
     r.kill_timer:close()
@@ -649,13 +654,24 @@ start = function(task, args)
     return
   end
   r.proc = proc
+  -- In the status bar's progress item, where it can be cancelled. We tell
+  -- the user how it went ourselves.
+  local progress = gui and gui.task and gui.task({
+    title = display_cmd(task, args),
+    source = "gpui.tasks",
+    notify = false,
+    on_cancel = function()
+      stop(task.id)
+    end,
+  }) or {}
+  r.progress = progress.id and progress or nil
   update_row(task.id)
   render()
   update_status()
   ensure_timer()
 end
 
-local function stop(id)
+stop = function(id)
   local r = id and state.runs[id]
   if not r or not r.running or not r.proc then
     return false

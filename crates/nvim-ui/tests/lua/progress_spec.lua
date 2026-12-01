@@ -80,6 +80,44 @@ local n = t:notices()
 eq(n[#n].text, "Deploy: permission denied")
 eq(n[#n].level, vim.log.levels.ERROR)
 
+-- gui.task: a handle that does the bookkeeping.
+local gui = require("neovim_gpui")
+local cancelled = 0
+local task = gui.task({ title = "Lint", text = "a.lua", source = "spec", on_cancel = function()
+  cancelled = cancelled + 1
+end })
+eq(type(task.id), "number", "a real handle")
+settle()
+eq(item_text(), "Lint: a.lua")
+task:update("b.lua", 50)
+settle()
+eq(item_text(), "Lint: b.lua 50%")
+eq(t.status.progress.tooltip, "Lint: b.lua 50%\nClick to cancel")
+t:status_click("progress")
+t:answer(1)
+settle()
+eq(cancelled, 1, "on_cancel ran")
+eq(t.status.progress, nil, "a cancelled task goes")
+local seen = #t:notices()
+task:done("failed")
+settle()
+eq(cancelled, 1, "done after cancel does nothing more")
+eq(#t:notices(), seen, "not even a failure notification")
+-- Ending it ourselves, even as a cancel, doesn't call on_cancel.
+local own = gui.task({ title = "Own", on_cancel = function()
+  cancelled = cancelled + 1
+end })
+own:done("cancel")
+settle()
+eq(cancelled, 1, "our own cancel")
+-- notify = false: a failure the owner reports itself.
+local before = #t:notices()
+local quiet = gui.task({ title = "Quiet", notify = false })
+quiet:done("failed", "nope")
+settle()
+eq(#t:notices(), before, "no notification")
+eq(t.status.progress, nil)
+
 -- Language servers' $/progress comes through as progress messages.
 local function lsp(token, value)
   api.nvim_exec_autocmds("LspProgress", {
