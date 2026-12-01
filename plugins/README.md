@@ -35,7 +35,7 @@ end
 
 Each plugin's options are at the top of its `lua/gpui/<name>/init.lua`.
 Keys listed below work while the panel has focus; every button's tooltip
-shows its key too. Outside neovim-gpui there's no `gpui` module, so keep
+shows its key too, and `?` in a panel lists them all. Outside neovim-gpui there's no `gpui` module, so keep
 the `setup()` calls inside the `if`.
 
 ## File tree
@@ -60,8 +60,9 @@ side by side in Neovim's diff mode, or a commit to see what it changed in
 the file. It only runs git while it's showing, and refreshes on save, when
 the index or HEAD changes, and when the window regains focus.
 
-Keys: `s` stage, `u` unstage, `X` discard, `A` stage everything, `c`
-commit, `R` refresh; right-click for the rest. `:GitExplorer` focuses it.
+Keys: `s` stage, `u` unstage, `X` discard (also buttons on each change),
+`A` stage everything, `U` unstage everything, `c` commit, `R` refresh;
+right-click for the rest. `:GitExplorer` focuses it.
 
 ## Agent
 
@@ -99,9 +100,9 @@ so it can't overwrite what you typed. Its shell commands run in the panel
 (`terminal = false` leaves them to the agent), and it asks before running
 tools.
 
-**Threads.** **+** (`:AgentPanel new`) starts a conversation, the title
+**Threads.** **+** (Ctrl+N, `:AgentPanel new`) starts a conversation, the title
 switches between them (`:AgentPanel switch`), and the clock button
-(`:AgentPanel threads`) lists the project's threads with a search field.
+(Ctrl+T, `:AgentPanel threads`) lists the project's threads with a search field.
 Threads keep running in the background; one that needs your permission
 shows the `agent` status item. They're kept between runs, along with
 sessions you started in the agent's own CLI, in
