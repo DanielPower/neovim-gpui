@@ -905,6 +905,7 @@ fn the_agent_panel_talks_to_an_acp_agent() {
     gui.lua(&format!(
         r#"vim.opt.rtp:append({plugin:?}); vim.cmd.cd({dir:?})
         require('gpui.agent').setup({{ agents = {{ Fake = {{ cmd = {{ vim.v.progpath, '-l', {fake:?} }} }} }} }})
+        require('neovim_gpui').layout({{ right = {{ 'agent' }} }})
         vim.cmd.edit('notes.txt')
         -- Unsaved text: the agent should read this, not the file on disk.
         vim.api.nvim_buf_set_lines(0, 0, -1, false, {{ 'in the buffer' }})"#,
@@ -943,13 +944,22 @@ fn the_agent_panel_talks_to_an_acp_agent() {
 
     // An edit asks first; allowing it writes the buffer.
     gui.lua("vim.cmd('silent write!')");
+    // The prompt's buttons answer to Alt+A and Alt+R (shown in their
+    // tooltips), so it can be answered from the input.
+    let keys = |ops: &[Op]| {
+        let mut keys = Vec::new();
+        if let Some(tree) = tree_of(ops, "agent") {
+            tree.visit(&mut |el| {
+                if let Element::Button { key: Some(k), .. } = el {
+                    keys.push(k.clone());
+                }
+            });
+        }
+        keys
+    };
     gui.lua("require('gpui.agent').send('please edit')");
-    wait_lua(
-        &gui,
-        &format!(
-            "vim.tbl_contains(vim.tbl_map(function(e) return e.kind end, {state}.entries), 'permission')"
-        ),
-    );
+    let ops = gui.ops_until(|ops| keys(ops).contains(&"<M-a>".to_string()));
+    assert!(keys(&ops.concat()).contains(&"<M-r>".to_string()));
     gui.lua("require('gpui.agent')._answer('yes')");
     wait_lua(&gui, &format!("{state}.status == 'idle'"));
     assert_eq!(

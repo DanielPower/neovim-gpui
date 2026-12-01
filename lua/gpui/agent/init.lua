@@ -2300,11 +2300,21 @@ local function entry_view(e, i)
       })
     end
     local buttons = { gap = 4 }
+    -- Alt+A allows and Alt+R rejects (the first option of each kind), so
+    -- the prompt can be answered without leaving the input.
+    local keyed = {}
     for _, option in ipairs(e.options) do
       local allow = (option.kind or ""):match("^allow")
+      local kind = allow and "allow" or ((option.kind or ""):match("^reject") and "reject")
+      local key
+      if kind and not keyed[kind] then
+        keyed[kind] = true
+        key = kind == "allow" and "<M-a>" or "<M-r>"
+      end
       table.insert(buttons, gui.button({
         label = option.name,
         hl = allow and "gui.primary" or nil,
+        key = key,
         on_click = function()
           answer_permission(e, option)
         end,
@@ -2573,7 +2583,7 @@ local function view()
   local header = gui.row({
     gap = 4,
     gui.button({
-      label = short_title(T.title or "New thread", 22),
+      label = short_title(T.title or "Untitled thread", 22),
       icon = T.worktree and "git-branch" or "chevron-down",
       tooltip = "Switch thread",
       on_click = M.switch,
