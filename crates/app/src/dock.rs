@@ -1640,11 +1640,12 @@ impl DockView {
         let Some(position) = position else {
             return;
         };
-        let selected = entries.iter().position(|e| !e.disabled);
+        // Nothing selected, so a stray Enter doesn't delete a file; j or ↓
+        // goes to the first entry.
         self.state.borrow_mut().menu = Some(OpenMenu {
             position,
             entries,
-            selected,
+            selected: None,
         });
         cx.notify();
     }
