@@ -117,7 +117,7 @@ pub fn decode_spans(value: Option<&Value>) -> Vec<Span> {
                     hl: get_str(c, "hl"),
                     icon,
                     dot,
-                    tooltip: get(c, "tooltip").map(|t| spans_text(&decode_spans(Some(t)))),
+                    tooltip: get_tooltip(c),
                     ..Default::default()
                 });
             }
@@ -473,6 +473,35 @@ fn get_key(v: &Value, key: &str) -> Option<String> {
     }
 }
 
+/// A tooltip: plain text, or spans flattened to their text.
+fn get_tooltip(v: &Value) -> Option<String> {
+    get(v, "tooltip").map(|t| spans_text(&decode_spans(Some(t))))
+}
+
+/// The model an element shows (0, which no model has, when it names none).
+fn get_model(v: &Value) -> u64 {
+    get(v, "model").and_then(Value::as_u64).unwrap_or(0)
+}
+
+/// An array of elements.
+fn decode_elements(v: &Value, key: &str) -> Vec<Element> {
+    match get(v, key) {
+        Some(Value::Array(a)) => a.iter().map(Element::decode).collect(),
+        _ => Vec::new(),
+    }
+}
+
+impl TabsLayout {
+    /// From a `vertical` prop: true, false, or unset for automatic.
+    fn decode(v: &Value) -> TabsLayout {
+        match get(v, "vertical") {
+            Some(Value::Boolean(true)) => TabsLayout::Vertical,
+            Some(Value::Boolean(false)) => TabsLayout::Horizontal,
+            _ => TabsLayout::Auto,
+        }
+    }
+}
+
 impl Element {
     pub fn decode(v: &Value) -> Element {
         let t = get(v, "t").and_then(Value::as_str).unwrap_or("");
@@ -491,12 +520,12 @@ impl Element {
             "icon" => Element::Icon {
                 glyph: get_str(v, "glyph").unwrap_or_default(),
                 hl: get_str(v, "hl"),
-                tooltip: get(v, "tooltip").map(|t| spans_text(&decode_spans(Some(t)))),
+                tooltip: get_tooltip(v),
             },
             "button" => Element::Button {
                 label: decode_spans(get(v, "label")),
                 icon: get_str(v, "icon"),
-                tooltip: get(v, "tooltip").map(|t| spans_text(&decode_spans(Some(t)))),
+                tooltip: get_tooltip(v),
                 on_click: get_handler(v, "on_click"),
                 disabled: get_bool(v, "disabled"),
                 hl: get_str(v, "hl"),
@@ -518,8 +547,7 @@ impl Element {
                                 },
                                 value,
                                 icon: get_str(item, "icon"),
-                                tooltip: get(item, "tooltip")
-                                    .map(|t| spans_text(&decode_spans(Some(t)))),
+                                tooltip: get_tooltip(item),
                             })
                         })
                         .collect(),
@@ -529,12 +557,12 @@ impl Element {
                 on_change: get_handler(v, "on_change"),
                 segmented: get_bool(v, "segmented"),
                 placeholder: decode_spans(get(v, "placeholder")),
-                tooltip: get(v, "tooltip").map(|t| spans_text(&decode_spans(Some(t)))),
+                tooltip: get_tooltip(v),
                 disabled: get_bool(v, "disabled"),
                 key: get_str(v, "key"),
             },
             "log" => Element::Log {
-                model: get(v, "model").and_then(Value::as_u64).unwrap_or(0),
+                model: get_model(v),
                 grow: get(v, "grow").and_then(Value::as_bool).unwrap_or(true),
                 follow: get(v, "follow").and_then(Value::as_bool).unwrap_or(true),
                 empty: decode_spans(get(v, "empty")),
@@ -543,10 +571,7 @@ impl Element {
                 id: get_str(v, "id"),
                 title: decode_spans(get(v, "title")),
                 collapsed: get_bool(v, "collapsed"),
-                actions: match get(v, "actions") {
-                    Some(Value::Array(a)) => a.iter().map(Element::decode).collect(),
-                    _ => Vec::new(),
-                },
+                actions: decode_elements(v, "actions"),
                 on_toggle: get_handler(v, "on_toggle"),
                 body: decode_container(v),
             },
@@ -558,7 +583,7 @@ impl Element {
             "divider" => Element::Divider,
             "spinner" => Element::Spinner,
             "list" | "tree" => Element::List {
-                model: get(v, "model").and_then(Value::as_u64).unwrap_or(0),
+                model: get_model(v),
                 tree: t == "tree",
                 on_open: get_handler(v, "on_open"),
                 on_select: get_handler(v, "on_select"),
@@ -571,7 +596,7 @@ impl Element {
                 max_rows: get_f32(v, "max_rows").map(|n| n.max(1.) as usize),
             },
             "markdown" => Element::Markdown {
-                model: get(v, "model").and_then(Value::as_u64).unwrap_or(0),
+                model: get_model(v),
                 grow: get_bool(v, "grow"),
                 scroll: get_bool(v, "scroll"),
                 scroll_to_line: get_f32(v, "scroll_to_line").map(|n| n.max(1.) as u64),
@@ -582,11 +607,7 @@ impl Element {
             "split" => Element::Split {
                 id: get_key(v, "id").unwrap_or_default(),
                 ratio: get_f32(v, "ratio").unwrap_or(0.5).clamp(0.05, 0.95),
-                layout: match get(v, "vertical") {
-                    Some(Value::Boolean(true)) => TabsLayout::Vertical,
-                    Some(Value::Boolean(false)) => TabsLayout::Horizontal,
-                    _ => TabsLayout::Auto,
-                },
+                layout: TabsLayout::decode(v),
                 min_width: get_f32(v, "min_width").unwrap_or(560.),
                 min_size: get_f32(v, "min_size").unwrap_or(120.).max(0.),
                 body: decode_container(v),
@@ -614,36 +635,21 @@ impl Element {
                         .iter()
                         .filter_map(|item| {
                             Some(TabItem {
-                                key: match get(item, "key")? {
-                                    Value::String(s) => s.as_str()?.to_string(),
-                                    other => other.to_string(),
-                                },
+                                key: get_key(item, "key")?,
                                 label: decode_spans(get(item, "label")),
                                 icon: get_str(item, "icon"),
                                 icon_hl: get_str(item, "icon_hl"),
-                                tooltip: get(item, "tooltip")
-                                    .map(|t| spans_text(&decode_spans(Some(t)))),
+                                tooltip: get_tooltip(item),
                             })
                         })
                         .collect(),
                     _ => Vec::new(),
                 },
-                active: get(v, "active").and_then(|a| match a {
-                    Value::String(s) => s.as_str().map(str::to_string),
-                    Value::Nil => None,
-                    other => Some(other.to_string()),
-                }),
+                active: get_key(v, "active"),
                 on_select: get_handler(v, "on_select"),
                 on_close: get_handler(v, "on_close"),
-                actions: match get(v, "actions") {
-                    Some(Value::Array(a)) => a.iter().map(Element::decode).collect(),
-                    _ => Vec::new(),
-                },
-                layout: match get(v, "vertical") {
-                    Some(Value::Boolean(true)) => TabsLayout::Vertical,
-                    Some(Value::Boolean(false)) => TabsLayout::Horizontal,
-                    _ => TabsLayout::Auto,
-                },
+                actions: decode_elements(v, "actions"),
+                layout: TabsLayout::decode(v),
                 min_width: get_f32(v, "min_width").unwrap_or(560.),
                 body: decode_container(v),
             },

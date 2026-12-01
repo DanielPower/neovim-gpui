@@ -206,8 +206,13 @@ fn decode_change(v: &Value) -> Option<Change> {
         "append" => Change::Append(get(v, "text")?.as_str()?.to_string()),
         "log" => Change::LogAppend(get(v, "text")?.as_str()?.to_string()),
         "log_clear" => Change::LogClear,
+        // A malformed limit is ignored rather than read as 0 (no limit).
         "log_max" => {
-            Change::LogMaxLines(get(v, "max").and_then(Value::as_u64).unwrap_or(0) as usize)
+            let max = get(v, "max")?;
+            let max = max
+                .as_u64()
+                .or_else(|| max.as_f64().filter(|f| *f >= 0.).map(|f| f as u64))?;
+            Change::LogMaxLines(max as usize)
         }
         _ => return None,
     })
@@ -710,11 +715,6 @@ impl TreeModel {
     pub fn visible_rows(&self) -> &[Row] {
         debug_assert!(!self.rows_dirty, "rows read before refreshing");
         &self.rows
-    }
-
-    /// The row index of a key, if visible.
-    pub fn row_of(&mut self, key: &str) -> Option<usize> {
-        self.rows().iter().position(|r| r.key == key)
     }
 }
 

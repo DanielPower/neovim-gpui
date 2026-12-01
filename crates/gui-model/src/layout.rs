@@ -344,10 +344,6 @@ impl Layout {
         self.composition = composition;
     }
 
-    pub fn composition(&self) -> &Composition {
-        &self.composition
-    }
-
     /// The loaded widgets in a dock, in tab order.
     pub fn widgets(&self, side: Side) -> Vec<&str> {
         self.composition.docks[side.index()]
@@ -399,10 +395,6 @@ impl Layout {
         Side::ALL
             .into_iter()
             .find(|&side| self.visible(side) && self.active(side) == Some(id))
-    }
-
-    pub fn is_registered(&self, id: &str) -> bool {
-        self.widgets.contains(id)
     }
 
     /// Show or hide a dock. Returns whether it's now visible. A dock with
