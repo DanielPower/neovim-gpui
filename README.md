@@ -120,7 +120,7 @@ end
 ```
 
 and start `lua/me/layout.lua` from this. It places the example plugins
-below and the built-in items; the ids of plugins you haven't installed
+below and the built-in items; the ids of plugins you haven't set up
 take no room:
 
 ```lua
@@ -145,15 +145,21 @@ Save it and the window changes; there's no restart. See
 
 ## Plugins
 
-Panels are ordinary Neovim plugins written against the Lua API. The
-[`plugins/`](plugins) folder has examples you can use as they are: a file
-tree, a Git panel, a terminal panel, an agent panel for coding agents that
-speak the Agent Client Protocol, outline, problems, search, tests, tasks, a
-debugger, and more. Add one to your `runtimepath` to try it:
+Panels are ordinary Neovim plugins written against the Lua API. This
+repository has examples you can use as they are: a file tree, a Git panel,
+a terminal panel, an agent panel for coding agents that speak the Agent
+Client Protocol, outline, problems, search, tests, tasks, a debugger, and
+more. Install the repository and set up the ones you want:
 
 ```lua
-vim.opt.rtp:append("/path/to/neovim-gpui/plugins/file-tree")
+vim.pack.add({ "https://github.com/danielpower/neovim-gpui" })
+if vim.g.neovim_gpui_running then
+  require("gpui.file_tree").setup()
+  require("gpui.terminal").setup()
+end
 ```
+
+[plugins/README.md](plugins/README.md) lists them all with their options.
 
 A panel is a few lines of Lua:
 
@@ -163,7 +169,6 @@ gui.widget({
   id = "example.hello",
   title = "Hello",
   icon = "info",
-  location = "right",
   render = function()
     return gui.col({ pad = 12, gap = 8,
       gui.text("Hello from Lua"),

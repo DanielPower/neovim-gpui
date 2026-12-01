@@ -1,7 +1,8 @@
--- shot: crop=window docks=right file=plugins/file-tree/lua/gpui/file_tree/init.lua scheme=tokyonight-day
+-- shot: crop=window docks=right file=lua/gpui/file_tree/init.lua scheme=tokyonight-day
 -- The README's second screenshot: a light theme, the outline panel and the
 -- command line with completion.
-vim.opt.rtp:append(vim.fs.joinpath(vim.fn.getcwd(), "plugins", "outline"))
+vim.opt.rtp:append(vim.fn.getcwd())
+require("gpui.outline").setup()
 shot_layout({ right = { "outline" } })
 vim.o.cursorline = true
 function _G.after_show()

@@ -448,7 +448,7 @@ fn file_tree_plugin_loads_watches_and_reveals() {
     ] {
         std::fs::write(dir.join(f), "").unwrap();
     }
-    let plugin = concat!(env!("CARGO_MANIFEST_DIR"), "/../../plugins/file-tree");
+    let plugin = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
     gui.lua(&format!(
         "vim.opt.rtp:append({plugin:?}); vim.cmd.cd({:?}); require('gpui.file_tree').setup({{}})",
         dir.to_str().unwrap()
@@ -573,7 +573,7 @@ fn git_explorer_lists_staged_and_unstaged_changes() {
     git(&["add", "src/b.rs"]);
     std::fs::write(dir.join("new.txt"), "new\n").unwrap();
 
-    let plugin = concat!(env!("CARGO_MANIFEST_DIR"), "/../../plugins/git-explorer");
+    let plugin = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
     gui.lua(&format!(
         "vim.opt.rtp:append({plugin:?}); vim.cmd.cd({:?}); require('gpui.git_explorer').setup({{}})",
         dir.to_str().unwrap()
@@ -886,7 +886,7 @@ fn the_agent_panel_talks_to_an_acp_agent() {
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("notes.txt");
     std::fs::write(&file, "on disk\n").unwrap();
-    let plugin = concat!(env!("CARGO_MANIFEST_DIR"), "/../../plugins/agent");
+    let plugin = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
     gui.lua(&format!(
         r#"vim.opt.rtp:append({plugin:?}); vim.cmd.cd({dir:?})
         require('gpui.agent').setup({{ agents = {{ Fake = {{ cmd = {{ vim.v.progpath, '-l', {fake:?} }} }} }} }})
@@ -894,7 +894,7 @@ fn the_agent_panel_talks_to_an_acp_agent() {
         -- Unsaved text: the agent should read this, not the file on disk.
         vim.api.nvim_buf_set_lines(0, 0, -1, false, {{ 'in the buffer' }})"#,
         dir = dir.to_str().unwrap(),
-        fake = format!("{plugin}/test/fake_agent.lua"),
+        fake = format!("{plugin}/plugins/test/agent/fake_agent.lua"),
     ));
     let state = "require('gpui.agent')._state()";
     gui.lua("require('gpui.agent').send('hello')");
@@ -973,7 +973,7 @@ fn the_agent_panel_gives_the_agent_editor_context() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("notes.txt"), "on disk\n").unwrap();
     std::fs::write(dir.join("other.txt"), "other\n").unwrap();
-    let plugin = concat!(env!("CARGO_MANIFEST_DIR"), "/../../plugins/agent");
+    let plugin = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
     gui.lua(&format!(
         r#"vim.opt.rtp:append({plugin:?}); vim.cmd.cd({dir:?})
         require('gpui.agent').setup({{ agents = {{ Fake = {{ cmd = {{ vim.v.progpath, '-l', {fake:?} }} }} }} }})
@@ -983,7 +983,7 @@ fn the_agent_panel_gives_the_agent_editor_context() {
         local ns = vim.api.nvim_create_namespace('test')
         vim.diagnostic.set(ns, 0, {{ {{ lnum = 0, col = 0, message = 'oops', severity = 1, source = 'lint' }} }})"#,
         dir = dir.to_str().unwrap(),
-        fake = format!("{plugin}/test/fake_agent.lua"),
+        fake = format!("{plugin}/plugins/test/agent/fake_agent.lua"),
     ));
 
     // The first prompt carries a summary of the editor.
@@ -1119,7 +1119,7 @@ fn agents_install_from_the_registry_and_run() {
     std::fs::create_dir_all(dir.join("pkg")).unwrap();
     let fake = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../plugins/agent/test/fake_agent.lua"
+        "/../../plugins/test/agent/fake_agent.lua"
     );
     // A "binary" agent: an archive with a script that runs the fake agent.
     let nvim = std::env::var("NVIM_GPUI_NVIM").unwrap_or_else(|_| "nvim".into());
@@ -1198,7 +1198,7 @@ fn agents_install_from_the_registry_and_run() {
         ("XDG_CACHE_HOME".into(), dir.join("cache").into_os_string()),
     ];
     let Some(gui) = start_with(env) else { return };
-    let plugin = concat!(env!("CARGO_MANIFEST_DIR"), "/../../plugins/agent");
+    let plugin = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
     gui.lua(&format!(
         "vim.opt.rtp:append({plugin:?}); vim.cmd.cd({:?})
         require('gpui.agent').setup({{ agents = {{}}, registry = {:?} }})",
@@ -1413,7 +1413,7 @@ fn the_lua_api_works_through_the_testing_module() {
 
 #[test]
 fn the_git_explorer_passes_its_own_tests() {
-    run_spec("plugins/git-explorer/test/git_explorer_spec.lua");
+    run_spec("plugins/test/git-explorer/git_explorer_spec.lua");
 }
 
 #[test]
@@ -1487,8 +1487,8 @@ fn whole_trees_keep_expansion_and_reveal_paths_load_through_the_gui() {
 /// the fake agent's sessions in `dir`. Two agents: "Fake" reloads sessions
 /// with replay, "Plain" can't reload them at all.
 fn agent_panel_in(gui: &Gui, dir: &std::path::Path, cwd: &std::path::Path, extra: &str) {
-    let plugin = concat!(env!("CARGO_MANIFEST_DIR"), "/../../plugins/agent");
-    let fake = format!("{plugin}/test/fake_agent.lua");
+    let plugin = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+    let fake = format!("{plugin}/plugins/test/agent/fake_agent.lua");
     let sessions = dir.join("fake-sessions.json");
     gui.lua(&format!(
         r#"vim.opt.rtp:append({plugin:?}); vim.cmd.cd({cwd:?})

@@ -1,8 +1,10 @@
 # Example plugins
 
 Plugins for neovim-gpui, written against its Lua API
-([docs/plugins.md](../docs/plugins.md)). Each is a normal Neovim plugin
-directory; in other Neovim frontends they do nothing.
+([docs/plugins.md](../docs/plugins.md)). They all live in this repository's
+[`lua/gpui/`](../lua/gpui) folder, so installing the repository installs
+all of them, and each does nothing until you call its `setup()`. Their
+tests are in [`test/`](test).
 
 - **file-tree**: an Explorer panel like VS Code's. Folders load when opened
   and update as files change on disk (a folder of 30,000 files opens in about
@@ -31,7 +33,7 @@ directory; in other Neovim frontends they do nothing.
   it asks before running tools. The current file is attached to each prompt
   (click the `@file` chip to leave it out). Enter sends, Shift+Enter adds a
   line, Escape goes back to the editor. `:AgentPanel` focuses it;
-  `:AgentPanel stop` and `agent` stop the agent or switch agents. `:AgentPanel browse` (or the download button) lists the agents in
+  `:AgentPanel stop` and `:AgentPanel agent` stop the agent or switch agents. `:AgentPanel browse` (or the download button) lists the agents in
   the [ACP Registry](https://agentclientprotocol.com/registry), the same
   list Zed and JetBrains offer: one click installs an agent and starts using
   it. Native agents are downloaded (and their checksum checked) into
@@ -255,15 +257,35 @@ only where your [layout](../docs/layout.md) puts it:
 
 ## Installing
 
-Install one with your plugin manager by path, e.g. with lazy.nvim:
+Install the repository with your plugin manager, then set up the plugins
+you want. With `vim.pack`:
 
 ```lua
-{ dir = "/path/to/neovim-gpui/plugins/branch-picker", main = "gpui.branch_picker", opts = {} }
+vim.pack.add({ "https://github.com/danielpower/neovim-gpui" })
+
+if vim.g.neovim_gpui_running then
+  require("gpui.file_tree").setup()
+  require("gpui.git_explorer").setup()
+  require("gpui.terminal").setup()
+  require("gpui.problems").setup({ severity = "warn" })
+  require("neovim_gpui").layout("me.layout")
+end
 ```
 
-or add it to `runtimepath` yourself. Each sets itself up with defaults; to
-pass options without a plugin manager, set `vim.g.gpui_file_tree = { ... }` (or
-`vim.g.gpui_branch_picker`, `vim.g.gpui_terminal`, ...) before it loads, or call
-`require("gpui.file_tree").setup({ ... })`. The options are at the top of each
-plugin's `lua/gpui/*/init.lua`. Each plugin's Lua module is under `gpui.`, named after
-the plugin (`gpui.tasks`, `gpui.file_tree`).
+Each plugin's module is `gpui.` and its name, with `_` for `-`
+(`gpui.tasks`, `gpui.file_tree`), and its options are at the top of its
+`lua/gpui/<name>/init.lua`. Outside neovim-gpui `setup()` does nothing, so
+the same config works in a terminal Neovim. A plugin you don't set up
+loads nothing; its id in your layout takes no room.
+
+With lazy.nvim, one spec covers them all:
+
+```lua
+{
+  "danielpower/neovim-gpui",
+  config = function()
+    require("gpui.file_tree").setup()
+    require("gpui.terminal").setup()
+  end,
+}
+```

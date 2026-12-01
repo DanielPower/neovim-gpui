@@ -28,7 +28,7 @@ same change.
 ## Plugins
 
 The Lua API is documented in [docs/plugins.md](docs/plugins.md) and the pages
-under [docs/api/](docs/api); the example plugins in `plugins/` use it. Keep
+under [docs/api/](docs/api); the example plugins in `lua/gpui/` (tests in `plugins/test/`) use it. Keep
 the two in step when you change the API. The screenshots in the docs come
 from the Lua in `scripts/doc-screenshots/shots`: when an element's look or
 props change, update its shot and the code beside the image, and retake it
