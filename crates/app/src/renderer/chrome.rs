@@ -1157,18 +1157,19 @@ impl Builder<'_> {
                 .take(40)
                 .collect()
         };
-        let extra_w = pum
-            .items
+        // Shaping every item's text each frame costs too much with hundreds
+        // of items: shape only the longest few by characters, which in a
+        // proportional font is close enough to find the widest.
+        let mut extras: Vec<String> = pum.items.iter().map(extra).collect();
+        extras.sort_unstable_by_key(|e| std::cmp::Reverse(e.chars().count()));
+        let extra_w = extras
             .iter()
-            .map(|i| {
-                let e = extra(i);
-                if e.is_empty() {
-                    px(0.)
-                } else {
-                    self.ui_line(&e, c.muted, self.uim.small, FontWeight::NORMAL)
-                        .1
-                        + px(16.)
-                }
+            .take(8)
+            .filter(|e| !e.is_empty())
+            .map(|e| {
+                self.ui_line(e, c.muted, self.uim.small, FontWeight::NORMAL)
+                    .1
+                    + px(16.)
             })
             .fold(px(0.), |a, b| a.max(b));
         let width = (px(4.) + lead + word_w + extra_w + px(14.))

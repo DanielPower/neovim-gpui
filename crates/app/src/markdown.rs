@@ -1564,8 +1564,13 @@ fn table(
         .into_any_element()
 }
 
-/// An image's modification time and size (`None` if it can't be read).
-type SizeEntry = (Option<std::time::SystemTime>, Option<(u32, u32)>);
+/// An image's modification time and size (`None` if it can't be read), and
+/// when that was last checked.
+type SizeEntry = (
+    Option<std::time::SystemTime>,
+    Option<(u32, u32)>,
+    std::time::Instant,
+);
 
 thread_local! {
     /// Image sizes, by path and modification time, so a redraw doesn't
@@ -1573,17 +1578,29 @@ thread_local! {
     static SIZES: RefCell<HashMap<PathBuf, SizeEntry>> = RefCell::new(HashMap::new());
 }
 
+/// How long a size is trusted before the file's modification time is
+/// checked again (so frames in between don't touch the disk).
+const SIZE_RECHECK: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// An image's size in pixels, read from its header.
 fn image_size(path: &Path) -> Option<(u32, u32)> {
-    let mtime = std::fs::metadata(path).and_then(|m| m.modified()).ok();
+    let now = std::time::Instant::now();
     SIZES.with(|sizes| {
-        if let Some((t, size)) = sizes.borrow().get(path)
-            && *t == mtime
+        let mut sizes = sizes.borrow_mut();
+        if let Some((_, size, checked)) = sizes.get(path)
+            && now.duration_since(*checked) < SIZE_RECHECK
         {
             return *size;
         }
+        let mtime = std::fs::metadata(path).and_then(|m| m.modified()).ok();
+        if let Some((t, size, checked)) = sizes.get_mut(path)
+            && *t == mtime
+        {
+            *checked = now;
+            return *size;
+        }
         let size = image::image_dimensions(path).ok();
-        sizes.borrow_mut().insert(path.to_path_buf(), (mtime, size));
+        sizes.insert(path.to_path_buf(), (mtime, size, now));
         size
     })
 }
