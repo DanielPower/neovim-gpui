@@ -1207,6 +1207,86 @@ end
 -- Docks
 ---------------------------------------------------------------------------
 
+-- The widget showing a Neovim window, if it's one of theirs.
+local function view_owner(win)
+  for w, list in pairs(views) do
+    for _, v in pairs(list) do
+      if v.win == win then
+        return w
+      end
+    end
+  end
+end
+
+-- The last window the cursor was in that isn't a widget's, for going back
+-- to the editor from one.
+local editor_win
+vim.api.nvim_create_autocmd("WinEnter", {
+  group = vim.api.nvim_create_augroup("neovim_gpui.editor_win", { clear = true }),
+  callback = function()
+    local win = vim.api.nvim_get_current_win()
+    if not view_owner(win) and vim.api.nvim_win_get_config(win).relative == "" then
+      editor_win = win
+    end
+  end,
+})
+
+--- `<C-w>` and a direction ("h", "j", "k", "l"), with the docks as
+--- neighbours: where Neovim has no window that way, the keyboard goes to
+--- the dock on that side (the bottom dock below). In a Neovim window a
+--- widget shows (a terminal in the bottom dock), it leaves toward the
+--- editor or the dock that way. Otherwise it's `:wincmd`, with the count.
+--- The GUI maps <C-w>h/j/k/l (and <C-w><C-h>, <C-w><Left>, ...) to this
+--- unless you've mapped them; call it from your own mappings
+--- (`<C-h>` = `function() gui.wincmd("h") end`) to keep the docks in reach.
+function M.wincmd(dir)
+  local count = vim.v.count1
+  local win = vim.api.nvim_get_current_win()
+  local owner = view_owner(win)
+  if owner then
+    M._send({ op = "wincmd", dir = dir, widget = owner.id })
+    return
+  end
+  if count == 1 and vim.api.nvim_win_get_config(win).relative == ""
+    and vim.fn.winnr(dir) == vim.fn.winnr() then
+    M._send({ op = "wincmd", dir = dir })
+    return
+  end
+  vim.cmd(count .. "wincmd " .. dir)
+end
+
+--- The GUI moved the keyboard to a widget with <C-w> (M.wincmd).
+function M._focus(id)
+  local w = widgets[id]
+  if w then
+    w:focus()
+  end
+end
+
+--- The GUI moved the keyboard back to the editor with <C-w>: out of a
+--- widget's Neovim window too, to the window the cursor was in before.
+function M._to_editor()
+  if view_owner(vim.api.nvim_get_current_win()) then
+    local win = editor_win
+    if not (win and vim.api.nvim_win_is_valid(win)
+      and vim.api.nvim_win_get_tabpage(win) == vim.api.nvim_get_current_tabpage()) then
+      -- None yet (the first window gets no WinEnter): the first of the
+      -- tab page's windows.
+      win = nil
+      for _, w in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+        if not view_owner(w) and vim.api.nvim_win_get_config(w).relative == "" then
+          win = w
+          break
+        end
+      end
+    end
+    if win then
+      vim.api.nvim_set_current_win(win)
+    end
+  end
+  M.focus_editor()
+end
+
 --- Show, hide or toggle a dock: action is "toggle" | "open" | "close", side
 --- is "left" | "right" | "bottom".
 function M.dock(action, side)

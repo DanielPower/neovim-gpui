@@ -807,6 +807,13 @@ pub enum Op {
     },
     /// Give the editor keyboard focus back.
     FocusEditor,
+    /// `<C-w>` and a direction (`h`, `j`, `k`, `l`, `w`, `p`, `c`) that
+    /// leaves Neovim's windows toward a dock, from the editor (`widget`
+    /// is `None`) or from a Neovim window a widget shows.
+    Wincmd {
+        dir: String,
+        widget: Option<String>,
+    },
     Status(StatusSpec),
     Unstatus(String),
     Dock {
@@ -904,6 +911,10 @@ impl Op {
                 input: get_key(v, "input"),
             },
             "focus_editor" => Op::FocusEditor,
+            "wincmd" => Op::Wincmd {
+                dir: get_str(v, "dir")?,
+                widget: get_str(v, "widget"),
+            },
             "status" => Op::Status(StatusSpec {
                 id: id()?,
                 icon: get_str(v, "icon"),

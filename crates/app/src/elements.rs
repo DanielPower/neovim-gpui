@@ -296,13 +296,48 @@ pub fn rich_on(
     row.into_any_element()
 }
 
-/// A key in Neovim's notation as a hint: `<CR>` is ⏎, `<C-r>` is Ctrl+R.
+/// Keys in Neovim's notation as a hint: `<CR>` is ⏎, `<C-r>` is Ctrl+R
+/// (⌃R on macOS), `gt` stays `gt` and `<C-w>l` is `Ctrl+W L`. Keys typed as
+/// themselves keep their case, since `s` and `S` differ.
 pub fn key_label(lhs: &str) -> String {
+    let mut out = String::new();
+    let mut rest = lhs;
+    let mut last_special = false;
+    while let Some(c) = rest.chars().next() {
+        // A `<...>` key, or one character typed as itself. Characters run
+        // together (`gt`); a special key is set apart (`Ctrl+W l`).
+        let len = match rest.find('>') {
+            Some(end) if c == '<' && end > 1 => end + 1,
+            _ => c.len_utf8(),
+        };
+        let special = len > 1;
+        if !out.is_empty() && (special || last_special) {
+            out.push(' ');
+        }
+        out.push_str(&one_key_label(&rest[..len]));
+        last_special = special;
+        rest = &rest[len..];
+    }
+    out
+}
+
+fn one_key_label(lhs: &str) -> String {
     let Some(inner) = lhs.strip_prefix('<').and_then(|k| k.strip_suffix('>')) else {
+        // Typed as itself: `s` and `S` are different keys, so no capitals.
         return lhs.to_string();
     };
+    if inner.eq_ignore_ascii_case("lt") {
+        return "<".into();
+    }
     let mut parts: Vec<&str> = inner.split('-').collect();
     let key = parts.pop().unwrap_or_default();
+    // `<C-->`: the key is the dash.
+    let key = if key.is_empty() && inner.ends_with('-') {
+        parts.pop();
+        "-"
+    } else {
+        key
+    };
     let mac = cfg!(target_os = "macos");
     let mut out = String::new();
     for m in parts {
@@ -327,6 +362,8 @@ pub fn key_label(lhs: &str) -> String {
         "down" => "↓".to_string(),
         "left" => "←".to_string(),
         "right" => "→".to_string(),
+        "pageup" => "PgUp".to_string(),
+        "pagedown" => "PgDn".to_string(),
         k if k.len() == 1 => key.to_uppercase(),
         _ => key.to_string(),
     });
@@ -1321,6 +1358,7 @@ fn select(ctx: &Ctx, path: &str, s: Select) -> AnyElement {
             key: None,
             checked: s.value == Some(c.value.as_str()),
             fire: s.on_change.map(|h| (h, c.value.clone().into())),
+            press: None,
         })
         .collect();
     let (state, dock) = (ctx.state.clone(), ctx.dock.clone());
@@ -1926,7 +1964,7 @@ impl Render for DragGhost {
 
 #[cfg(test)]
 mod tests {
-    use super::menu_step;
+    use super::{key_label, menu_step};
 
     #[test]
     fn menu_keys_skip_separators_and_wrap() {
@@ -1938,5 +1976,19 @@ mod tests {
         assert_eq!(menu_step(&stops, Some(2), false), Some(0));
         assert_eq!(menu_step(&stops, Some(3), true), Some(0));
         assert_eq!(menu_step(&[false, false], None, true), None);
+    }
+
+    #[test]
+    fn key_labels() {
+        let ctrl = if cfg!(target_os = "macos") { "⌃" } else { "Ctrl+" };
+        assert_eq!(key_label("s"), "s");
+        assert_eq!(key_label("S"), "S");
+        assert_eq!(key_label("<CR>"), "⏎");
+        assert_eq!(key_label("gt"), "gt");
+        assert_eq!(key_label("<C-r>"), format!("{ctrl}R"));
+        assert_eq!(key_label("<C-w>l"), format!("{ctrl}W l"));
+        assert_eq!(key_label("<C-->"), format!("{ctrl}-"));
+        assert_eq!(key_label("<lt>"), "<");
+        assert_eq!(key_label("<"), "<");
     }
 }

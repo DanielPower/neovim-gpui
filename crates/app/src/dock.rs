@@ -44,6 +44,8 @@ pub struct MenuEntry {
     pub checked: bool,
     /// The handler to call, and what with.
     pub fire: Option<(HandlerId, Value)>,
+    /// Or a key to press in the dock (the key help's entries).
+    pub press: Option<String>,
 }
 
 impl MenuEntry {
@@ -56,6 +58,7 @@ impl MenuEntry {
             key: item.key.clone(),
             checked: false,
             fire: item.on_click.map(|h| (h, args_key(key))),
+            press: None,
         }
     }
 }
@@ -73,6 +76,8 @@ struct PendingMenu {
     widget: String,
     key: String,
     position: Point<Pixels>,
+    /// Opened from the keyboard, so its first entry is selected.
+    keyboard: bool,
 }
 
 /// A list or tree's handlers, for keyboard use.
@@ -82,6 +87,11 @@ pub struct ListInfo {
     widget: String,
     on_open: Option<HandlerId>,
     on_select: Option<HandlerId>,
+    /// Its rows' context menu (`menu`), or the function that makes one.
+    menu: Vec<MenuItem>,
+    menu_fn: Option<HandlerId>,
+    /// A tree, whose rows expand.
+    tree: bool,
 }
 
 /// A dock's view state that drawing code (including list row closures) needs.
@@ -105,6 +115,11 @@ pub struct DockState {
     lists: Vec<ListInfo>,
     /// The first key of a two-key sequence (`gg`).
     pending_g: bool,
+    /// Where each list's selected row was drawn, by model, for a menu
+    /// opened from the keyboard.
+    row_bounds: HashMap<u64, gpui::Bounds<Pixels>>,
+    /// Where the dock was drawn.
+    dock_bounds: Option<gpui::Bounds<Pixels>>,
     /// The last reveal scrolled to, per model (`TreeModel::reveal_seq`).
     revealed: HashMap<u64, u64>,
     /// The last scroll to the current item, per model
@@ -242,6 +257,8 @@ pub struct DockView {
     pub in_list: bool,
     /// The widget last told it has the keyboard (`on_focus`), if any.
     focus_reported: Option<String>,
+    /// `<C-w>` was pressed: the next key is a window command.
+    pending_wincmd: bool,
 }
 
 /// `{ via = how }`, what a button's on_click gets: `"mouse"` or `"key"`.
@@ -380,6 +397,9 @@ pub fn list(el: &Element, ctx: &Ctx, path: &str) -> AnyElement {
         widget: ctx.widget.to_string(),
         on_open: *on_open,
         on_select: *on_select,
+        menu: menu.clone(),
+        menu_fn: *menu_fn,
+        tree: *tree,
     };
     ctx.state.borrow_mut().lists.push(info.clone());
     let chrome = ctx.chrome;
@@ -708,6 +728,21 @@ fn row(
                 .border_color(chrome.accent_line)
         })
         .when(selected && !focused, |d| d.bg(chrome.selection_inactive_bg))
+        // Remember where the selected row is, for a menu opened with the
+        // keyboard.
+        .when(selected, |d| {
+            let state = state.clone();
+            d.child(
+                gpui::canvas(
+                    move |bounds, _, _| {
+                        state.borrow_mut().row_bounds.insert(model, bounds);
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
+        })
         .when(!selected && !current, |d| {
             d.hover(move |s| s.bg(chrome.hover_bg))
         })
@@ -971,6 +1006,7 @@ fn row(
                     widget: info.widget.clone(),
                     key: key.clone(),
                     position: e.position,
+                    keyboard: false,
                 });
                 host.update(cx, |h, cx| {
                     h.menu_reply = None;
@@ -1034,6 +1070,7 @@ impl DockView {
             want_field: None,
             in_list: false,
             focus_reported: None,
+            pending_wincmd: false,
         }
     }
 
@@ -1438,26 +1475,268 @@ impl DockView {
                 return;
             }
         }
+        self.press(&lhs, Some(k), cx);
+    }
+
+    /// A key pressed while the dock has the keyboard (and no menu is open),
+    /// or picked from the key help (`k` is `None` then).
+    fn press(&mut self, lhs: &str, k: Option<&gpui::Keystroke>, cx: &mut Context<Self>) {
+        // The second key of `<C-w>l` or `gt`.
+        if self.prefix_key(lhs, cx) {
+            return;
+        }
         // The widget's own keys first, then its buttons', selects' and row
         // actions'.
-        if self.widget_key(&lhs, cx) {
+        if self.widget_key(lhs, cx) {
             return;
         }
         // Then copying from a log, or letting go of its selection.
-        if self.log_key(&lhs, cx) {
+        if self.log_key(lhs, cx) {
             return;
         }
-        if lhs == "<Esc>" {
-            cx.emit(DockEvent::FocusEditor);
+        // Then the dock's own: back to the editor, switching tabs, menus,
+        // the key help.
+        if self.dock_key(lhs, cx) {
             return;
         }
         // An app shortcut (Cmd+B) the widget didn't take: on to the
         // workspace, which hands it to Neovim's mappings.
-        if crate::input::is_shortcut(k) {
+        if k.is_some_and(crate::input::is_shortcut) {
             cx.propagate();
             return;
         }
-        self.list_key(&lhs, cx);
+        self.list_key(lhs, cx);
+    }
+
+    /// The second key of a dock command: `<C-w>` and a direction, `gt` and
+    /// `gT`. Returns whether the key was one.
+    fn prefix_key(&mut self, lhs: &str, cx: &mut Context<Self>) -> bool {
+        if std::mem::take(&mut self.pending_wincmd) {
+            let side = self.side;
+            self.host.update(cx, |h, cx| h.wincmd(Some(side), lhs, cx));
+            return true;
+        }
+        if self.state.borrow().pending_g && matches!(lhs, "t" | "T") {
+            self.state.borrow_mut().pending_g = false;
+            self.cycle_tab(lhs == "t", cx);
+            return true;
+        }
+        false
+    }
+
+    /// Keys every dock has, after the widget's own. Returns whether the key
+    /// was one.
+    fn dock_key(&mut self, lhs: &str, cx: &mut Context<Self>) -> bool {
+        match lhs {
+            "<Esc>" => cx.emit(DockEvent::FocusEditor),
+            "<C-w>" => self.pending_wincmd = true,
+            // The start of `gt` (and of a list's `gg`, which the list
+            // finishes).
+            "g" if !self.state.borrow().pending_g => self.state.borrow_mut().pending_g = true,
+            "<C-PageDown>" | "<C-Tab>" => self.cycle_tab(true, cx),
+            "<C-PageUp>" | "<C-S-Tab>" => self.cycle_tab(false, cx),
+            "<S-F10>" => self.row_menu(cx),
+            "?" => self.key_help(cx),
+            _ => return false,
+        }
+        true
+    }
+
+    /// Show the dock's next (or previous) tab, with the keyboard in it.
+    fn cycle_tab(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let host = self.host.read(cx);
+        let ids: Vec<&str> = host
+            .layout
+            .widgets(self.side)
+            .into_iter()
+            .filter(|id| host.widgets.contains_key(*id))
+            .collect();
+        if ids.len() < 2 {
+            return;
+        }
+        let at = host
+            .layout
+            .active(self.side)
+            .and_then(|a| ids.iter().position(|id| *id == a))
+            .unwrap_or(0);
+        let n = ids.len();
+        let next = ids[if forward { (at + 1) % n } else { (at + n - 1) % n }].to_string();
+        let side = self.side;
+        self.in_list = false;
+        self.host.update(cx, |h, cx| {
+            h.activate_in(side, &next, cx);
+            h.call("_focus", vec![next.into()], cx);
+        });
+    }
+
+    /// Shift+F10: the selected row's context menu, under the row.
+    fn row_menu(&mut self, cx: &mut Context<Self>) {
+        let (list, bounds) = {
+            let state = self.state.borrow();
+            let Some(list) = state.keyboard_list().cloned() else {
+                return;
+            };
+            let bounds = state.row_bounds.get(&list.model).copied();
+            (list, bounds)
+        };
+        let Some(key) = self.host.read(cx).selection.get(&list.model).cloned() else {
+            return;
+        };
+        let Some(bounds) = bounds else {
+            return;
+        };
+        let position = gpui::point(bounds.left() + px(16.), bounds.bottom());
+        if let Some(function) = list.menu_fn {
+            self.state.borrow_mut().pending_menu = Some(PendingMenu {
+                widget: list.widget.clone(),
+                key: key.clone(),
+                position,
+                keyboard: true,
+            });
+            self.host.update(cx, |h, cx| {
+                h.menu_reply = None;
+                h.fire(function, args_key(&key), cx);
+            });
+            return;
+        }
+        if list.menu.is_empty() {
+            return;
+        }
+        let entries: Vec<MenuEntry> = list
+            .menu
+            .iter()
+            .map(|i| MenuEntry::of_item(i, &key))
+            .collect();
+        let selected = entries.iter().position(|e| !e.disabled);
+        self.state.borrow_mut().menu = Some(OpenMenu {
+            position,
+            entries,
+            selected,
+        });
+        cx.notify();
+    }
+
+    /// `?`: a menu of the keys the dock takes now, the widget's first.
+    /// Picking one presses it.
+    fn key_help(&mut self, cx: &mut Context<Self>) {
+        let entries = self.help_entries(cx);
+        let position = {
+            let state = self.state.borrow();
+            state.dock_bounds.map(|b| b.origin + gpui::point(px(8.), px(8.)))
+        };
+        let Some(position) = position else {
+            return;
+        };
+        let selected = entries.iter().position(|e| !e.disabled);
+        self.state.borrow_mut().menu = Some(OpenMenu {
+            position,
+            entries,
+            selected,
+        });
+        cx.notify();
+    }
+
+    fn help_entries(&self, cx: &App) -> Vec<MenuEntry> {
+        let host = self.host.read(cx);
+        let state = self.state.borrow();
+        let entry = |label: &str, key: &str, press: Option<&str>| MenuEntry {
+            label: vec![Span {
+                text: label.to_string(),
+                ..Default::default()
+            }],
+            icon: None,
+            disabled: false,
+            key: Some(key.to_string()),
+            checked: false,
+            fire: None,
+            press: Some(press.unwrap_or(key).to_string()),
+        };
+        let mut entries = Vec::new();
+        let widget = host.layout.active(self.side);
+        if let Some(w) = widget.and_then(|id| host.widgets.get(id)) {
+            for (lhs, desc) in &w.spec.key_descs {
+                entries.push(entry(desc, lhs, None));
+            }
+            // Buttons', selects' and the keyboard list's row actions' keys,
+            // named by their tooltips.
+            let keyboard = state.keyboard_list().map(|l| l.model);
+            let mut seen: Vec<String> = entries.iter().filter_map(|e| e.key.clone()).collect();
+            let mut add = |label: Option<String>, key: &str| {
+                if seen.iter().any(|k| k == key) {
+                    return;
+                }
+                seen.push(key.to_string());
+                entries.push(entry(label.as_deref().unwrap_or(key), key, None));
+            };
+            if let Some(tree) = &w.tree {
+                tree.visit(&mut |el| match el {
+                    Element::Button {
+                        key: Some(k),
+                        tooltip,
+                        label,
+                        disabled: false,
+                        ..
+                    } => add(
+                        tooltip
+                            .clone()
+                            .or_else(|| Some(spans_text(label)).filter(|t| !t.is_empty())),
+                        k,
+                    ),
+                    Element::Select {
+                        key: Some(k),
+                        tooltip,
+                        disabled: false,
+                        ..
+                    } => add(tooltip.clone(), k),
+                    Element::List {
+                        model, row_actions, ..
+                    } if keyboard.is_none_or(|m| m == *model) => {
+                        for a in row_actions {
+                            if let Some(k) = &a.key {
+                                add(Some(spans_text(&a.label)).filter(|t| !t.is_empty()), k);
+                            }
+                        }
+                    }
+                    _ => {}
+                });
+            }
+        }
+        // Then the dock's own.
+        if let Some(list) = state.keyboard_list() {
+            entries.push(entry("Move down", "j", None));
+            entries.push(entry("Move up", "k", None));
+            entries.push(entry("Open", "<CR>", None));
+            if list.tree {
+                entries.push(entry("Expand", "l", None));
+                entries.push(entry("Collapse", "h", None));
+            }
+            if !list.menu.is_empty() || list.menu_fn.is_some() {
+                entries.push(entry("Menu", "<S-F10>", None));
+            }
+            if state.lists.len() > 1 {
+                entries.push(entry("Next list", "<Tab>", None));
+            }
+        }
+        let tabs = widget.map_or(0, |_| {
+            host.layout
+                .widgets(self.side)
+                .into_iter()
+                .filter(|id| host.widgets.contains_key(*id))
+                .count()
+        });
+        if tabs > 1 {
+            entries.push(entry("Next tab", "gt", Some("<C-PageDown>")));
+            entries.push(entry("Previous tab", "gT", Some("<C-PageUp>")));
+        }
+        let toward_editor = match self.side {
+            Side::Left => "<C-w>l",
+            Side::Right => "<C-w>h",
+            Side::Bottom => "<C-w>k",
+        };
+        entries.push(entry("Back to the editor", "<Esc>", None));
+        entries.push(entry("Editor", toward_editor, None));
+        entries.push(entry("Close the panel", "<C-w>c", None));
+        entries
     }
 
     /// `y` or Ctrl/Cmd+C copies the selection in a log drawn now; Escape
@@ -1490,6 +1769,24 @@ impl DockView {
         }
     }
 
+    /// Do what a menu entry does: call its handler, or press its key.
+    fn pick(&mut self, entry: MenuEntry, cx: &mut Context<Self>) {
+        if let Some((handler, args)) = entry.fire {
+            self.host.update(cx, |h, cx| h.fire(handler, args, cx));
+        } else if let Some(lhs) = entry.press {
+            match lhs.strip_prefix("<C-w>") {
+                Some(dir) => {
+                    let side = self.side;
+                    self.host.update(cx, |h, cx| h.wincmd(Some(side), dir, cx));
+                }
+                None => {
+                    self.state.borrow_mut().pending_g = false;
+                    self.press(&lhs, None, cx);
+                }
+            }
+        }
+    }
+
     /// Keys while a menu is open: move, pick, close. Returns whether the key
     /// was the menu's.
     fn menu_key(&mut self, lhs: &str, cx: &mut Context<Self>) -> bool {
@@ -1506,15 +1803,15 @@ impl DockView {
                 menu.selected = crate::elements::menu_step(&enabled, menu.selected, false);
             }
             "<CR>" | "<Space>" => {
-                let fire = menu
+                let entry = menu
                     .selected
                     .and_then(|i| menu.entries.get(i))
                     .filter(|e| !e.disabled)
-                    .and_then(|e| e.fire.clone());
+                    .cloned();
                 state.menu = None;
                 drop(state);
-                if let Some((handler, args)) = fire {
-                    self.host.update(cx, |h, cx| h.fire(handler, args, cx));
+                if let Some(entry) = entry {
+                    self.pick(entry, cx);
                 }
             }
             _ => return false,
@@ -1700,7 +1997,7 @@ impl DockView {
         );
         let any_icon = menu.entries.iter().any(|e| e.icon.is_some() || e.checked);
         for (i, entry) in menu.entries.iter().enumerate() {
-            let fire = entry.fire.clone();
+            let picked = entry.clone();
             let disabled = entry.disabled;
             let (mut row, fg) = crate::elements::menu_row(
                 ("menu-item", i),
@@ -1735,9 +2032,7 @@ impl DockView {
             if !disabled {
                 row = row.on_click(cx.listener(move |this, _, _, cx| {
                     this.state.borrow_mut().menu = None;
-                    if let Some((handler, args)) = fire.clone() {
-                        this.host.update(cx, |h, cx| h.fire(handler, args, cx));
-                    }
+                    this.pick(picked.clone(), cx);
                     cx.notify();
                 }));
             }
@@ -1781,13 +2076,17 @@ impl DockView {
             .map(|i| MenuEntry::of_item(i, &reply.key))
             .collect();
         let position = pending.position;
+        let selected = pending
+            .keyboard
+            .then(|| entries.iter().position(|e| !e.disabled))
+            .flatten();
         state.pending_menu = None;
         // An empty menu: nothing to show.
         if !entries.is_empty() {
             state.menu = Some(OpenMenu {
                 position,
                 entries,
-                selected: None,
+                selected,
             });
         }
     }
@@ -1978,6 +2277,16 @@ impl Render for DockView {
                     .p(px(4.))
                     .child(body),
             )
+            .child({
+                // Where the dock is, for the key help.
+                let state = self.state.clone();
+                gpui::canvas(
+                    move |bounds, _, _| state.borrow_mut().dock_bounds = Some(bounds),
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full()
+            })
             .children(menu)
     }
 }

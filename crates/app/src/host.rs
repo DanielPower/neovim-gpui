@@ -287,6 +287,16 @@ impl Host {
                     self.tab_page_names = names;
                 }
                 Op::FocusEditor => cx.emit(HostEvent::FocusEditor),
+                Op::Wincmd { dir, widget } => {
+                    let from = match widget {
+                        // A Neovim window a widget shows: the dock showing it.
+                        Some(id) => Side::ALL.into_iter().find(|&s| {
+                            self.layout.visible(s) && self.layout.active(s) == Some(id.as_str())
+                        }),
+                        None => None,
+                    };
+                    self.wincmd(from, &dir, cx);
+                }
                 Op::Picker(spec) => cx.emit(HostEvent::Picker(spec)),
                 Op::NewWindow { cwd } => cx.emit(HostEvent::NewWindow(cwd)),
                 Op::OpenFolder => cx.emit(HostEvent::OpenFolder),
@@ -423,6 +433,43 @@ impl Host {
         self.layout_changed(cx);
     }
 
+    /// `<C-w>` and a direction, from the editor (`from` is `None`, and
+    /// Neovim has no window that way) or from a dock: move the keyboard to
+    /// the dock that way, or back to the editor. `c` and `q` close the dock.
+    /// The docks sit left and right of the editor, and the bottom dock
+    /// under it, between them.
+    pub fn wincmd(&mut self, from: Option<Side>, dir: &str, cx: &mut Context<Self>) {
+        let dir = wincmd_dir(dir);
+        let to = match (from, dir) {
+            (None, "h") => Some(Side::Left),
+            (None, "l") => Some(Side::Right),
+            (None, "j") => Some(Side::Bottom),
+            (None, _) => return,
+            (Some(Side::Bottom), "h") => Some(Side::Left),
+            (Some(Side::Bottom), "l") => Some(Side::Right),
+            (Some(Side::Left), "l")
+            | (Some(Side::Right), "h")
+            | (Some(Side::Bottom), "k")
+            | (Some(_), "w" | "W" | "p" | "t" | "b") => None,
+            (Some(side), "c" | "q") => {
+                self.layout.set_open(side, false);
+                self.layout_changed(cx);
+                None
+            }
+            (Some(_), _) => return,
+        };
+        match to {
+            Some(side) => {
+                if self.layout.visible(side)
+                    && let Some(id) = self.layout.active(side).map(str::to_string)
+                {
+                    self.call("_focus", vec![id.into()], cx);
+                }
+            }
+            None => self.call("_to_editor", vec![], cx),
+        }
+    }
+
     /// Select a widget's tab in one dock (a widget may be in two).
     pub fn activate_in(&mut self, side: Side, id: &str, cx: &mut Context<Self>) {
         self.layout.activate_in(side, id);
@@ -466,4 +513,22 @@ pub struct Appearance {
     pub ui: UiMetrics,
     /// The editor's cell height.
     pub line_height: Pixels,
+}
+
+/// A `<C-w>` command's letter, from any of its spellings: `<C-h>` and
+/// `<Left>` are `h`, `<C-w>` is `w`.
+fn wincmd_dir(lhs: &str) -> &str {
+    match lhs {
+        "<C-h>" | "<Left>" | "<BS>" => "h",
+        "<C-j>" | "<Down>" => "j",
+        "<C-k>" | "<Up>" => "k",
+        "<C-l>" | "<Right>" => "l",
+        "<C-w>" => "w",
+        "<C-p>" => "p",
+        "<C-c>" => "c",
+        "<C-q>" => "q",
+        "<C-t>" => "t",
+        "<C-b>" => "b",
+        other => other,
+    }
 }
