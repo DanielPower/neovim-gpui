@@ -944,6 +944,7 @@ local function tree_pane()
     return empty("flask-conical", "No tests found in " .. vim.fn.fnamemodify(vim.fn.getcwd(), ":~"), "No neotest adapter matches this folder", gui.button({
       label = "Look again",
       icon = "refresh-cw",
+      key = "R",
       on_click = function()
         load_all()
       end,
