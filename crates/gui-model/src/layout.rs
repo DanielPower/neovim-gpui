@@ -297,6 +297,10 @@ impl Composition {
     }
 }
 
+/// What [`Layout::fit`] is asked: width, height, the editor's minimum
+/// (width, height), and the splitter.
+type FitArgs = (f32, f32, (f32, f32), f32);
+
 /// The live layout of one window.
 #[derive(Debug, Clone, Default)]
 pub struct Layout {
@@ -309,6 +313,8 @@ pub struct Layout {
     /// the window is too small for both, the one opened longest ago is left
     /// out.
     opened: Vec<Side>,
+    /// What the last [`Layout::fit`] was asked: the window it fitted.
+    fitted_to: std::cell::Cell<Option<FitArgs>>,
 }
 
 impl Layout {
@@ -403,6 +409,8 @@ impl Layout {
         editor_min: (f32, f32),
         splitter: f32,
     ) -> [Option<f32>; 3] {
+        self.fitted_to
+            .set(Some((width, height, editor_min, splitter)));
         let mut out = [None; 3];
         // Latest opened first, so the one opened longest ago goes first.
         // Until either is opened in this window, the left one stays.
@@ -474,7 +482,14 @@ impl Layout {
         if !self.has_widgets(side) {
             return false;
         }
-        let visible = !self.visible(side);
+        // Open, but left out for lack of room: bring it in (the one opened
+        // longest ago makes way) rather than close it unseen.
+        let squeezed = self.visible(side)
+            && self
+                .fitted_to
+                .get()
+                .is_some_and(|(w, h, min, sp)| self.fit(w, h, min, sp)[side.index()].is_none());
+        let visible = squeezed || !self.visible(side);
         self.set_open(side, visible);
         visible
     }
@@ -832,6 +847,11 @@ mod tests {
         l.set_open(Side::Right, true);
         assert_eq!(fit(&l, 500., 400.), [None, Some(195.), Some(195.)]);
         l.activate("a");
+        assert_eq!(fit(&l, 500., 400.), [Some(195.), None, Some(195.)]);
+        // Toggling the one left out brings it in instead of closing it.
+        assert!(l.toggle(Side::Right));
+        assert_eq!(fit(&l, 500., 400.), [None, Some(195.), Some(195.)]);
+        assert!(!l.toggle(Side::Right));
         assert_eq!(fit(&l, 500., 400.), [Some(195.), None, Some(195.)]);
     }
 
