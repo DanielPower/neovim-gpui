@@ -1,5 +1,7 @@
 # neovim-gpui
 
+<img src="packaging/linux/icons/hicolor/128x128/apps/neovim-gpui.png" alt="" width="96" align="right">
+
 A Neovim GUI built on [GPUI](https://gpui.rs), Zed's GPU-accelerated UI
 framework.
 
@@ -67,6 +69,14 @@ Then:
 cargo build --release
 ./target/release/neovim-gpui path/to/file   # arguments are passed to nvim
 ```
+
+To get it in your launcher with its icon:
+
+- **Linux**: `scripts/install-linux.sh` installs the binary, a desktop entry
+  and the icons under `~/.local` (set `PREFIX` for elsewhere).
+- **macOS**: `scripts/bundle-macos.sh` builds `target/release/Neovim GPUI.app`;
+  drag it to Applications. Launched from Finder, it finds `nvim` through your
+  login shell's `PATH`.
 
 ## Using it
 
@@ -187,6 +197,11 @@ cargo fmt
   GPUI so it can be tested on its own.
 - `crates/app`: the GPUI application: the renderer, docks, tabs, status bar
   and native UI.
+
+The app icon is rendered by `scripts/build-app-icon.py`, which models the
+folded N in 3D and writes the macOS, Linux and window icons. The folded N is
+a nod to the [Neovim logo](https://neovim.io) by Jason Long (CC BY 3.0), with
+Rust's colour on the back of the sheet.
 
 `RUST_LOG=debug` logs RPC traffic. [AGENTS.md](AGENTS.md) has notes for
 contributors, and `scripts/doc-screenshots` retakes the screenshots in the
