@@ -958,7 +958,20 @@ fn attaching_to_a_running_server_still_sends_the_config() {
         }
     }
     assert_eq!(got, (true, true), "config and buffer state arrive");
-    // Not ours: letting go leaves it running.
+    // Not ours: closing the window detaches, and the server keeps running.
+    assert!(nvim.is_shared());
+    nvim.ui_detach().unwrap();
+    let (other, _orx) = Neovim::connect(addr.to_str().unwrap()).expect("reconnect");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let uis = loop {
+        let uis = block_on(other.exec_lua("return #vim.api.nvim_list_uis()", vec![])).unwrap();
+        if uis == rmpv::Value::from(0) || Instant::now() > deadline {
+            break uis;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(uis, rmpv::Value::from(0), "detached");
+    drop(other);
     drop(nvim);
     std::thread::sleep(Duration::from_millis(300));
     assert!(

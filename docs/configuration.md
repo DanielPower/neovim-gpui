@@ -84,7 +84,10 @@ The clipboard uses Neovim's own providers (`pbcopy` on macOS, `wl-copy` or
 Neovim's own `:restart` (and `ZR`) keeps the window: the new Neovim reopens
 your session, your config runs again, and your layout and plugins' panels
 come back. `:connect {address}` moves the window to the Neovim server at
-`{address}` (macOS and Linux). `:detach` closes the window.
+`{address}` (macOS and Linux). That server isn't the window's: closing the
+window (or Cmd+Q) detaches from it and leaves it running, unsaved changes
+and all, so `:connect` can come back to it; `:qa` still quits it.
+`:detach` closes the window.
 
 ## Statuslines
 

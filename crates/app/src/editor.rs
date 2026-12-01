@@ -213,9 +213,14 @@ impl Editor {
 
         // Closing the window asks Neovim to quit, so unsaved changes get the
         // usual prompt instead of being lost. Neovim exiting closes the window.
+        // A server we `:connect`ed to isn't ours to quit: we detach from it.
         let this = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
             this.update(cx, |editor, _| match &editor.nvim {
+                Some(nvim) if editor.attached && nvim.is_shared() => {
+                    let _ = nvim.ui_detach();
+                    true
+                }
                 Some(nvim) if editor.attached => {
                     if let Err(err) = nvim.send_input("<Cmd>confirm qall<CR>") {
                         log::warn!("could not ask Neovim to quit: {err}");
@@ -438,7 +443,14 @@ impl Editor {
     /// Ask Neovim to quit, which closes the window (or just close it if
     /// Neovim isn't running).
     pub fn quit(&mut self, window: &mut Window) {
-        if self.attached {
+        if let Some(nvim) = self
+            .nvim
+            .as_ref()
+            .filter(|n| self.attached && n.is_shared())
+        {
+            let _ = nvim.ui_detach();
+            window.remove_window();
+        } else if self.attached {
             self.menu_command("<Cmd>confirm qall<CR>");
         } else {
             window.remove_window();

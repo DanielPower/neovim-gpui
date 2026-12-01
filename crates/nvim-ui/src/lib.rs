@@ -298,7 +298,7 @@ pub const RUNTIME: &[(&str, &str)] = &[
 pub const HOVER_NOTIFICATION: &str = "neovim_gpui.hover";
 
 const CONFIG_HOOK_LUA: &str = r#"
-local chan, method, zoom_method, platform, state_method, view_method, ui_method, runtime, hover_method = ...
+local chan, method, zoom_method, platform, state_method, view_method, ui_method, runtime, hover_method, shared = ...
 vim.g.neovim_gpui_running = 1
 
 -- Hover docs, signature help and diagnostic floats all open through
@@ -520,7 +520,8 @@ local function default_mappings()
     map({ "i" }, "<D-S-z>", "<C-o><C-r>", "redo")
     map({ "n", "v", "i" }, "<D-a>", "<C-\\><C-n>ggVG", "select all")
     map(all, "<D-w>", "<Cmd>confirm quit<CR>", "close window")
-    map(all, "<D-q>", "<Cmd>confirm qall<CR>", "quit")
+    -- A server we only connected to keeps running: leave it instead.
+    map(all, "<D-q>", shared and "<Cmd>detach<CR>" or "<Cmd>confirm qall<CR>", "quit")
     map(all, "<D-=>", zoom(1), "zoom in")
     map(all, "<D-+>", zoom(1), "zoom in")
     map(all, "<D-->", zoom(-1), "zoom out")
@@ -862,6 +863,18 @@ impl Neovim {
         self.notify_lua(QUIT_WITHOUT_UI_LUA, vec![])
     }
 
+    /// A server someone else started, which we only connected to (`:connect`):
+    /// closing the window detaches from it instead of quitting it.
+    pub fn is_shared(&self) -> bool {
+        !self.owns_server.load(Ordering::Relaxed)
+            && self.child.lock().map(|c| c.is_none()).unwrap_or(false)
+    }
+
+    /// Stop being its UI, leaving the server running.
+    pub fn ui_detach(&self) -> Result<(), RpcError> {
+        self.client.notify("nvim_ui_detach", vec![])
+    }
+
     pub fn client(&self) -> &Client {
         &self.client
     }
@@ -923,6 +936,7 @@ impl Neovim {
                         .collect(),
                 ),
                 HOVER_NOTIFICATION.into(),
+                self.is_shared().into(),
             ],
         )
         .await
