@@ -252,6 +252,8 @@ pub enum Element {
         /// `align = "center"` or `"end"`: how its lines sit across its
         /// width (an empty state's sentence under a centred icon).
         align: Align,
+        /// Shown on hovering it (what a timing is made of, a full path).
+        tooltip: Option<String>,
     },
     Icon {
         glyph: String,
@@ -484,6 +486,7 @@ impl Element {
                 mono: get_bool(v, "mono"),
                 small: get_str(v, "size").as_deref() == Some("small"),
                 align: Align::decode(v, "align"),
+                tooltip: get(v, "tooltip").map(|t| spans_text(&decode_spans(Some(t)))),
             },
             "icon" => Element::Icon {
                 glyph: get_str(v, "glyph").unwrap_or_default(),
@@ -1111,6 +1114,7 @@ mod tests {
                 mono: false,
                 small: false,
                 align: Align::Start,
+                tooltip: None,
             }
         );
         assert!(matches!(

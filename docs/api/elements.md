@@ -94,6 +94,7 @@ gui.col({ gap = 6, pad = 12,
 | `size = "small"` | secondary text |
 | `align` | `"center"` or `"end"` across its width |
 | `grow` | fill the space left in a row |
+| `tooltip` | shown on hovering it: what a figure is made of, a path cut short |
 
 Use the UI font for labels and prose, and `mono` only for code and typed
 text.

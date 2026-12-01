@@ -154,6 +154,17 @@ impl Host {
         self.call("_event", vec![handler.into(), args], cx);
     }
 
+    /// Select an item of a list or tree, telling Lua (`model:selected()`)
+    /// if that changed it. Returns whether it did.
+    pub fn select(&mut self, model: u64, key: String, cx: &mut Context<Self>) -> bool {
+        if self.selection.get(&model) == Some(&key) {
+            return false;
+        }
+        self.call("_selected", vec![model.into(), key.as_str().into()], cx);
+        self.selection.insert(model, key);
+        true
+    }
+
     pub fn style(&self, hl: Option<&str>) -> Option<&Style> {
         self.theme.get(hl?)
     }
@@ -309,7 +320,7 @@ impl Host {
                         );
                     }
                     if let Some(key) = effects.reveal {
-                        self.selection.insert(model, key);
+                        self.select(model, key, cx);
                     }
                 }
                 Op::Notify(notice) => self.notify(notice, cx),

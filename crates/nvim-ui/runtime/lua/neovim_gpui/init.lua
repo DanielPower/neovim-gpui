@@ -23,10 +23,12 @@ local handlers = {}
 local owner_handlers = {}
 local next_handler = 1
 
--- Highlight groups the GUI has been told about, so each is sent once (and
--- again after a colorscheme change).
+-- Highlight groups the GUI has been told about, with what was sent, so each
+-- is sent once, and again when it changes (a colorscheme, or a plugin's
+-- nvim_set_hl). Groups used again since the last flush are checked then.
 local sent_groups = {}
 local pending_groups = {}
+local used_groups = {}
 -- The colorscheme's terminal colours (for ANSI colours in logs) need sending.
 local pending_terminal = true
 
@@ -34,26 +36,37 @@ local widgets = {}
 local status_items = {}
 local report -- (defined with the functions the GUI calls)
 
+-- A highlight group's attributes as the GUI takes them.
+local function group_attrs(name)
+  local hl = vim.api.nvim_get_hl(0, { name = name, link = false })
+  return {
+    fg = hl.fg,
+    bg = hl.bg,
+    sp = hl.sp,
+    bold = hl.bold or nil,
+    italic = hl.italic or nil,
+    underline = (hl.underline or hl.undercurl) or nil,
+    strikethrough = hl.strikethrough or nil,
+    reverse = hl.reverse or nil,
+  }
+end
+
 local function flush()
   flush_scheduled = false
   if not chan and not transport then
     return
   end
+  for name in pairs(used_groups) do
+    if not vim.deep_equal(group_attrs(name), sent_groups[name]) then
+      pending_groups[name] = true
+    end
+  end
+  used_groups = {}
   if next(pending_groups) then
     local groups = {}
     for name in pairs(pending_groups) do
-      local hl = vim.api.nvim_get_hl(0, { name = name, link = false })
-      groups[name] = {
-        fg = hl.fg,
-        bg = hl.bg,
-        sp = hl.sp,
-        bold = hl.bold or nil,
-        italic = hl.italic or nil,
-        underline = (hl.underline or hl.undercurl) or nil,
-        strikethrough = hl.strikethrough or nil,
-        reverse = hl.reverse or nil,
-      }
-      sent_groups[name] = true
+      groups[name] = group_attrs(name)
+      sent_groups[name] = groups[name]
     end
     pending_groups = {}
     -- Ahead of the ops that use them.
@@ -95,7 +108,12 @@ end
 M._flush = flush
 
 local function use_group(name)
-  if type(name) == "string" and name ~= "" and not sent_groups[name] then
+  if type(name) ~= "string" or name == "" then
+    return
+  end
+  if sent_groups[name] then
+    used_groups[name] = true
+  else
     pending_groups[name] = true
   end
 end
@@ -470,6 +488,35 @@ local function with_choices(el)
   return copy
 end
 
+-- gui.markdown{ text = "..." }: Markdown that isn't streamed, shown from
+-- a text model the widget keeps (the nth such element in its tree has the
+-- nth model), so a render that doesn't change the text sends nothing.
+local function static_markdown(owner, el)
+  owner._md_used = owner._md_used + 1
+  local m = owner._md[owner._md_used]
+  if not m then
+    m = M.text_model()
+    owner._md[owner._md_used] = m
+  end
+  if m.text ~= el.text then
+    m:set_text(el.text)
+  end
+  local out = {}
+  for k, v in pairs(el) do
+    out[k] = v
+  end
+  out.text, out.model = nil, m
+  return out
+end
+
+-- Drop the text models of static Markdown a widget's tree no longer has.
+local function drop_markdown(w, keep)
+  for i = #w._md, keep + 1, -1 do
+    w._md[i]:drop()
+    w._md[i] = nil
+  end
+end
+
 -- Turn an element tree into what the GUI reads: functions become handler
 -- ids, text becomes chunks, highlight groups are noted for the theme.
 serialize = function(owner, el)
@@ -485,6 +532,9 @@ serialize = function(owner, el)
       return { t = "buffer", win = view_win(owner, el) }
     end
     return { t = "buffer" }
+  end
+  if el.t == "markdown" and el.model == nil and type(el.text) == "string" and owner._md then
+    el = static_markdown(owner, el)
   end
   if (el.t == "list" or el.t == "tree") and type(el.model) == "table" then
     el = with_items(owner, el)
@@ -606,7 +656,8 @@ M.list = element("list")
 --- A tree showing a tree_model. Same props as gui.list; clicking a node
 --- with children expands it, double-clicking opens it.
 M.tree = element("tree")
---- Rendered Markdown from a text_model. Props: model, grow, scroll (fill
+--- Rendered Markdown from a text_model, or from `text` (a string) for
+--- Markdown that isn't streamed. Props: model or text, grow, scroll (fill
 --- the space left and scroll by itself), scroll_to_line (scroll so the
 --- block from that line of the text, 1-based, is at the top: applied when
 --- it changes and when the text does), scroll_token (a number: change it
@@ -839,6 +890,7 @@ function M.widget(spec)
     visible = false,
     _key_fns = {},
     _keys = {},
+    _md = {},
   }, Widget)
   for lhs, fn in pairs(spec.keys or {}) do
     w._key_fns[lhs] = fn
@@ -859,8 +911,10 @@ function Widget:set(tree)
   retire(self, self._gen - 1)
   self._tree = tree
   self._wanted = {}
+  self._md_used = 0
   local out = serialize(self, tree)
   close_views(self, self._wanted)
+  drop_markdown(self, self._md_used)
   M._send({ op = "tree", id = self.id, tree = out, gen = self._gen })
 end
 
@@ -952,6 +1006,7 @@ end
 
 function Widget:remove()
   close_views(self)
+  drop_markdown(self, 0)
   views[self] = nil
   release(self)
   if self._menu_owner then
@@ -1965,6 +2020,15 @@ function Model:current()
   return self._current
 end
 
+--- The key of the selected item (by the user or a reveal), or nil: for
+--- widget keys and commands that act on it. Always a string.
+function Model:selected()
+  local key = self._selected
+  if key and self._nodes[key] then
+    return key
+  end
+end
+
 --- Text models: replace the text (also :set(text)).
 function Model:set_text(text)
   self.text = text
@@ -2072,6 +2136,14 @@ function M._shortcut(lhs)
   end
   vim.api.nvim_input(lhs)
   return true
+end
+
+--- The user (or a reveal) selected an item.
+function M._selected(model_id, key)
+  local m = models[model_id]
+  if m then
+    m._selected = key
+  end
 end
 
 --- A tree node was expanded and its children are needed.

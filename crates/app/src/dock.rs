@@ -262,7 +262,7 @@ fn capitalize(s: &str) -> String {
 /// Select an item, telling Lua if the selection changed.
 fn select(host: &Entity<Host>, info: &ListInfo, key: &str, cx: &mut App) {
     host.update(cx, |h, cx| {
-        let changed = h.selection.insert(info.model, key.to_string()) != Some(key.to_string());
+        let changed = h.select(info.model, key.to_string(), cx);
         if changed && let Some(handler) = info.on_select {
             h.fire(handler, args_key(key), cx);
         }

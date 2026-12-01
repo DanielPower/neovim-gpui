@@ -712,6 +712,80 @@ test("markdown links: on_link, or a path opens at its heading", function()
   eq(got, { "#top click" })
 end)
 
+test("model:selected() follows the user's selection and reveals", function()
+  local m = gui.list_model()
+  m:set({ { key = "a", text = "a" }, { key = 2, text = "two" } })
+  local moved
+  gui.widget({
+    id = "spec.selected",
+    keys = { J = function() moved = m:selected() end },
+    render = function()
+      return gui.list({ model = m })
+    end,
+  })
+  t:show("spec.selected")
+  eq(m:selected(), nil)
+  t:select(m, 2)
+  eq(m:selected(), "2")
+  assert(t:key("spec.selected", "J"))
+  eq(moved, "2")
+  m:reveal("a")
+  t:flush()
+  eq(m:selected(), "a")
+  m:remove("a")
+  eq(m:selected(), nil, "a removed item isn't selected")
+end)
+
+test("static Markdown and text tooltips", function()
+  local text = "**one**"
+  local w = gui.widget({ id = "spec.static", render = function()
+    return gui.col({
+      gui.markdown({ text = text }),
+      gui.text("120 ms", "gui.muted", { tooltip = "DNS 3 ms, connect 20 ms" }),
+    })
+  end })
+  t:show("spec.static")
+  local el = t:find("spec.static", { t = "markdown" })
+  assert(type(el.model) == "number" and el.text == nil, vim.inspect(el))
+  eq(gui._model(el.model).text, "**one**")
+  assert(t:find("spec.static", { t = "text", tooltip = "DNS 3 ms, connect 20 ms" }))
+  local sent = #t:ops("model")
+  w:render()
+  t:flush()
+  eq(#t:ops("model"), sent, "the same text again sends nothing")
+  text = "**two**"
+  w:render()
+  t:flush()
+  eq(t:find("spec.static", { t = "markdown" }).model, el.model, "the same model")
+  eq(gui._model(el.model).text, "**two**")
+  w:remove()
+  eq(gui._model(el.model), nil, "dropped with the widget")
+end)
+
+test("a highlight group changed after it was sent is sent again", function()
+  vim.api.nvim_set_hl(0, "SpecSwatch", { fg = "#112233" })
+  local m = gui.list_model()
+  gui.widget({ id = "spec.hl", render = function() return gui.list({ model = m }) end })
+  m:set({ { key = "x", text = "x", icon = "circle", icon_hl = "SpecSwatch" } })
+  t:flush()
+  local function last()
+    local g
+    for _, op in ipairs(t:ops("theme")) do
+      g = op.groups.SpecSwatch or g
+    end
+    return g
+  end
+  eq(last().fg, 0x112233)
+  local themes = #t:ops("theme")
+  m:set({ { key = "x", text = "y", icon = "circle", icon_hl = "SpecSwatch" } })
+  t:flush()
+  eq(#t:ops("theme"), themes, "unchanged: not sent again")
+  vim.api.nvim_set_hl(0, "SpecSwatch", { fg = "#445566" })
+  m:set({ { key = "x", text = "z", icon = "circle", icon_hl = "SpecSwatch" } })
+  t:flush()
+  eq(last().fg, 0x445566)
+end)
+
 if failures > 0 then
   os.exit(1)
 end

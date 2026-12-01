@@ -122,7 +122,15 @@ list. For bigger lists, edit in place: `model:append(items)`,
 `model:splice(at, delete, items)`, `model:update(item)`, `model:remove(key)`,
 `model:reveal(key)` (select and scroll to it), `model:set_current(key)` (see
 below) and `model:drop()`.
-`model:get(key)` and `model:parent(key)` read it back.
+`model:get(key)` and `model:parent(key)` read it back, and
+`model:selected()` gives the selected item's key (or `nil`), so a widget's
+`keys` can act on it:
+
+```lua
+keys = {
+  ["J"] = function() move(marks:selected(), 1) end,
+},
+```
 
 ## Trees
 

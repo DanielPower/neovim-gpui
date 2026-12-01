@@ -37,6 +37,10 @@ gui.widget({
 
 </details>
 
+For Markdown that doesn't change much (help text, a description), give
+the text itself: `gui.markdown{ text = "Press **r** to run" }`. It's sent
+again only when it changes.
+
 A text model holds Markdown that can be streamed in, which only sends what
 was added:
 

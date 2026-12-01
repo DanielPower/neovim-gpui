@@ -214,6 +214,7 @@ function T:_reveal()
         end
         if not waiting and model._nodes[r.key] then
           self.selection[r.model] = r.key
+          self.gui._selected(r.model, r.key)
           table.remove(self.reveals, i)
           progress = true
         end
@@ -535,6 +536,7 @@ end
 function T:select(model, key)
   local el = list_of(self, model)
   self.selection[model.id] = tostring(key)
+  self.gui._selected(model.id, tostring(key))
   if el.on_select then
     fire(self, el.on_select, { key = tostring(key) })
   end

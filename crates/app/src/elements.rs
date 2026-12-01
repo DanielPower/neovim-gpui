@@ -588,6 +588,7 @@ pub fn element(el: &Element, ctx: &Ctx, path: &str) -> AnyElement {
                 mono,
                 small,
                 align,
+                tooltip: tip,
             } => {
                 let text = styled(ctx.host, spans);
                 let ui = ctx.host.ui;
@@ -609,7 +610,14 @@ pub fn element(el: &Element, ctx: &Ctx, path: &str) -> AnyElement {
                 } else {
                     d.whitespace_nowrap().overflow_hidden().text_ellipsis()
                 };
-                if *grow { d.flex_1() } else { d }.into_any_element()
+                let d = if *grow { d.flex_1() } else { d };
+                match tip {
+                    Some(tip) => d
+                        .id(SharedString::from(format!("{}:{path}", ctx.widget)))
+                        .tooltip(tooltip(tip.clone(), chrome))
+                        .into_any_element(),
+                    None => d.into_any_element(),
+                }
             }
             Element::Icon {
                 glyph,
