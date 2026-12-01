@@ -860,6 +860,7 @@ fn leaving_a_completion_clears_the_mode_message() {
 }
 
 /// The pid of the Neovim `nvim` is attached to.
+#[cfg(target_os = "linux")]
 fn pid_of(nvim: &Neovim) -> u64 {
     block_on(nvim.exec_lua("return vim.fn.getpid()", vec![]))
         .unwrap()
@@ -867,6 +868,7 @@ fn pid_of(nvim: &Neovim) -> u64 {
         .unwrap()
 }
 
+#[cfg(target_os = "linux")]
 fn process_alive(pid: u64) -> bool {
     std::path::Path::new(&format!("/proc/{pid}")).exists()
         && !std::fs::read_to_string(format!("/proc/{pid}/stat"))
