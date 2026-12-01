@@ -103,6 +103,15 @@ pub fn mode_label(ui: &UiState) -> (String, String) {
             .trim()
             .to_string();
     }
+    // Neovim waits for a key ("Press any key to continue"): say so rather
+    // than NORMAL, as its own mode() does ("r").
+    let waiting = ui
+        .cmdlines
+        .values()
+        .any(|c| c.firstc.is_empty() && c.prompt.starts_with("Press any key"));
+    if label.is_empty() && waiting {
+        label = "PROMPT".to_string();
+    }
     if label.is_empty() {
         label = match mode_kind(ui) {
             ModeKind::Command => "COMMAND",
@@ -177,6 +186,15 @@ mod tests {
             ("NORMAL".into(), "recording @q".into())
         );
         assert_eq!(l("cmdline_normal", ""), ("COMMAND".into(), "".into()));
+        let mut ui = ui_with("normal", "");
+        ui.cmdlines.insert(
+            1,
+            nvim_ui::ui::Cmdline {
+                prompt: "Press any key to continue".into(),
+                ..Default::default()
+            },
+        );
+        assert_eq!(mode_label(&ui), ("PROMPT".into(), "".into()));
     }
 
     #[test]
