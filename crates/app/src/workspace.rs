@@ -524,7 +524,8 @@ impl Workspace {
                 }
                 let (chrome, ui) = (self.host.read(cx).chrome, self.host.read(cx).ui);
                 let spec = spec.clone();
-                let view = cx.new(|cx| PickerView::new(spec, chrome, ui, window, cx));
+                let mono = self.host.read(cx).mono.clone();
+                let view = cx.new(|cx| PickerView::new(spec, chrome, ui, mono, window, cx));
                 let sub =
                     cx.subscribe_in(&view, window, |this, _, event: &PickerEvent, window, cx| {
                         let PickerEvent::Done(id, answer) = event;

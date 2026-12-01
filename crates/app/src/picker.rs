@@ -44,12 +44,19 @@ impl PickerView {
         spec: PickerSpec,
         chrome: Chrome,
         ui: UiMetrics,
+        mono: Option<gpui::Font>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let field = cx.new(|cx| {
             let mut f = TextField::new(false, chrome, cx);
             f.bare = true;
+            // What's typed for `input()` is text to use (a name, a path), so
+            // it's in the editor's font; a filter is in the UI font, like
+            // the rows it matches.
+            if spec.input {
+                f.font = mono;
+            }
             f.placeholder = if spec.input {
                 SharedString::default()
             } else {
@@ -285,7 +292,7 @@ impl Render for PickerView {
             .capture_key_down(cx.listener(Self::key_down))
             .on_mouse_down_out(cx.listener(|this, _, _, cx| this.finish(Value::Nil, cx)))
             .child(input_row);
-        let footer = |hints: &[&str], count: Option<String>| {
+        let footer = |hints: &[(&str, &str)], count: Option<String>| {
             div()
                 .flex()
                 .flex_row()
@@ -297,12 +304,29 @@ impl Render for PickerView {
                 .border_color(chrome.border)
                 .text_size(ui.small)
                 .text_color(chrome.muted)
-                .children(hints.iter().map(|h| SharedString::from(h.to_string())))
+                .children(hints.iter().map(|(key, what)| {
+                    // The key in a chip, like a confirm prompt's choices.
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(
+                            div()
+                                .px(px(5.))
+                                .rounded(crate::theme::RADIUS_SM)
+                                .bg(chrome.badge_bg)
+                                .text_color(chrome.panel_fg)
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .child(SharedString::from(*key)),
+                        )
+                        .child(SharedString::from(*what))
+                }))
                 .child(div().flex_1())
                 .children(count.map(SharedString::from))
         };
         if self.spec.input {
-            panel = panel.child(footer(&["\u{23ce} confirm", "Esc cancel"], None));
+            panel = panel.child(footer(&[("\u{23ce}", "confirm"), ("Esc", "cancel")], None));
         } else {
             let count = self.matches.len();
             let total = self.spec.items.len();
@@ -361,7 +385,11 @@ impl Render for PickerView {
                 panel = panel.child(div().p(px(4.)).child(list));
             }
             panel = panel.child(footer(
-                &["\u{2191}\u{2193} move", "\u{23ce} pick", "Esc cancel"],
+                &[
+                    ("\u{2191}\u{2193}", "move"),
+                    ("\u{23ce}", "pick"),
+                    ("Esc", "cancel"),
+                ],
                 Some(if count == total {
                     format!("{total}")
                 } else {

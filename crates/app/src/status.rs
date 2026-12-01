@@ -34,10 +34,28 @@ pub fn builtin(ui: &UiState, id: &str) -> Vec<StyledChunk> {
             }
         }
         "search" => ui.search_count().map_or(&[], |m| &m.content),
-        "ruler" => &ui.ruler,
+        // Neovim pads the ruler to 18 columns ("84,1          12%"), which
+        // in a bar only leaves a hole between the position and the percentage.
+        "ruler" => return squeeze(trim(&ui.ruler)),
         _ => &[],
     };
     trim(chunks)
+}
+
+/// Runs of spaces inside the text cut to two.
+fn squeeze(mut chunks: Vec<StyledChunk>) -> Vec<StyledChunk> {
+    for chunk in &mut chunks {
+        let mut out = String::with_capacity(chunk.text.len());
+        let mut spaces = 0;
+        for ch in chunk.text.chars() {
+            spaces = if ch == ' ' { spaces + 1 } else { 0 };
+            if spaces <= 2 {
+                out.push(ch);
+            }
+        }
+        chunk.text = out;
+    }
+    chunks
 }
 
 /// What kind of mode Neovim is in, for the mode pill's colour.
@@ -166,5 +184,11 @@ mod tests {
         assert!(trim(&[chunk("   ")]).is_empty());
         let t = trim(&[chunk("  1,1 "), chunk("  All  ")]);
         assert_eq!(styled_plain(&t), "1,1   All");
+    }
+
+    #[test]
+    fn squeezes_the_rulers_padding() {
+        let t = squeeze(trim(&[chunk("  84,1          12% ")]));
+        assert_eq!(styled_plain(&t), "84,1  12%");
     }
 }

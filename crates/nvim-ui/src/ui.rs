@@ -224,10 +224,12 @@ pub struct DefaultColors {
 }
 
 impl Default for DefaultColors {
+    /// Neovim's own default scheme (dark), so whatever is drawn before
+    /// Neovim says, or when it can't start, looks like it.
     fn default() -> Self {
         DefaultColors {
-            fg: 0xffffff,
-            bg: 0x000000,
+            fg: 0xe0e2ea,
+            bg: 0x14161b,
             sp: 0xff0000,
         }
     }

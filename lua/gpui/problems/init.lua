@@ -590,21 +590,25 @@ render = function()
       gap = 6,
       wrap = true,
       filter_select(),
-      gui.button({
-        label = "Current file",
-        icon = "file",
-        pressed = state.current_file,
-        key = "c",
-        tooltip = "Show only the current file's problems",
-        on_click = toggle_current_file,
-      }),
-      gui.spacer(),
-      gui.button({
-        icon = expanded and "chevrons-down-up" or "chevrons-up-down",
-        tooltip = expanded and "Collapse all" or "Expand all",
-        key = "W",
-        disabled = #state.files == 0,
-        on_click = collapse_or_expand,
+      -- Together, so a narrow dock wraps them as one and the expand button
+      -- doesn't sit alone on a line.
+      gui.row({
+        gap = 6,
+        gui.button({
+          label = "Current file",
+          icon = "file",
+          pressed = state.current_file,
+          key = "c",
+          tooltip = "Show only the current file's problems",
+          on_click = toggle_current_file,
+        }),
+        gui.button({
+          icon = expanded and "chevrons-down-up" or "chevrons-up-down",
+          tooltip = expanded and "Collapse all" or "Expand all",
+          key = "W",
+          disabled = #state.files == 0,
+          on_click = collapse_or_expand,
+        }),
       }),
     }),
     state.lsp_clients == 0 and gui.row({

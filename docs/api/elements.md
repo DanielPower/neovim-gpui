@@ -35,7 +35,7 @@ gui.col({ gap = 10, pad = 12,
 | --- | --- |
 | `gap`, `pad` | pixels between children, and around them |
 | `surface` | `"raised"` (a card), `"outline"` (a bordered box) or `"sunken"` (a well for output or code) |
-| `align` | `"center"` or `"end"`. A column stretches its children across and a row centres them by default; `"stretch"` makes a row's children as tall as the row |
+| `align` | `"center"` or `"end"` (a column then aligns the lines of its text the same way). A column stretches its children across and a row centres them by default; `"stretch"` makes a row's children as tall as the row |
 | `justify` | rows: `"center"`, `"end"` or `"between"` |
 | `grow` | fill the space left |
 | `scroll` | columns: scroll when the content is taller |

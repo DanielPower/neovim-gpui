@@ -637,7 +637,9 @@ local function item_of(s, depth, text, prefix)
   return {
     key = prefix .. s.key,
     text = text or s.name,
-    mono = true,
+    -- Names are code, except headings (markdown and help sections come as
+    -- strings), which are prose.
+    mono = s.kind ~= "String",
     icon = icon,
     icon_hl = hl,
     desc = s.detail,

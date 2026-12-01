@@ -213,7 +213,8 @@ The keyboard's location must always be visible.
 - **Disabled:** `muted` text, no hover.
 - **Busy:** a spinner and a muted "Working…", not a blocking overlay.
 - **Empty:** a muted icon and one sentence that says what to do next
-  ("No changes", "Open a folder to see its files").
+  ("No changes", "Open a folder to see its files"), centred, wrapped lines
+  included (a column with `align = "center"` centres its text).
 
 ## Icons
 
@@ -449,7 +450,8 @@ the frame (`renderer/floats.rs`):
   the mouse there, so a click on it goes to Neovim, not to a tab.
 - **Status bar:** `status` tall on `panel_bg`. The mode is a pill in the mode's
   colour; recording adds a red dot. Data items (position, search count,
-  pending keys) are `ui.small` mono. Plugins' items are UI font, and their text can hold icons and dots
+  pending keys) are `ui.small` mono; the ruler's padding is cut to two
+  spaces, so it doesn't leave a hole between position and percentage. Plugins' items are UI font, and their text can hold icons and dots
   like a badge's (`ui.small + 2` icons, 7px dots, each in its token). A busy
   item shows the accent spinner in its icon's place (the icon's width, so
   the text doesn't move).
@@ -476,7 +478,10 @@ the frame (`renderer/floats.rs`):
   mono, the kind or source right-aligned in `muted`. The selected item's
   docs sit in a float beside it (see "Floating windows").
 - **Picker (`vim.ui.select`/`input`):** like the palette, with a footer of key
-  hints ("↑↓ move", "⏎ pick", "Esc cancel") and a count.
+  hints ("↑↓ move", "⏎ pick", "Esc cancel", each key in a `badge_bg` chip
+  like a confirm prompt's) and a count. What's typed for `input()` is in
+  the editor's font (a name, a path); a `select()` filter is in the UI font,
+  like the rows it matches.
 - **Messages:** toasts at the bottom right, raised, with a severity icon,
   `×N` for repeats, and a note when lines are cut off. They go after a few
   seconds, except what a command typed on the command line printed (`:ls`,

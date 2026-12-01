@@ -12,7 +12,7 @@ use gpui::{
     AsyncWindowContext, Bounds, Context, CursorStyle, DispatchPhase, ElementInputHandler, Entity,
     EntityInputHandler, FocusHandle, Hitbox, HitboxBehavior, KeyDownEvent, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollDelta, ScrollEvent,
-    TouchPhase, UTF16Selection, WeakEntity, Window, canvas, div, prelude::*, px, rgb,
+    TouchPhase, UTF16Selection, WeakEntity, Window, canvas, div, prelude::*, px,
 };
 use nvim_ui::gesture::{Axis, Phase, ScrollRequest, Scroller};
 use nvim_ui::redraw::{GridId, Handle, RedrawEvent, decode_redraw};
@@ -1976,7 +1976,8 @@ impl Editor {
     /// What to show when Neovim can't be started: what went wrong, where we
     /// looked, how to fix it, and a way to try again.
     fn error_screen(&self, error: &StartError, cx: &mut Context<Self>) -> impl IntoElement {
-        let muted = rgb(0xa6adc8);
+        // No colorscheme without Neovim: the tokens for its default one.
+        let chrome = crate::theme::Chrome::from_ui(&self.ui);
         let mut body = div()
             .flex()
             .flex_col()
@@ -1985,7 +1986,7 @@ impl Editor {
             .child(
                 div()
                     .text_xl()
-                    .text_color(rgb(0xf38ba8))
+                    .text_color(chrome.error)
                     .child("Couldn't start Neovim"),
             )
             .child(div().child(error.message.clone()));
@@ -2001,9 +2002,11 @@ impl Editor {
                     .w(px(96.))
                     .flex()
                     .justify_center()
-                    .rounded_md()
-                    .bg(rgb(0x45475a))
-                    .hover(|s| s.bg(rgb(0x585b70)))
+                    .rounded(crate::theme::RADIUS_ROW)
+                    .border_1()
+                    .border_color(chrome.border_strong)
+                    .bg(chrome.raised_bg)
+                    .hover(move |s| s.bg(chrome.hover_bg))
                     .cursor_pointer()
                     .child("Try again")
                     .on_click(cx.listener(|editor, _, window, cx| editor.start(window, cx))),
@@ -2018,7 +2021,7 @@ impl Editor {
                     .flex()
                     .flex_col()
                     .text_sm()
-                    .text_color(muted)
+                    .text_color(chrome.muted)
                     .child("Looked in:")
                     .children(list),
             );
@@ -2028,8 +2031,8 @@ impl Editor {
             .size_full()
             .overflow_y_scroll()
             .p_8()
-            .bg(rgb(0x1e1e2e))
-            .text_color(rgb(0xcdd6f4))
+            .bg(chrome.editor_bg)
+            .text_color(chrome.editor_fg)
             .child(body)
     }
 }

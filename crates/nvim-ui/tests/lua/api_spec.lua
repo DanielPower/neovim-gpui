@@ -360,7 +360,7 @@ test("rows and text: mono, matches, strikes, wrapping", function()
   eq({ sent.k.mono, sent.k.wrap }, { true, nil })
   eq({ sent.d.mono, sent.d.wrap }, { nil, true })
   eq({ sent.p.mono, sent.p.wrap }, { nil, nil })
-  eq(sent.k.desc, { { "Find files", "Comment" } }, "desc stays as given")
+  eq(sent.k.desc, { { "Find files", "gui.muted" } }, "desc stays as given")
   -- A styled chunk without a group still sends a group slot.
   local chunks = gui._spans({ { "x", strike = true } })
   eq(chunks[1][1], "x")

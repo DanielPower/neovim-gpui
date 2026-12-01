@@ -640,8 +640,12 @@ fn container(c: &Container, row: bool) -> gpui::Div {
         // Columns stretch their children across by default, so a row in a
         // column can push things to its right edge.
         (Align::Start | Align::Between, false) => d,
-        (Align::Center, _) => d.items_center(),
-        (Align::End, _) => d.items_end(),
+        // A centred column centres the lines of its wrapped text too (an
+        // empty state's sentence under its icon), and likewise at the end.
+        (Align::Center, false) => d.items_center().text_center(),
+        (Align::End, false) => d.items_end().text_right(),
+        (Align::Center, true) => d.items_center(),
+        (Align::End, true) => d.items_end(),
         (Align::Stretch, _) => d.items_stretch(),
     };
     d = match c.justify {
@@ -1218,6 +1222,7 @@ fn section(
             div()
                 .flex()
                 .flex_row()
+                .items_center()
                 .gap_1()
                 .font_weight(FontWeight::NORMAL)
                 .children(action_els),

@@ -1823,7 +1823,7 @@ local function norm_item(item)
     text = spans(item.text or item.key, item.hl),
     icon = item.icon,
     icon_hl = item.icon_hl,
-    desc = spans(item.desc, item.desc_hl or "Comment"),
+    desc = spans(item.desc, item.desc_hl or "gui.muted"),
     badge = spans(item.badge, item.badge_hl),
     tooltip = item.tooltip,
     has_children = item.has_children,
@@ -1983,7 +1983,7 @@ end
 ---   text       a string or { { text, hl }, ... } chunks; defaults to key
 ---   hl         highlight group for a plain-string text
 ---   icon       a glyph; icon_hl its highlight group
----   desc       quieter text after it (desc_hl, default "Comment")
+---   desc       quieter text after it (desc_hl, default "gui.muted")
 ---   badge      short text at the right edge (badge_hl); chunks can be
 ---              icons ({ icon = "star", hl = ... }) or dots (gui.dot(hl))
 ---   tooltip    text shown on hover
