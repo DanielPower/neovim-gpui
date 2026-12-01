@@ -170,7 +170,9 @@ step("a double-click goes back")
 t:open(tree, "4", "double_click")
 assert(vim.fn.undotree(buf).seq_cur == 4)
 settle()
-t:action(tree, "0", "restore")
+-- The row action's key, Enter, on the selected row.
+t:select(tree, "0")
+assert(t:key(ID, "<CR>"))
 assert(vim.fn.undotree(buf).seq_cur == 0)
 settle()
 

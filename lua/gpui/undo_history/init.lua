@@ -634,7 +634,8 @@ render = function()
         {
           id = "restore",
           icon = "rotate-ccw",
-          label = "Go back to this state (⏎)",
+          label = "Go back to this state",
+          key = "<CR>",
           on_click = function(args)
             M.restore(tonumber(args.key))
           end,
