@@ -906,8 +906,11 @@ fn restart_hands_over_to_a_server_we_can_attach_to() {
     redraw_until(&rx2, |e| {
         e.iter().any(|e| matches!(e, RedrawEvent::GridLine { .. }))
     });
+    // v:startreason is newer than 0.12.2: check it where Neovim has it.
     let reason = block_on(new.exec_lua("return vim.v.startreason", vec![])).unwrap();
-    assert_eq!(reason.as_str(), Some("restart"));
+    if !reason.is_nil() {
+        assert_eq!(reason.as_str(), Some("restart"));
+    }
     let new_pid = pid_of(&new);
     assert_ne!(new_pid, old_pid);
     assert!(!process_alive(old_pid), "the old Neovim exits");

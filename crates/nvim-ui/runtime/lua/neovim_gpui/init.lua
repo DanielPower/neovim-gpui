@@ -1356,7 +1356,7 @@ end
 -- files the layout loaded, for a name Lua shortened.
 local function report_error(msg, files)
   -- Neovim's module loader puts itself in front of the module's error.
-  msg = tostring(msg):gsub("^vim/[%w_/]+:%d+: ", "")
+  msg = tostring(msg):gsub("^vim/[%w_/.]+:%d+: ", "")
   local named, line = msg:match("^([^:\n]+%.lua):(%d+):")
   named = named or msg:match("^([^:\n]+%.lua):")
   local file = named
