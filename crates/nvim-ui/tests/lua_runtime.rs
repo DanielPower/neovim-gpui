@@ -747,11 +747,13 @@ fn buffer_tabs_follow_edits_moves_splits_and_closes() {
 
     // Closing a modified buffer's tab asks first; cancelling keeps it.
     gui.lua("vim.api.nvim_buf_set_lines(0, 0, -1, false, {'changed'})");
-    gui.lua("vim.ui.select = function(items, _, cb) cb('Cancel') end");
+    gui.lua("vim.fn.confirm = function() return 3 end");
     gui.call("_tab", vec!["close".into(), buf("a.txt"), w1.into()]);
+    gui.lua("vim.wait(20)");
     assert_eq!(tab_state(&gui)[0].2, names(&["a.txt"]));
-    gui.lua("vim.ui.select = function(items, _, cb) cb(\"Don't save\") end");
+    gui.lua("vim.fn.confirm = function() return 2 end");
     gui.call("_tab", vec!["close".into(), buf("a.txt"), w1.into()]);
+    gui.lua("vim.wait(20)");
     // The last tab of the last window leaves an empty window, with no tab.
     let s = tab_state(&gui);
     assert_eq!(s, [(w1, String::new(), Vec::<String>::new())]);

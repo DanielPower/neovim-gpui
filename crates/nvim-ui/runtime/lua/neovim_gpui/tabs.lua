@@ -570,9 +570,15 @@ function M.close(buf, win)
   local bt = vim.bo[buf].buftype
   if vim.bo[buf].modified and (bt == "" or bt == "acwrite") and not listed_elsewhere(buf, win) then
     local name = title(buf)
-    vim.ui.select({ "Save", "Don't save", "Cancel" }, {
-      prompt = ("Save changes to %s?"):format(name),
-    }, function(choice)
+    -- The same dialog as closing the window with unsaved changes (Neovim's
+    -- confirm(), drawn as the command palette with its keys as hints).
+    -- Scheduled, so a click's RPC call doesn't wait on the answer.
+    vim.schedule(function()
+      local ok, answer = pcall(vim.fn.confirm, ("Save changes to %s?"):format(name), "&Save\n&Don't save\n&Cancel", 1)
+      local choice = ok and ({ "Save", "Don't save" })[answer] or nil
+      if not api.nvim_buf_is_valid(buf) then
+        return
+      end
       if choice == "Save" then
         local function write(name)
           local ok, err = pcall(api.nvim_buf_call, buf, function()
