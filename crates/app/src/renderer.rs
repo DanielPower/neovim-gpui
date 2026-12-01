@@ -1466,7 +1466,7 @@ impl Builder<'_> {
         // Redraw the character on top of a block cursor in the contrasting color.
         if style.shape == CursorShape::Block {
             self.push_text(
-                cell.text.clone(),
+                cell.text.to_string(),
                 cell.hl,
                 origin,
                 if wide { 2 } else { 1 },

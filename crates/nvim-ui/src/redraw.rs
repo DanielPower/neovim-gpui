@@ -20,7 +20,7 @@ pub struct Handle(pub i64);
 /// One cell run from a `grid_line` event.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GridLineCell {
-    pub text: String,
+    pub text: smol_str::SmolStr,
     /// Already resolved: when Neovim omits the id the previous cell's id is used.
     pub hl_id: HlId,
     pub repeat: u64,
@@ -724,7 +724,7 @@ fn decode_cells(a: &Args, raw: &[Value]) -> Result<Vec<GridLineCell>, DecodeErro
             .first()
             .and_then(Value::as_str)
             .ok_or_else(|| a.err("cell has no text"))?
-            .to_owned();
+            .into();
         if let Some(id) = parts.get(1) {
             hl_id = id
                 .as_u64()

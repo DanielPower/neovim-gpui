@@ -499,7 +499,7 @@ mod tests {
                     cells: line
                         .chars()
                         .map(|c| GridLineCell {
-                            text: c.to_string(),
+                            text: c.encode_utf8(&mut [0; 4]).into(),
                             hl_id: 0,
                             repeat: 1,
                         })

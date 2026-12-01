@@ -1118,7 +1118,7 @@ mod tests {
         let d = ui.scroll[&GRID].draw(&ui.grids[&GRID]);
         d.moving
             .iter()
-            .map(|r| (r.y, r.text[0].text.clone()))
+            .map(|r| (r.y, r.text[0].text.to_string()))
             .collect()
     }
 
@@ -1388,7 +1388,7 @@ mod tests {
         for (r, t) in text.iter().enumerate() {
             let mut cells = vec![
                 GridLineCell {
-                    text: format!("{}", r + 1),
+                    text: format!("{}", r + 1).into(),
                     hl_id: 1,
                     repeat: 1,
                 },
@@ -1399,7 +1399,7 @@ mod tests {
                 },
             ];
             cells.extend(t.chars().skip(leftcol).take(10).map(|c| GridLineCell {
-                text: c.to_string(),
+                text: c.to_string().into(),
                 hl_id: 0,
                 repeat: 1,
             }));

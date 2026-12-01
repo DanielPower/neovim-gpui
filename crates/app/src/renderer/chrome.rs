@@ -270,7 +270,8 @@ fn layout_cells(
                     }
                 }
                 c if is_zero_width(c) && !row.is_empty() => {
-                    row.last_mut().unwrap().text.push(c);
+                    let last = row.last_mut().unwrap();
+                    last.text = format!("{}{c}", last.text).into();
                 }
                 c => {
                     let cells = if is_wide_char(c) { 2 } else { 1 };
@@ -279,12 +280,12 @@ fn layout_cells(
                     }
                     let row = rows.last_mut().unwrap();
                     row.push(Cell {
-                        text: c.to_string(),
+                        text: c.encode_utf8(&mut [0; 4]).into(),
                         hl,
                     });
                     if cells == 2 {
                         row.push(Cell {
-                            text: String::new(),
+                            text: Default::default(),
                             hl,
                         });
                     }

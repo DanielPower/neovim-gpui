@@ -13,6 +13,7 @@ use crate::redraw::{
     StyledText, TabInfo,
 };
 use crate::scroll::{Viewport, WindowScroll};
+use smol_str::SmolStr;
 
 /// The global grid. With `ext_multigrid` it holds what isn't part of a window:
 /// statuslines, window separators, and the tabline when Neovim draws it.
@@ -20,15 +21,17 @@ pub const GLOBAL_GRID: GridId = 1;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Cell {
-    /// One grapheme cluster. Empty for the right half of a double-width character.
-    pub text: String,
+    /// One grapheme cluster. Empty for the right half of a double-width
+    /// character. Inline (no allocation) for anything a cell holds in
+    /// practice, so copying cells on redraw and scroll is cheap.
+    pub text: SmolStr,
     pub hl: HlId,
 }
 
 impl Default for Cell {
     fn default() -> Self {
         Cell {
-            text: " ".into(),
+            text: SmolStr::new_static(" "),
             hl: 0,
         }
     }
@@ -1160,7 +1163,7 @@ mod tests {
             cells: text
                 .chars()
                 .map(|c| GridLineCell {
-                    text: c.to_string(),
+                    text: c.to_string().into(),
                     hl_id: 0,
                     repeat: 1,
                 })
