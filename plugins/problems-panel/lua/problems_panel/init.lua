@@ -708,7 +708,7 @@ function M.setup(opts)
   state.current_file = config.current_file and true or false
   tree = gui.tree_model()
   widget = gui.widget({
-    id = "problems",
+    id = "problems-panel",
     title = "Problems",
     icon = "circle-alert",
     on_show = function()
@@ -722,7 +722,7 @@ function M.setup(opts)
     end,
   })
   if config.status then
-    status = gui.status_item({ id = "problems" })
+    status = gui.status_item({ id = "problems-panel" })
   end
   local cur = api.nvim_get_current_buf()
   if is_file_buf(cur) then

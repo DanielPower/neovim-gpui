@@ -19,10 +19,10 @@ end
 return {
   left = { "file-tree", "git-explorer" },
   right = { "agent-panel" },
-  bottom = { "terminal", "problems" },
+  bottom = { "terminal-panel", "problems-panel" },
   status = {
-    left = { "mode", "branch-picker", "problems" },
-    right = { "progress", "lsp", "showcmd", "search", "ruler" },
+    left = { "mode", "branch-picker", "problems-panel" },
+    right = { "progress", "lsp-status", "showcmd", "search", "ruler" },
   },
   titlebar = {
     left = { "project", "tabpages" },
@@ -44,12 +44,13 @@ Neovim. Panels keep their state as they move.
 | `titlebar.left`, `.center`, `.right` | items in the title bar along the top, left to right |
 
 An entry is an id, or the widget or status item itself (what
-`gui.widget{}` and `gui.status_item{}` return). `nil` entries are skipped,
-so `require("neovim_gpui").try("some_plugin")` (which gives `nil` when the
-plugin isn't installed) keeps a layout working on machines without it. A
-listed id whose plugin hasn't loaded takes no room. A panel can be in two
-docks; a Neovim window it holds (a terminal, say) shows in the first of
-them that's open.
+`gui.widget{}` and `gui.status_item{}` return). A listed id whose plugin
+hasn't loaded takes no room. `nil` and `false` entries are skipped, so a plugin
+that isn't on every machine can be listed as
+`require("neovim_gpui").try("test_panel") and "test-panel"` (`try` gives
+`nil` when the module isn't installed). A panel can be in two docks; a
+Neovim window it holds (a terminal, say) shows in the first of them that's
+open.
 
 A dock with nothing in it is left out of the app: it has no toggle button
 or menu item, and its shortcut does nothing. The status bar goes when no
@@ -73,8 +74,8 @@ panel when there's an error) gets a one-time notice telling you to add it.
 | `tabpages` | Neovim's tab pages, when there are two or more |
 | `docks` | buttons that show and hide the docks that have panels |
 
-The example plugins' panels and items are listed in
-[plugins/README.md](../plugins/README.md#ids).
+The example plugins' panels and items are named after the plugin
+(`problems-panel`, `test-panel`); see [plugins/README.md](../plugins/README.md#ids).
 
 ## When it changes
 

@@ -9,7 +9,7 @@ vim.opt.rtp:prepend(root .. "/plugins/problems-panel")
 local t = require("neovim_gpui.testing").start()
 local api = vim.api
 local S = vim.diagnostic.severity
-local ID = "problems"
+local ID = "problems-panel"
 
 local dir = vim.fn.tempname()
 vim.fn.mkdir(dir .. "/src", "p")

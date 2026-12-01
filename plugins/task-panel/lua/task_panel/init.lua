@@ -114,7 +114,7 @@ local function display_cmd(task, args)
 end
 
 local function terminal_panel()
-  if not gui or not gui.get_widget("terminal") then
+  if not gui or not gui.get_widget("terminal-panel") then
     return nil
   end
   local ok, tp = pcall(require, "terminal_panel")
@@ -425,7 +425,7 @@ local function update_status()
       M.show(content.busy and nil or state.failed_unseen)
     end
     if not status then
-      status = gui.status_item({ id = "tasks" })
+      status = gui.status_item({ id = "task-panel" })
     end
     status:set(content)
   elseif status then
@@ -1244,7 +1244,7 @@ function M.setup(opts)
   list = gui.list_model()
   errors_model = gui.list_model()
   widget = gui.widget({
-    id = "tasks",
+    id = "task-panel",
     title = "Tasks",
     icon = "list-checks",
     on_show = function()

@@ -10,7 +10,7 @@ local testing = require("neovim_gpui.testing")
 local t = testing.start()
 local plain = testing.plain
 local api = vim.api
-local ID = "search"
+local ID = "search-panel"
 
 assert(vim.fn.executable("rg") == 1, "these tests need ripgrep (rg)")
 

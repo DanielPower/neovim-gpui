@@ -351,7 +351,7 @@ function M.setup(opts)
   end
   gui = mod
   widget = gui.widget({
-    id = "terminal",
+    id = "terminal-panel",
     title = "Terminal",
     icon = "square-terminal",
     on_show = function()

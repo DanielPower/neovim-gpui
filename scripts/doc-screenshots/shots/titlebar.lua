@@ -2,11 +2,11 @@
 -- The title bar holding status items, with the docks and two splits.
 shot_layout({
   left = { "file-tree", "git-explorer" },
-  bottom = { "terminal", "problems" },
+  bottom = { "terminal-panel", "problems-panel" },
   titlebar = {
     left = { "project", "branch-picker", "tabpages" },
     center = { "title" },
-    right = { "problems", "docks" },
+    right = { "problems-panel", "docks" },
   },
 })
 local plugins = vim.fs.joinpath(vim.fn.getcwd(), "plugins")

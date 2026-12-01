@@ -1619,7 +1619,7 @@ function M.setup(opts)
   state.limit = config.page
   tree = gui.tree_model()
   widget = gui.widget({
-    id = "search",
+    id = "search-panel",
     title = "Search",
     icon = "search",
     keys = { ["/"] = focus_query },

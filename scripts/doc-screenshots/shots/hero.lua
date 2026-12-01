@@ -6,8 +6,8 @@ for _, name in ipairs({ "file-tree", "git-explorer", "terminal-panel", "branch-p
 end
 shot_layout({
   left = { "file-tree", "git-explorer" },
-  bottom = { "terminal", "problems" },
-  status = { left = { "mode", "branch-picker", "problems" }, right = { "progress", "showcmd", "search", "ruler" } },
+  bottom = { "terminal-panel", "problems-panel" },
+  status = { left = { "mode", "branch-picker", "problems-panel" }, right = { "progress", "showcmd", "search", "ruler" } },
 })
 vim.o.shell = "bash"
 vim.o.wrap = false

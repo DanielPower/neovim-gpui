@@ -1344,7 +1344,7 @@ function M.setup(opts)
     end,
   })
   widget = gui.widget({
-    id = "outline",
+    id = "outline-panel",
     title = "Outline",
     icon = "list-tree",
     keys = {

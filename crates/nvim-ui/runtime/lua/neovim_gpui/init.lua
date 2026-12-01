@@ -1382,8 +1382,8 @@ end
 ---   require("neovim_gpui").layout("me.layout")  -- lua/me/layout.lua
 ---
 ---   return {
----     left = { "file-tree", require("git_explorer").widget },
----     bottom = { "problems" },
+---     left = { "file-tree", "git-explorer" },
+---     bottom = { "problems-panel" },
 ---     status = { left = { "mode" }, right = { "search", "ruler" } },
 ---     titlebar = { left = { "project" }, center = { "title" }, right = { "docks" } },
 ---   }

@@ -29,7 +29,8 @@ w = gui.widget({
 ```
 
 with `right = { "example.counter" }` in the layout. A plugin doesn't choose
-its dock; document its ids so users can place them.
+its dock. Name a panel after your plugin (`my-plugin`, or
+`my-plugin.something` for a second one), so users can guess its id.
 
 ## Options
 

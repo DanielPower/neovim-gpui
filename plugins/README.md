@@ -232,25 +232,25 @@ directory; in other Neovim frontends they do nothing.
 
 ## Ids
 
-A plugin's panels and status items show only where your
-[layout](../docs/layout.md) puts them, by these ids:
+Each plugin's panel and status item is named after the plugin, and shows
+only where your [layout](../docs/layout.md) puts it:
 
 | Plugin | Panels | Status items |
 | --- | --- | --- |
 | file-tree | `file-tree` | |
 | git-explorer | `git-explorer` | |
-| agent-panel | `agent-panel` | `agent-panel.attention` (an agent waiting for you) |
-| terminal-panel | `terminal` | |
+| agent-panel | `agent-panel` | `agent-panel` (an agent waiting for you) |
+| terminal-panel | `terminal-panel` | |
 | branch-picker | | `branch-picker` |
-| problems-panel | `problems` | `problems` (error and warning counts) |
-| lsp-status | `lsp` | `lsp` |
-| outline-panel | `outline` | |
-| search-panel | `search` | |
-| registers-panel | `registers` | |
-| undo-history | `undo` | |
-| test-panel | `tests` | `tests` (passes and failures) |
-| task-panel | `tasks` | `tasks` (running and failed tasks) |
-| debug-panel | `debug`, `debug.repl` (the console) | `debug` (the session) |
+| problems-panel | `problems-panel` | `problems-panel` (error and warning counts) |
+| lsp-status | `lsp-status` | `lsp-status` |
+| outline-panel | `outline-panel` | |
+| search-panel | `search-panel` | |
+| registers-panel | `registers-panel` | |
+| undo-history | `undo-history` | |
+| test-panel | `test-panel` | `test-panel` (passes and failures) |
+| task-panel | `task-panel` | `task-panel` (running and failed tasks) |
+| debug-panel | `debug-panel`, `debug-panel.console` | `debug-panel` (the session) |
 | markdown-preview | `markdown-preview` | |
 
 ## Installing

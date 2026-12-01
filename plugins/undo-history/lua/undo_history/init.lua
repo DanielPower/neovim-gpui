@@ -727,7 +727,7 @@ function M.setup(opts)
   vim.bo[diff_buf].filetype = "diff"
   local tick_timer
   widget = gui.widget({
-    id = "undo",
+    id = "undo-history",
     title = "Undo history",
     icon = "history",
     on_show = function()

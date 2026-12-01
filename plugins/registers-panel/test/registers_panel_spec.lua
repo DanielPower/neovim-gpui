@@ -7,7 +7,7 @@ vim.opt.rtp:prepend(root .. "/plugins/registers-panel")
 
 vim.o.showmode = false
 local t = require("neovim_gpui.testing").start()
-local ID = "registers"
+local ID = "registers-panel"
 
 -- Start from empty registers.
 for _, r in ipairs(vim.split('"abcdefghijklmnopqrstuvwxyz0123456789-/', "")) do

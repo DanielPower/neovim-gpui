@@ -12,7 +12,7 @@ vim.cmd("filetype on")
 local t = require("neovim_gpui.testing").start()
 local plain = require("neovim_gpui.testing").plain
 local api = vim.api
-local ID = "debug"
+local ID = "debug-panel"
 
 local function check(cond, what, extra)
   if not cond then
@@ -122,10 +122,10 @@ it("says when nvim-dap is missing", function()
   check(has_text("nvim-dap isn't installed"), "empty state", t:tree(ID))
   check(t:find(ID, { t = "icon", glyph = "bug" }) or t:find(ID, { t = "icon" }), "an icon")
   check(not t:find(ID, { t = "tree" }), "no tree without dap")
-  check(t.widgets["debug.repl"], "the console widget is there")
-  eq(t.widgets["debug.repl"].icon, "terminal")
+  check(t.widgets["debug-panel.console"], "the console widget is there")
+  eq(t.widgets["debug-panel.console"].icon, "terminal")
   eq(t.widgets[ID].icon, "bug")
-  check(t.status.debug == nil, "no status item without a session")
+  check(t.status[ID] == nil, "no status item without a session")
 end)
 
 local dap_path = os.getenv("DAP")
@@ -287,15 +287,15 @@ it("starts with F5 and stops at the breakpoint", function()
     return dap.session() ~= nil
   end, 5000)
   t:wait(function()
-    return t.status.debug ~= nil
+    return t.status[ID] ~= nil
   end, 3000)
-  check(t.status.debug.busy or paused(), "busy while starting or running", t.status.debug)
+  check(t.status[ID].busy or paused(), "busy while starting or running", t.status[ID])
   wait_paused_at(24)
   t:flush()
   eq(badge(), "Paused on breakpoint")
-  eq(plain(t.status.debug.text), "Paused at app.py:24")
-  eq(t.status.debug.icon, "circle-pause")
-  check(not t.status.debug.busy, "not busy while paused")
+  eq(plain(t.status[ID].text), "Paused at app.py:24")
+  eq(t.status[ID].icon, "circle-pause")
+  check(not t.status[ID].busy, "not busy while paused")
   check(not t:find(ID, { t = "button", tooltip = "Step over" }).disabled, "step enabled")
   check(t:find(ID, { t = "button", tooltip = "Continue" }), "continue button")
   check(t:find(ID, { t = "select", tooltip = "Thread" }), "thread select")
@@ -466,7 +466,7 @@ it("doesn't fetch variables while hidden", function()
     return st.shown.stop == st.stops
   end, 5000)
   -- The status bar follows anyway.
-  check(t.status.debug.text, "status while hidden")
+  check(t.status[ID].text, "status while hidden")
 end)
 
 it("continues to the conditional breakpoint's line only when it holds", function()
@@ -483,7 +483,7 @@ it("continues to the conditional breakpoint's line only when it holds", function
   wait_paused_at(29)
   check(var("result"), "result", t:outline(vars))
   eq(plain(var("result").desc), "14")
-  eq(plain(t.status.debug.text), "Paused at app.py:29")
+  eq(plain(t.status[ID].text), "Paused at app.py:29")
 end)
 
 it("lists the exception filters and toggles one", function()
@@ -504,9 +504,9 @@ it("lists the exception filters and toggles one", function()
 end)
 
 it("shows the console's buffer", function()
-  t:show("debug.repl")
-  local el = t:find("debug.repl", { t = "buffer" })
-  check(el, "a buffer element", t:tree("debug.repl"))
+  t:show("debug-panel.console")
+  local el = t:find("debug-panel.console", { t = "buffer" })
+  check(el, "a buffer element", t:tree("debug-panel.console"))
   local repl = vim.tbl_filter(function(b)
     return vim.bo[b].filetype == "dap-repl"
   end, api.nvim_list_bufs())
@@ -525,7 +525,7 @@ it("stops with Shift+F5", function()
     return dap.session() == nil
   end, 8000)
   t:wait(function()
-    return t.status.debug == nil or t.status.debug.removed
+    return t.status[ID] == nil or t.status[ID].removed
   end, 3000)
   t:flush()
   t:wait(function()
@@ -570,9 +570,9 @@ it("pauses a running program, names its threads, restarts it", function()
     return badge() == "Running"
   end, 8000)
   t:wait(function()
-    return t.status.debug and t.status.debug.busy
+    return t.status[ID] and t.status[ID].busy
   end, 3000)
-  eq(plain(t.status.debug.text), "Loop")
+  eq(plain(t.status[ID].text), "Loop")
   check(t:find(ID, { t = "button", tooltip = "Pause" }), "pause button while running")
   check(t:find(ID, { t = "button", tooltip = "Step over" }).disabled, "no stepping while running")
   check(t:find(ID, { t = "list", empty = "Running" }), "call stack says running")
@@ -585,7 +585,7 @@ it("pauses a running program, names its threads, restarts it", function()
     return badge() == "Paused"
   end, 5000)
   t:wait(function()
-    return t.status.debug and plain(t.status.debug.text):match("^Paused at loop%.py:%d+$")
+    return t.status[ID] and plain(t.status[ID].text):match("^Paused at loop%.py:%d+$")
   end, 5000)
   t:wait(function()
     return var("i") ~= nil
@@ -611,10 +611,10 @@ it("stops on an uncaught exception and says what it was", function()
     return has_text("ValueError: invalid literal for int() with base 10: 'three'")
   end, 5000)
   t:wait(function()
-    return plain(t.status.debug.text) == "Paused at fail.py:2"
+    return plain(t.status[ID].text) == "Paused at fail.py:2"
   end, 5000)
-  eq(t.status.debug.icon, "circle-x")
-  eq(t.status.debug.icon_hl, "gui.error")
+  eq(t.status[ID].icon, "circle-x")
+  eq(t.status[ID].icon_hl, "gui.error")
   t:wait(function()
     return var("text") ~= nil
   end, 5000)

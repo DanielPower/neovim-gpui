@@ -692,7 +692,7 @@ function M.setup(opts)
   list = gui.list_model()
   M.list = list
   widget = gui.widget({
-    id = "registers",
+    id = "registers-panel",
     title = "Registers",
     icon = "clipboard",
     on_show = function()

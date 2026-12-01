@@ -1551,7 +1551,7 @@ local function update_status()
     end
     return
   end
-  status = status or gui.status_item({ id = "debug" })
+  status = status or gui.status_item({ id = "debug-panel" })
   local name = s.config and s.config.name or "Debugging"
   local function focus()
     widget:focus()
@@ -2020,7 +2020,7 @@ function M.setup(opts)
   watch:set(watch_items_idle())
 
   widget = gui.widget({
-    id = "debug",
+    id = "debug-panel",
     title = "Run and debug",
     icon = "bug",
     on_show = function()
@@ -2040,7 +2040,7 @@ function M.setup(opts)
   })
   if config.repl then
     repl_widget = gui.widget({
-      id = "debug.repl",
+      id = "debug-panel.console",
       title = "Debug console",
       icon = "terminal",
       on_show = function()

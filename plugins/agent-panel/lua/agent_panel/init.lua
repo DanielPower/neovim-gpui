@@ -696,7 +696,7 @@ update_attention = function()
     end
     return
   end
-  attention = attention or gui.status_item({ id = "agent-panel.attention" })
+  attention = attention or gui.status_item({ id = "agent-panel" })
   local T = list[1]
   attention:set({
     icon = "lock",

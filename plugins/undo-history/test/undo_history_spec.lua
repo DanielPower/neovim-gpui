@@ -7,7 +7,7 @@ vim.opt.rtp:prepend(root .. "/plugins/undo-history")
 
 vim.o.showmode = false
 local t = require("neovim_gpui.testing").start()
-local ID = "undo"
+local ID = "undo-history"
 local api = vim.api
 
 local panel = require("undo_history")

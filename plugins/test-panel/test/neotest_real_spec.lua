@@ -20,7 +20,7 @@ local mode = vim.env.TEST_PANEL_MODE or "attach"
 
 local t = require("neovim_gpui.testing").start()
 local plain = require("neovim_gpui.testing").plain
-local ID = "tests"
+local ID = "test-panel"
 local function check(cond, what, extra)
   if not cond then
     error(what .. (extra ~= nil and (": " .. vim.inspect(extra)) or ""), 2)

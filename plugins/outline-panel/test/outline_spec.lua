@@ -11,7 +11,7 @@ local t = require("neovim_gpui.testing").start()
 local plain = require("neovim_gpui.testing").plain
 local fake = dofile(root .. "/plugins/outline-panel/test/fake_server.lua")
 local api = vim.api
-local ID = "outline"
+local ID = "outline-panel"
 vim.o.swapfile = false
 
 local passed = 0

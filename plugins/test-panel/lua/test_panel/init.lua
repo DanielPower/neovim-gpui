@@ -809,7 +809,7 @@ local function update_status()
     text[#text + 1] = { "  running " .. c.running, "gui.muted" }
   end
   if not status then
-    status = gui.status_item({ id = "tests" })
+    status = gui.status_item({ id = "test-panel" })
   end
   status:set({
     icon = "flask-conical",
@@ -1377,7 +1377,7 @@ function M.setup(opts)
   errors_model = gui.list_model()
   log = gui.log_model({ max_lines = 5000 })
   widget = gui.widget({
-    id = "tests",
+    id = "test-panel",
     title = "Tests",
     icon = "flask-conical",
     on_show = function()

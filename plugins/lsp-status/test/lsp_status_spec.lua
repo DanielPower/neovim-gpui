@@ -13,7 +13,7 @@ local t = require("neovim_gpui.testing").start()
 local plain = require("neovim_gpui.testing").plain
 local fake = dofile(root .. "/plugins/lsp-status/test/fake_server.lua")
 local api = vim.api
-local ID = "lsp"
+local ID = "lsp-status"
 
 local function check(cond, what, extra)
   if not cond then

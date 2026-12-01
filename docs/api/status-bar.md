@@ -24,7 +24,7 @@ status dots between its words, each in its own colour (and with its own
 diagnostics:set({
   text = { gui.icon("circle-x", "gui.error"), { " 1 " }, gui.icon("triangle-alert", "gui.warn"), { " 4" } },
   tooltip = "1 error, 4 warnings",
-  on_click = function() gui.get_widget("problems"):show() end,
+  on_click = function() gui.get_widget("problems-panel"):show() end,
 })
 ```
 
@@ -42,7 +42,9 @@ Items go where the user's [layout](../layout.md) puts them: in a zone
 window or the title bar along the top, by their id. An item the layout
 doesn't list doesn't show, and one with nothing set yet takes no room, so
 an item that comes and goes (a running task, a debug session) can be
-listed once and left there. Document your items' ids.
+listed once and left there. Name your panels and items after your plugin
+(`my-plugin`, or `my-plugin.something` for a second one), so users can
+guess them.
 
 ## Progress
 

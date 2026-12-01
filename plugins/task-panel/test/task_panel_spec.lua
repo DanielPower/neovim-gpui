@@ -18,7 +18,7 @@ t.find = function(self, ...)
   end)
   return find(self, ...)
 end
-local ID = "tasks"
+local ID = "task-panel"
 
 local passed = 0
 local function check(cond, what, extra)

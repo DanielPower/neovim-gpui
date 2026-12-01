@@ -954,7 +954,7 @@ function M.setup(opts)
   })
   details = gui.text_model()
   widget = gui.widget({
-    id = "lsp",
+    id = "lsp-status",
     title = "Language servers",
     icon = "server",
     on_show = function()
@@ -969,7 +969,7 @@ function M.setup(opts)
     end,
   })
   if config.status then
-    status = gui.status_item({ id = "lsp" })
+    status = gui.status_item({ id = "lsp-status" })
   end
   scan()
   update_status()
