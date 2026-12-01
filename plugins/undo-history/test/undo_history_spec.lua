@@ -10,7 +10,7 @@ local t = require("neovim_gpui.testing").start()
 local ID = "undo-history"
 local api = vim.api
 
-local panel = require("undo_history")
+local panel = require("gpui.undo_history")
 panel.setup({ debounce = 10 })
 local tree = panel.tree
 local state = panel._state

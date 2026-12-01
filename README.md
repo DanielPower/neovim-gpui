@@ -125,11 +125,11 @@ take no room:
 
 ```lua
 return {
-  left = { "file-tree", "git-explorer", "search-panel" },
-  right = { "outline-panel", "agent-panel" },
-  bottom = { "terminal-panel", "problems-panel" },
+  left = { "file-tree", "git-explorer", "search" },
+  right = { "outline", "agent" },
+  bottom = { "terminal", "problems" },
   status = {
-    left = { "mode", "branch-picker", "problems-panel" },
+    left = { "mode", "branch-picker", "problems" },
     right = { "progress", "lsp-status", "showcmd", "search", "ruler" },
   },
   titlebar = {

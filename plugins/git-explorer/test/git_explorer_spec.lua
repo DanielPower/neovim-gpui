@@ -25,7 +25,7 @@ vim.fn.writefile({ "two" }, dir .. "/a.txt")
 vim.fn.writefile({ "new" }, dir .. "/b.txt")
 vim.cmd.cd(dir)
 
-require("git_explorer").setup()
+require("gpui.git_explorer").setup()
 t:show("git-explorer")
 
 local function section(title)

@@ -2,15 +2,15 @@
 -- The title bar holding status items, with the docks and two splits.
 shot_layout({
   left = { "file-tree", "git-explorer" },
-  bottom = { "terminal-panel", "problems-panel" },
+  bottom = { "terminal", "problems" },
   titlebar = {
     left = { "project", "branch-picker", "tabpages" },
     center = { "title" },
-    right = { "problems-panel", "docks" },
+    right = { "problems", "docks" },
   },
 })
 local plugins = vim.fs.joinpath(vim.fn.getcwd(), "plugins")
-for _, name in ipairs({ "file-tree", "git-explorer", "terminal-panel", "branch-picker", "problems-panel" }) do
+for _, name in ipairs({ "file-tree", "git-explorer", "terminal", "branch-picker", "problems" }) do
   vim.opt.rtp:append(vim.fs.joinpath(plugins, name))
 end
 vim.o.shell = "bash"
@@ -18,7 +18,7 @@ vim.o.wrap = false
 vim.o.cursorline = true
 function _G.after_show()
   vim.cmd("normal! 412Gzt5j")
-  vim.cmd("vsplit plugins/file-tree/lua/file_tree/init.lua")
+  vim.cmd("vsplit plugins/file-tree/lua/gpui/file_tree/init.lua")
   vim.cmd("normal! 84Gzt")
   vim.cmd("wincmd =")
   vim.cmd("tabnew Cargo.toml")

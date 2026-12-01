@@ -21,7 +21,7 @@ directory; in other Neovim frontends they do nothing.
   `A` stage everything, `c` commit, `R` refresh. It only asks git while it's
   showing, and refreshes when you save, when the index or HEAD changes, and
   when the window regains focus. `:GitExplorer` focuses it.
-- **agent-panel**: chat with a coding agent that speaks the
+- **agent**: chat with a coding agent that speaks the
   [Agent Client Protocol](https://agentclientprotocol.com), such as Claude
   Code (through `claude-agent-acp`) or Gemini CLI (`gemini
   --experimental-acp`). Answers stream in as Markdown; thinking, the agent's
@@ -97,7 +97,7 @@ directory; in other Neovim frontends they do nothing.
   the worktree back. Delete removes the worktree and the branch too.
   `:AgentPanel review`, `commit [message]`, `merge`, `rename [title]`,
   `archive` and `delete` do the same from the command line.
-- **terminal-panel**: terminals in a dock, like VS Code's terminal
+- **terminal**: terminals in a dock, like VS Code's terminal
   panel. Each is a Neovim `:terminal` buffer in a window in the dock, so
   Normal mode (`<C-\><C-n>`), search, yanking into registers and macros
   work in its scrollback, and it keeps out of your splits and tab pages.
@@ -107,7 +107,7 @@ directory; in other Neovim frontends they do nothing.
   `:q` in it). `:Terminal` focuses it (starting one if needed),
   `:Terminal new [cmd]` starts another, and `:Terminal close|next|prev`.
   A terminal's tab closes when its process exits (`close_on_exit`, also
-  per terminal: `require("terminal_panel").new({ cmd = ..., close_on_exit
+  per terminal: `require("gpui.terminal").new({ cmd = ..., close_on_exit
   = false })` keeps a task's output). A plain click in a
   terminal keeps typing going to the shell; dragging or double-clicking
   selects in Normal mode (`click_keeps_terminal_mode = false` for Neovim's
@@ -115,7 +115,7 @@ directory; in other Neovim frontends they do nothing.
 - **branch-picker**: the current Git branch in the status bar, with how far
   it is ahead of or behind its upstream. Click it to switch branches or make a
   new one.
-- **problems-panel**: a Problems panel like VS Code's: the
+- **problems**: a Problems panel like VS Code's: the
   diagnostics of every open buffer, from any source (language servers,
   linters, or a plugin's own `vim.diagnostic` namespace), grouped by file
   with counts. Filter by severity (`f` cycles All, Errors, Warnings, Info) or
@@ -136,7 +136,7 @@ directory; in other Neovim frontends they do nothing.
   LSP log, tailed as it grows, with a log level dropdown (`L`) and a button
   to open the file (`O`); `v` switches between the log and details.
   `:LspStatus` focuses it; `:LspStatus restart [name]` and `stop [name]`.
-- **registers-panel**: every register that holds something, with what it is
+- **registers**: every register that holds something, with what it is
   (a macro, a yank, a delete, the clipboard, the last search, command or
   insert, the file names), and the register being recorded into marked
   live. Select one to edit it below: macros as keys in Neovim's notation
@@ -161,7 +161,7 @@ directory; in other Neovim frontends they do nothing.
   the buffer, its language servers or its 'modified' flag. `p` hides or
   shows the diff.
   `:UndoHistory` shows it.
-- **outline-panel** (`outline_panel`): the current file's symbols in a
+- **outline** (`gpui.outline`): the current file's symbols in a
   panel, from the language server (`textDocument/documentSymbol`) or,
   where no server lists them, from Treesitter (functions, classes, structs
   and so on in most grammars, Markdown and help headings). The symbol around
@@ -173,7 +173,7 @@ directory; in other Neovim frontends they do nothing.
   the keyboard. Locals inside functions are left out unless `locals = true`;
   `kinds = { "Class", "Function", ... }` keeps only some kinds. `:Outline`
   focuses it.
-- **search-panel** (`search_panel`): project-wide search and replace in a
+- **search** (`gpui.search`): project-wide search and replace in a
   panel. ripgrep searches Neovim's current directory as you type, with
   toggles for match case (`Alt+c`), whole word (`Alt+w`) and regular
   expressions (`Alt+r`), which work from the fields too, and files to include and exclude (globs or folder names). Results
@@ -184,9 +184,9 @@ directory; in other Neovim frontends they do nothing.
   a file, `R` everything after asking, `x` dismisses a row. Replacing goes
   through buffers, so `u` undoes it in an open file, and a file with unsaved
   changes is changed but not saved. `:Search [text]` (or `:'<,'>Search`)
-  focuses it; `require("search_panel").open_cursor()` suits a mapping. Needs
+  focuses it; `require("gpui.search").open_cursor()` suits a mapping. Needs
   ripgrep.
-- **test-panel** (`test_panel`): a Tests panel for
+- **tests** (`gpui.tests`): a Tests panel for
   [neotest](https://github.com/nvim-neotest/neotest): the
   test tree of every adapter with each test's result and time, and the
   selected test's output and errors beside it (links open the file). The
@@ -195,9 +195,9 @@ directory; in other Neovim frontends they do nothing.
   nearest with nvim-dap, `x` stop, `w` run on save; on a row, `r` runs it,
   `D` debugs it, Enter goes to it. Failures show in Problems, and the status
   bar counts passes and failures. Add it to neotest's setup as
-  `consumers = { test_panel = require("test_panel").consumer }`. `:Tests`
+  `consumers = { gpui_tests = require("gpui.tests").consumer }`. `:Tests`
   focuses it.
-- **task-panel** (`task_panel`): a Tasks panel: the tasks
+- **tasks** (`gpui.tasks`): a Tasks panel: the tasks
   a project defines (cargo build/check/clippy/test/run, package.json
   scripts, Makefile targets, justfile recipes, shell and process tasks in
   `.vscode/tasks.json`) and your own from `setup({ tasks = { name = "cmd"
@@ -208,11 +208,11 @@ directory; in other Neovim frontends they do nothing.
   gcc/clang, tsc, eslint, `file:line:col: message`) becomes diagnostics,
   shown in Problems and cleared when the task runs again. `:Tasks` focuses
   it.
-- **debug-panel** (`debug_panel`): a Run and debug panel for
+- **debug** (`gpui.debug`): a Run and debug panel for
   [nvim-dap](https://github.com/mfussenegger/nvim-dap), in place of
   nvim-dap-ui. A toolbar continues or starts (F5), pauses (F6), steps over,
   into and out (F10, F11, Shift+F11), restarts and stops (Shift+F5) while the
-  panel has focus; `require("debug_panel").default_keymaps()` maps them
+  panel has focus; `require("gpui.debug").default_keymaps()` maps them
   globally, plus F9 for breakpoints. Pick the configuration and thread;
   variables load as you open them, stay open from stop to stop and mark what
   changed (`e` sets a value, `w` watches it); watch expressions, the call
@@ -220,7 +220,7 @@ directory; in other Neovim frontends they do nothing.
   conditions, log messages and the adapter's exception filters (`t`
   disables one, `x` removes it). The debug console is a panel in the bottom
   dock, and the status bar shows the session. `:DebugPanel` focuses it.
-- **markdown-preview** (`markdown_preview`): the current Markdown buffer
+- **markdown-preview** (`gpui.markdown_preview`): the current Markdown buffer
   rendered in a panel, updated as you type, scrolling with the
   editor's top line (or the cursor, `sync = "cursor"`) while the crosshair
   (`f`) is on. Pin (`p`) keeps one file showing while you edit others.
@@ -239,18 +239,18 @@ only where your [layout](../docs/layout.md) puts it:
 | --- | --- | --- |
 | file-tree | `file-tree` | |
 | git-explorer | `git-explorer` | |
-| agent-panel | `agent-panel` | `agent-panel` (an agent waiting for you) |
-| terminal-panel | `terminal-panel` | |
+| agent | `agent` | `agent` (an agent waiting for you) |
+| terminal | `terminal` | |
 | branch-picker | | `branch-picker` |
-| problems-panel | `problems-panel` | `problems-panel` (error and warning counts) |
+| problems | `problems` | `problems` (error and warning counts) |
 | lsp-status | `lsp-status` | `lsp-status` |
-| outline-panel | `outline-panel` | |
-| search-panel | `search-panel` | |
-| registers-panel | `registers-panel` | |
+| outline | `outline` | |
+| search | `search` | |
+| registers | `registers` | |
 | undo-history | `undo-history` | |
-| test-panel | `test-panel` | `test-panel` (passes and failures) |
-| task-panel | `task-panel` | `task-panel` (running and failed tasks) |
-| debug-panel | `debug-panel`, `debug-panel.console` | `debug-panel` (the session) |
+| tests | `tests` | `tests` (passes and failures) |
+| tasks | `tasks` | `tasks` (running and failed tasks) |
+| debug | `debug`, `debug.console` | `debug` (the session) |
 | markdown-preview | `markdown-preview` | |
 
 ## Installing
@@ -258,11 +258,12 @@ only where your [layout](../docs/layout.md) puts it:
 Install one with your plugin manager by path, e.g. with lazy.nvim:
 
 ```lua
-{ dir = "/path/to/neovim-gpui/plugins/branch-picker", opts = {} }
+{ dir = "/path/to/neovim-gpui/plugins/branch-picker", main = "gpui.branch_picker", opts = {} }
 ```
 
 or add it to `runtimepath` yourself. Each sets itself up with defaults; to
-pass options without a plugin manager, set `vim.g.file_tree = { ... }` (or
-`vim.g.branch_picker`, `vim.g.terminal_panel`, ...) before it loads, or call
-`require("file_tree").setup({ ... })`. The options are at the top of each
-plugin's `lua/*/init.lua`.
+pass options without a plugin manager, set `vim.g.gpui_file_tree = { ... }` (or
+`vim.g.gpui_branch_picker`, `vim.g.gpui_terminal`, ...) before it loads, or call
+`require("gpui.file_tree").setup({ ... })`. The options are at the top of each
+plugin's `lua/gpui/*/init.lua`. Each plugin's Lua module is under `gpui.`, named after
+the plugin (`gpui.tasks`, `gpui.file_tree`).

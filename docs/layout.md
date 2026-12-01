@@ -18,10 +18,10 @@ end
 -- lua/me/layout.lua
 return {
   left = { "file-tree", "git-explorer" },
-  right = { "agent-panel" },
-  bottom = { "terminal-panel", "problems-panel" },
+  right = { "agent" },
+  bottom = { "terminal", "problems" },
   status = {
-    left = { "mode", "branch-picker", "problems-panel" },
+    left = { "mode", "branch-picker", "problems" },
     right = { "progress", "lsp-status", "showcmd", "search", "ruler" },
   },
   titlebar = {
@@ -47,7 +47,7 @@ An entry is an id, or the widget or status item itself (what
 `gui.widget{}` and `gui.status_item{}` return). A listed id whose plugin
 hasn't loaded takes no room. `nil` and `false` entries are skipped, so a plugin
 that isn't on every machine can be listed as
-`require("neovim_gpui").try("test_panel") and "test-panel"` (`try` gives
+`require("neovim_gpui").try("gpui.tests") and "tests"` (`try` gives
 `nil` when the module isn't installed). A panel can be in two docks; a
 Neovim window it holds (a terminal, say) shows in the first of them that's
 open.
@@ -75,7 +75,7 @@ panel when there's an error) gets a one-time notice telling you to add it.
 | `docks` | buttons that show and hide the docks that have panels |
 
 The example plugins' panels and items are named after the plugin
-(`problems-panel`, `test-panel`); see [plugins/README.md](../plugins/README.md#ids).
+(`problems`, `tests`); see [plugins/README.md](../plugins/README.md#ids).
 
 ## When it changes
 

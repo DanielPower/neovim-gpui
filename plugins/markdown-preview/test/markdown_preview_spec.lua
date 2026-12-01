@@ -9,7 +9,7 @@ local t = require("neovim_gpui.testing").start()
 local ID = "markdown-preview"
 local api = vim.api
 
-local preview = require("markdown_preview")
+local preview = require("gpui.markdown_preview")
 preview.setup({ debounce = 20 })
 local doc = preview.doc
 local state = preview._state

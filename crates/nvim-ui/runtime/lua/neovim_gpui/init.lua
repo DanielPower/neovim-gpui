@@ -1383,7 +1383,7 @@ end
 ---
 ---   return {
 ---     left = { "file-tree", "git-explorer" },
----     bottom = { "problems-panel" },
+---     bottom = { "problems" },
 ---     status = { left = { "mode" }, right = { "search", "ruler" } },
 ---     titlebar = { left = { "project" }, center = { "title" }, right = { "docks" } },
 ---   }

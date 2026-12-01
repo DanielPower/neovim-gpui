@@ -24,7 +24,7 @@ status dots between its words, each in its own colour (and with its own
 diagnostics:set({
   text = { gui.icon("circle-x", "gui.error"), { " 1 " }, gui.icon("triangle-alert", "gui.warn"), { " 4" } },
   tooltip = "1 error, 4 warnings",
-  on_click = function() gui.get_widget("problems-panel"):show() end,
+  on_click = function() gui.get_widget("problems"):show() end,
 })
 ```
 

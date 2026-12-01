@@ -450,7 +450,7 @@ fn file_tree_plugin_loads_watches_and_reveals() {
     }
     let plugin = concat!(env!("CARGO_MANIFEST_DIR"), "/../../plugins/file-tree");
     gui.lua(&format!(
-        "vim.opt.rtp:append({plugin:?}); vim.cmd.cd({:?}); require('file_tree').setup({{}})",
+        "vim.opt.rtp:append({plugin:?}); vim.cmd.cd({:?}); require('gpui.file_tree').setup({{}})",
         dir.to_str().unwrap()
     ));
     let mut models = Models::default();
@@ -575,7 +575,7 @@ fn git_explorer_lists_staged_and_unstaged_changes() {
 
     let plugin = concat!(env!("CARGO_MANIFEST_DIR"), "/../../plugins/git-explorer");
     gui.lua(&format!(
-        "vim.opt.rtp:append({plugin:?}); vim.cmd.cd({:?}); require('git_explorer').setup({{}})",
+        "vim.opt.rtp:append({plugin:?}); vim.cmd.cd({:?}); require('gpui.git_explorer').setup({{}})",
         dir.to_str().unwrap()
     ));
     // The panel only asks git while it's showing.
@@ -874,7 +874,7 @@ fn wait_lua(gui: &Gui, cond: &str) {
         assert!(
             Instant::now() < deadline,
             "timed out waiting for {cond}: {}",
-            gui.lua("return vim.inspect(require('agent_panel')._state())")
+            gui.lua("return vim.inspect(require('gpui.agent')._state())")
         );
     }
 }
@@ -886,18 +886,18 @@ fn the_agent_panel_talks_to_an_acp_agent() {
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("notes.txt");
     std::fs::write(&file, "on disk\n").unwrap();
-    let plugin = concat!(env!("CARGO_MANIFEST_DIR"), "/../../plugins/agent-panel");
+    let plugin = concat!(env!("CARGO_MANIFEST_DIR"), "/../../plugins/agent");
     gui.lua(&format!(
         r#"vim.opt.rtp:append({plugin:?}); vim.cmd.cd({dir:?})
-        require('agent_panel').setup({{ agents = {{ Fake = {{ cmd = {{ vim.v.progpath, '-l', {fake:?} }} }} }} }})
+        require('gpui.agent').setup({{ agents = {{ Fake = {{ cmd = {{ vim.v.progpath, '-l', {fake:?} }} }} }} }})
         vim.cmd.edit('notes.txt')
         -- Unsaved text: the agent should read this, not the file on disk.
         vim.api.nvim_buf_set_lines(0, 0, -1, false, {{ 'in the buffer' }})"#,
         dir = dir.to_str().unwrap(),
         fake = format!("{plugin}/test/fake_agent.lua"),
     ));
-    let state = "require('agent_panel')._state()";
-    gui.lua("require('agent_panel').send('hello')");
+    let state = "require('gpui.agent')._state()";
+    gui.lua("require('gpui.agent').send('hello')");
     wait_lua(
         &gui,
         &format!("{state}.status == 'idle' and #{state}.entries >= 6"),
@@ -928,14 +928,14 @@ fn the_agent_panel_talks_to_an_acp_agent() {
 
     // An edit asks first; allowing it writes the buffer.
     gui.lua("vim.cmd('silent write!')");
-    gui.lua("require('agent_panel').send('please edit')");
+    gui.lua("require('gpui.agent').send('please edit')");
     wait_lua(
         &gui,
         &format!(
             "vim.tbl_contains(vim.tbl_map(function(e) return e.kind end, {state}.entries), 'permission')"
         ),
     );
-    gui.lua("require('agent_panel')._answer('yes')");
+    gui.lua("require('gpui.agent')._answer('yes')");
     wait_lua(&gui, &format!("{state}.status == 'idle'"));
     assert_eq!(
         gui.lua("return vim.api.nvim_buf_get_lines(0, 0, -1, false)"),
@@ -944,7 +944,7 @@ fn the_agent_panel_talks_to_an_acp_agent() {
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "edited by agent\n");
 
     // A new session starts empty.
-    gui.lua("require('agent_panel').new_session()");
+    gui.lua("require('gpui.agent').new_session()");
     assert_eq!(gui.lua(&format!("return #{state}.entries")), Value::from(0));
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -952,9 +952,9 @@ fn the_agent_panel_talks_to_an_acp_agent() {
 /// Send a prompt to the fake agent and wait for its answer: the text of the
 /// last entry.
 fn ask_agent(gui: &Gui, prompt: &str) -> String {
-    let state = "require('agent_panel')._state()";
+    let state = "require('gpui.agent')._state()";
     let before = gui.lua(&format!("return #{state}.entries"));
-    gui.call_lua("require('agent_panel').send(...)", vec![prompt.into()]);
+    gui.call_lua("require('gpui.agent').send(...)", vec![prompt.into()]);
     wait_lua(
         gui,
         &format!("{state}.status == 'idle' and #{state}.entries > {before} + 1"),
@@ -973,10 +973,10 @@ fn the_agent_panel_gives_the_agent_editor_context() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("notes.txt"), "on disk\n").unwrap();
     std::fs::write(dir.join("other.txt"), "other\n").unwrap();
-    let plugin = concat!(env!("CARGO_MANIFEST_DIR"), "/../../plugins/agent-panel");
+    let plugin = concat!(env!("CARGO_MANIFEST_DIR"), "/../../plugins/agent");
     gui.lua(&format!(
         r#"vim.opt.rtp:append({plugin:?}); vim.cmd.cd({dir:?})
-        require('agent_panel').setup({{ agents = {{ Fake = {{ cmd = {{ vim.v.progpath, '-l', {fake:?} }} }} }} }})
+        require('gpui.agent').setup({{ agents = {{ Fake = {{ cmd = {{ vim.v.progpath, '-l', {fake:?} }} }} }} }})
         vim.cmd.edit('other.txt')
         vim.cmd('vsplit notes.txt')
         vim.api.nvim_buf_set_lines(0, 0, -1, false, {{ 'typed', 'more' }})
@@ -1119,7 +1119,7 @@ fn agents_install_from_the_registry_and_run() {
     std::fs::create_dir_all(dir.join("pkg")).unwrap();
     let fake = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../plugins/agent-panel/test/fake_agent.lua"
+        "/../../plugins/agent/test/fake_agent.lua"
     );
     // A "binary" agent: an archive with a script that runs the fake agent.
     let nvim = std::env::var("NVIM_GPUI_NVIM").unwrap_or_else(|_| "nvim".into());
@@ -1198,15 +1198,15 @@ fn agents_install_from_the_registry_and_run() {
         ("XDG_CACHE_HOME".into(), dir.join("cache").into_os_string()),
     ];
     let Some(gui) = start_with(env) else { return };
-    let plugin = concat!(env!("CARGO_MANIFEST_DIR"), "/../../plugins/agent-panel");
+    let plugin = concat!(env!("CARGO_MANIFEST_DIR"), "/../../plugins/agent");
     gui.lua(&format!(
         "vim.opt.rtp:append({plugin:?}); vim.cmd.cd({:?})
-        require('agent_panel').setup({{ agents = {{}}, registry = {:?} }})",
+        require('gpui.agent').setup({{ agents = {{}}, registry = {:?} }})",
         dir.to_str().unwrap(),
         reg_file.to_str().unwrap(),
     ));
-    let state = "require('agent_panel')._state()";
-    gui.lua("require('agent_panel').browse()");
+    let state = "require('gpui.agent')._state()";
+    gui.lua("require('gpui.agent').browse()");
     wait_lua(&gui, &format!("{state}.registry.count == 3"));
     assert_eq!(
         gui.lua(&format!("return {state}.view")),
@@ -1214,12 +1214,12 @@ fn agents_install_from_the_registry_and_run() {
     );
     // Can't install for another platform.
     assert_eq!(
-        gui.lua("local r = require('agent_panel.registry'); return r.method({ distribution = { binary = { ['plan9-mips'] = {} } } }) == nil"),
+        gui.lua("local r = require('gpui.agent.registry'); return r.method({ distribution = { binary = { ['plan9-mips'] = {} } } }) == nil"),
         Value::Boolean(true)
     );
 
     // A download whose checksum doesn't match isn't installed.
-    gui.lua("require('agent_panel').install('tampered')");
+    gui.lua("require('gpui.agent').install('tampered')");
     wait_lua(&gui, &format!("{state}.registry.error ~= nil"));
     assert!(
         gui.lua(&format!("return {state}.registry.error"))
@@ -1228,21 +1228,21 @@ fn agents_install_from_the_registry_and_run() {
             .contains("checksum")
     );
     assert_eq!(
-        gui.lua("return require('agent_panel.registry').installed().tampered == nil"),
+        gui.lua("return require('gpui.agent.registry').installed().tampered == nil"),
         Value::Boolean(true)
     );
 
-    gui.lua("require('agent_panel').install('fake')");
+    gui.lua("require('gpui.agent').install('fake')");
     wait_lua(
         &gui,
         &format!("{state}.agent == 'Fake Agent' and {state}.view == 'chat'"),
     );
     // Remembered, and it runs.
     assert_eq!(
-        gui.lua("return require('agent_panel.registry').selected()"),
+        gui.lua("return require('gpui.agent.registry').selected()"),
         Value::from("Fake Agent")
     );
-    gui.lua("require('agent_panel').send('hi')");
+    gui.lua("require('gpui.agent').send('hi')");
     wait_lua(
         &gui,
         &format!("{state}.status == 'idle' and #{state}.entries >= 4"),
@@ -1252,9 +1252,9 @@ fn agents_install_from_the_registry_and_run() {
         Value::from("You said **hi**.")
     );
 
-    gui.lua("require('agent_panel').uninstall('fake')");
+    gui.lua("require('gpui.agent').uninstall('fake')");
     assert_eq!(
-        gui.lua("return require('agent_panel.registry').installed().fake == nil"),
+        gui.lua("return require('gpui.agent.registry').installed().fake == nil"),
         Value::Boolean(true)
     );
     let _ = std::fs::remove_dir_all(&dir);
@@ -1487,13 +1487,13 @@ fn whole_trees_keep_expansion_and_reveal_paths_load_through_the_gui() {
 /// the fake agent's sessions in `dir`. Two agents: "Fake" reloads sessions
 /// with replay, "Plain" can't reload them at all.
 fn agent_panel_in(gui: &Gui, dir: &std::path::Path, cwd: &std::path::Path, extra: &str) {
-    let plugin = concat!(env!("CARGO_MANIFEST_DIR"), "/../../plugins/agent-panel");
+    let plugin = concat!(env!("CARGO_MANIFEST_DIR"), "/../../plugins/agent");
     let fake = format!("{plugin}/test/fake_agent.lua");
     let sessions = dir.join("fake-sessions.json");
     gui.lua(&format!(
         r#"vim.opt.rtp:append({plugin:?}); vim.cmd.cd({cwd:?})
         local fake = {{ vim.v.progpath, '-l', {fake:?} }}
-        require('agent_panel').setup({{
+        require('gpui.agent').setup({{
           agents = {{
             Fake = {{ cmd = fake, env = {{ FAKE_AGENT_STORE = {sessions:?} }} }},
             Plain = {{ cmd = fake, env = {{ FAKE_AGENT_STORE = {sessions:?}, FAKE_AGENT_CAPS = 'none' }} }},
@@ -1523,8 +1523,8 @@ fn agent_threads_run_side_by_side_and_come_back() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("notes.txt"), "first line\n").unwrap();
     agent_panel_in(&gui, &dir, &dir, "");
-    let state = "require('agent_panel')._state()";
-    let ap = "require('agent_panel')";
+    let state = "require('gpui.agent')._state()";
+    let ap = "require('gpui.agent')";
 
     // A first thread; the agent names it.
     ask_agent(&gui, "hello");
@@ -1542,7 +1542,7 @@ fn agent_threads_run_side_by_side_and_come_back() {
     wait_lua(&gui, &format!("{state}.threads[{second:?}].waiting"));
     assert_eq!(lua_str(&gui, &format!("return {state}.thread")), first);
     assert_eq!(
-        gui.lua("return vim.tbl_contains(vim.tbl_map(function(e) return e.kind end, require('agent_panel')._state().entries), 'permission')"),
+        gui.lua("return vim.tbl_contains(vim.tbl_map(function(e) return e.kind end, require('gpui.agent')._state().entries), 'permission')"),
         Value::Boolean(false),
         "the first thread shows none of the second's"
     );
@@ -1656,7 +1656,7 @@ fn agent_threads_run_side_by_side_and_come_back() {
     // A thread open in another window (another live Neovim) isn't opened
     // twice.
     gui.lua(&format!("{ap}._forget_all()"));
-    gui.lua(&format!("require('agent_panel.store').put({second:?}, {{ owner = vim.fn.jobpid(vim.fn.jobstart({{ 'sleep', '30' }})) }})"));
+    gui.lua(&format!("require('gpui.agent.store').put({second:?}, {{ owner = vim.fn.jobpid(vim.fn.jobstart({{ 'sleep', '30' }})) }})"));
     assert_eq!(
         gui.lua(&format!("return {ap}.open({second:?}) == nil")),
         Value::Boolean(true)
@@ -1670,14 +1670,14 @@ fn agent_threads_run_side_by_side_and_come_back() {
     gui.lua(&format!("{ap}.rename({first:?}, 'Renamed')"));
     assert_eq!(
         gui.lua(&format!(
-            "return require('agent_panel.store').get({first:?}).title"
+            "return require('gpui.agent.store').get({first:?}).title"
         )),
         Value::from("Renamed")
     );
     gui.lua(&format!("{ap}.delete({plain:?}, true)"));
     assert_eq!(
         gui.lua(&format!(
-            "return require('agent_panel.store').get({plain:?}) == nil"
+            "return require('gpui.agent.store').get({plain:?}) == nil"
         )),
         Value::Boolean(true)
     );
@@ -1740,8 +1740,8 @@ fn a_worktree_thread_works_in_its_own_checkout_and_tab_page() {
         &repo.join("sub"),
         "worktree = { setup = { copy = { '.env' }, run = 'echo ran > setup.txt' } },",
     );
-    let state = "require('agent_panel')._state()";
-    let ap = "require('agent_panel')";
+    let state = "require('gpui.agent')._state()";
+    let ap = "require('gpui.agent')";
     let plain = {
         ask_agent(&gui, "plain hello");
         lua_str(&gui, &format!("return {state}.thread"))
