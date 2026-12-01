@@ -634,6 +634,8 @@ local function default_mappings()
       map({ "n" }, "<C-w>" .. key, function() gui.wincmd(dir) end, "window " .. dir .. ", or the dock that way")
     end
   end
+  -- And from the terminal panel in Terminal mode (`<C-w>.` sends <C-w>).
+  map({ "t" }, "<C-w>", function() gui.term_ctrl_w() end, "window command in the terminal panel")
   if platform == "macos" then
     map({ "n", "v", "i" }, "<D-s>", "<Cmd>write<CR>", "save")
     map({ "v" }, "<D-c>", '"+y', "copy")

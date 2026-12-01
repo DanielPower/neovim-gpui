@@ -131,7 +131,9 @@ work in its scrollback. Several terminals are tabs, down the side when the
 panel is wide and along the top when it's narrow.
 
 `` Ctrl+` `` shows the panel and focuses the terminal, or hides it when
-the terminal has focus (so does `:q`). `:Terminal` focuses it,
+the terminal has focus (so does `:q`). Ctrl+W k (or h, l) leaves it for the
+editor or the dock that way, even while you type; Ctrl+W . sends Ctrl+W to
+the shell. `:Terminal` focuses it,
 `:Terminal new [cmd]` starts another, and `:Terminal close|next|prev`. A
 terminal closes when its process exits, unless `close_on_exit = false`
 (also per terminal: `require("gpui.terminal").new({ cmd = ...,

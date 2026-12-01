@@ -1311,36 +1311,88 @@ function M.wincmd(dir)
 end
 
 --- The GUI moved the keyboard to a widget with <C-w> (M.wincmd).
+-- Out of a widget's Neovim window, to the editor window the cursor was in
+-- before.
+local function leave_view()
+  if not view_owner(vim.api.nvim_get_current_win()) then
+    return
+  end
+  local win = editor_win
+  if not (win and vim.api.nvim_win_is_valid(win)
+    and vim.api.nvim_win_get_tabpage(win) == vim.api.nvim_get_current_tabpage()) then
+    -- None yet (the first window gets no WinEnter): the first of the
+    -- tab page's windows.
+    win = nil
+    for _, w in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+      if not view_owner(w) and vim.api.nvim_win_get_config(w).relative == "" then
+        win = w
+        break
+      end
+    end
+  end
+  if win then
+    vim.api.nvim_set_current_win(win)
+  end
+end
+
+--- The GUI moved the keyboard to a widget with <C-w> (M.wincmd), maybe
+--- from another widget's Neovim window (a terminal), which it leaves.
 function M._focus(id)
   local w = widgets[id]
   if w then
+    if view_owner(vim.api.nvim_get_current_win()) ~= w then
+      leave_view()
+    end
     w:focus()
   end
 end
 
 --- The GUI moved the keyboard back to the editor with <C-w>: out of a
---- widget's Neovim window too, to the window the cursor was in before.
+--- widget's Neovim window too.
 function M._to_editor()
-  if view_owner(vim.api.nvim_get_current_win()) then
-    local win = editor_win
-    if not (win and vim.api.nvim_win_is_valid(win)
-      and vim.api.nvim_win_get_tabpage(win) == vim.api.nvim_get_current_tabpage()) then
-      -- None yet (the first window gets no WinEnter): the first of the
-      -- tab page's windows.
-      win = nil
-      for _, w in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
-        if not view_owner(w) and vim.api.nvim_win_get_config(w).relative == "" then
-          win = w
-          break
-        end
-      end
-    end
-    if win then
-      vim.api.nvim_set_current_win(win)
-    end
-  end
+  leave_view()
   M.focus_editor()
 end
+
+-- <C-w> and the key after it, spelled as gui.wincmd takes them.
+local term_dirs = {
+  h = "h", ["\8"] = "h", ["<Left>"] = "h",
+  j = "j", ["\10"] = "j", ["<Down>"] = "j",
+  k = "k", ["\11"] = "k", ["<Up>"] = "k",
+  l = "l", ["\12"] = "l", ["<Right>"] = "l",
+  w = "w", ["\23"] = "w", p = "p", c = "c", q = "q",
+}
+
+--- <C-w> in Terminal mode. In a terminal a widget shows (the terminal
+--- panel), the next key is a window command as in Normal mode (h, j, k, l,
+--- w, p, c); `<C-w>.` sends <C-w> itself, and any other key goes to the
+--- terminal after <C-w>. Elsewhere <C-w> goes to the terminal.
+function M.term_ctrl_w()
+  local chan = vim.b.terminal_job_id
+  local function send(keys)
+    if chan then
+      pcall(vim.api.nvim_chan_send, chan, keys)
+    end
+  end
+  if not view_owner(vim.api.nvim_get_current_win()) then
+    send("\23")
+    return
+  end
+  local ok, key = pcall(vim.fn.getcharstr)
+  if not ok then
+    return
+  end
+  local named = vim.fn.keytrans(key)
+  local dir = term_dirs[key] or term_dirs[named]
+  if dir then
+    M.wincmd(dir)
+  elseif key == "." then
+    send("\23")
+  elseif named ~= "<Esc>" then
+    send("\23" .. key)
+  end
+end
+
 
 -- Keys for the docks and widgets, shown in the tooltips of their buttons
 -- and tabs: normal-mode mappings to <Plug>(gpui-toggle-left),

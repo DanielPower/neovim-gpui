@@ -67,8 +67,9 @@ as shapes, so borders and statuslines join up even with `'linespace'`.
   `:Gpui toggle left|right|bottom` everywhere).
 - Ctrl+W h, j or l at the edge of Neovim's windows moves the keyboard into
   the dock that way (the bottom dock is below), and Ctrl+W h, k or l moves
-  it back, as do Esc and Ctrl+W p. That works from a terminal in a dock
-  too, in Normal mode. If you map `<C-h>` and friends to `<C-w>h`, use
+  it back, as do Esc and Ctrl+W p. That works from the terminal panel
+  too, even while you type in it: there Ctrl+W . sends Ctrl+W to the shell,
+  and Ctrl+W followed by any other key sends both. If you map `<C-h>` and friends to `<C-w>h`, use
   `require("neovim_gpui").wincmd("h")` instead to keep the docks in reach.
 - In a dock: `?` lists the keys that work there, `gt`/`gT` (or
   Ctrl+PageDown/PageUp) switch its tabs, Shift+F10 opens the selected row's
