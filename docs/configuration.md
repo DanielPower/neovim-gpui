@@ -102,6 +102,7 @@ The clipboard uses Neovim's own providers (`pbcopy` on macOS, `wl-copy` or
 | `:Gpui layout [{module}]` | open the layout module in use, or switch to another |
 | `:Gpui window` | open another window, with its own Neovim, in the same folder |
 | `:Gpui folder [{dir}]` | open a window in another folder; with no `{dir}`, pick one |
+| `:Gpui recent` | pick a recently used folder to open (the title bar's `project` item does this) |
 
 Neovim's own `:restart` (and `ZR`) keeps the window: the new Neovim reopens
 your session, your config runs again, and your layout and plugins' panels
@@ -129,5 +130,14 @@ your login shell's environment, so it finds the same `PATH` and language
 servers as your terminal. It also looks in the usual install folders
 (Homebrew, Nix, `~/.local/bin`, bob).
 
+Started without files, the app opens the folder you used last: the
+folder of the window you were last in, or the last one you `:cd`'d to.
+`neovim-gpui ~/project` starts in `~/project` (Neovim lists it, as
+`nvim ~/project` does), and `neovim-gpui .` in the folder you're in. Files,
+`-t`, `-q` and `-S` start where you are, as in a terminal. Your home folder
+and `/` aren't remembered, since that's where the app lands when nothing
+chose a folder.
+
 Dock sizes, which docks are open and their selected tabs are saved for
-each layout in `~/.local/state/neovim-gpui/layout.json`.
+each layout in `~/.local/state/neovim-gpui/layout.json`, and the last 20
+folders you used in `recent-folders` beside it.

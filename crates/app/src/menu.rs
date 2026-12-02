@@ -53,7 +53,10 @@ pub fn install(cx: &mut App) {
         let from = cx
             .active_window()
             .and_then(|w| w.update(cx, |_, window, _| window.bounds()).ok());
-        let config = windows::new_config(None, cx);
+        // With no window open (the macOS app with its windows closed), the
+        // new one starts in the last folder used, like the first one did.
+        let cwd = from.is_none().then(|| crate::recent::last(cx)).flatten();
+        let config = windows::new_config(cwd, cx);
         let bounds = windows::cascade(from, cx);
         windows::open(config, bounds, None, cx);
     });

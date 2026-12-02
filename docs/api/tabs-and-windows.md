@@ -96,6 +96,15 @@ Only file buffers move; a help or terminal tab stays put. If you open a file
 already open in another window of the app, it opens read-only instead of
 stopping at the swap file prompt.
 
+`gui.recent_folders()` is the list of folders the app was used in, most
+recent first (absolute paths that still exist; every window shares it): a
+window's folder goes to the front when Neovim starts or `:cd`s there and
+whenever the window comes to the front. `gui.open_recent()` (or
+`:Gpui recent`, or a click on the title bar's `project` item) offers them
+in the quick pick, with "Open Folder…" last. Opening a folder that a window
+is already in, from there or with `gui.open_folder(dir)`, brings that
+window to the front instead of starting another.
+
 
 ## Prompts
 
@@ -108,4 +117,19 @@ Plugins that use them (and the buffer tabs' save prompt) get this for free.
 To keep Neovim's own prompts, or a plugin's such as telescope's, set
 `vim.g.neovim_gpui = { picker = false }`; a plugin that replaces
 `vim.ui.select` after startup wins anyway.
+
+Two options of our own go beside `format_item`: `format_detail(item)`
+returns muted text shown after the item (a path, a shortcut), which the
+filter also matches below the items' own text, and `format_icon(item)` an
+icon name ([Colours and icons](colours-and-icons.md)) shown before it.
+Other `vim.ui.select` implementations ignore them.
+
+```lua
+vim.ui.select(dirs, {
+  prompt = "Project",
+  format_item = function(d) return vim.fn.fnamemodify(d, ":t") end,
+  format_detail = function(d) return vim.fn.fnamemodify(d, ":~") end,
+  format_icon = function() return "folder" end,
+}, function(dir) if dir then vim.cmd.cd(dir) end end)
+```
 

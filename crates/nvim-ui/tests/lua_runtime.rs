@@ -2384,7 +2384,7 @@ fn open_folder_asks_the_gui_or_opens_the_folder_given() {
     let dir = dir.canonicalize().unwrap();
     let new_window = |ops: &[Op]| {
         ops.iter().find_map(|op| match op {
-            Op::NewWindow { cwd } => Some(cwd.clone()),
+            Op::NewWindow { cwd, reuse: true } => Some(cwd.clone()),
             _ => None,
         })
     };
@@ -2427,6 +2427,71 @@ fn open_folder_asks_the_gui_or_opens_the_folder_given() {
     gui.call("_picked", vec![spec.id.into(), "sub dir".into()]);
     let ops = gui.ops_until(|ops| new_window(ops).is_some()).concat();
     assert_eq!(new_window(&ops), Some(Some(sub.display().to_string())));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_project_item_lists_recent_folders() {
+    let Some(gui) = start() else { return };
+    let dir = temp_dir().join(format!("gpui-recent-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("alpha")).unwrap();
+    std::fs::create_dir_all(dir.join("beta")).unwrap();
+    let dir = dir.canonicalize().unwrap();
+    let (alpha, beta) = (dir.join("alpha"), dir.join("beta"));
+    let picker = |gui: &Gui| {
+        let mut spec = None;
+        gui.ops_until(|ops| {
+            spec = ops.iter().find_map(|op| match op {
+                Op::Picker(p) => Some(p.clone()),
+                _ => None,
+            });
+            spec.is_some()
+        });
+        spec.unwrap()
+    };
+
+    // Nothing recent: straight to the system's folder picker.
+    gui.lua("require('neovim_gpui').open_recent()");
+    gui.ops_until(|ops| ops.contains(&Op::OpenFolder));
+
+    // The folder this window is in isn't offered; the others are, by name
+    // with their path, then "Open Folder…".
+    gui.lua(&format!("vim.fn.chdir('{}')", alpha.display()));
+    gui.call(
+        "_recent_folders",
+        vec![Value::Array(vec![
+            alpha.display().to_string().into(),
+            beta.display().to_string().into(),
+        ])],
+    );
+    assert_eq!(
+        gui.lua("return #require('neovim_gpui').recent_folders()"),
+        Value::from(2)
+    );
+    gui.lua("require('neovim_gpui').open_recent()");
+    let spec = picker(&gui);
+    assert_eq!(
+        spec.items,
+        vec!["beta".to_string(), "Open Folder\u{2026}".into()]
+    );
+    assert_eq!(spec.details[0], beta.display().to_string());
+    assert_eq!(spec.icons, vec!["folder".to_string(), "folder-open".into()]);
+
+    // Picking one opens it (or brings its window to the front).
+    gui.call("_picked", vec![spec.id.into(), 1.into()]);
+    let ops = gui
+        .ops_until(|ops| ops.iter().any(|o| matches!(o, Op::NewWindow { .. })))
+        .concat();
+    assert!(ops.contains(&Op::NewWindow {
+        cwd: Some(beta.display().to_string()),
+        reuse: true
+    }));
+
+    // "Open Folder…" shows the system's picker.
+    gui.lua("require('neovim_gpui').open_recent()");
+    let spec = picker(&gui);
+    gui.call("_picked", vec![spec.id.into(), 2.into()]);
+    gui.ops_until(|ops| ops.contains(&Op::OpenFolder));
     std::fs::remove_dir_all(&dir).ok();
 }
 

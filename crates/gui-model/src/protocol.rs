@@ -33,6 +33,17 @@ fn tab_labels(v: Option<&Value>) -> HashMap<i64, String> {
     }
 }
 
+/// A list of strings (anything else in it becomes "").
+fn strings(value: &Value, key: &str) -> Vec<String> {
+    match get(value, key) {
+        Some(Value::Array(items)) => items
+            .iter()
+            .map(|i| i.as_str().unwrap_or_default().to_string())
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
 fn get_bool(value: &Value, key: &str) -> bool {
     get(value, key).and_then(Value::as_bool).unwrap_or(false)
 }
@@ -755,6 +766,10 @@ pub struct PickerSpec {
     pub id: u64,
     pub prompt: Option<String>,
     pub items: Vec<String>,
+    /// Muted text after each item (a folder's path); empty for none.
+    pub details: Vec<String>,
+    /// An icon before each item (a Lucide name); empty for none.
+    pub icons: Vec<String>,
     pub input: bool,
     pub default: Option<String>,
 }
@@ -944,8 +959,10 @@ pub enum Op {
     /// Ask the user to pick from a list or type something.
     Picker(PickerSpec),
     /// Open another window of the app, with its own Neovim, in `cwd`.
+    /// With `reuse`, a window already open there comes to the front instead.
     NewWindow {
         cwd: Option<String>,
+        reuse: bool,
     },
     /// Ask for a folder with the platform's picker and open a window there.
     OpenFolder,
@@ -1065,18 +1082,15 @@ impl Op {
             "picker" => Op::Picker(PickerSpec {
                 id: get(v, "id").and_then(Value::as_u64)?,
                 prompt: get_str(v, "prompt"),
-                items: match get(v, "items") {
-                    Some(Value::Array(items)) => items
-                        .iter()
-                        .map(|i| i.as_str().unwrap_or_default().to_string())
-                        .collect(),
-                    _ => Vec::new(),
-                },
+                items: strings(v, "items"),
+                details: strings(v, "details"),
+                icons: strings(v, "icons"),
                 input: get_bool(v, "input"),
                 default: get_str(v, "default"),
             }),
             "new_window" => Op::NewWindow {
                 cwd: get_str(v, "cwd"),
+                reuse: get_bool(v, "reuse"),
             },
             "open_folder" => Op::OpenFolder,
             "model" => Op::Model(crate::model::ModelOp::decode(v)?),

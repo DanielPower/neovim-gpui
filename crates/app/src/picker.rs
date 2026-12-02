@@ -26,12 +26,20 @@ pub enum PickerEvent {
 
 impl EventEmitter<PickerEvent> for PickerView {}
 
+/// Where a filter matched an item.
+#[derive(Clone, Copy, PartialEq)]
+enum Part {
+    Label,
+    Detail,
+}
+
 pub struct PickerView {
     spec: PickerSpec,
     chrome: Chrome,
     field: Entity<TextField>,
-    /// Matching items: their index and the matched character positions.
-    matches: Vec<(usize, Vec<usize>)>,
+    /// Matching items: their index and the matched character positions,
+    /// in the item or (when only that matched) in its detail.
+    matches: Vec<(usize, Vec<usize>, Part)>,
     selected: usize,
     ui: UiMetrics,
     scroll: UniformListScrollHandle,
@@ -79,7 +87,7 @@ impl PickerView {
                         Value::from(text.as_str())
                     } else {
                         match this.matches.get(this.selected) {
-                            Some((i, _)) => Value::from(*i as u64 + 1),
+                            Some((i, _, _)) => Value::from(*i as u64 + 1),
                             None => return,
                         }
                     };
@@ -117,18 +125,30 @@ impl PickerView {
     }
 
     fn filter(&mut self, query: &str) {
-        let mut scored: Vec<(i64, usize, Vec<usize>)> = self
+        let details = &self.spec.details;
+        let mut scored: Vec<(i64, usize, Vec<usize>, Part)> = self
             .spec
             .items
             .iter()
             .enumerate()
-            .filter_map(|(i, item)| fuzzy(query, item).map(|(score, pos)| (score, i, pos)))
+            .filter_map(|(i, item)| {
+                if let Some((score, pos)) = fuzzy(query, item) {
+                    return Some((score, i, pos, Part::Label));
+                }
+                // The detail (a folder's path) matches too, below every
+                // item whose own text does.
+                let detail = details.get(i).filter(|d| !d.is_empty())?;
+                fuzzy(query, detail).map(|(score, pos)| (score - 1_000_000, i, pos, Part::Detail))
+            })
             .collect();
         if !query.is_empty() {
             // Best first; ties keep the plugin's order.
             scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
         }
-        self.matches = scored.into_iter().map(|(_, i, pos)| (i, pos)).collect();
+        self.matches = scored
+            .into_iter()
+            .map(|(_, i, pos, part)| (i, pos, part))
+            .collect();
         self.selected = 0;
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
     }
@@ -348,9 +368,25 @@ impl Render for PickerView {
                     let this = picker.read(cx);
                     range
                         .map(|ix| {
-                            let (item, positions) = &this.matches[ix];
+                            let (item, positions, part) = &this.matches[ix];
                             let text = &this.spec.items[*item];
+                            let detail = this.spec.details.get(*item).filter(|d| !d.is_empty());
+                            let icon = this
+                                .spec
+                                .icons
+                                .get(*item)
+                                .filter(|i| crate::icons::get(i).is_some());
                             let selected = ix == this.selected;
+                            let muted = if selected {
+                                chrome.selection_muted
+                            } else {
+                                chrome.muted
+                            };
+                            let none = Vec::new();
+                            let (label_pos, detail_pos) = match part {
+                                Part::Label => (positions, &none),
+                                Part::Detail => (&none, positions),
+                            };
                             let picker = picker.clone();
                             div()
                                 .id(("picker-item", ix))
@@ -359,6 +395,7 @@ impl Render for PickerView {
                                 .px(px(8.))
                                 .flex()
                                 .items_center()
+                                .gap(px(8.))
                                 .rounded(crate::theme::RADIUS_ROW)
                                 .whitespace_nowrap()
                                 .overflow_hidden()
@@ -367,10 +404,35 @@ impl Render for PickerView {
                                     d.bg(chrome.selection_bg).text_color(chrome.selection_fg)
                                 })
                                 .when(!selected, |d| d.hover(move |s| s.bg(chrome.hover_bg)))
-                                .child(highlighted(text, positions, chrome))
+                                .when_some(icon, |d, icon| {
+                                    d.child(
+                                        gpui::svg()
+                                            .path(crate::icons::path(icon))
+                                            .flex_none()
+                                            .size(ui.icon)
+                                            .text_color(muted),
+                                    )
+                                })
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .child(highlighted(text, label_pos, chrome)),
+                                )
+                                .when_some(detail, |d, detail| {
+                                    d.child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .overflow_hidden()
+                                            .text_ellipsis()
+                                            .text_size(ui.small)
+                                            .text_color(muted)
+                                            .child(highlighted(detail, detail_pos, chrome)),
+                                    )
+                                })
                                 .on_click(move |_, _, cx| {
                                     picker.update(cx, |p, cx| {
-                                        if let Some((i, _)) = p.matches.get(ix) {
+                                        if let Some((i, _, _)) = p.matches.get(ix) {
                                             let answer = Value::from(*i as u64 + 1);
                                             p.finish(answer, cx);
                                         }

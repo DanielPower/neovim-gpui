@@ -474,13 +474,15 @@ require("neovim_gpui.pum")._setup(function(win)
 end)
 local sides = { left = true, right = true, bottom = true }
 local usage = "usage: :Gpui toggle|open|close left|right|bottom, :Gpui focus {widget}|left|right|bottom, "
-  .. ":Gpui layout [{module}], :Gpui window, :Gpui folder [{dir}]"
+  .. ":Gpui layout [{module}], :Gpui window, :Gpui folder [{dir}], :Gpui recent"
 vim.api.nvim_create_user_command("Gpui", function(opts)
   local sub, a = opts.fargs[1], opts.fargs[2]
   if (sub == "toggle" or sub == "open" or sub == "close") and sides[a] then
     gui.dock(sub, a)
   elseif sub == "window" then
     gui.new_window()
+  elseif sub == "recent" then
+    gui.open_recent()
   elseif sub == "folder" then
     gui.open_folder(a and table.concat(vim.list_slice(opts.fargs, 2), " ") or nil)
   elseif sub == "focus" and sides[a] then
@@ -517,7 +519,7 @@ end, {
     local n, sub = #words, words[2]
     local choices
     if n <= 2 then
-      choices = { "toggle", "open", "close", "focus", "layout", "window", "folder" }
+      choices = { "toggle", "open", "close", "focus", "layout", "window", "folder", "recent" }
     elseif sub == "folder" then
       return vim.fn.getcompletion(arg, "dir")
     elseif n == 3 and sub == "focus" then

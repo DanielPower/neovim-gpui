@@ -30,6 +30,16 @@ pub fn set_base_config(launch: &SpawnConfig, cx: &mut App) {
 /// Neovim's options from a command line, without files, `+cmd`s (they're
 /// for the files) or `--listen` (one server per address).
 pub fn option_args(args: &[OsString]) -> Vec<OsString> {
+    split_args(args).0
+}
+
+/// The files (and `+cmd`s, and `-` for stdin) on a command line.
+pub fn file_args(args: &[OsString]) -> Vec<OsString> {
+    split_args(args).1
+}
+
+/// A command line's options (without `--listen`), and the rest.
+fn split_args(args: &[OsString]) -> (Vec<OsString>, Vec<OsString>) {
     // The options that take the next argument as their value.
     const WITH_VALUE: &[&str] = &[
         "-u",
@@ -45,28 +55,42 @@ pub fn option_args(args: &[OsString]) -> Vec<OsString> {
         "--listen",
         "-r",
     ];
-    let mut out = Vec::new();
+    let mut options = Vec::new();
+    let mut files = Vec::new();
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
         let s = arg.to_string_lossy();
         if s == "--" {
-            break; // Only files after this.
+            files.extend(iter.cloned()); // Only files after this.
+            break;
         }
         if s == "--listen" {
             iter.next();
             continue;
         }
         if !s.starts_with('-') || s == "-" {
-            continue; // A file, a `+cmd`, or stdin.
+            files.push(arg.clone()); // A file, a `+cmd`, or stdin.
+            continue;
         }
-        out.push(arg.clone());
+        options.push(arg.clone());
         if WITH_VALUE.contains(&s.as_ref())
             && let Some(value) = iter.next()
         {
-            out.push(value.clone());
+            options.push(value.clone());
         }
     }
-    out
+    (options, files)
+}
+
+/// The folder a command line names when it names one thing and that's a
+/// folder (made absolute), so Neovim can start in it.
+pub fn folder_arg(args: &[OsString]) -> Option<PathBuf> {
+    match file_args(args).as_slice() {
+        [file] if !file.to_string_lossy().starts_with('+') => {
+            std::fs::canonicalize(file).ok().filter(|p| p.is_dir())
+        }
+        _ => None,
+    }
 }
 
 /// The config for a new window, started in `cwd`.
@@ -182,8 +206,20 @@ pub fn prompt_open_folder(from: Option<WindowHandle<Workspace>>, cx: &mut App) {
     .detach();
 }
 
-/// Open a window with its Neovim started in `dir`.
+/// Open a window with its Neovim started in `dir`, or bring the window
+/// already working there to the front.
 pub fn open_folder(dir: PathBuf, from: Option<WindowHandle<Workspace>>, cx: &mut App) {
+    let open_there = workspaces(cx).into_iter().find(|w| {
+        w.read(cx)
+            .ok()
+            .is_some_and(|ws| ws.cwd(cx).is_some_and(|cwd| cwd == dir))
+    });
+    if let Some(handle) = open_there {
+        handle
+            .update(cx, |_, window, _| window.activate_window())
+            .ok();
+        return;
+    }
     let bounds = from.and_then(|w| w.update(cx, |_, window, _| window.bounds()).ok());
     let config = new_config(Some(dir), cx);
     let bounds = cascade(bounds, cx);
@@ -238,5 +274,16 @@ mod tests {
             ])),
             args(&["-u", "init.lua", "--clean", "-c", "set nu"])
         );
+    }
+
+    #[test]
+    fn a_lone_folder_is_where_to_start() {
+        let dir = std::env::temp_dir().canonicalize().unwrap();
+        let d = dir.to_string_lossy().to_string();
+        assert_eq!(folder_arg(&args(&["--clean", &d])), Some(dir.clone()));
+        assert_eq!(folder_arg(&args(&["--listen", "/tmp/s", &d])), Some(dir));
+        assert_eq!(folder_arg(&args(&[&d, "a.txt"])), None);
+        assert_eq!(folder_arg(&args(&["Cargo.toml"])), None);
+        assert_eq!(folder_arg(&args(&[])), None);
     }
 }

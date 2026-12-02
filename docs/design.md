@@ -481,7 +481,10 @@ the frame (`renderer/floats.rs`):
   hints ("↑↓ move", "⏎ pick", "Esc cancel", each key in a `badge_bg` chip
   like a confirm prompt's) and a count. What's typed for `input()` is in
   the editor's font (a name, a path); a `select()` filter is in the UI font,
-  like the rows it matches.
+  like the rows it matches. A row can have a `muted` `ui.icon` icon before
+  its text and a `muted` `ui.small` detail after it (a folder's path, a
+  shortcut; `selection_muted` on the selected row), cut off with an
+  ellipsis before the text is.
 - **Messages:** toasts at the bottom right, raised, with a severity icon,
   `×N` for repeats, and a note when lines are cut off. They go after a few
   seconds, except what a command typed on the command line printed (`:ls`,

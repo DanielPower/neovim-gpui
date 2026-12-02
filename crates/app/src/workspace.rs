@@ -475,6 +475,7 @@ impl Workspace {
                 self.host.update(cx, |h, cx| h.reset_session(cx));
             }
             EditorEvent::Attached => {
+                crate::recent::send_to(self.editor.read(cx), cx);
                 if let Some(data) = self.pending_import.take() {
                     self.editor
                         .read(cx)
@@ -542,7 +543,13 @@ impl Workspace {
                 self.picker = Some((view, before, sub));
                 cx.notify();
             }
-            HostEvent::NewWindow(cwd) => {
+            HostEvent::NewWindow(Some(dir), true) => {
+                let from = window.window_handle().downcast();
+                let dir = std::path::PathBuf::from(dir);
+                // Later: open_folder looks at every window, this one too.
+                cx.defer(move |cx| windows::open_folder(dir, from, cx));
+            }
+            HostEvent::NewWindow(cwd, _) => {
                 let config = windows::new_config(cwd.as_ref().map(Into::into), cx);
                 let bounds = windows::cascade(Some(window.bounds()), cx);
                 windows::open(config, bounds, None, cx);
@@ -551,6 +558,17 @@ impl Workspace {
                 windows::prompt_open_folder(window.window_handle().downcast(), cx);
             }
         }
+    }
+
+    /// The folder its Neovim is in, once known.
+    pub fn cwd(&self, cx: &App) -> Option<std::path::PathBuf> {
+        let cwd = &self.editor.read(cx).buffer_state().cwd;
+        (!cwd.is_empty()).then(|| cwd.into())
+    }
+
+    /// Tell Lua the recent folders (they changed).
+    pub fn send_recent_folders(&mut self, cx: &mut Context<Self>) {
+        crate::recent::send_to(self.editor.read(cx), cx);
     }
 
     /// The platform's folder picker couldn't be shown: Neovim asks for the

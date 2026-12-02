@@ -88,6 +88,10 @@ Saving the module changes the window straight away. See docs/layout.md.
                         another.
 :Gpui window            Open another window, with its own Neovim.
 :Gpui folder [{dir}]    Open a window in another folder.
+:Gpui recent            Pick a recently used folder to open.
+
+Started without files, the app opens the folder you used last.
+`neovim-gpui {dir}` starts in {dir}.
 
 |:restart| keeps the window. After |:connect|, closing the window detaches
 and leaves the server running.

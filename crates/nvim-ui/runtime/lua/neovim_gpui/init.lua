@@ -1236,9 +1236,9 @@ project_item = function()
     item:set({
       icon = "folder",
       text = { { vim.fn.fnamemodify(cwd, ":t"), "gui.fg" } },
-      tooltip = vim.fn.fnamemodify(cwd, ":~") .. " (click to open a folder)",
+      tooltip = vim.fn.fnamemodify(cwd, ":~") .. " (click for recent folders)",
       on_click = function()
-        M.open_folder()
+        M.open_recent()
       end,
     })
   end
@@ -2842,7 +2842,57 @@ function M.open_folder(dir)
     vim.notify("Not a folder: " .. dir, vim.log.levels.ERROR)
     return
   end
-  M._send({ op = "new_window", cwd = path })
+  M._send({ op = "new_window", cwd = path, reuse = true })
+end
+
+local recent_folders = {}
+
+--- From the GUI: the folders the app was used in, most recent first.
+function M._recent_folders(list)
+  recent_folders = type(list) == "table" and list or {}
+end
+
+--- The folders the app was used in, most recent first (absolute paths that
+--- still exist). Every window of the app shares the list.
+function M.recent_folders()
+  return vim.deepcopy(recent_folders)
+end
+
+--- Pick a recent folder to open (in its window if one is open there, else
+--- a new window), or "Open Folder…" for the system's folder picker.
+function M.open_recent()
+  local cwd = vim.fs.normalize(vim.fn.getcwd())
+  local items = {}
+  for _, dir in ipairs(recent_folders) do
+    if vim.fs.normalize(dir) ~= cwd then
+      items[#items + 1] = dir
+    end
+  end
+  if #items == 0 then
+    return M.open_folder()
+  end
+  local other = {} -- the "Open Folder…" row
+  items[#items + 1] = other
+  local key = vim.fn.has("mac") == 1 and "\u{2318}O" or "Ctrl+Shift+O"
+  vim.ui.select(items, {
+    prompt = "Recent",
+    kind = "neovim_gpui.recent_folders",
+    format_item = function(dir)
+      return dir == other and "Open Folder\u{2026}" or vim.fn.fnamemodify(dir, ":t")
+    end,
+    format_detail = function(dir)
+      return dir == other and key or vim.fn.fnamemodify(dir, ":~")
+    end,
+    format_icon = function(dir)
+      return dir == other and "folder-open" or "folder"
+    end,
+  }, function(dir)
+    if dir == other then
+      M.open_folder()
+    elseif dir then
+      M.open_folder(dir)
+    end
+  end)
 end
 
 --- From the GUI: the system's folder picker couldn't be shown (Linux without
@@ -2880,9 +2930,13 @@ local function select(items, opts, on_choice)
   end
   opts = opts or {}
   local format = opts.format_item or tostring
-  local labels = {}
+  local labels, details, icons = {}, {}, {}
   for i, item in ipairs(items) do
     labels[i] = tostring(format(item)):gsub("\n", " ")
+    -- Our own additions to vim.ui.select's options: muted text after each
+    -- item, and an icon before it.
+    details[i] = opts.format_detail and tostring(opts.format_detail(item) or ""):gsub("\n", " ") or ""
+    icons[i] = opts.format_icon and tostring(opts.format_icon(item) or "") or ""
   end
   local id = next_picker
   next_picker = next_picker + 1
@@ -2893,7 +2947,14 @@ local function select(items, opts, on_choice)
       on_choice(nil, nil)
     end
   end
-  M._send({ op = "picker", id = id, prompt = opts.prompt, items = labels })
+  M._send({
+    op = "picker",
+    id = id,
+    prompt = opts.prompt,
+    items = labels,
+    details = opts.format_detail and details or nil,
+    icons = opts.format_icon and icons or nil,
+  })
 end
 
 local function input(opts, on_confirm)

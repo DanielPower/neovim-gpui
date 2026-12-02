@@ -13,6 +13,7 @@ mod menu;
 mod notices;
 mod panes;
 mod picker;
+mod recent;
 mod renderer;
 mod status;
 mod textfield;
@@ -29,10 +30,20 @@ fn main() {
 
     // Everything after our own binary name goes to Neovim, so `neovim-gpui foo.txt`
     // and `neovim-gpui -u NONE` behave like plain `nvim`.
-    let config = SpawnConfig {
+    let mut config = SpawnConfig {
         args: std::env::args_os().skip(1).collect(),
         ..Default::default()
     };
+    // `neovim-gpui ~/project` works in that folder, like `code ~/project`.
+    if let Some(dir) = windows::folder_arg(&config.args) {
+        // Neovim still gets the folder (to list it, as `nvim ~/project`
+        // does), as an absolute path since it starts inside it.
+        let file = windows::file_args(&config.args).remove(0);
+        if let Some(arg) = config.args.iter_mut().rev().find(|a| **a == file) {
+            *arg = dir.clone().into();
+        }
+        config.cwd = Some(dir);
+    }
 
     gpui_platform::application()
         .with_assets(icons::Assets)
@@ -63,6 +74,15 @@ fn main() {
             })
             .detach();
 
+            recent::load(cx);
+            // Started with nothing to open: carry on in the last folder used.
+            let mut config = config.clone();
+            if config.cwd.is_none() && !recent::opens_something(&config.args) {
+                config.cwd = recent::last(cx);
+                if let Some(dir) = &config.cwd {
+                    log::info!("reopening {}", dir.display());
+                }
+            }
             windows::set_base_config(&config, cx);
             let bounds = windows::cascade(None, cx);
             windows::open(config, bounds, None, cx);

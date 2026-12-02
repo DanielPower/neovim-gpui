@@ -239,6 +239,10 @@ impl Editor {
             // taking keys all the same.
             cx.observe_window_activation(window, |editor: &mut Self, window, cx| {
                 let active = window.is_window_active();
+                if active {
+                    // The window in front is the one being worked in.
+                    crate::recent::used(&editor.buffer_state.cwd.clone(), cx);
+                }
                 if active != editor.focused {
                     editor.focused = active;
                     editor.cursor_activity = Instant::now();
@@ -473,6 +477,11 @@ impl Editor {
         {
             log::warn!("failed to send input to Neovim: {err}");
         }
+    }
+
+    /// What Neovim last said about the current buffer and folder.
+    pub fn buffer_state(&self) -> &BufferState {
+        &self.buffer_state
     }
 
     /// Keep the window title, the edited marker (the dot in the macOS close
@@ -1661,6 +1670,9 @@ async fn session(
                 };
                 let alive = this.update(cx, |editor, cx| {
                     editor.ui.modified_tabs = state.modified_tabs.clone();
+                    if state.cwd != editor.buffer_state.cwd {
+                        crate::recent::used(&state.cwd, cx);
+                    }
                     editor.buffer_state = state;
                     cx.notify();
                 });
