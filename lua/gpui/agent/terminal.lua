@@ -83,35 +83,33 @@ local function create(params, reply)
     limit = params.outputByteLimit or DEFAULT_LIMIT,
     waiters = {},
   }
-  local function got(_, data)
-    if data then
-      vim.schedule(function()
-        term.output = term.output .. data
-        trim(term)
-        on_change(term)
-      end)
-    end
-  end
-  local ok, proc = pcall(vim.system, argv, {
+  -- gui.run hands output over in batches, and stopping it stops whatever
+  -- the command started too (a shell's children, a test runner's workers).
+  local job
+  job = require("neovim_gpui").run(argv, {
     cwd = params.cwd,
     env = env_map(params.env),
-    text = true,
-    stdout = got,
-    stderr = got,
-  }, function(res)
-    vim.schedule(function()
+    on_output = function(data)
+      term.output = term.output .. data
+      trim(term)
+      on_change(term)
+    end,
+    on_exit = function(res)
+      if job.error then
+        return
+      end
       term.exit = { code = res.code, signal = res.signal }
       for _, w in ipairs(term.waiters) do
         w(exit_status(term))
       end
       term.waiters = {}
       on_change(term)
-    end)
-  end)
-  if not ok then
-    return reply(nil, { code = -32603, message = tostring(proc) })
+    end,
+  })
+  if job.error then
+    return reply(nil, { code = -32603, message = job.error })
   end
-  term.proc = proc
+  term.job = job
   terminals[id] = term
   reply({ terminalId = id })
   on_change(term)
@@ -126,8 +124,8 @@ local function find(params, reply)
 end
 
 local function kill(term)
-  if term.proc and not term.exit then
-    pcall(term.proc.kill, term.proc, 15)
+  if term.job and not term.exit then
+    term.job:stop()
   end
 end
 

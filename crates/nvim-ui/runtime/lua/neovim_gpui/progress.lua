@@ -242,7 +242,8 @@ function M.task(opts)
   local base = {
     kind = "progress",
     title = opts.title,
-    source = opts.source,
+    -- Neovim requires one.
+    source = opts.source or "neovim_gpui",
     data = { cancellable = opts.on_cancel ~= nil or nil, notify = opts.notify },
   }
   local function echo(text, extra)

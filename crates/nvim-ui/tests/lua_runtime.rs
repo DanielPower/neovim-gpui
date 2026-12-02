@@ -2436,6 +2436,11 @@ fn progress_messages_show_in_the_status_bar() {
 }
 
 #[test]
+fn plugins_run_commands_safely() {
+    run_spec("crates/nvim-ui/tests/lua/process_spec.lua");
+}
+
+#[test]
 fn a_busy_buffer_tab_says_so() {
     let Some(gui) = start() else { return };
     gui.lua("vim.cmd.edit('a.txt'); vim.bo.busy = 1");

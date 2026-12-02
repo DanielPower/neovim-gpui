@@ -1,0 +1,680 @@
+-- Running commands for plugins: gui.run(cmd, opts). See docs/api/processes.md.
+--
+-- What it takes care of, so each plugin doesn't have to:
+--
+-- * Output is read in the background and handed to the plugin in batches,
+--   at most TURN bytes per event loop turn, each batch from a timer, so the
+--   GUI's own requests (a Stop click) get in between batches however much
+--   output is waiting. (A callback that schedules itself again with
+--   vim.schedule never lets them in: Neovim runs scheduled callbacks until
+--   there are none left.) Past HIGH bytes waiting, reading pauses, so the
+--   program waits for us instead of filling Neovim's memory.
+-- * stdout and stderr have a line buffer each, so their lines never join.
+-- * Stopping signals the whole process tree: every descendant found by
+--   parent pid, whatever its process group, and the group too. They're
+--   frozen (SIGSTOP) while they're found, so none can start another
+--   between the search and the signal. SIGKILL follows after `grace`.
+-- * Whatever is still running when Neovim quits is stopped, and killed
+--   before it exits.
+
+local M = {}
+
+local api, uv = vim.api, vim.uv
+local is_win = vim.fn.has("win32") == 1
+
+local TURN = 256 * 1024 -- bytes handed to the plugin per loop turn
+local HIGH = 1024 * 1024 -- waiting bytes past which reading pauses
+local LOW = 256 * 1024 -- and below which it starts again
+local LINE_MAX = 1024 * 1024 -- a longer line is cut here
+local EOF_WAIT = 500 -- ms to wait for output after the program exits
+local QUIT_WAIT = 1000 -- ms Neovim waits on quitting for SIGTERM to work
+local GRACE = 3000
+
+local live = {} -- [job] = true while it runs
+local stopping = {} -- [job] = true from a stop until its SIGKILL is due
+
+local function report(err)
+  vim.schedule(function()
+    vim.notify("neovim-gpui: " .. tostring(err), vim.log.levels.ERROR)
+  end)
+end
+
+local function call(fn, ...)
+  if fn then
+    local ok, err = xpcall(fn, debug.traceback, ...)
+    if not ok then
+      report(err)
+    end
+  end
+end
+
+--- Text without its terminal escapes (colours, cursor moves, titles).
+function M.strip_ansi(s)
+  if not s:find("\27", 1, true) then
+    return s
+  end
+  return (
+    s:gsub("\27%[[0-?]*[ -/]*[@-~]", "")
+      :gsub("\27%][^\7\27]*\7", "")
+      :gsub("\27%][^\7\27]*\27\\", "")
+      :gsub("\27[%(%)%*%+].", "")
+      :gsub("\27.", "")
+  )
+end
+
+-- A line as it looks in a terminal: a carriage return starts it again.
+local function clean_line(line)
+  line = line:gsub("\r+$", "")
+  local cr = line:find("\r[^\r]*$")
+  if cr then
+    line = line:sub(cr + 1)
+  end
+  return M.strip_ansi(line)
+end
+
+---------------------------------------------------------------------------
+-- Process trees
+---------------------------------------------------------------------------
+
+local is_linux = vim.fn.has("linux") == 1
+
+-- Who a pid is, so a number reused by a new process isn't mistaken for one
+-- we found: its start time on Linux, its name elsewhere. nil when it's
+-- gone (or a zombie).
+local function ident(pid)
+  if is_linux then
+    local f = io.open("/proc/" .. pid .. "/stat", "r")
+    if not f then
+      return nil
+    end
+    local stat = f:read("*l") or ""
+    f:close()
+    local rest = stat:match("^.*%)%s+(.*)$")
+    if not rest then
+      return nil
+    end
+    local fields = vim.split(rest, " ", { plain = true })
+    -- fields[1] is the state (field 3 of the file); the start time is 22.
+    if fields[1] == "Z" or fields[1] == "X" then
+      return nil
+    end
+    return fields[20]
+  end
+  local ok, p = pcall(api.nvim_get_proc, pid)
+  return ok and type(p) == "table" and p.name or nil
+end
+
+local function children(pid)
+  local ok, kids = pcall(api.nvim_get_proc_children, pid)
+  return ok and kids or {}
+end
+
+local function kill(pid, sig)
+  pcall(uv.kill, pid, sig)
+end
+
+-- Whether a pid is still running as the process we noted. The job's own
+-- process can't be mistaken: its number isn't reused until we've seen it
+-- exit.
+local function alive(job, pid)
+  if pid == job.pid then
+    return not job.exited
+  end
+  local id = job.pids[pid]
+  return id ~= nil and ident(pid) == id
+end
+
+-- Note the descendants of the running pids we know that we don't know yet,
+-- freezing each as it's found so it can't start more. Returns how many
+-- were new.
+local function find_new(job, freeze)
+  local new = 0
+  local function walk(pid)
+    for _, c in ipairs(children(pid)) do
+      if job.pids[c] == nil then
+        if freeze then
+          kill(c, "sigstop")
+        end
+        local id = ident(c)
+        if id then
+          job.pids[c] = id
+          new = new + 1
+          walk(c)
+        end
+      end
+    end
+  end
+  local known = vim.tbl_keys(job.pids)
+  for _, pid in ipairs(known) do
+    if alive(job, pid) then
+      walk(pid)
+    end
+  end
+  return new
+end
+
+-- Send `sig` to the job's process, all its descendants, and its group.
+local function signal_tree(job, sig)
+  if not job.pid then
+    return
+  end
+  job.pids[job.pid] = job.pids[job.pid] or "self"
+  local freeze = not is_win and sig ~= "sigkill"
+  if freeze and not job.exited then
+    kill(job.pid, "sigstop")
+  end
+  -- Until no new ones turn up (a round or two: they're frozen).
+  for _ = 1, 5 do
+    if find_new(job, freeze) == 0 then
+      break
+    end
+  end
+  local list = {}
+  for pid in pairs(job.pids) do
+    if alive(job, pid) then
+      list[#list + 1] = pid
+    end
+  end
+  -- On Windows uv.kill terminates each process; there are no groups.
+  for _, pid in ipairs(list) do
+    kill(pid, sig)
+  end
+  if not is_win then
+    -- What the tree can't show: children whose parent has exited (now
+    -- under init) but are still in the group the job started.
+    kill(-job.pid, sig)
+    if freeze then
+      for _, pid in ipairs(list) do
+        kill(pid, "sigcont")
+      end
+      kill(-job.pid, "sigcont")
+    end
+  end
+end
+
+-- Whether anything of the job is still running.
+local function tree_alive(job)
+  if job.pid and not job.exited then
+    return true
+  end
+  for pid in pairs(job.pids) do
+    if alive(job, pid) then
+      return true
+    end
+  end
+  return false
+end
+
+---------------------------------------------------------------------------
+-- Output
+---------------------------------------------------------------------------
+
+local Job = {}
+Job.__index = Job
+
+local finish, kick
+
+local function read_start(job)
+  for _, s in ipairs({ "stdout", "stderr" }) do
+    local pipe = job.pipes[s]
+    if pipe and job.open[s] then
+      pipe:read_start(job.readers[s])
+    end
+  end
+end
+
+local function read_stop(job)
+  for _, s in ipairs({ "stdout", "stderr" }) do
+    local pipe = job.pipes[s]
+    if pipe and job.open[s] then
+      pipe:read_stop()
+    end
+  end
+end
+
+local function close_pipe(job, s)
+  local pipe = job.pipes[s]
+  job.open[s] = false
+  if pipe and not pipe:is_closing() then
+    pipe:read_stop()
+    pipe:close()
+  end
+end
+
+-- Runs in libuv's callback (a fast event): only queue.
+local function reader(job, s)
+  return function(err, data)
+    job.activity = true
+    if data and not err then
+      if job.stopped then
+        return -- dropped unread
+      end
+      job.q[#job.q + 1] = s
+      job.q[#job.q + 1] = data
+      job.waiting = job.waiting + #data
+      if job.waiting > HIGH and not job.paused then
+        job.paused = true
+        read_stop(job)
+      end
+    else
+      close_pipe(job, s)
+    end
+    kick(job)
+  end
+end
+
+-- Whole lines of one stream to on_line.
+local function lines(job, s, text, last)
+  local parts = job.partial[s]
+  local from = 1
+  while true do
+    local nl = text:find("\n", from, true)
+    if not nl then
+      break
+    end
+    local line = text:sub(from, nl - 1)
+    if #parts > 0 then
+      parts[#parts + 1] = line
+      line = table.concat(parts):sub(1, LINE_MAX)
+      parts = {}
+      job.partial[s] = parts
+      job.partial_bytes[s] = 0
+    end
+    call(job.on_line, clean_line(line), s)
+    if job.stopped then
+      return
+    end
+    from = nl + 1
+  end
+  if from <= #text and job.partial_bytes[s] < LINE_MAX then
+    local rest = text:sub(from)
+    parts[#parts + 1] = rest
+    job.partial_bytes[s] = job.partial_bytes[s] + #rest
+  end
+  if last and #parts > 0 then
+    job.partial[s] = {}
+    job.partial_bytes[s] = 0
+    call(job.on_line, clean_line(table.concat(parts):sub(1, LINE_MAX)), s)
+  end
+end
+
+-- One turn's share of what's waiting.
+local function drain(job)
+  job.armed = false
+  if job.done then
+    return
+  end
+  local q, budget = job.q, TURN
+  local segs = {} -- { stream, text } runs of one stream, in order
+  local i = job.head
+  while q[i] and budget > 0 and not job.stopped do
+    local s, data = q[i], q[i + 1]
+    q[i], q[i + 1] = nil, nil
+    i = i + 2
+    budget = budget - #data
+    job.waiting = job.waiting - #data
+    local last = segs[#segs]
+    if last and last[1] == s then
+      last[#last + 1] = data
+    else
+      segs[#segs + 1] = { s, data }
+    end
+  end
+  job.head = i
+  if not q[i] then
+    job.q, job.head = {}, 1
+  end
+  for _, seg in ipairs(segs) do
+    if job.stopped then
+      break
+    end
+    local s = seg[1]
+    local text = #seg == 2 and seg[2] or table.concat(seg, "", 2)
+    if job.log then
+      job.log:append(text)
+    end
+    call(job.on_output, text, s)
+    if job.on_line and not job.stopped then
+      lines(job, s, text, false)
+    end
+  end
+  if job.paused and job.waiting < LOW then
+    job.paused = false
+    read_start(job)
+  end
+  if job.q[job.head] then
+    kick(job)
+  elseif job.exited and not job.open.stdout and not job.open.stderr then
+    finish(job)
+  end
+end
+
+-- Hand what's waiting over on a later turn, after whatever the GUI sent.
+kick = function(job)
+  if job.armed or job.done then
+    return
+  end
+  job.armed = true
+  job.timer:start(0, 0, function()
+    vim.schedule(function()
+      drain(job)
+    end)
+  end)
+end
+
+finish = function(job)
+  if job.done then
+    return
+  end
+  job.done = true
+  live[job] = nil
+  for _, t in ipairs({ job.timer, job.eof_timer, job.timeout_timer }) do
+    if t and not t:is_closing() then
+      t:stop()
+      t:close()
+    end
+  end
+  close_pipe(job, "stdout")
+  close_pipe(job, "stderr")
+  if job.stdin and not job.stdin:is_closing() then
+    job.stdin:close()
+  end
+  if not job.stopped and job.on_line then
+    lines(job, "stdout", "", true)
+    lines(job, "stderr", "", true)
+  end
+  if job.log then
+    job.log:flush()
+  end
+  local res = {
+    code = job.code,
+    signal = job.signal,
+    stopped = job.stopped or nil,
+    timed_out = job.timed_out or nil,
+    error = job.error,
+  }
+  job.result = res
+  if job.task then
+    local status = job.stopped and "cancel" or (res.code == 0 and "success" or "failed")
+    job.task:done(status, job.error)
+  end
+  call(job.on_exit, res)
+  -- A SIGKILL to come (after `grace`) keeps its own timer.
+end
+
+-- The program exited (a fast event). Its output may still be in the pipes,
+-- and a child of it may hold them open: wait for them to close while
+-- they're being read, then give up on them.
+local function on_exit(job, code, signal)
+  job.exited = true
+  job.code = code
+  job.signal = signal
+  if job.handle and not job.handle:is_closing() then
+    job.handle:close()
+  end
+  job.eof_timer = uv.new_timer()
+  job.eof_timer:start(EOF_WAIT, EOF_WAIT, function()
+    if (job.activity or job.paused) and not job.stopped then
+      job.activity = false
+      return
+    end
+    job.eof_timer:stop()
+    close_pipe(job, "stdout")
+    close_pipe(job, "stderr")
+    kick(job)
+  end)
+  kick(job)
+end
+
+---------------------------------------------------------------------------
+-- The API
+---------------------------------------------------------------------------
+
+local function env_list(env, clear)
+  if not env and not clear then
+    return nil
+  end
+  env = env or {}
+  local merged = clear and {} or vim.fn.environ()
+  for k, v in pairs(env) do
+    merged[k] = v ~= false and tostring(v) or nil
+  end
+  local out = {}
+  for k, v in pairs(merged) do
+    out[#out + 1] = k .. "=" .. v
+  end
+  return out
+end
+
+--- Run `cmd` (a list: { "cargo", "test" }) without blocking. See
+--- docs/api/processes.md.
+function M.run(cmd, opts)
+  opts = opts or {}
+  if type(cmd) == "string" then
+    local line = cmd
+    cmd = { vim.o.shell ~= "" and vim.o.shell or "sh" }
+    vim.list_extend(cmd, vim.split(vim.o.shellcmdflag ~= "" and vim.o.shellcmdflag or "-c", " ", { trimempty = true }))
+    cmd[#cmd + 1] = line
+  end
+  assert(type(cmd) == "table" and type(cmd[1]) == "string", "gui.run takes a command as a list of strings")
+  local job = setmetatable({
+    cmd = cmd,
+    log = opts.log,
+    on_output = opts.on_output,
+    on_line = opts.on_line,
+    on_exit = opts.on_exit,
+    grace = opts.grace == nil and GRACE or opts.grace,
+    q = {},
+    head = 1,
+    waiting = 0,
+    open = { stdout = true, stderr = true },
+    partial = { stdout = {}, stderr = {} },
+    partial_bytes = { stdout = 0, stderr = 0 },
+    pids = {},
+    readers = {},
+    pipes = {},
+  }, Job)
+  if job.log and job.log.cwd == nil and opts.cwd then
+    job.log.cwd = opts.cwd
+  end
+  job.timer = uv.new_timer()
+  job.pipes.stdout = uv.new_pipe(false)
+  job.pipes.stderr = uv.new_pipe(false)
+  if opts.stdin then
+    job.stdin = uv.new_pipe(false)
+  end
+  local args = {}
+  for i = 2, #cmd do
+    args[#args + 1] = tostring(cmd[i])
+  end
+  local file = cmd[1]
+  if is_win then
+    file = vim.fn.exepath(file) ~= "" and vim.fn.exepath(file) or file
+  end
+  local handle, pid = uv.spawn(file, {
+    args = args,
+    stdio = { job.stdin, job.pipes.stdout, job.pipes.stderr },
+    cwd = opts.cwd,
+    env = env_list(opts.env, opts.clear_env),
+    -- Its own process group (and session), so a terminal's Ctrl+C doesn't
+    -- reach it and stopping it can signal the group.
+    detached = not is_win,
+    hide = true,
+  }, function(code, signal)
+    on_exit(job, code, signal)
+  end)
+  if not handle then
+    job.error = ("Couldn't start %s: %s"):format(cmd[1], tostring(pid))
+    job.code = -1
+    job.exited = true
+    job.open = { stdout = false, stderr = false }
+    for _, p in pairs(job.pipes) do
+      p:close()
+    end
+    if job.stdin then
+      job.stdin:close()
+      job.stdin = nil
+    end
+    if job.log then
+      job.log:append("\27[31m" .. job.error .. "\27[0m\n")
+    end
+    vim.schedule(function()
+      finish(job)
+    end)
+    return job
+  end
+  job.handle, job.pid = handle, pid
+  job.pids[pid] = "self"
+  live[job] = true
+  job.readers.stdout = reader(job, "stdout")
+  job.readers.stderr = reader(job, "stderr")
+  read_start(job)
+  if type(opts.stdin) == "string" then
+    job.stdin:write(opts.stdin)
+    job.stdin:shutdown()
+  end
+  if opts.task then
+    local t = type(opts.task) == "table" and opts.task or {}
+    local handle_ = require("neovim_gpui.progress").task({
+      title = t.title or table.concat(cmd, " "),
+      text = t.text,
+      source = t.source,
+      percent = t.percent,
+      notify = t.notify,
+      on_cancel = function()
+        job:stop()
+      end,
+    })
+    if handle_.id then
+      job.task = handle_
+    end
+  end
+  if opts.timeout and opts.timeout > 0 then
+    job.timeout_timer = uv.new_timer()
+    job.timeout_timer:start(opts.timeout, 0, vim.schedule_wrap(function()
+      if not job.done and not job.stopped then
+        job.timed_out = true
+        job:stop()
+      end
+    end))
+  end
+  return job
+end
+
+--- Stop it: SIGTERM to the whole process tree, SIGKILL after `grace` ms
+--- for whatever is left. Output still waiting is dropped. Returns false if
+--- it had finished (or was stopped) already.
+function Job:stop()
+  if self.done or self.stopped then
+    return false
+  end
+  self.stopped = true
+  self.q, self.head, self.waiting = {}, 1, 0
+  if self.paused then
+    -- Keep reading (and dropping), so nothing blocks writing while it
+    -- cleans up.
+    self.paused = false
+    read_start(self)
+  end
+  signal_tree(self, "sigterm")
+  if self.grace and self.grace > 0 then
+    stopping[self] = true
+    local t = uv.new_timer()
+    t:start(self.grace, 0, function()
+      t:close()
+      vim.schedule(function()
+        if stopping[self] then
+          stopping[self] = nil
+          if tree_alive(self) then
+            signal_tree(self, "sigkill")
+          end
+        end
+      end)
+    end)
+  end
+  -- Finishing waits for it to exit, and its pipes to close.
+  if self.exited then
+    kick(self)
+  end
+  return true
+end
+
+--- Whether it's still running (stopping counts: it hasn't exited yet).
+function Job:is_running()
+  return not self.done
+end
+
+--- Write to its stdin (started with stdin = true); nil closes it.
+function Job:write(data)
+  if not self.stdin or self.stdin:is_closing() then
+    return false
+  end
+  if data == nil then
+    self.stdin:shutdown()
+  else
+    self.stdin:write(data)
+  end
+  return true
+end
+
+--- Block until it's done or `ms` have passed (for tests and scripts; a
+--- plugin should use on_exit). Returns the result, or nil on a timeout.
+function Job:wait(ms)
+  vim.wait(ms or 10000, function()
+    return self.done
+  end, 10)
+  return self.result
+end
+
+--- Neovim is quitting: stop everything, wait a little for SIGTERM to work,
+--- then SIGKILL what's left. From VimLeavePre, so before Neovim exits.
+function M._on_leave()
+  local jobs = vim.tbl_keys(live)
+  for job in pairs(stopping) do
+    if not live[job] then
+      jobs[#jobs + 1] = job
+    end
+  end
+  if #jobs == 0 then
+    return
+  end
+  local wait = 0
+  for _, job in ipairs(jobs) do
+    local grace = job.grace
+    -- Its SIGKILL timer wouldn't fire once Neovim has exited: it's sent
+    -- below instead.
+    job.grace = false
+    stopping[job] = nil
+    job:stop()
+    if grace and grace > 0 then
+      wait = math.max(wait, math.min(grace, QUIT_WAIT))
+    end
+  end
+  vim.wait(wait, function()
+    for _, job in ipairs(jobs) do
+      if tree_alive(job) then
+        return false
+      end
+    end
+    return true
+  end, 20)
+  for _, job in ipairs(jobs) do
+    if tree_alive(job) then
+      signal_tree(job, "sigkill")
+    end
+  end
+end
+
+--- Jobs still running (for tests).
+function M._live()
+  return vim.tbl_keys(live)
+end
+
+function M._setup()
+  api.nvim_create_autocmd("VimLeavePre", {
+    group = api.nvim_create_augroup("neovim_gpui_process", { clear = true }),
+    callback = M._on_leave,
+  })
+end
+
+return M

@@ -242,7 +242,8 @@ The tasks a project defines (cargo, package.json scripts, Makefile
 targets, justfile recipes, `.vscode/tasks.json`) and your own
 (`setup({ tasks = { name = "cmd" } })`), each with its last result, and
 the selected task's output beside them. Compiler errors become
-diagnostics in Problems.
+diagnostics in Problems. Stopping a task stops everything it started,
+and tasks still running when Neovim quits are stopped with it.
 
 Keys: `r` run, `x` stop, `.` run the last task again, `t` run it in the
 terminal panel, `C` clear the output, `R` refresh. `:Tasks` focuses it.

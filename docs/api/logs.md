@@ -35,17 +35,17 @@ the sunken surface, with its ANSI colours, drawing only the lines in view
 and staying at the end as lines come in, unless the user scrolls up. A
 carriage return starts its line again, so progress bars update in place.
 Only the last `max_lines` lines are kept (10,000 by default; 0 keeps them
-all):
+all). To fill it from a command, give the model to
+[`gui.run`](processes.md), which streams the output in without holding
+Neovim up and can stop the command and everything it started:
 
 ```lua
 local log = gui.log_model({ max_lines = 2000 })
 w:set(gui.col{ grow = true, gui.log{ model = log, empty = "Nothing run yet" } })
 
 log:clear()
-vim.system({ "cargo", "test", "--color=always" }, {
-  stdout = function(_, data) if data then vim.schedule(function() log:append(data) end) end end,
-  stderr = function(_, data) if data then vim.schedule(function() log:append(data) end) end end,
-})
+local job = gui.run({ "cargo", "test", "--color=always" }, { log = log, cwd = root })
+-- job:stop() stops it
 ```
 
 `log:append(text)` adds output (it needn't end in a newline: the next
@@ -55,8 +55,26 @@ both. The colours are the colorscheme's terminal colours
 doesn't set them, kept readable on the log's background. Props: `model`,
 `follow` (default `true`), `grow` (default `true`; otherwise it's as tall as
 its lines, up to twelve) and `empty`. The log only shows the output: to act
-on it (to update a badge when a test fails), read it yourself where you
-append it.
+on it (to update a badge when a test fails), read it where it comes in:
+`gui.run`'s `on_line(line, stream)` gives you whole lines without their
+colours.
+
+### How much is sent
+
+A log sends what you append to the window, and a command can print far
+more than anyone can read (a loop that prints, a test that dumps a
+buffer). So each log has a byte budget, `max_bytes` (1 MB by default; 0
+for none): a burst of output, until a second passes without any, sends at
+most that much. Past it the log holds the output back, keeping only its
+last 64 KB, and shows "… 48.2 MB not shown …" followed by those 64 KB
+once a second and as soon as the output pauses. `log:flush()` shows what's
+held back now (`gui.run` does when the command ends). That bounds what
+crosses to the window whatever a plugin appends, and the next burst gets
+the whole budget again.
+
+```lua
+local log = gui.log_model({ max_bytes = 4 * 1024 * 1024 })
+```
 
 **Links.** Source locations in the output are links: `src/main.rs:42:17`,
 `--> day07/src/lib.rs:12:5`, `/abs/path.js:10`, and Python's

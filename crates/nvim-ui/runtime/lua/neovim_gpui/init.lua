@@ -15,6 +15,9 @@ local chan, ui_method
 local transport
 local queue = {}
 local flush_scheduled = false
+-- Text changes merged in this turn: [change] = { pieces }, joined at the
+-- flush (joining at each merge would copy all of it every time).
+local merged = {}
 
 -- Handlers: functions in element trees and status items are replaced by ids
 -- the GUI sends back when something is clicked. Each owner (a widget or a
@@ -84,6 +87,10 @@ local function flush()
   if #queue == 0 then
     return
   end
+  for c, parts in pairs(merged) do
+    c.text = table.concat(parts)
+  end
+  merged = {}
   local ops = queue
   queue = {}
   if transport then
@@ -651,6 +658,26 @@ M.badge = element("badge")
 --- "success" (the default), "failed" or "cancel".
 function M.task(opts)
   return require("neovim_gpui.progress").task(opts)
+end
+
+--- Run a command without blocking: its output streams into a log model
+--- and to callbacks in batches, and stopping it stops everything it
+--- started. opts: cwd, env, clear_env, stdin (a string, or true for
+--- job:write()), log (a log_model), on_output(text, stream), on_line(line,
+--- stream) (whole lines, colours taken out, stdout and stderr apart),
+--- on_exit(res) (res.code, res.signal, res.stopped, res.timed_out,
+--- res.error), task (true or { title, text, source, notify }: a progress
+--- item that can cancel it), timeout (ms), grace (ms from SIGTERM to
+--- SIGKILL; 3000, false never). Returns a job: job:stop(),
+--- job:is_running(), job:write(data), job:wait(ms), job.pid, job.task.
+--- See docs/api/processes.md.
+function M.run(cmd, opts)
+  return require("neovim_gpui.process").run(cmd, opts)
+end
+
+--- Text without its terminal escapes (colours, cursor moves, titles).
+function M.strip_ansi(text)
+  return require("neovim_gpui.process").strip_ansi(text)
 end
 
 --- A pulsing dot, for work in progress.
@@ -1863,6 +1890,16 @@ end
 local models = {}
 local next_model = 1
 
+-- Log models' byte budget: a burst of output (until a second goes by
+-- without any) sends at most max_bytes; past that, LOG_TAIL bytes of what
+-- comes are kept and shown with how much was skipped, each LOG_EVERY ms
+-- and when the output pauses for LOG_PAUSE ms (or log:flush()).
+local LOG_MAX_BYTES = 1024 * 1024
+local LOG_TAIL = 64 * 1024
+local LOG_QUIET = 1000
+local LOG_EVERY = 1000
+local LOG_PAUSE = 200
+
 -- Changes to one model in one event loop turn go out as one op.
 local function change(model, c)
   local last = queue[#queue]
@@ -1870,7 +1907,12 @@ local function change(model, c)
     local prev = last.changes[#last.changes]
     if (c.k == "append" or c.k == "log") and prev.k == c.k then
       -- A streamed answer: one append per loop turn, not per chunk.
-      prev.text = prev.text .. c.text
+      local parts = merged[prev]
+      if not parts then
+        parts = { prev.text }
+        merged[prev] = parts
+      end
+      parts[#parts + 1] = c.text
       return
     end
     table.insert(last.changes, c)
@@ -2076,16 +2118,25 @@ end
 
 --- A process's output for gui.log{}: :append(text) as it streams (ANSI
 --- colours and carriage returns work), :clear(). opts.max_lines (10000 by
---- default, 0 for no limit) drops lines from the top. Source locations in
---- it (src/main.rs:12:5) open on click: relative paths resolve against
---- opts.cwd (default: Neovim's), and opts.on_link(args) replaces opening
---- them (args.path as written, args.abs resolved if the file exists,
---- args.line, args.col). Both can be changed later (log.cwd = root).
+--- default, 0 for no limit) drops lines from the top. opts.max_bytes (1 MB
+--- by default, 0 for no limit) bounds what a burst of output sends to the
+--- window: past it, the model holds the output back and shows how much it
+--- skipped and the last 64 KB, once a second and when the output stops.
+--- Source locations in it (src/main.rs:12:5) open on click: relative
+--- paths resolve against opts.cwd (default: Neovim's), and
+--- opts.on_link(args) replaces opening them (args.path as written,
+--- args.abs resolved if the file exists, args.line, args.col). Both can be
+--- changed later (log.cwd = root).
 function M.log_model(opts)
+  opts = opts or {}
   local m = new_model("log")
-  m.cwd = (opts or {}).cwd
-  m.on_link = (opts or {}).on_link
-  local max = (opts or {}).max_lines
+  m.cwd = opts.cwd
+  m.on_link = opts.on_link
+  m.max_bytes = opts.max_bytes or LOG_MAX_BYTES
+  m._sent = 0 -- bytes sent in this burst
+  m._last = 0 -- when output last came (uv.now())
+  m._nl = true -- what was sent ends a line
+  local max = opts.max_lines
   if max then
     m.max_lines = max
     change(m, { k = "log_max", max = max })
@@ -2171,14 +2222,134 @@ function Model:append(items, parent)
     if items == nil or items == "" then
       return
     end
-    return change(self, { k = "log", text = tostring(items) })
+    return self:_log_append(tostring(items))
   end
   self:splice(#(self._kids[parent_key(parent)] or {}), 0, items, parent)
 end
 
 --- Log models: drop all the lines.
 function Model:clear()
+  self._sent, self._nl = 0, true
+  self:_unhold()
   change(self, { k = "log_clear" })
+end
+
+local function human_bytes(n)
+  if n >= 1024 * 1024 then
+    return ("%.1f MB"):format(n / (1024 * 1024))
+  elseif n >= 1024 then
+    return ("%d KB"):format(math.floor(n / 1024))
+  end
+  return n .. " bytes"
+end
+
+function Model:_log_send(text)
+  self._sent = self._sent + #text
+  self._nl = text:sub(-1) == "\n"
+  change(self, { k = "log", text = text })
+end
+
+function Model:_log_append(text)
+  local now = vim.uv.now()
+  local h = self._held
+  if not h and now - (self._last or 0) >= LOG_QUIET then
+    self._sent = 0
+  end
+  self._last = now
+  if h then
+    h.parts[#h.parts + 1] = text
+    h.bytes = h.bytes + #text
+    h.total = h.total + #text
+    if h.bytes > 2 * LOG_TAIL then
+      local all = table.concat(h.parts)
+      h.parts = { all:sub(-LOG_TAIL) }
+      h.bytes = #h.parts[1]
+    end
+    return
+  end
+  local max = self.max_bytes or LOG_MAX_BYTES
+  local room = max - (self._sent or 0)
+  if max <= 0 or #text <= room then
+    return self:_log_send(text)
+  end
+  -- Over budget: send up to the last whole line that fits, hold the rest.
+  local cut = 0
+  local at = text:find("\n", 1, true)
+  while at and at <= room do
+    cut = at
+    at = text:find("\n", at + 1, true)
+  end
+  if cut > 0 then
+    self:_log_send(text:sub(1, cut))
+  end
+  local rest = text:sub(cut + 1)
+  self._held = { parts = { rest }, bytes = #rest, total = #rest, shown = now }
+  local timer = vim.uv.new_timer()
+  self._held_timer = timer
+  timer:start(LOG_PAUSE, LOG_PAUSE, function()
+    vim.schedule(function()
+      self:_log_tick()
+    end)
+  end)
+end
+
+function Model:_log_tick()
+  local h = self._held
+  if not h then
+    return
+  end
+  local now = vim.uv.now()
+  if h.total > 0 and (now - self._last >= LOG_PAUSE or now - h.shown >= LOG_EVERY) then
+    self:flush()
+  elseif h.total == 0 and now - self._last >= LOG_QUIET then
+    -- Quiet again: a new burst gets the whole budget.
+    self:_unhold()
+    self._sent = 0
+  end
+end
+
+function Model:_unhold()
+  if self._held_timer then
+    self._held_timer:stop()
+    self._held_timer:close()
+    self._held_timer = nil
+  end
+  self._held = nil
+end
+
+--- Log models: show what the byte budget is holding back now (how much was
+--- skipped, and the end of it) rather than at the next pause. gui.run does
+--- this when a command ends.
+function Model:flush()
+  local h = self._held
+  if self.kind ~= "log" or not h or h.total == 0 then
+    return
+  end
+  local tail = table.concat(h.parts)
+  if #tail > LOG_TAIL then
+    tail = tail:sub(-LOG_TAIL)
+  end
+  if h.total > #tail then
+    -- Start the tail at a line.
+    local nl = tail:find("\n", 1, true)
+    if nl and nl < #tail then
+      tail = tail:sub(nl + 1)
+    end
+  end
+  local skipped = h.total - #tail
+  local out = {}
+  if skipped > 0 then
+    out[#out + 1] = (self._nl and "" or "\n")
+      .. "\27[0m\27[2m\u{2026} "
+      .. human_bytes(skipped)
+      .. " not shown \u{2026}\27[0m\n"
+  end
+  out[#out + 1] = tail
+  local text = table.concat(out)
+  self._sent = self._sent + #text
+  self._nl = text:sub(-1) == "\n"
+  change(self, { k = "log", text = text })
+  h.parts, h.bytes, h.total, h.shown = {}, 0, 0, vim.uv.now()
 end
 
 --- Change one item, found by its key. It keeps its children and expansion.
@@ -2787,6 +2958,7 @@ function M._setup(channel, method, opts)
   })
   require("neovim_gpui.tabs")._setup()
   require("neovim_gpui.progress")._setup()
+  require("neovim_gpui.process")._setup()
   project_item()
 end
 

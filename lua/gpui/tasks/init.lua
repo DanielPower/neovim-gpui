@@ -31,8 +31,8 @@ local config = {
   status = true,
   -- Lines of output kept per task.
   max_lines = 10000,
-  -- Ask before stopping a task with SIGKILL after it ignored SIGTERM for
-  -- this long (ms). 0 never escalates.
+  -- Stopping a task sends SIGTERM to it and everything it started, then
+  -- SIGKILL after this long (ms) to whatever is left. 0 never escalates.
   kill_after = 3000,
 }
 
@@ -476,10 +476,13 @@ local function append(r, text)
 end
 
 -- Output arrives in chunks: show it as it comes (so progress bars move),
--- and parse whole lines. A line that starts with "{" waits until it's
+-- and parse whole lines, each stream's apart (so a stderr line never joins
+-- a half-printed stdout one). A line that starts with "{" waits until it's
 -- whole, as it may be cargo's JSON, shown as its rendered text instead.
-local function on_output(r, data)
-  local text = r.line .. data
+local function on_output(r, data, stream)
+  stream = stream or "stdout"
+  local text = (r.line[stream] or "") .. data
+  local shown = r.shown[stream] or 0
   local out = {}
   local from = 1
   while true do
@@ -488,23 +491,24 @@ local function on_output(r, data)
       break
     end
     local line = text:sub(from, nl - 1)
-    if r.shown > 0 then
-      out[#out + 1] = line:sub(r.shown + 1) .. "\n"
+    if shown > 0 then
+      out[#out + 1] = line:sub(shown + 1) .. "\n"
       r.parser:feed(line)
     else
-      local shown = r.parser:feed(line)
-      if shown ~= false then
-        out[#out + 1] = shown:sub(-1) == "\n" and shown or (shown .. "\n")
+      local display = r.parser:feed(line)
+      if display ~= false then
+        out[#out + 1] = display:sub(-1) == "\n" and display or (display .. "\n")
       end
     end
-    r.shown = 0
+    shown = 0
     from = nl + 1
   end
-  r.line = text:sub(from)
-  if r.line ~= "" and not parse.strip_ansi(r.line):match("^{") then
-    out[#out + 1] = r.line:sub(r.shown + 1)
-    r.shown = #r.line
+  local rest = text:sub(from)
+  if rest ~= "" and not parse.strip_ansi(rest):match("^{") then
+    out[#out + 1] = rest:sub(shown + 1)
+    shown = #rest
   end
+  r.line[stream], r.shown[stream] = rest, shown
   append(r, table.concat(out))
   if r.parser.changed then
     r.parser.changed = false
@@ -518,25 +522,20 @@ local function on_output(r, data)
 end
 
 local function finish(r, code, signal)
-  if r.line ~= "" then
-    on_output(r, "\n")
+  for stream, rest in pairs(r.line) do
+    if rest ~= "" then
+      on_output(r, "\n", stream)
+    end
   end
   r.running = false
-  r.proc = nil
+  r.job = nil
   r.finished = true
   r.code = code
   r.signal = signal
   r.duration = now() - r.started
   r.items = r.parser.items
-  if r.progress then
-    r.progress:done(r.stopped and "cancel" or (code ~= 0 and "failed" or "success"))
-    r.progress = nil
-  end
-  if r.kill_timer then
-    r.kill_timer:stop()
-    r.kill_timer:close()
-    r.kill_timer = nil
-  end
+  -- The job ended its progress item.
+  r.progress = nil
   local e, w = counts(r)
   local tail = r.stopped and "Stopped" or status_word(r)
   append(r, "\n\27[2m" .. tail .. "\27[0m\n")
@@ -605,7 +604,7 @@ start = function(task, args)
   r.log:clear()
   r.items = {}
   r.parser = parse.new(task.cwd)
-  r.line, r.shown = "", 0
+  r.line, r.shown = {}, {}
   r.running, r.finished, r.stopped, r.error = true, false, false, nil
   r.in_terminal = nil
   r.code, r.signal, r.duration = nil, nil, nil
@@ -614,57 +613,39 @@ start = function(task, args)
   publish_now()
   local cmd = with_args(task, args)
   append(r, "\27[2m$ " .. display_cmd(task, args) .. "\27[0m\n")
-  local started_at = r.started
-  local function on_data(_, data)
-    if data then
-      vim.schedule(function()
-        if r.proc_id == started_at then
-          on_output(r, data)
-        end
-      end)
-    end
-  end
-  r.proc_id = started_at
-  local ok, proc = pcall(vim.system, cmd, {
+  local job
+  job = gui.run(cmd, {
     cwd = task.cwd,
     env = task.env,
-    text = true,
-    stdin = false,
-    stdout = on_data,
-    stderr = on_data,
-    -- Its own process group, so stopping it stops what it started.
-    detach = vim.fn.has("win32") == 0,
-  }, function(res)
-    vim.schedule(function()
-      if r.proc_id == started_at then
-        finish(r, res.code, res.signal)
+    on_output = function(data, stream)
+      if r.job == job then
+        on_output(r, data, stream)
       end
-    end)
-  end)
-  if not ok then
-    r.error = tostring(proc):gsub("^.-:%d+: ", "")
-    append(r, "\27[31mCouldn't start " .. tostring(cmd[1]) .. ": " .. r.error .. "\27[0m\n")
-    r.running = false
-    r.finished = true
-    r.code = -1
-    r.duration = 0
-    update_row(task.id)
-    render()
-    update_status()
-    return
-  end
-  r.proc = proc
-  -- In the status bar's progress item, where it can be cancelled. We tell
-  -- the user how it went ourselves.
-  local progress = gui and gui.task and gui.task({
-    title = display_cmd(task, args),
-    source = "gpui.tasks",
-    notify = false,
-    on_cancel = function()
-      stop(task.id)
     end,
-  }) or {}
-  r.progress = progress.id and progress or nil
+    on_exit = function(res)
+      if r.job ~= job then
+        return
+      end
+      if res.error then
+        r.error = res.error:gsub("^Couldn't start [^:]*: ", "")
+        append(r, "\27[31m" .. res.error .. "\27[0m\n")
+        r.running, r.finished, r.job, r.progress = false, true, nil, nil
+        r.code, r.duration = -1, 0
+        update_row(task.id)
+        render()
+        update_status()
+        return
+      end
+      r.stopped = r.stopped or res.stopped == true
+      finish(r, res.code, res.signal)
+    end,
+    -- In the status bar's progress item, where it can be cancelled. We
+    -- tell the user how it went ourselves.
+    task = { title = display_cmd(task, args), source = "gpui.tasks", notify = false },
+    grace = (config.kill_after and config.kill_after > 0) and config.kill_after or false,
+  })
+  r.job = job
+  r.progress = job.task
   update_row(task.id)
   render()
   update_status()
@@ -673,29 +654,12 @@ end
 
 stop = function(id)
   local r = id and state.runs[id]
-  if not r or not r.running or not r.proc then
+  if not r or not r.running or not r.job then
     return false
   end
   r.stopped = true
   r.restart = nil
-  local pid = r.proc.pid
-  if vim.fn.has("win32") == 0 and pid then
-    pcall(uv.kill, -pid, "sigterm")
-  else
-    pcall(r.proc.kill, r.proc, 15)
-  end
-  if config.kill_after and config.kill_after > 0 then
-    r.kill_timer = uv.new_timer()
-    r.kill_timer:start(config.kill_after, 0, vim.schedule_wrap(function()
-      if r.running and r.proc then
-        if pid and vim.fn.has("win32") == 0 then
-          pcall(uv.kill, -pid, "sigkill")
-        end
-        pcall(r.proc.kill, r.proc, 9)
-      end
-    end))
-  end
-  return true
+  return r.job:stop()
 end
 
 local function run_in_terminal(task, args)
@@ -1294,17 +1258,6 @@ function M.setup(opts)
       state.stale = true
       if widget.visible then
         refresh()
-      end
-    end,
-  })
-  api.nvim_create_autocmd("VimLeavePre", {
-    group = group,
-    callback = function()
-      -- Tasks run in their own process group: stop them with us.
-      for id, r in pairs(state.runs) do
-        if r.running then
-          stop(id)
-        end
       end
     end,
   })

@@ -29,39 +29,40 @@ function M.start(opts)
     stderr = {},
     closed = false,
   }, Client)
-  local ok, proc = pcall(vim.system, opts.cmd, {
+  -- gui.run: output in batches, and stopping the agent stops whatever it
+  -- started; Neovim quitting stops it too.
+  local job
+  job = require("neovim_gpui").run(opts.cmd, {
     cwd = opts.cwd,
     env = opts.env,
     stdin = true,
-    stdout = function(_, data)
-      if data then
-        vim.schedule(function()
-          self:_receive(data)
-        end)
-      end
-    end,
-    stderr = function(_, data)
-      if data then
+    on_output = function(data, stream)
+      if stream == "stdout" then
+        self:_receive(data)
+      else
         table.insert(self.stderr, data)
         if #self.stderr > 50 then
           table.remove(self.stderr, 1)
         end
       end
     end,
-  }, function(res)
-    vim.schedule(function()
+    on_exit = function(res)
+      if job.error then
+        return -- start() said so
+      end
       self.closed = true
       for _, cb in pairs(self.pending) do
         cb(nil, { code = -32099, message = "the agent exited" })
       end
       self.pending = {}
       self.on_exit(res.code, table.concat(self.stderr))
-    end)
-  end)
-  if not ok then
-    return nil, tostring(proc)
+    end,
+  })
+  if job.error then
+    self.closed = true
+    return nil, job.error
   end
-  self.proc = proc
+  self.job = job
   return self
 end
 
@@ -70,7 +71,7 @@ function Client:_write(msg)
     return
   end
   msg.jsonrpc = "2.0"
-  pcall(self.proc.write, self.proc, vim.json.encode(msg) .. "\n")
+  self.job:write(vim.json.encode(msg) .. "\n")
 end
 
 function Client:_receive(data)
@@ -142,8 +143,8 @@ function Client:notify(method, params)
 end
 
 function Client:stop()
-  if self.proc and not self.closed then
-    pcall(self.proc.kill, self.proc, 15)
+  if self.job and not self.closed then
+    self.job:stop()
   end
 end
 

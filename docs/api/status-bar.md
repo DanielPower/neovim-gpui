@@ -97,7 +97,7 @@ vim.api.nvim_create_autocmd("Progress", {
 ```
 
 `gui.task(opts)` does the bookkeeping for you. It takes `title`, `text`,
-`percent`, `source`, `notify` (false to skip the failure notification) and
+`percent`, `source` (`"neovim_gpui"` by default), `notify` (false to skip the failure notification) and
 `on_cancel`, which makes the task cancellable and is called when the user
 cancels it from the item. It returns a handle:
 
@@ -109,6 +109,10 @@ local task = gui.task({
 task:update("src/main.rs", 40)
 task:done()            -- or task:done("failed", "rg exited with 2")
 ```
+
+For a command, [`gui.run`](processes.md) does all of it: pass `task = {
+title = "cargo test" }` and its item cancels the command, and ends with
+how it went.
 
 `done` takes `"success"` (the default), `"failed"` or `"cancel"`, and the
 handle does nothing after it. On a Neovim without progress messages (before

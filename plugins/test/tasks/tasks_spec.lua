@@ -498,6 +498,61 @@ wait_done("make:ok")
 done = true
 check(done)
 
+----------------------------------------------------------------------------
+-- Stopping stops everything the task started, whatever its process group;
+-- stdout and stderr lines don't join; a flood stays bounded
+----------------------------------------------------------------------------
+local pidfile = vim.fn.tempname()
+local child = vim.fn.tempname()
+vim.fn.writefile({ "echo $$ > " .. pidfile, "trap '' TERM", "while :; do sleep 0.05; done" }, child)
+local function running(pid)
+  -- A zombie (the container's init may not reap) counts as gone.
+  local stat = vim.fn.system({ "ps", "-o", "stat=", "-p", tostring(pid) })
+  return vim.v.shell_error == 0 and not stat:find("Z")
+end
+write(dir .. "/src/lib.rs", { "fn a() {}", "fn b() {}" })
+vim.cmd.cd(dir)
+panel.setup({
+  tasks = {
+    -- A child in a session of its own (as `aoc run` or a container would
+    -- be) that ignores SIGTERM. macOS has no setsid(1).
+    { name = "tree", cmd = "perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' sh " .. child .. " & echo started; sleep 100" },
+    -- A stdout line printed in two halves, a stderr error between them.
+    { name = "interleave", cmd = "printf 'progress '; echo 'src/lib.rs:2:1: error: from stderr' >&2; sleep 0.1; echo 'done'" },
+    { name = "flood", cmd = "yes 'a line of output, again and again' | head -c 20000000" },
+  },
+  sources = {},
+  kill_after = 300,
+})
+state, list, errors = panel._state()
+t:show(ID)
+vim.cmd("Tasks run user:tree")
+t:wait(function()
+  return vim.fn.filereadable(pidfile) == 1 and #vim.fn.readfile(pidfile) > 0
+end, 3000)
+local gpid = tonumber(vim.fn.readfile(pidfile)[1])
+check(gpid and running(gpid), "the task's setsid child runs")
+vim.cmd("Tasks stop user:tree")
+wait_done("user:tree", 3000)
+t:wait(function()
+  return not running(gpid)
+end, 3000)
+check(not running(gpid), "stopping killed the child in its own session, which ignored SIGTERM")
+
+vim.cmd("Tasks run user:interleave")
+wait_done("user:interleave")
+local r = state.runs["user:interleave"]
+eq(#r.items, 1, "the stderr line was parsed on its own", r.items)
+eq(r.items[1].lnum, 1)
+
+vim.cmd("Tasks run user:flood")
+wait_done("user:flood", 30000)
+local sent = #(t.logs[state.runs["user:flood"].log.id] or "")
+check(sent < 1.5 * 1024 * 1024, "20 MB of output sends a bounded log", sent)
+check(vim.iter(t:log(state.runs["user:flood"].log)):any(function(l)
+  return l:find("not shown", 1, true) ~= nil
+end), "and says what it skipped")
+
 -- No tasks at all.
 vim.cmd.cd(empty)
 panel.setup({ tasks = {} })

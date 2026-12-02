@@ -1,0 +1,326 @@
+-- gui.run and the log model's byte budget, with real processes.
+--   nvim --headless --clean -l crates/nvim-ui/tests/lua/process_spec.lua
+-- Unix only: it uses sh, perl and ps.
+
+local here = vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h")
+vim.opt.rtp:prepend(here .. "/../../runtime")
+
+local t = require("neovim_gpui.testing").start()
+local gui = require("neovim_gpui")
+local process = require("neovim_gpui.process")
+local progress = require("neovim_gpui.progress")
+
+if vim.fn.has("win32") == 1 then
+  print("ok")
+  vim.cmd("qa!")
+end
+
+local failures = 0
+local function test(name, fn)
+  local ok, err = xpcall(fn, debug.traceback)
+  if not ok then
+    failures = failures + 1
+    io.stderr:write("FAIL " .. name .. "\n" .. tostring(err) .. "\n")
+  end
+end
+
+local function eq(a, b, what)
+  if not vim.deep_equal(a, b) then
+    error((what or "") .. "\nexpected " .. vim.inspect(b) .. "\ngot " .. vim.inspect(a), 2)
+  end
+end
+
+local function check(cond, what, extra)
+  if not cond then
+    error(what .. (extra ~= nil and (": " .. vim.inspect(extra)) or ""), 2)
+  end
+end
+
+-- Whether a pid runs (a zombie doesn't: the container's init may not reap).
+local function running(pid)
+  local stat = vim.fn.system({ "ps", "-o", "stat=", "-p", tostring(pid) })
+  return vim.v.shell_error == 0 and not stat:find("Z")
+end
+
+-- A shell command running `script` in a session (and process group) of its
+-- own, as a container or `aoc run` would. macOS has no setsid(1).
+local function detached(script)
+  local file = vim.fn.tempname()
+  vim.fn.writefile(vim.split(script, "\n"), file)
+  return "perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' sh " .. file
+end
+
+local function read_pid(file)
+  vim.wait(3000, function()
+    return vim.fn.filereadable(file) == 1 and #vim.fn.readfile(file) > 0
+  end)
+  return tonumber(vim.fn.readfile(file)[1])
+end
+
+test("lines come per stream, whole, without colours, as a terminal shows them", function()
+  local lines = {}
+  local log = gui.log_model()
+  local job = gui.run({
+    "sh",
+    "-c",
+    [[printf 'a\033[31mb\033[0m\nhal'; printf 'ERR\n' >&2; sleep 0.05; printf 'f\nx\rprog 50%%\rprog 100%%\r\nlast']],
+  }, {
+    log = log,
+    on_line = function(line, stream)
+      lines[#lines + 1] = stream .. ":" .. line
+    end,
+  })
+  local res = job:wait(3000)
+  eq(res, { code = 0, signal = 0 }, "the result")
+  eq(
+    vim.tbl_filter(function(l)
+      return l:match("^stdout")
+    end, lines),
+    { "stdout:ab", "stdout:half", "stdout:prog 100%", "stdout:last" }
+  )
+  check(vim.tbl_contains(lines, "stderr:ERR"), "stderr apart", lines)
+  t:flush()
+  -- The log has it all, both streams, colours and all.
+  eq(t.logs[log.id]:find("\27[31m", 1, true) ~= nil, true, "colours kept in the log")
+  check(t.logs[log.id]:find("ERR", 1, true), "stderr in the log")
+end)
+
+test("a command that can't start ends with an error", function()
+  local got
+  local log = gui.log_model()
+  local job = gui.run({ "no-such-command-xyz" }, {
+    log = log,
+    on_exit = function(res)
+      got = res
+    end,
+  })
+  check(job.error, "job.error is set at once")
+  vim.wait(1000, function()
+    return got
+  end)
+  check(got and got.code == -1 and got.error:find("no%-such%-command%-xyz"), "on_exit has the error", got)
+  t:flush()
+  check(t.logs[log.id]:find("Couldn't start", 1, true), "and the log says so")
+end)
+
+test("a flood is read in batches, keeps the loop free, and sends a bounded log", function()
+  local count = 0
+  local log = gui.log_model()
+  local job = gui.run({ "sh", "-c", "head -c 30000000 /dev/zero | tr '\\0' 'x' | fold -w 100" }, {
+    log = log,
+    on_line = function()
+      count = count + 1
+    end,
+  })
+  local maxgap, last = 0, vim.uv.now()
+  local timer = vim.uv.new_timer()
+  timer:start(10, 10, vim.schedule_wrap(function()
+    local now = vim.uv.now()
+    maxgap = math.max(maxgap, now - last)
+    last = now
+  end))
+  local res = job:wait(60000)
+  timer:stop()
+  timer:close()
+  eq(res and res.code, 0)
+  eq(count, 300000, "every line")
+  check(maxgap < 250, "the loop stayed free", maxgap)
+  t:flush()
+  local sent = #t.logs[log.id]
+  check(sent < 1.2 * 1024 * 1024, "the log sent about its budget", sent)
+  local lines = t:log(log)
+  local marker = vim.iter(lines):find(function(l)
+    return l:find("not shown", 1, true) ~= nil
+  end)
+  check(marker and marker:find("MB not shown"), "it says how much it skipped", marker)
+  eq(lines[#lines], string.rep("x", 100), "and ends with the end")
+end)
+
+test("stopping kills the whole tree, across groups and sessions", function()
+  local pidfile = vim.fn.tempname()
+  local job = gui.run({
+    "sh",
+    "-c",
+    detached("echo $$ > " .. pidfile .. "; while :; do sleep 0.05; done") .. " & sleep 1000",
+  })
+  local pid = read_pid(pidfile)
+  check(pid and running(pid), "the setsid child runs")
+  check(job:stop(), "stop says it stopped")
+  check(not job:stop(), "and only once")
+  local res = job:wait(3000)
+  check(res and res.stopped, "stopped", res)
+  vim.wait(1000, function()
+    return not running(pid)
+  end)
+  check(not running(pid), "the child in its own session is gone")
+end)
+
+test("what ignores SIGTERM gets SIGKILL after the grace period", function()
+  local pidfile = vim.fn.tempname()
+  local job = gui.run({
+    "sh",
+    "-c",
+    detached("trap '' TERM; echo $$ > " .. pidfile .. "; while :; do sleep 0.05; done")
+      .. " & trap '' TERM; while :; do sleep 0.05; done",
+  }, { grace = 300 })
+  local pid = read_pid(pidfile)
+  job:stop()
+  local res = job:wait(3000)
+  eq(res and res.signal, 9, "SIGKILL")
+  vim.wait(1000, function()
+    return not running(pid)
+  end)
+  check(not running(pid), "the stubborn grandchild too")
+end)
+
+test("stopping a flood is quick and drops what's waiting", function()
+  local n = 0
+  local log = gui.log_model()
+  local job = gui.run({ "yes", "flood flood flood flood flood flood flood flood flood" }, {
+    log = log,
+    on_line = function()
+      n = n + 1
+    end,
+  })
+  vim.wait(300)
+  local at
+  vim.defer_fn(function()
+    at = vim.uv.hrtime()
+    job:stop()
+  end, 0)
+  local count_at_stop
+  vim.wait(100, function()
+    return at ~= nil
+  end)
+  count_at_stop = n
+  local res = job:wait(5000)
+  check(res and res.stopped, "stopped")
+  check((vim.uv.hrtime() - at) / 1e6 < 1000, "quickly")
+  eq(n, count_at_stop, "no lines after stop")
+end)
+
+test("stdin, a timeout, write", function()
+  local out = {}
+  gui.run({ "cat" }, {
+    stdin = "hello\nworld",
+    on_line = function(l)
+      out[#out + 1] = l
+    end,
+  }):wait(2000)
+  eq(out, { "hello", "world" })
+  local res = gui.run({ "sleep", "10" }, { timeout = 200 }):wait(3000)
+  check(res and res.timed_out and res.stopped, "timed out", res)
+  out = {}
+  local job = gui.run({ "cat" }, {
+    stdin = true,
+    on_line = function(l)
+      out[#out + 1] = l
+    end,
+  })
+  job:write("one\n")
+  job:write("two")
+  job:write(nil)
+  eq(job:wait(2000).code, 0)
+  eq(out, { "one", "two" })
+end)
+
+test("a progress item that cancels it", function()
+  local job = gui.run({ "sleep", "10" }, { task = { title = "Sleeping" } })
+  vim.wait(50)
+  local list = progress.running()
+  eq(#list, 1)
+  eq(list[1].title, "Sleeping")
+  check(list[1].cancellable, "it can be cancelled")
+  progress.cancel(list[1])
+  local res = job:wait(3000)
+  check(res and res.stopped, "the cancel stopped it")
+  vim.wait(50)
+  eq(#progress.running(), 0, "the item went")
+  -- A failure is reported (unless notify = false).
+  gui.run({ "false" }, { task = { title = "Failing" } }):wait(3000)
+  vim.wait(50)
+  eq(#progress.running(), 0)
+end)
+
+test("quitting stops everything, and SIGKILLs it before Neovim exits", function()
+  local pidfile = vim.fn.tempname()
+  local job = gui.run({
+    "sh",
+    "-c",
+    detached("trap '' TERM; echo $$ > " .. pidfile .. "; while :; do sleep 0.05; done")
+      .. " & trap '' TERM; while :; do sleep 0.05; done",
+  }, { grace = 300 })
+  local pid = read_pid(pidfile)
+  local root = job.pid
+  local t0 = vim.uv.hrtime()
+  process._on_leave()
+  local took = (vim.uv.hrtime() - t0) / 1e6
+  check(took < 1500, "it didn't wait long", took)
+  vim.wait(500, function()
+    return not running(pid) and not running(root)
+  end)
+  check(not running(root), "the job is gone")
+  check(not running(pid), "and its stubborn grandchild")
+end)
+
+test("a log's budget: a burst within it is sent whole, a new burst after a pause gets it again", function()
+  local log = gui.log_model({ max_bytes = 100 })
+  log:append(string.rep("a", 40) .. "\n")
+  log:append(string.rep("b", 40) .. "\n")
+  -- Over: the whole lines that fit go, the rest is held.
+  log:append(string.rep("c", 9) .. "\n" .. string.rep("d", 40) .. "\n")
+  t:flush()
+  eq(t:log(log), { string.rep("a", 40), string.rep("b", 40), string.rep("c", 9) })
+  log:append(string.rep("e", 40) .. "\n")
+  -- It shows what it held when the output pauses.
+  vim.wait(600, function()
+    t:flush()
+    return #t:log(log) > 3
+  end)
+  eq(t:log(log), { string.rep("a", 40), string.rep("b", 40), string.rep("c", 9), string.rep("d", 40), string.rep("e", 40) },
+    "a small tail: nothing skipped")
+  -- Quiet for a second: the budget starts again.
+  vim.wait(1300)
+  log:append(string.rep("f", 90) .. "\n")
+  t:flush()
+  eq(t:log(log)[6], string.rep("f", 90), "sent at once")
+  log:clear()
+  log:append("g\n")
+  t:flush()
+  eq(t:log(log), { "g" }, "clear starts again")
+  -- 0: no budget.
+  local all = gui.log_model({ max_bytes = 0 })
+  all:append(string.rep("x", 3 * 1024 * 1024))
+  t:flush()
+  eq(#t.logs[all.id], 3 * 1024 * 1024)
+end)
+
+test("many appends in one turn go as one change", function()
+  local log = gui.log_model({ max_bytes = 0 })
+  t:flush()
+  local before = #t.batches
+  for i = 1, 20000 do
+    log:append(i .. "\n")
+  end
+  t:flush()
+  local changes = 0
+  for b = before + 1, #t.batches do
+    for _, op in ipairs(t.batches[b]) do
+      if op.op == "model" and op.id == log.id then
+        changes = changes + #op.changes
+      end
+    end
+  end
+  eq(changes, 1)
+  local lines = t:log(log)
+  eq(#lines, 20000)
+  eq(lines[20000], "20000")
+end)
+
+eq(#process._live(), 0, "nothing left running")
+
+if failures > 0 then
+  vim.cmd("cquit 1")
+end
+print("ok")
+vim.cmd("qa!")

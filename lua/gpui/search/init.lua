@@ -513,12 +513,10 @@ end
 
 local function cancel()
   local run = state.run
-  if run and run.proc and run.status == "running" then
+  if run and run.job and run.status == "running" then
     end_progress(run, "cancel")
     run.status = "cancelled"
-    pcall(function()
-      run.proc:kill("sigterm")
-    end)
+    run.job:stop()
   end
 end
 
@@ -595,9 +593,8 @@ local function take(run, line)
     end
     if run.capped then
       push_file(run)
-      pcall(function()
-        run.proc:kill("sigterm")
-      end)
+      -- Enough: what's still coming is dropped.
+      run.job:stop()
     end
   elseif ev.type == "end" then
     push_file(run)
@@ -674,55 +671,33 @@ local function start(force)
   vim.list_extend(args, glob_args(state.include, false))
   vim.list_extend(args, glob_args(state.exclude, true))
   vim.list_extend(args, { "-e", state.query, "--", "." })
-  local function on_out(_, data)
-    if not data then
-      return
-    end
-    vim.schedule(function()
+  local job
+  job = gui.run(args, {
+    cwd = run.root,
+    on_line = function(line, stream)
       if run ~= state.run or run.status ~= "running" then
         return
       end
-      local text = run.rest .. data
-      local last = 1
-      while true do
-        local nl = text:find("\n", last, true)
-        if not nl then
-          break
-        end
-        take(run, text:sub(last, nl - 1))
-        last = nl + 1
+      if stream == "stderr" then
+        table.insert(run.stderr, line .. "\n")
+        return
       end
-      run.rest = text:sub(last)
+      take(run, line)
       schedule_flush(run)
-    end)
-  end
-  local ok, proc = pcall(vim.system, args, {
-    cwd = run.root,
-    stdin = false,
-    stdout = on_out,
-    stderr = function(_, data)
-      if data then
-        table.insert(run.stderr, data)
+    end,
+    on_exit = function(res)
+      if run.job == job and not res.error then
+        finish(run, res)
       end
     end,
-  }, function(obj)
-    vim.schedule(function()
-      -- Let the last stdout chunk land first.
-      vim.schedule(function()
-        if run.rest ~= "" then
-          take(run, run.rest)
-          run.rest = ""
-        end
-        finish(run, obj)
-      end)
-    end)
-  end)
+  })
+  run.job = job
+  local ok, proc = job.error == nil, job.error
   if not ok then
     run.status = "error"
     run.error = tostring(proc)
     tree:set({})
   else
-    run.proc = proc
     vim.defer_fn(function()
       if run ~= state.run or run.status ~= "running" or not (gui and gui.task) then
         return
