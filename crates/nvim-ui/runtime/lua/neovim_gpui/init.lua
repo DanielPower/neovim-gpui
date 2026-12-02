@@ -666,8 +666,9 @@ end
 --- job:write()), log (a log_model), on_output(text, stream), on_line(line,
 --- stream) (whole lines, colours taken out, stdout and stderr apart),
 --- on_exit(res) (res.code, res.signal, res.stopped, res.timed_out,
---- res.error), task (true or { title, text, source, notify }: a progress
---- item that can cancel it), timeout (ms), grace (ms from SIGTERM to
+--- res.error; with task it may return "success"/"failed"/"cancel" or
+--- { status, text } to end the progress item with), task (true or
+--- { title, text, source, notify }: a progress item that can cancel it), timeout (ms), grace (ms from SIGTERM to
 --- SIGKILL; 3000, false never). Returns a job: job:stop(),
 --- job:is_running(), job:write(data), job:wait(ms), job.pid, job.task.
 --- See docs/api/processes.md.

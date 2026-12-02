@@ -18,6 +18,16 @@ local owners = {} -- [id] = fn(status), for tasks started with M.task()
 local seq = 0
 local item
 
+-- nvim_echo without printing: the GUI shows progress in its item (and
+-- drops the message), and headless Neovim (a plugin's tests) would print
+-- every message. The Progress event still fires.
+local function quiet_echo(...)
+  local args = { ... }
+  return vim._with({ silent = true }, function()
+    return pcall(api.nvim_echo, unpack(args))
+  end)
+end
+
 local function gui()
   return require("neovim_gpui")
 end
@@ -64,7 +74,7 @@ end
 
 --- Ask the owner of `t` to stop it.
 function M.cancel(t)
-  pcall(api.nvim_echo, { { t.text } }, false, {
+  quiet_echo({ { t.text } }, false, {
     id = t.id,
     kind = "progress",
     title = t.title,
@@ -201,7 +211,7 @@ function M._on_lsp_progress(data)
     t.message = value.message
   end
   local done = value.kind == "end"
-  local ok, id = pcall(api.nvim_echo, { { t.message or "" } }, false, {
+  local ok, id = quiet_echo({ { t.message or "" } }, false, {
     id = t.id,
     kind = "progress",
     title = t.title ~= "" and (t.name .. ": " .. t.title) or t.name,
@@ -224,7 +234,7 @@ function M._on_lsp_detach(client_id)
     if vim.startswith(key, prefix) then
       lsp[key] = nil
       if t.id then
-        pcall(api.nvim_echo, { { t.message or "" } }, false, {
+        quiet_echo({ { t.message or "" } }, false, {
           id = t.id,
           kind = "progress",
           title = t.title ~= "" and (t.name .. ": " .. t.title) or t.name,
@@ -248,7 +258,7 @@ function M.task(opts)
   }
   local function echo(text, extra)
     local o = vim.tbl_extend("force", base, extra)
-    local ok, id = pcall(api.nvim_echo, { { text or "" } }, false, o)
+    local ok, id = quiet_echo({ { text or "" } }, false, o)
     return ok and id or nil
   end
   local id = echo(opts.text, { status = "running", percent = opts.percent })

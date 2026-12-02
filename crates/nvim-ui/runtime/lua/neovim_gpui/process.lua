@@ -41,10 +41,12 @@ end
 
 local function call(fn, ...)
   if fn then
-    local ok, err = xpcall(fn, debug.traceback, ...)
-    if not ok then
-      report(err)
+    local res = { xpcall(fn, debug.traceback, ...) }
+    if not res[1] then
+      report(res[2])
+      return
     end
+    return unpack(res, 2)
   end
 end
 
@@ -330,12 +332,19 @@ local function drain(job)
     end
     local s = seg[1]
     local text = #seg == 2 and seg[2] or table.concat(seg, "", 2)
+    local seg_text = text
     if job.log then
+      -- Two pipes merged after the fact: when the other stream takes over
+      -- in the middle of a line, it starts a line of its own.
+      if job.log_stream and job.log_stream ~= s and not job.log_bol then
+        text = "\n" .. text
+      end
       job.log:append(text)
+      job.log_stream, job.log_bol = s, text:sub(-1) == "\n"
     end
-    call(job.on_output, text, s)
+    call(job.on_output, seg_text, s)
     if job.on_line and not job.stopped then
-      lines(job, s, text, false)
+      lines(job, s, seg_text, false)
     end
   end
   if job.paused and job.waiting < LOW then
@@ -394,11 +403,19 @@ finish = function(job)
     error = job.error,
   }
   job.result = res
+  -- on_exit may say how it went, for a program that exits 0 when it failed
+  -- (or the other way): a status, or { status = ..., text = ... }.
+  local verdict = call(job.on_exit, res)
   if job.task then
-    local status = job.stopped and "cancel" or (res.code == 0 and "success" or "failed")
-    job.task:done(status, job.error)
+    local status, text = verdict, job.error
+    if type(verdict) == "table" then
+      status, text = verdict.status, verdict.text or text
+    end
+    if not (status == "success" or status == "failed" or status == "cancel") then
+      status = job.stopped and "cancel" or (res.code == 0 and "success" or "failed")
+    end
+    job.task:done(status, text)
   end
-  call(job.on_exit, res)
   -- A SIGKILL to come (after `grace`) keeps its own timer.
 end
 

@@ -36,8 +36,8 @@ gui.button({ icon = "circle-stop", tooltip = "Stop", on_click = function() job:s
 | `log` | a [log model](logs.md): both streams go in as they arrive, colours and all. Its links resolve against `cwd` unless the model has its own |
 | `on_output(text, stream)` | the output as it comes, in batches; `stream` is `"stdout"` or `"stderr"` |
 | `on_line(line, stream)` | whole lines, each stream's apart, without colours or other escapes, as a terminal shows them (after a carriage return, only what follows it). A line over 1 MB is cut |
-| `on_exit(res)` | once it has exited and its output has been handed over: `res.code`, `res.signal`, `res.stopped` (stopped by `job:stop()` or the user), `res.timed_out`, and `res.error` when it couldn't start (then `code` is -1) |
-| `task` | `true` or `{ title, text, source, notify }`: show it in the status bar's [progress item](status-bar.md#progress), from which the user can cancel it. It ends as "success" when the code is 0, "failed" otherwise (with a notification unless `notify = false`), or "cancel" |
+| `on_exit(res)` | once it has exited and its output has been handed over: `res.code`, `res.signal`, `res.stopped` (stopped by `job:stop()` or the user), `res.timed_out`, and `res.error` when it couldn't start (then `code` is -1). With `task`, it can say how the run went: see below |
+| `task` | `true` or `{ title, text, source, notify }`: show it in the status bar's [progress item](status-bar.md#progress), from which the user can cancel it. It ends as "cancel" when stopped, else "success" when the code is 0 and "failed" otherwise (with a notification unless `notify = false`), unless `on_exit` says otherwise |
 | `stdin` | a string to write to its input, or `true` to write with `job:write()` |
 | `timeout` | ms after which it's stopped (`res.timed_out`) |
 | `grace` | ms between SIGTERM and SIGKILL when stopping (3000 by default; `false` never sends SIGKILL) |
@@ -47,6 +47,22 @@ A command is a list of arguments, or a string, which runs with your
 API. If the program can't be started, `gui.run` still returns a job:
 `job.error` says why, the log (if any) shows it, and `on_exit` is called
 with `res.error`.
+
+### When the exit code doesn't say how it went
+
+Some programs exit 0 when they failed (a wrong answer, a test runner without
+`--strict`) and say so only in their output. Read the output, and return
+the result from `on_exit`: `"success"`, `"failed"` or `"cancel"`, or
+`{ status = "failed", text = "wrong answer" }`. The progress item ends with
+that instead of the exit code's verdict:
+
+```lua
+on_exit = function(res)
+  if not res.stopped and wrong then
+    return { status = "failed", text = "wrong answer" }
+  end
+end,
+```
 
 ## The job
 
@@ -65,8 +81,16 @@ handed to your callbacks at most 256 KB per turn of Neovim's event loop,
 so a click (the user pressing Stop) is handled between two batches
 however much output is waiting. When more than 1 MB is waiting the
 program is made to wait for us, as a terminal would, rather than filling
-Neovim's memory. Every line still reaches `on_line`. What the log sends to
+Neovim's memory. Every line still reaches `on_line`, about a microsecond
+each plus what your function does: a program that prints ten million lines
+costs that many calls, spread over turns so Neovim stays usable and Stop
+still works. Keep `on_line` cheap (a `find` or `match` before any real
+work), or stop the command when you've seen what you need. What the log sends to
 the window is bounded by its [byte budget](logs.md#how-much-is-sent).
+
+**Streams stay apart.** In the log, when one stream takes over while the
+other is in the middle of a line, it starts a line of its own, so an
+error on stderr never ends up after half a line of stdout.
 
 **Stopping stops the whole tree.** `job:stop()` sends SIGTERM to the
 command, every process it started (found by parent, whatever process group

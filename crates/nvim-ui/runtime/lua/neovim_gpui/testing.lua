@@ -84,7 +84,43 @@ function M.start()
     currents = {}, -- model id -> the current key (model:set_current)
     opening = {}, -- current items whose parents the window still opens
     unloaded = {}, -- nodes unloaded, which load again if they're open
+    tasks = {}, -- progress messages' tasks, in the order they started
   }, T)
+  -- Progress messages (gui.task, gui.run's task, anyone's nvim_echo with
+  -- kind = "progress"), as the status bar's item gets them, finished ones
+  -- with their last status.
+  local by_id = {}
+  vim.api.nvim_create_autocmd("Progress", {
+    group = vim.api.nvim_create_augroup("neovim_gpui_testing_progress", { clear = true }),
+    callback = function(ev)
+      local d = ev.data or {}
+      if d.id == nil then
+        return
+      end
+      local p = by_id[d.id]
+      if not p then
+        p = { id = d.id }
+        by_id[d.id] = p
+        t.tasks[#t.tasks + 1] = p
+      end
+      local text = d.text
+      if type(text) == "table" then
+        local out = {}
+        for _, c in ipairs(text) do
+          out[#out + 1] = type(c) == "table" and tostring(c[1] or "") or tostring(c)
+        end
+        text = table.concat(out)
+      end
+      p.title = type(d.title) == "string" and d.title or p.title
+      p.source = type(d.source) == "string" and d.source or p.source
+      p.text = type(text) == "string" and text or p.text
+      p.percent = type(d.percent) == "number" and d.percent or p.percent
+      p.status = d.status
+      if type(d.data) == "table" and d.data.cancellable then
+        p.cancellable = true
+      end
+    end,
+  })
   -- Headless Neovim has no external windows: gui.buffer views open as
   -- hidden floats, so the buffer is in a window as it would be in the GUI.
   gui._view_config = {
@@ -752,6 +788,31 @@ function T:menu(model, key)
 end
 
 --- Click a status bar item.
+--- The tasks progress messages reported, in the order they started:
+--- { id, title, text, percent, source, status, cancellable }, status being
+--- "running", "success", "failed" or "cancel" (finished ones stay, with
+--- their last status). `title` (optional) keeps those with that title.
+function T:progress(title)
+  return vim.tbl_filter(function(p)
+    return title == nil or p.title == title
+  end, self.tasks)
+end
+
+--- Cancel a running task from the status bar's progress item, as the user
+--- would: by its title or id. Errors if it isn't running or can't be
+--- cancelled.
+function T:cancel(which)
+  local progress = require("neovim_gpui.progress")
+  for _, task in ipairs(progress.running()) do
+    if task.id == which or task.title == which then
+      assert(task.cancellable, "task " .. tostring(which) .. " can't be cancelled")
+      progress.cancel(task)
+      return
+    end
+  end
+  error("no running task " .. tostring(which))
+end
+
 function T:status_click(id)
   self:flush()
   local op = self.status[id]

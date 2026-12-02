@@ -224,22 +224,50 @@ test("stdin, a timeout, write", function()
   eq(out, { "one", "two" })
 end)
 
-test("a progress item that cancels it", function()
+test("a progress item that cancels it, and ends with how it went", function()
   local job = gui.run({ "sleep", "10" }, { task = { title = "Sleeping" } })
   vim.wait(50)
-  local list = progress.running()
+  local list = t:progress("Sleeping")
   eq(#list, 1)
-  eq(list[1].title, "Sleeping")
+  eq(list[1].status, "running")
   check(list[1].cancellable, "it can be cancelled")
-  progress.cancel(list[1])
+  t:cancel("Sleeping")
   local res = job:wait(3000)
   check(res and res.stopped, "the cancel stopped it")
   vim.wait(50)
   eq(#progress.running(), 0, "the item went")
-  -- A failure is reported (unless notify = false).
-  gui.run({ "false" }, { task = { title = "Failing" } }):wait(3000)
+  eq(t:progress("Sleeping")[1].status, "cancel", "the harness keeps how it ended")
+  -- By the exit code.
+  gui.run({ "false" }, { task = { title = "Failing", notify = false } }):wait(3000)
+  gui.run({ "true" }, { task = { title = "Passing" } }):wait(3000)
   vim.wait(50)
-  eq(#progress.running(), 0)
+  eq(t:progress("Failing")[1].status, "failed")
+  eq(t:progress("Passing")[1].status, "success")
+  -- Or by on_exit, for a program that exits 0 when it failed.
+  gui.run({ "sh", "-c", "echo 'wrong answer'" }, {
+    task = { title = "Wrong", notify = false },
+    on_exit = function()
+      return { status = "failed", text = "wrong answer" }
+    end,
+  }):wait(3000)
+  gui.run({ "false" }, {
+    task = { title = "Fine" },
+    on_exit = function()
+      return "success"
+    end,
+  }):wait(3000)
+  vim.wait(50)
+  eq(t:progress("Wrong")[1].status, "failed")
+  eq(t:progress("Wrong")[1].text, "wrong answer")
+  eq(t:progress("Fine")[1].status, "success")
+end)
+
+test("in the log, a stream taking over mid-line starts a line", function()
+  local log = gui.log_model()
+  gui.run({ "sh", "-c", "printf 'step 18446'; sleep 0.1; echo 'timed out' >&2; sleep 0.1; echo ' more'" }, { log = log })
+    :wait(3000)
+  t:flush()
+  eq(t:log(log), { "step 18446", "timed out", " more" })
 end)
 
 test("quitting stops everything, and SIGKILLs it before Neovim exits", function()

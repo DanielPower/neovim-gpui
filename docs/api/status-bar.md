@@ -114,6 +114,14 @@ For a command, [`gui.run`](processes.md) does all of it: pass `task = {
 title = "cargo test" }` and its item cancels the command, and ends with
 how it went.
 
+**Progress and your own item.** The progress item is for work while it
+runs; it goes when the work ends. Show what lasts (the last run failed, 3
+problems) in your own status item. While a run is in progress, hide your
+item or leave it saying what the last run found, but don't show a spinner
+of your own beside the progress item's. When your result isn't the exit
+code's (a tool that exits 0 on a wrong answer), have `gui.run`'s
+`on_exit` return it, so the progress item and your item agree.
+
 `done` takes `"success"` (the default), `"failed"` or `"cancel"`, and the
 handle does nothing after it. On a Neovim without progress messages (before
 0.12) the handle does nothing at all and its `id` is nil. The bundled Tasks,
