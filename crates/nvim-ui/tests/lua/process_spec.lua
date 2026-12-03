@@ -171,7 +171,8 @@ test("a flood is read in batches, keeps the loop free, and sends a bounded log",
   -- How long each callback the flood puts on the main loop runs, entry to
   -- exit (draining output, the log's ticks): a busy loop or a blocking wait
   -- in one freezes the UI, but the machine stalling the process between
-  -- them (macOS CI does, for 100 ms and more) isn't ours.
+  -- them (macOS CI does, for 100 ms and more) isn't ours. A stall that
+  -- lands inside a callback does count: CI hasn't shown one.
   local maxcb, schedule = 0, vim.schedule
   vim.schedule = function(fn)
     return schedule(function()
