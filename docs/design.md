@@ -197,6 +197,11 @@ The keyboard's location must always be visible.
   buffer tabs. With `tabs = false`, the tabline is back and the current tab
   page has the accent top edge.
 - **Text fields:** `border_strong` hairline, `accent` when focused.
+- **A dock's find field** (`/` in a list): a text field across the bottom
+  of the dock, inset like the rows, with a `muted` `/` before the text, both
+  in the editor's font (it's typed, like the command line). When no row
+  has the text its edge turns `warn` and "No match" shows at its right in
+  `warn`, in the UI font at `small`; the selection doesn't move.
 - **Current item** (`model:set_current`: the symbol under the cursor, the
   paused frame): the row is on `current_bg`, a tint of the accent, with a
   3px `accent` left edge that is part of the row's rounded shape (a left

@@ -144,6 +144,16 @@ CTRL-W h, k or l, CTRL-W p or <Esc> moves back, and CTRL-W c closes the
 dock. In the terminal panel this works while you type too: CTRL-W . sends
 CTRL-W to the shell.
 
+In a dock                                             *neovim-gpui-dock-keys*
+
+  q                      Close the dock (like CTRL-W c).
+  /                      Find a row in the list: typing selects the next
+                         row with the text (smart-case, as 'smartcase'),
+                         <CR> keeps it, <Esc> goes back.
+  n, N                   The next or previous match after a find.
+
+A panel that uses one of these keys itself keeps it (Outline's / filters).
+
 ==============================================================================
 6. Buffer tabs                                             *neovim-gpui-tabs*
 

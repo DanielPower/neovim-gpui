@@ -265,6 +265,28 @@ pub struct DockView {
     focus_reported: Option<String>,
     /// `<C-w>` was pressed: the next key is a window command.
     pending_wincmd: bool,
+    /// The `/` find field, while it's open.
+    find: Option<Find>,
+    /// The last text found with `/`, for `n` and `N`.
+    last_find: Option<String>,
+    /// The find field closed: the keyboard goes back to the dock once it's
+    /// drawn.
+    refocus: bool,
+}
+
+/// `/` in a dock's list: a one-line field at the bottom of the dock whose
+/// text moves the selection to the next row that has it.
+struct Find {
+    field: Entity<TextField>,
+    _subscription: gpui::Subscription,
+    /// The list it searches.
+    list: ListInfo,
+    /// The selection before `/`, which Esc goes back to.
+    origin: Option<String>,
+    /// No row has the text.
+    missing: bool,
+    /// The field still has to be given the keyboard.
+    focus: bool,
 }
 
 /// `{ via = how }`, what a button's on_click gets: `"mouse"` or `"key"`.
@@ -283,6 +305,50 @@ fn capitalize(s: &str) -> String {
         Some(f) => f.to_uppercase().chain(c).collect(),
         None => String::new(),
     }
+}
+
+/// Whether `text` has `query` in it, ignoring case unless the query has
+/// a capital (Vim's 'smartcase').
+fn smart_contains(text: &str, query: &str) -> bool {
+    if query.chars().any(char::is_uppercase) {
+        text.contains(query)
+    } else {
+        text.to_lowercase().contains(query)
+    }
+}
+
+/// Whether a row's visible text (its text, description and cells) has
+/// `query` in it, smart-case.
+fn row_matches(item: &gui_model::model::Item, query: &str) -> bool {
+    let has = |spans: &[Span]| smart_contains(&spans_text(spans), query);
+    has(&item.text) || has(&item.desc) || item.cells.values().any(|c| has(c))
+}
+
+/// The first of `len` rows, from `from` on (or back, if not `forward`),
+/// for which `matches` holds, wrapping past the end. With `skip_from`
+/// the search starts at the row after `from` and comes back to it last,
+/// as `n` does.
+fn find_row(
+    len: usize,
+    from: usize,
+    forward: bool,
+    skip_from: bool,
+    matches: impl Fn(usize) -> bool,
+) -> Option<usize> {
+    if len == 0 {
+        return None;
+    }
+    let from = from.min(len - 1);
+    let first = usize::from(skip_from);
+    (first..first + len)
+        .map(|step| {
+            if forward {
+                (from + step) % len
+            } else {
+                (from + 2 * len - step) % len
+            }
+        })
+        .find(|&ix| matches(ix))
 }
 
 /// Select an item, telling Lua if the selection changed.
@@ -1525,6 +1591,9 @@ impl DockView {
             editor_seen: None,
             focus_reported: None,
             pending_wincmd: false,
+            find: None,
+            last_find: None,
+            refocus: false,
         }
     }
 
@@ -1911,6 +1980,14 @@ impl DockView {
     /// Keys while the dock has focus.
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &event.keystroke;
+        // The find field has the keyboard: it takes its own keys.
+        if self
+            .find
+            .as_ref()
+            .is_some_and(|f| f.field.read(cx).focus_handle.is_focused(window))
+        {
+            return;
+        }
         // A text field in the widget has the keyboard.
         if !self.focus_handle.is_focused(window) {
             self.field_key(k, window, cx);
@@ -2004,9 +2081,203 @@ impl DockView {
             "<C-PageUp>" | "<C-S-Tab>" => self.cycle_tab(false, cx),
             "<S-F10>" => self.row_menu(cx),
             "?" => self.key_help(cx),
+            "q" => {
+                let side = self.side;
+                self.host.update(cx, |h, cx| h.wincmd(Some(side), "c", cx));
+            }
+            "/" => return self.open_find(cx),
+            "n" | "N" => return self.find_next(lhs == "n", cx),
             _ => return false,
         }
         true
+    }
+
+    /// `/`: open the find field for the keyboard's list. Returns whether
+    /// there's a list to find in.
+    fn open_find(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(list) = self.state.borrow().keyboard_list().cloned() else {
+            return false;
+        };
+        self.state.borrow_mut().pending_g = false;
+        let host = self.host.read(cx);
+        let origin = host.selection.get(&list.model).cloned();
+        let (chrome, mono) = (host.chrome, host.mono.clone());
+        let field = cx.new(|cx| {
+            let mut f = TextField::new(false, chrome, cx);
+            f.bare = true;
+            f.font = mono;
+            f.clear_on_submit = false;
+            f
+        });
+        let subscription = cx.subscribe(&field, |this, _, event: &FieldEvent, cx| match event {
+            FieldEvent::Changed(text) => this.find_typed(text, cx),
+            FieldEvent::Submitted(_) => this.close_find(true, cx),
+            FieldEvent::Cancelled => this.close_find(false, cx),
+        });
+        self.find = Some(Find {
+            field,
+            _subscription: subscription,
+            list,
+            origin,
+            missing: false,
+            focus: true,
+        });
+        cx.notify();
+        true
+    }
+
+    /// The find field's text changed: select the first row from the one
+    /// selected before `/` that has it.
+    fn find_typed(&mut self, text: &str, cx: &mut Context<Self>) {
+        let Some(find) = self.find.as_mut() else {
+            return;
+        };
+        let list = find.list.clone();
+        if text.is_empty() {
+            find.missing = false;
+            let origin = find.origin.clone();
+            if let Some(key) = origin {
+                self.select_row(&list, &key, cx);
+            }
+            cx.notify();
+            return;
+        }
+        let origin = find.origin.clone();
+        let found = {
+            let host = self.host.read(cx);
+            host.models.trees.get(&list.model).and_then(|m| {
+                let rows = m.visible_rows();
+                let from = origin
+                    .as_ref()
+                    .and_then(|k| rows.iter().position(|r| &r.key == k))
+                    .unwrap_or(0);
+                find_row(rows.len(), from, true, false, |ix| {
+                    m.item(&rows[ix].key)
+                        .is_some_and(|item| row_matches(item, text))
+                })
+                .map(|ix| rows[ix].key.clone())
+            })
+        };
+        if let Some(find) = self.find.as_mut() {
+            find.missing = found.is_none();
+        }
+        if let Some(key) = found {
+            self.select_row(&list, &key, cx);
+        }
+        cx.notify();
+    }
+
+    /// Close the find field, keeping the selection (Enter) or going back
+    /// to the one before `/` (Esc).
+    fn close_find(&mut self, keep: bool, cx: &mut Context<Self>) {
+        let Some(find) = self.find.take() else {
+            return;
+        };
+        let text = find.field.read(cx).text.clone();
+        if keep {
+            if !text.is_empty() {
+                self.last_find = Some(text);
+            }
+        } else if let Some(key) = &find.origin {
+            self.select_row(&find.list, key, cx);
+        }
+        self.refocus = true;
+        cx.notify();
+    }
+
+    /// `n` and `N` after a find: the next (or previous) row with the text,
+    /// wrapping. Returns whether there was a find to repeat.
+    fn find_next(&mut self, forward: bool, cx: &mut Context<Self>) -> bool {
+        let Some(text) = self.last_find.clone() else {
+            return false;
+        };
+        let Some(list) = self.state.borrow().keyboard_list().cloned() else {
+            return false;
+        };
+        self.state.borrow_mut().pending_g = false;
+        let found = {
+            let host = self.host.read(cx);
+            host.models.trees.get(&list.model).and_then(|m| {
+                let rows = m.visible_rows();
+                let current = host
+                    .selection
+                    .get(&list.model)
+                    .and_then(|k| rows.iter().position(|r| &r.key == k));
+                let (from, skip) = match current {
+                    Some(c) => (c, true),
+                    None => (0, false),
+                };
+                find_row(rows.len(), from, forward, skip, |ix| {
+                    m.item(&rows[ix].key)
+                        .is_some_and(|item| row_matches(item, &text))
+                })
+                .map(|ix| rows[ix].key.clone())
+            })
+        };
+        if let Some(key) = found {
+            self.select_row(&list, &key, cx);
+        }
+        true
+    }
+
+    /// Select a row of a list and scroll it into view.
+    fn select_row(&mut self, list: &ListInfo, key: &str, cx: &mut Context<Self>) {
+        let host = self.host.read(cx);
+        let row = host.ui.row;
+        let ix = host
+            .models
+            .trees
+            .get(&list.model)
+            .and_then(|m| m.visible_rows().iter().position(|r| r.key == key));
+        if let Some(ix) = ix {
+            self.state
+                .borrow_mut()
+                .scroll_to_row(list.model, ix, false, row);
+        }
+        select(&self.host, list, key, cx);
+    }
+
+    /// The find field, at the bottom of the dock: a muted `/` and the
+    /// text, in the warning colour when no row has it.
+    fn find_bar(&self, window: &Window, cx: &App) -> Option<AnyElement> {
+        let find = self.find.as_ref()?;
+        let host = self.host.read(cx);
+        let chrome = host.chrome;
+        let focused = find.field.read(cx).focus_handle.is_focused(window);
+        let edge = if find.missing {
+            chrome.warn
+        } else {
+            crate::textfield::border(chrome, focused)
+        };
+        let prompt = div()
+            .flex_none()
+            .text_color(chrome.muted)
+            .when_some(host.mono.clone(), |d, f| d.font(f))
+            .child("/");
+        let bar = crate::textfield::frame(div(), chrome, edge)
+            .flex()
+            .items_center()
+            .gap(crate::theme::SPACE_1)
+            .child(prompt)
+            .child(div().flex_1().min_w_0().child(find.field.clone()))
+            .when(find.missing, |d| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .text_size(host.ui.small)
+                        .text_color(chrome.warn)
+                        .child("No match"),
+                )
+            });
+        Some(
+            div()
+                .flex_none()
+                .w_full()
+                .px(crate::theme::SPACE_1)
+                .pb(crate::theme::SPACE_1)
+                .child(bar)
+                .into_any_element(),
+        )
     }
 
     /// Show the dock's next (or previous) tab, with the keyboard in it.
@@ -2191,6 +2462,12 @@ impl DockView {
             if state.lists.len() > 1 {
                 entries.push(entry("Next list", "<Tab>", None));
             }
+            if !self.takes_key("/", cx) {
+                entries.push(entry("Find", "/", None));
+            }
+            if self.last_find.is_some() && !self.takes_key("n", cx) {
+                entries.push(entry("Next/previous match", "n/N", Some("n")));
+            }
         }
         let tabs = widget.map_or(0, |_| {
             host.layout
@@ -2210,6 +2487,9 @@ impl DockView {
         };
         entries.push(entry("Back to the editor", "<Esc>", None));
         entries.push(entry("Editor", toward_editor, None));
+        if !self.takes_key("q", cx) {
+            entries.push(entry("Close the panel", "q", None));
+        }
         entries.push(entry("Close the panel", "<C-w>c", None));
         entries
     }
@@ -2661,6 +2941,24 @@ impl Render for DockView {
         });
         self.sync_fields(cx);
         self.take_menu_reply(cx);
+        // The find field opened (it takes the keyboard) or closed (the
+        // dock does). One that lost the keyboard some other way closes.
+        if let Some(find) = self.find.as_mut()
+            && std::mem::take(&mut find.focus)
+        {
+            let handle = find.field.read(cx).focus_handle.clone();
+            handle.focus(window, cx);
+        } else if self
+            .find
+            .as_ref()
+            .is_some_and(|f| !f.field.read(cx).focus_handle.is_focused(window))
+        {
+            self.close_find(true, cx);
+            self.refocus = false;
+        }
+        if std::mem::take(&mut self.refocus) {
+            self.focus_handle.focus(window, cx);
+        }
         // The keyboard was in a field that's gone (the widget changed views)
         // or on the dock itself: it goes to the field that asks for it.
         let lost = focused_field
@@ -2708,6 +3006,7 @@ impl Render for DockView {
         self.report_focus(focused, cx);
         let tab_bar = self.tab_bar(focused, cx);
         let menu = self.context_menu(cx);
+        let find_bar = self.find_bar(window, cx);
         let dock = cx.weak_entity();
         let host = self.host.read(cx);
         let chrome = host.chrome;
@@ -2760,6 +3059,7 @@ impl Render for DockView {
                     .p(px(4.))
                     .child(body),
             )
+            .children(find_bar)
             .child({
                 // Where the dock is, for the key help.
                 let state = self.state.clone();
@@ -2771,5 +3071,111 @@ impl Render for DockView {
                 .size_full()
             })
             .children(menu)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gui_model::model::{Change, Item, TreeModel};
+
+    fn item(key: &str) -> Item {
+        Item {
+            key: key.into(),
+            text: vec![Span::plain(key)],
+            ..Default::default()
+        }
+    }
+
+    /// The keys of the rows `/` finds `query` in, from `from`.
+    fn find(rows: &[&str], from: usize, forward: bool, skip: bool, query: &str) -> Option<String> {
+        let items: Vec<Item> = rows.iter().map(|r| item(r)).collect();
+        find_row(items.len(), from, forward, skip, |ix| {
+            row_matches(&items[ix], query)
+        })
+        .map(|ix| items[ix].key.clone())
+    }
+
+    #[test]
+    fn find_is_smart_case() {
+        assert!(smart_contains("README.md", "readme"));
+        assert!(smart_contains("README.md", "README"));
+        assert!(!smart_contains("readme.md", "README"));
+        assert!(!smart_contains("Readme.md", "readMe"));
+        assert!(smart_contains("Straße", "straße"));
+    }
+
+    #[test]
+    fn find_starts_at_the_selection_and_wraps() {
+        let rows = ["main.rs", "lib.rs", "dock.rs", "Cargo.toml", "host.rs"];
+        // From the selection itself, then on.
+        assert_eq!(
+            find(&rows, 2, true, false, ".rs").as_deref(),
+            Some("dock.rs")
+        );
+        assert_eq!(
+            find(&rows, 3, true, false, ".rs").as_deref(),
+            Some("host.rs")
+        );
+        // Past the end, back to the top.
+        assert_eq!(
+            find(&rows, 4, true, false, "lib").as_deref(),
+            Some("lib.rs")
+        );
+        assert_eq!(
+            find(&rows, 0, true, false, "cargo").as_deref(),
+            Some("Cargo.toml")
+        );
+        assert_eq!(find(&rows, 0, true, false, "Main"), None);
+        assert_eq!(find(&rows, 0, true, false, "zzz"), None);
+        assert_eq!(find(&[], 0, true, false, "a"), None);
+    }
+
+    #[test]
+    fn n_and_shift_n_step_past_the_selection() {
+        let rows = ["a.rs", "b.md", "c.rs", "d.md", "e.rs"];
+        // n: the next match after the selection, wrapping.
+        assert_eq!(find(&rows, 0, true, true, ".rs").as_deref(), Some("c.rs"));
+        assert_eq!(find(&rows, 4, true, true, ".rs").as_deref(), Some("a.rs"));
+        // N: the one before it, wrapping.
+        assert_eq!(find(&rows, 2, false, true, ".rs").as_deref(), Some("a.rs"));
+        assert_eq!(find(&rows, 0, false, true, ".rs").as_deref(), Some("e.rs"));
+        // The only match comes back to itself.
+        assert_eq!(find(&rows, 1, true, true, "b.md").as_deref(), Some("b.md"));
+        assert_eq!(find(&rows, 1, false, true, "b.md").as_deref(), Some("b.md"));
+    }
+
+    #[test]
+    fn find_reads_the_description_and_cells() {
+        let mut it = item("x");
+        it.desc = vec![Span::plain("src/app")];
+        it.cells
+            .insert("status".into(), vec![Span::plain("Failed")]);
+        assert!(row_matches(&it, "app"));
+        assert!(row_matches(&it, "failed"));
+        assert!(!row_matches(&it, "passed"));
+    }
+
+    #[test]
+    fn find_skips_rows_in_collapsed_folders() {
+        let mut m = TreeModel::new();
+        let folder = |key: &str, expanded: bool, children: Vec<Item>| Item {
+            has_children: true,
+            expanded,
+            children: Some(children),
+            ..item(key)
+        };
+        m.apply(Change::Set(vec![
+            folder("closed", false, vec![item("closed/target.rs")]),
+            folder("open", true, vec![item("open/target.rs")]),
+        ]));
+        let rows = m.rows().to_vec();
+        let found = find_row(rows.len(), 0, true, false, |ix| {
+            row_matches(m.item(&rows[ix].key).unwrap(), "target")
+        });
+        assert_eq!(
+            found.map(|ix| rows[ix].key.as_str()),
+            Some("open/target.rs")
+        );
     }
 }
