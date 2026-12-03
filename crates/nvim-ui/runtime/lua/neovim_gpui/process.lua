@@ -231,7 +231,7 @@ local function groups(pid)
     return nil
   end
   local ok, res = pcall(function()
-    return vim.system({ "ps", "-o", "pgid=,tpgid=", "-p", tostring(pid) }, { text = true }):wait(2000)
+    return vim.system({ "ps", "-o", "pgid=,tpgid=", "-p", tostring(pid) }, { text = true }):wait(500)
   end)
   if not ok or res.code ~= 0 then
     return nil
@@ -243,17 +243,17 @@ end
 -- What a shell at `pid` runs in the foreground, by name, or nil at its
 -- prompt: the terminal's foreground process group, when it isn't the
 -- shell's own, so background children (`cmd &`, a prompt's gitstatusd)
--- don't count. On Windows, which has no process groups: any child that's
--- alive. A shell started from it is looked into the same way.
+-- don't count. On Windows, which has no process groups, or when ps can't
+-- say: any child that's alive. A shell started from it is looked into the
+-- same way.
 local function shell_foreground(pid, depth)
   depth = depth or 0
-  if not is_win then
-    local pgrp, fg = groups(pid)
-    if not pgrp then
-      -- Gone (it exited as we looked), or ps couldn't say.
-      return nil
-    end
-    if not fg or fg <= 0 or fg == pgrp then
+  local pgrp, fg = groups(pid)
+  if pgrp or is_linux then
+    -- On Linux no /proc entry means it's gone. Elsewhere, when ps can't
+    -- say (it failed or timed out), fall through to the child check
+    -- below, which errs towards asking.
+    if not pgrp or not fg or fg <= 0 or fg == pgrp then
       return nil
     end
     local name = M.name(fg)
