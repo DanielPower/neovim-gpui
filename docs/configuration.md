@@ -41,6 +41,12 @@ end
 
 `hover` is read each time a hover opens, so it can change at any time.
 
+`vim.g` returns a copy of a table, so `vim.g.neovim_gpui.tabs = false`
+does nothing: set the whole table, or copy it, change the copy and assign
+it back. Mistakes (an unknown option, a wrong type or value) show one
+warning at startup, as do mistakes in a bundled plugin's `setup()`;
+`:checkhealth neovim_gpui` lists those in `vim.g.neovim_gpui` too.
+
 ## noice.nvim and other command line plugins
 
 [noice.nvim](https://github.com/folke/noice.nvim) draws the command line,

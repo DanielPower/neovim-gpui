@@ -61,6 +61,10 @@ Set `vim.g.neovim_gpui` to a table; it's read after startup.
 
 The editor's font is 'guifont'.
 
+`vim.g` returns a copy, so `vim.g.neovim_gpui.tabs = false` does nothing:
+set the whole table. Mistakes in it, and in a bundled plugin's setup(),
+warn at startup; |neovim-gpui-health| lists those in it too.
+
                                                       *neovim-gpui-noice*
 For noice.nvim, turn off the app's command line, messages and completion
 menu: >lua
@@ -170,7 +174,8 @@ docs/plugins.md.
 8. Health                                                *neovim-gpui-health*
 
 `:checkhealth neovim_gpui` checks the Neovim version, the clipboard,
-|g:neovim_gpui|, your layout (and widgets it lists that no plugin made),
+|g:neovim_gpui|, your layout (widgets it lists that are still waiting to load, with the
+id it may have meant),
 the fonts 'guifont' names that aren't installed (and the one used instead),
 and that the bundled plugins load. It also says which environment Neovim
 runs in, and why (|neovim-gpui-environment|).

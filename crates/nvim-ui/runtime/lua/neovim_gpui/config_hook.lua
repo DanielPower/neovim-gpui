@@ -383,6 +383,8 @@ end
 local function on_enter()
   add_runtime()
   local config = vim.g.neovim_gpui
+  -- Mistakes in it warn (once per Neovim), but never stop startup.
+  pcall(function() require("neovim_gpui.options").check_config(config) end)
   if type(config) ~= "table" then config = {} end
   if config.default_mappings ~= false then
     default_mappings()

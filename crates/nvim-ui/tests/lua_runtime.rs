@@ -1102,7 +1102,10 @@ fn help_and_health_are_on_the_runtimepath() {
     let text = gui.lua("return table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), '\\n')");
     let text = text.as_str().unwrap();
     assert!(text.contains("No layout is set"), "{text}");
-    assert!(text.contains("Unknown option \"densty\""), "{text}");
+    assert!(
+        text.contains("g:neovim_gpui.densty: unknown option (did you mean density?)"),
+        "{text}"
+    );
     assert!(!text.contains("Not running inside"), "{text}");
     // Started by the test, not through `SpawnConfig::resolve`.
     assert!(text.contains("Not known: the app didn't start"), "{text}");
@@ -1175,7 +1178,7 @@ fn help_and_health_are_on_the_runtimepath() {
     let text = gui.lua("return table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), '\\n')");
     let text = text.as_str().unwrap();
     assert!(!text.contains("still draws"), "{text}");
-    assert!(!text.contains("Unknown option"), "{text}");
+    assert!(!text.contains("unknown option"), "{text}");
     gui.lua(
         "vim.cmd('bwipeout') \
          vim.g.neovim_gpui = { native_ui = false, ext_popupmenu = true }",
@@ -3372,6 +3375,13 @@ fn same_named_folders_get_their_parents() {
     );
 }
 
+/// `check_opts`, `g:neovim_gpui` and the bundled plugins' `setup()` warn
+/// about mistakes (#125).
+#[test]
+fn option_mistakes_warn_once() {
+    run_spec("crates/nvim-ui/tests/lua/options_spec.lua");
+}
+
 #[test]
 fn progress_messages_show_in_the_status_bar() {
     run_spec("crates/nvim-ui/tests/lua/progress_spec.lua");
@@ -3594,4 +3604,26 @@ fn a_layout_module_reloads_when_saved_and_keeps_the_last_good_one() {
 fn temp_dir() -> std::path::PathBuf {
     let dir = std::env::temp_dir();
     dir.canonicalize().unwrap_or(dir)
+}
+
+/// `:checkhealth neovim_gpui` suggests the id a layout meant: module names
+/// have underscores, widget ids hyphens (#125).
+#[test]
+fn health_suggests_the_widget_id_a_layout_meant() {
+    let Some(gui) = start() else { return };
+    gui.lua("require('neovim_gpui').layout({ left = { 'file_tree', 'nothing-like-it' } })");
+    gui.lua("vim.cmd('checkhealth neovim_gpui')");
+    let text = gui.lua("return table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), '\\n')");
+    let text = text.as_str().unwrap();
+    assert!(
+        text.contains(
+            "Waiting for these widgets the layout lists (fine if they load lazily): \
+             file_tree (did you mean file-tree?), nothing-like-it."
+        ),
+        "{text}"
+    );
+    // Waiting isn't a mistake.
+    let layout = text.split("Layout ~").nth(1).unwrap();
+    let layout = layout.split("Font ~").next().unwrap();
+    assert!(!layout.contains("WARNING"), "{text}");
 }

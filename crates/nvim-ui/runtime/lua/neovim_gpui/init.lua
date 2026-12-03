@@ -1213,6 +1213,21 @@ function M._open_path(path, anchor)
 end
 
 --- The ids of all widgets, sorted.
+--- Check a plugin's setup() options against its defaults: unknown keys
+--- (with a "did you mean" for a near miss) and values of the wrong type,
+--- one level into tables of named fields. Each problem warns once per
+--- Neovim, and this never throws. `extra` names options with no default
+--- (true for any value, or the types they take) or overrides a default's
+--- type. Returns the problems.
+---@param name string e.g. "myplugin.setup"
+---@param defaults table
+---@param opts any
+---@param extra? table<string, true|string|string[]>
+---@return string[]
+function M.check_opts(name, defaults, opts, extra)
+  return require("neovim_gpui.options").check(name, defaults, opts, extra)
+end
+
 function M.widget_ids()
   local ids = vim.tbl_keys(widgets)
   table.sort(ids)

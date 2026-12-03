@@ -239,6 +239,10 @@ pub const RUNTIME: &[(&str, &str)] = &[
         "neovim_gpui.health",
         include_str!("../runtime/lua/neovim_gpui/health.lua"),
     ),
+    (
+        "neovim_gpui.options",
+        include_str!("../runtime/lua/neovim_gpui/options.lua"),
+    ),
 ];
 
 mod bundled {

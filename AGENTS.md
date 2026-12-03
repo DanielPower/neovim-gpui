@@ -37,8 +37,11 @@ bundled plugins' screenshots in `plugins/README.md` (`plugin-*` shots).
 
 `doc/neovim-gpui.txt` (`:help neovim-gpui`) is a short version of the
 docs: keep its options, commands and keys in step with
-`docs/configuration.md`, and the options `:checkhealth neovim_gpui` knows
-(`crates/nvim-ui/runtime/lua/neovim_gpui/health.lua`) too.
+`docs/configuration.md`, and the options the startup warning and
+`:checkhealth neovim_gpui` check (`OPTIONS` in
+`crates/nvim-ui/runtime/lua/neovim_gpui/options.lua`) too. A bundled
+plugin's `setup()` checks its options against its defaults table
+(`gui.check_opts`): an option with no default goes in its `extra` table.
 
 ## Building and testing
 

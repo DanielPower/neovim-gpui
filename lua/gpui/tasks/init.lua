@@ -1262,6 +1262,14 @@ function M._state()
 end
 
 function M.setup(opts)
+  -- Warn about unknown options and wrong types (once; never throws).
+  local has_gui, gpui = pcall(require, "neovim_gpui")
+  if has_gui and gpui.check_opts then
+    gpui.check_opts("gpui.tasks.setup", config, opts, {
+      -- A list or a map of name -> spec.
+      tasks = "table",
+    })
+  end
   config = vim.tbl_deep_extend("force", config, opts or {})
   if opts and opts.tasks then
     config.tasks = opts.tasks

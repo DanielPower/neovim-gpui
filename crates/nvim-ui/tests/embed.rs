@@ -1599,3 +1599,52 @@ fn a_focused_float_keeps_the_title_of_the_window_behind_it() {
     let state = settled_state(&rx, 200);
     assert_eq!(state.buftype, "terminal");
 }
+
+/// #125: mistakes in `g:neovim_gpui` show one warning at startup, listing
+/// them all, and startup carries on. The hook running again (`:connect`)
+/// doesn't say it twice.
+#[test]
+fn a_mistaken_config_warns_once_and_still_starts() {
+    let Some((nvim, rx)) =
+        spawn_hooked("lua vim.g.neovim_gpui = { densty = 'compact', hover = 0.8, tabs = false }")
+    else {
+        eprintln!("skipping: no nvim");
+        return;
+    };
+    // The config still reaches the app.
+    let config = count_notes(&rx, &[nvim_ui::CONFIG_NOTIFICATION], 1000);
+    assert_eq!(config, [1]);
+    let messages = || {
+        lua(&nvim, "return vim.fn.execute('messages')")
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let text = messages();
+    assert_eq!(
+        text.matches("g:neovim_gpui has mistakes").count(),
+        1,
+        "{text}"
+    );
+    assert!(
+        text.contains("g:neovim_gpui.densty: unknown option (did you mean density?)"),
+        "{text}"
+    );
+    assert!(
+        text.contains("g:neovim_gpui.hover: expected boolean|table, got number"),
+        "{text}"
+    );
+    assert!(text.contains(":checkhealth neovim_gpui"), "{text}");
+    assert!(!text.contains("tabs"), "{text}");
+
+    let info = block_on(nvim.get_api_info()).expect("api info");
+    block_on(nvim.install_config_hook(info.channel_id)).expect("hook again");
+    let config = count_notes(&rx, &[nvim_ui::CONFIG_NOTIFICATION], 500);
+    assert_eq!(config, [1]);
+    let text = messages();
+    assert_eq!(
+        text.matches("g:neovim_gpui has mistakes").count(),
+        1,
+        "{text}"
+    );
+}

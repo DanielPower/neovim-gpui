@@ -47,6 +47,31 @@ Big or fast-changing content (lists, trees, logs, streamed Markdown) lives
 in a model that you update in place, so only what changed is sent to the
 window.
 
+## Checking setup() options
+
+`gui.check_opts(name, defaults, opts, extra)` checks the table a user
+passed to your `setup()` against your defaults, and warns once per Neovim
+about each mistake, worded as `vim.validate` words them:
+
+```lua
+local config = { debounce = 150, sources = { git = true } }
+
+function M.setup(opts)
+  gui.check_opts("myplugin.setup", config, opts, { on_open = "function" })
+  config = vim.tbl_deep_extend("force", config, opts or {})
+end
+```
+
+`myplugin.setup({ debounse = 100 })` warns
+`myplugin.setup: debounse: unknown option (did you mean debounce?)`. A
+value of a different type from its default warns (`expected number, got
+string`), and so does a key in a table of named fields one level down
+(`sources.gti`); lists and empty tables take anything. `extra` names the
+options with no default (`nil` isn't a key), or changes what one takes:
+`true` for anything, a type name, or a list of them that may have `values`
+(`{ "string", values = { "top", "cursor" } }`) or `fields`. It returns the
+problems, and never throws.
+
 ## Reference
 
 | Page | |
