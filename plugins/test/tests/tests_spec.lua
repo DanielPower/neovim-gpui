@@ -211,6 +211,7 @@ check(not t.status[ID].busy, "the status item isn't busy")
 check(not t.status.progress, "the progress item goes")
 eq(plain(t.status[ID].text), " 1   2", "the status item counts")
 eq(t.status[ID].text[1].hl, "gui.error")
+eq({ t:badge(ID) }, { "1", "gui.error" }, "the failure on the tab")
 check(not t:find(ID, { t = "button", tooltip = "Run failed tests again" }).disabled, "something failed")
 
 -- Diagnostics: the failure is in a file that isn't open, so the panel

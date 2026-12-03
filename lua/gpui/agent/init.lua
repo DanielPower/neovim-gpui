@@ -68,6 +68,7 @@ local config = {
 local gui
 local widget
 local attention -- the status item for threads that wait on you
+local tab_dot = false -- the panel's tab shows that a thread waits on you
 
 -- The panel, whichever thread it shows.
 local state = {
@@ -688,6 +689,12 @@ update_attention = function()
     if (T ~= cur or not (widget and widget.visible)) and waiting(T) then
       table.insert(list, T)
     end
+  end
+  -- A dot on the panel's tab too, for a dock that shows another tab.
+  local dot = #list > 0
+  if widget and tab_dot ~= dot then
+    tab_dot = dot
+    widget:update({ badge = dot, badge_hl = dot and "gui.warn" or false })
   end
   if #list == 0 then
     if attention then

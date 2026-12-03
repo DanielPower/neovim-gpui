@@ -817,12 +817,24 @@ local function update_progress(running, c)
   end
 end
 
+-- The count on the panel's dock tab, sent only when it changes.
+local tab_badge = {}
+local function set_badge(badge, hl)
+  if widget and (tab_badge[1] ~= badge or tab_badge[2] ~= hl) then
+    tab_badge = { badge, hl }
+    widget:update({ badge = badge or false, badge_hl = hl or false })
+  end
+end
+
 local function update_status()
   if not gui then
     return
   end
   local c = total_counts()
   local running = any_running()
+  -- Failures on the tab, so they show with the panel closed or behind
+  -- another tab.
+  set_badge(c.failed > 0 and c.failed or nil, c.failed > 0 and "gui.error" or nil)
   -- The progress item shows a run (and can stop it) without our own item.
   update_progress(running, c)
   if not config.status then

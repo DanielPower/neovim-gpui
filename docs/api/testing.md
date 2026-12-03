@@ -48,6 +48,7 @@ assert(t:find("my-plugin.panel", { t = "text", text = "Day 1" }))
 | `t:link(model, path, line, col)` | click a source location in a log, as if it were in the text |
 | `t:md_link(id, url, want)` | click a link in the widget's `gui.markdown` (the first, or the one matching `want`): `on_link`, or the default; returns `"on_link"`, `"web"`, `"anchor"` or `"path"` |
 | `t:notices()`, `t:notice_click(label)` | the `gui.notify` notifications showing (`{ id, text, level, actions }`), and clicking a button on one |
+| `t:badge(id)` | the badge on the widget's dock tab: its text (or `true` for a dot) and highlight group, or `nil` |
 | `t:status_click(id)` | click a status bar item |
 | `t:progress(title)`, `t:cancel(title_or_id)` | the tasks reported as progress messages (`gui.task`, `gui.run`'s `task`), in the order they started, with `{ id, title, text, percent, source, status, cancellable }` (finished ones keep their last status: `"success"`, `"failed"` or `"cancel"`), and cancelling one from the progress item as the user would |
 | `t:answer(answer)` | answer the oldest `vim.ui.select` (an index) or `vim.ui.input` (text) waiting, or cancel it with `nil` |

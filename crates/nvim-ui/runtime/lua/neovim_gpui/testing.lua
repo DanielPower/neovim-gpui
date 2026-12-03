@@ -320,6 +320,20 @@ function T:ops(kind)
   return out
 end
 
+--- The badge on a widget's dock tab, as the GUI last got it: the count as
+--- text (or true for a dot) and its highlight group, or nil.
+function T:badge(widget)
+  local last
+  for _, op in ipairs(self:ops("widget")) do
+    if op.id == widget then
+      last = op
+    end
+  end
+  if last then
+    return last.badge, last.badge_hl
+  end
+end
+
 --- The widget's element tree as the GUI last got it: functions are
 --- { ["$fn"] = id } and text props are chunks (see testing.plain).
 function T:tree(widget)

@@ -398,8 +398,29 @@ local function open_diag(d, focus)
   end
 end
 
+-- The count on the panel's dock tab, sent only when it changes.
+local tab_badge = {}
+local function set_badge(badge, hl)
+  if widget and (tab_badge[1] ~= badge or tab_badge[2] ~= hl) then
+    tab_badge = { badge, hl }
+    widget:update({ badge = badge or false, badge_hl = hl or false })
+  end
+end
+
 local function update_status()
-  if not config.status or not gui then
+  if not gui then
+    return
+  end
+  -- On the tab: how many run, or a red dot for a failure you haven't seen.
+  local running = #any_running()
+  if running > 0 then
+    set_badge(running)
+  elseif state.failed_unseen then
+    set_badge(true, "gui.error")
+  else
+    set_badge(nil)
+  end
+  if not config.status then
     return
   end
   -- Runs reported as progress messages show in the shared progress item.

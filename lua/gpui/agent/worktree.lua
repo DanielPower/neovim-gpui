@@ -162,23 +162,31 @@ function M.setup(wt, setup, done)
     return done(true, table.concat(log, "\n"))
   end
   table.insert(log, "$ " .. setup.run)
-  local shell = vim.o.shell ~= "" and vim.o.shell or "sh"
-  vim.system({ shell, "-c", setup.run }, {
+  -- With gui.run: `npm install` can take minutes, so it shows as progress
+  -- the user can cancel, and stopping it stops everything it started.
+  local out = {}
+  require("neovim_gpui").run(setup.run, {
     cwd = wt.path,
-    text = true,
     env = { NEOVIM_GPUI_WORKTREE = wt.path, NEOVIM_GPUI_MAIN_CHECKOUT = wt.root },
-  }, function(res)
-    vim.schedule(function()
-      local out = vim.trim((res.stdout or "") .. (res.stderr or ""))
-      if out ~= "" then
-        table.insert(log, out)
+    on_output = function(text)
+      out[#out + 1] = text
+    end,
+    task = { title = "Worktree setup", text = setup.run, source = "gpui.agent", notify = false },
+    on_exit = function(res)
+      local text = vim.trim(require("neovim_gpui").strip_ansi(table.concat(out)))
+      if text ~= "" then
+        table.insert(log, text)
       end
-      if res.code ~= 0 then
+      if res.error then
+        table.insert(log, res.error)
+      elseif res.stopped then
+        table.insert(log, "Stopped")
+      elseif res.code ~= 0 then
         table.insert(log, "Exited " .. res.code)
       end
-      done(res.code == 0, table.concat(log, "\n"))
-    end)
-  end)
+      done(res.code == 0 and not res.stopped, table.concat(log, "\n"))
+    end,
+  })
 end
 
 --- What the thread's branch changed since it left its base: files it

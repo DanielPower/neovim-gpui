@@ -600,11 +600,11 @@ local function editor()
             actions.run(r, text)
           end,
         }),
+        -- An icon, so the count field keeps room in a narrow dock.
         gui.button({
-          label = "Run on lines…",
           icon = "list",
           key = "L",
-          tooltip = "Run on each line of a range or the visual selection",
+          tooltip = "Run on lines: each line of a range or the visual selection",
           disabled = recording,
           on_click = function()
             actions.run_on_lines(r)

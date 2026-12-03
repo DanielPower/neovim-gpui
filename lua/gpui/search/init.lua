@@ -74,7 +74,30 @@ local state = {
   reps = nil, -- regex replacements: { key, files = { path -> true }, at = { path -> { lnum -> { col -> text } } } }
   reveal_first = false, -- select the first match when it arrives
   reveal_key = nil, -- or this row, if it comes back (after a replace)
+  -- What each field held when it was used (Enter, or a result opened),
+  -- oldest first: Up and Down in the field walk it.
+  history = { query = {}, replace = {}, include = {}, exclude = {} },
 }
+
+local HISTORY_MAX = 50
+
+-- Note what's in the fields now in their histories.
+local function remember()
+  for name, list in pairs(state.history) do
+    local text = state[name]
+    if text ~= "" and list[#list] ~= text then
+      for i = #list, 1, -1 do
+        if list[i] == text then
+          table.remove(list, i)
+        end
+      end
+      list[#list + 1] = text
+      if #list > HISTORY_MAX then
+        table.remove(list, 1)
+      end
+    end
+  end
+end
 
 local run_id = 0
 local timer -- debounce
@@ -1299,8 +1322,10 @@ local function field(name, props)
   end
   props.on_submit = function(text)
     state[name] = text
+    remember()
     to_results()
   end
+  props.history = state.history[name]
   return gui.input(props)
 end
 
@@ -1397,6 +1422,7 @@ local function body()
       end
     end,
     on_open = function(args)
+      remember()
       open_item(args.item, args.via == "key")
     end,
     on_near_end = function()

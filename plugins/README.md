@@ -190,8 +190,9 @@ kinds. `:Outline` focuses it.
 
 Project-wide search and replace with ripgrep, as you type, in Neovim's
 current directory. Toggles for match case (`Alt+c`), whole word (`Alt+w`)
-and regex (`Alt+r`), and fields for files to include and exclude. Enter
-opens a match and `j`/`k` preview each. With a replacement, rows show the
+and regex (`Alt+r`), and fields for files to include and exclude; Up and
+Down in a field bring back earlier searches. Enter opens a match and
+`j`/`k` preview each. With a replacement, rows show the
 old text struck through beside the new (`$1`, `${name}` for groups); `r`
 replaces a line or file, `R` everything, `x` dismisses a row. Replacing
 goes through buffers, so `u` undoes it in an open file.
@@ -205,8 +206,8 @@ Every register that holds something, labelled with what it is, with the
 one being recorded marked live. Select one to edit it below: macros as
 keys in Neovim's notation (`ciw"<C-r>""<Esc>w`), others as text (`m`
 switches). Save writes it back, keeping it charwise, linewise or
-blockwise. Run plays it (a count of times); Run on lines… plays it on each
-line of a selection or range.
+blockwise. Run plays it (a count of times); Run on lines (the list
+button, `L`) plays it on each line of a selection or range.
 
 Keys: `p`/`P` paste, `@` run, `L` run on lines, `y` copy, `X` clear, `R`
 refresh. `:Registers` focuses it.

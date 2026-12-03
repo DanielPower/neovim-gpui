@@ -475,5 +475,18 @@ panel._config().rg = "rg"
 press("Search again")
 check(summary(), "back")
 
+----------------------------------------------------------------------------
+-- History: Enter remembers what the fields held, for Up and Down
+----------------------------------------------------------------------------
+typ("Search", "first", true)
+typ("Search", "second", true)
+typ("Search", "first", true)
+local q = t:find(ID, function(el)
+  return el.t == "input" and plain(el.placeholder or "") == "Search"
+end)
+local h = q.history or {}
+check(h[#h] == "first" and h[#h - 1] == "second" and not vim.tbl_contains(vim.list_slice(h, 1, #h - 1), "first"),
+  "the query's history, newest last, no repeats", h)
+
 vim.fn.delete(dir, "rf")
 print("search_spec: all passed")

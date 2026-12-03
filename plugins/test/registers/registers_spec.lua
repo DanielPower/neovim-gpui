@@ -160,7 +160,7 @@ assert(vim.fn.getreg("a") == "A;\27")
 
 step("run on lines: a range from the prompt")
 set_lines({ "1", "2", "3", "4" })
-t:click(ID, { label = "Run on lines…" })
+t:click(ID, { icon = "list", key = "L" })
 local p = t:answer("2,3")
 assert(p.input, vim.inspect(p))
 assert(vim.deep_equal(lines(), { "1", "2;", "3;", "4" }), vim.inspect(lines()))

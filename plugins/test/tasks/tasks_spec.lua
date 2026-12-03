@@ -452,10 +452,12 @@ check(notices[1].text:match("^make fail: failed in"), "it says what failed", not
 eq(notices[1].level, vim.log.levels.ERROR)
 t:flush()
 eq(t.status[ID].icon, "circle-x", "a failed status item while the panel is hidden")
+eq({ t:badge(ID) }, { true, "gui.error" }, "and a red dot on the tab")
 t:notice_click("Show")
 t:show(ID)
 t:flush()
 check(not t.status[ID], "showing the panel clears it")
+eq({ t:badge(ID) }, {}, "and the dot")
 eq(state.selected, "make:fail", "and selects the task")
 
 ----------------------------------------------------------------------------

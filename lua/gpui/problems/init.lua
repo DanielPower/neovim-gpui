@@ -448,12 +448,29 @@ local function rebuild()
   follow_cursor()
 end
 
+-- The count on the panel's dock tab, sent only when it changes.
+local tab_badge = {}
+local function set_badge(badge, hl)
+  if widget and (tab_badge[1] ~= badge or tab_badge[2] ~= hl) then
+    tab_badge = { badge, hl }
+    widget:update({ badge = badge or false, badge_hl = hl or false })
+  end
+end
+
 local function update_status()
+  local c = vim.diagnostic.count(nil)
+  local e, w = c[sev.ERROR] or 0, c[sev.WARN] or 0
+  -- Like VS Code: the errors on the tab, else the warnings.
+  if e > 0 then
+    set_badge(e, "gui.error")
+  elseif w > 0 then
+    set_badge(w, "gui.warn")
+  else
+    set_badge(nil)
+  end
   if not status then
     return
   end
-  local c = vim.diagnostic.count(nil)
-  local e, w = c[sev.ERROR] or 0, c[sev.WARN] or 0
   local other = (c[sev.INFO] or 0) + (c[sev.HINT] or 0)
   local tip
   if e + w + other == 0 then
