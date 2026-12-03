@@ -14,6 +14,8 @@
 
 local M = {}
 
+local say = require("gpui.message")
+
 local api = vim.api
 
 local config = {
@@ -1085,7 +1087,7 @@ local function apply(run, targets)
     msg = "Nothing replaced"
   end
   if #errors > 0 then
-    vim.notify(msg .. "\nFailed in:\n" .. table.concat(errors, "\n"), vim.log.levels.ERROR)
+    say("Search", msg .. "\nFailed in:\n" .. table.concat(errors, "\n"), vim.log.levels.ERROR)
   elseif #unsaved > 0 then
     local names = vim.tbl_map(function(p)
       return vim.fn.fnamemodify(p, ":t")
@@ -1113,9 +1115,9 @@ local function apply(run, targets)
       }
     )
   elseif skipped > 0 or #stale > 0 then
-    vim.notify(msg, vim.log.levels.WARN)
+    say("Search", msg, vim.log.levels.WARN)
   else
-    vim.notify(msg, vim.log.levels.INFO)
+    say("Search", msg, vim.log.levels.INFO)
   end
   start(true)
 end
@@ -1223,7 +1225,7 @@ local function open_item(item, focus)
   else
     local ok, err = pcall(vim.cmd.edit, vim.fn.fnameescape(abs))
     if not ok then
-      vim.notify(tostring(err), vim.log.levels.ERROR)
+      say("Search", tostring(err), vim.log.levels.ERROR)
       return
     end
   end

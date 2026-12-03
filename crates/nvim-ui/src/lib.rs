@@ -216,6 +216,10 @@ pub const RUNTIME: &[(&str, &str)] = &[
         include_str!("../runtime/lua/neovim_gpui/init.lua"),
     ),
     (
+        "neovim_gpui.message",
+        include_str!("../runtime/lua/neovim_gpui/message.lua"),
+    ),
+    (
         "neovim_gpui.pum",
         include_str!("../runtime/lua/neovim_gpui/pum.lua"),
     ),

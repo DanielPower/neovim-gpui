@@ -9,6 +9,8 @@
 
 local M = {}
 
+local say = require("neovim_gpui.message")
+
 local chan, ui_method
 -- Instead of a channel: a function that takes each batch of ops (see
 -- neovim_gpui.testing).
@@ -1069,8 +1071,9 @@ local function placed(w)
   end
   if not unplaced_told[w.id] then
     unplaced_told[w.id] = true
-    vim.notify(
-      ("neovim-gpui: %q isn't in your layout, so it can't show. Add it to a dock in "
+    say(
+      "neovim-gpui",
+      ("%q isn't in your layout, so it can't show. Add it to a dock in "
         .. "require(\"neovim_gpui\").layout(...)."):format(w.id),
       vim.log.levels.WARN
     )
@@ -1183,7 +1186,7 @@ local outside = {
 function M._open_path(path, anchor)
   path = vim.fs.normalize(path)
   if not vim.uv.fs_stat(path) then
-    vim.notify("Can't find " .. vim.fn.fnamemodify(path, ":~:."), vim.log.levels.WARN)
+    say("neovim-gpui", "Can't find " .. vim.fn.fnamemodify(path, ":~:."), vim.log.levels.WARN)
     return
   end
   local ext = (path:match("%.(%w+)$") or ""):lower()
@@ -1213,7 +1216,6 @@ function M._open_path(path, anchor)
   M.open_location(path, line)
 end
 
---- The ids of all widgets, sorted.
 --- Check a plugin's setup() options against its defaults: unknown keys
 --- (with a "did you mean" for a near miss) and values of the wrong type,
 --- one level into tables of named fields. Each problem warns once per
@@ -1229,6 +1231,16 @@ function M.check_opts(name, defaults, opts, extra)
   return require("neovim_gpui.options").check(name, defaults, opts, extra)
 end
 
+--- A message that says where it comes from: "<source>: <msg>" through
+--- vim.notify, with { title = source } for nvim-notify and noice. The
+--- source is the panel's title ("Terminal", "Tests"), or "neovim-gpui" for
+--- the app itself. level is a vim.log.levels value, INFO by default.
+---@param source string
+---@param msg any
+---@param level? integer
+M.message = require("neovim_gpui.message")
+
+--- The ids of all widgets, sorted.
 function M.widget_ids()
   local ids = vim.tbl_keys(widgets)
   table.sort(ids)
@@ -1873,7 +1885,7 @@ function M.try(name)
   end
   if not tostring(mod):find("module '" .. name .. "' not found", 1, true) then
     -- It's there but broken: say so rather than hide it.
-    vim.notify(tostring(mod), vim.log.levels.ERROR)
+    say("neovim-gpui", tostring(mod), vim.log.levels.ERROR)
   end
   return nil
 end
@@ -2604,7 +2616,7 @@ end
 ---------------------------------------------------------------------------
 
 report = function(err)
-  vim.notify("neovim-gpui: " .. tostring(err), vim.log.levels.ERROR)
+  say("neovim-gpui", tostring(err), vim.log.levels.ERROR)
 end
 
 -- Before a widget acts on a click or key: if the cursor is in another
@@ -2769,7 +2781,7 @@ function M._link(model_id, link)
   elseif link.abs then
     M.open_location(link.abs, link.line, link.col)
   else
-    vim.notify("No file " .. link.path, vim.log.levels.WARN)
+    say("neovim-gpui", "No file " .. link.path, vim.log.levels.WARN)
   end
 end
 
@@ -2922,7 +2934,7 @@ function M.open_folder(dir)
   end
   local path = vim.fs.normalize(vim.fn.fnamemodify(vim.fn.expand(dir), ":p"))
   if vim.fn.isdirectory(path) == 0 then
-    vim.notify("Not a folder: " .. dir, vim.log.levels.ERROR)
+    say("neovim-gpui", "Not a folder: " .. dir, vim.log.levels.ERROR)
     return
   end
   M._send({ op = "new_window", cwd = path, reuse = true })
@@ -3024,7 +3036,7 @@ function M.switch_folder(dir)
     path = path:gsub("/$", "")
   end
   if vim.fn.isdirectory(path) == 0 then
-    vim.notify("Not a folder: " .. dir, vim.log.levels.ERROR)
+    say("neovim-gpui", "Not a folder: " .. dir, vim.log.levels.ERROR)
     return
   end
   M._send({ op = "switch_folder", cwd = path })
@@ -3074,7 +3086,7 @@ function M._switch_folder(dir)
     if choice == "save" then
       local ok, err = pcall(vim.cmd.wall)
       if not ok or #modified_buffers() > 0 then
-        vim.notify("Not switching: " .. (ok and "some buffers couldn't be saved" or tostring(err)),
+        say("neovim-gpui", "Not switching: " .. (ok and "some buffers couldn't be saved" or tostring(err)),
           vim.log.levels.ERROR)
         return
       end
@@ -3151,7 +3163,7 @@ end
 --- a file chooser portal). Ask for the path instead.
 --- `err` is in the app's log; it's too technical to show (a D-Bus error).
 function M._open_folder_failed(_err)
-  vim.notify("The system's folder picker isn't available. Type the folder instead.", vim.log.levels.WARN)
+  say("neovim-gpui", "The system's folder picker isn't available. Type the folder instead.", vim.log.levels.WARN)
   vim.ui.input({
     prompt = "Open folder",
     default = vim.fn.fnamemodify(vim.fn.getcwd(), ":~") .. "/",

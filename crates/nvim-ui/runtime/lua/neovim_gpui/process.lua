@@ -21,6 +21,8 @@
 
 local M = {}
 
+local say = require("neovim_gpui.message")
+
 local api, uv = vim.api, vim.uv
 local is_win = vim.fn.has("win32") == 1
 
@@ -39,7 +41,7 @@ local stopping = {} -- [job] = its SIGKILL timer, from a stop until it's due
 
 local function report(err)
   vim.schedule(function()
-    vim.notify("neovim-gpui: " .. tostring(err), vim.log.levels.ERROR)
+    say("neovim-gpui", tostring(err), vim.log.levels.ERROR)
   end)
 end
 

@@ -553,6 +553,11 @@ the frame (`renderer/floats.rs`):
 - Key hints use symbols for keys (⏎, ⎋, ↑↓, ⌘ on macOS) and words for
   actions.
 - Error messages say what failed and, where there is one, what to do.
+- Messages say where they come from: send them through
+  `gui.message(source, msg, level)` (`require("gpui.message")` in a
+  bundled plugin), never bare `vim.notify`. The source is the panel's
+  title ("Terminal", "Undo history"), or "neovim-gpui" for the app
+  itself, and a usage error follows it: "Terminal: usage: :Terminal …".
 
 ## Checklist for a change to the chrome
 

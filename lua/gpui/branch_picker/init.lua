@@ -6,6 +6,8 @@
 
 local M = {}
 
+local say = require("gpui.message")
+
 local config = {
   icon = "git-branch",
   -- Show how far the branch is ahead of / behind its upstream.
@@ -127,7 +129,7 @@ local function switch(args)
   end
   git(vim.list_extend({ "switch" }, args), root, function(ok, _, err)
     if not ok then
-      vim.notify("git switch: " .. err, vim.log.levels.ERROR)
+      say("Branches", "git switch: " .. err, vim.log.levels.ERROR)
       return
     end
     vim.cmd("checktime")
@@ -149,7 +151,7 @@ function M.pick()
     "refs/remotes",
   }, root, function(ok, out, err)
     if not ok then
-      vim.notify("git: " .. err, vim.log.levels.ERROR)
+      say("Branches", "git: " .. err, vim.log.levels.ERROR)
       return
     end
     local choices, local_names = {}, {}

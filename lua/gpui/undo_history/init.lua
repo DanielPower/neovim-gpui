@@ -14,6 +14,8 @@
 
 local M = {}
 
+local say = require("gpui.message")
+
 local api = vim.api
 
 local config = {
@@ -84,7 +86,7 @@ local function sync_copy(buf)
     -- No history to write (an empty tree), or the write failed.
     copy.src = nil
     if not ok then
-      vim.notify("Undo history: can't read the undo tree: " .. tostring(err), vim.log.levels.WARN)
+      say("Undo history", "can't read the undo tree: " .. tostring(err), vim.log.levels.WARN)
     end
     return false
   end
@@ -103,7 +105,7 @@ local function sync_copy(buf)
   vim.fn.delete(tmp)
   if not ok then
     copy.src = nil
-    vim.notify("Undo history: can't copy the undo tree: " .. tostring(err), vim.log.levels.WARN)
+    say("Undo history", "can't copy the undo tree: " .. tostring(err), vim.log.levels.WARN)
     return false
   end
   copy.src, copy.tick = buf, tick
@@ -561,7 +563,7 @@ function M.restore(seq)
     ok, err = pcall(api.nvim_buf_call, buf, go)
   end
   if not ok then
-    vim.notify("Undo history: " .. tostring(err):gsub("^Vim[^:]*:", ""), vim.log.levels.ERROR)
+    say("Undo history", tostring(err):gsub("^Vim[^:]*:", ""), vim.log.levels.ERROR)
   end
   state.selected, state.pinned = seq, false
   M.refresh()

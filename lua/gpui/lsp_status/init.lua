@@ -8,6 +8,8 @@
 
 local M = {}
 
+local say = require("gpui.message")
+
 local api = vim.api
 local uv = vim.uv
 
@@ -307,7 +309,7 @@ function actions.restart(key)
     end
     table.sort(bufs)
     if #bufs == 0 then
-      vim.notify(s.name .. " had no open buffers to restart for", vim.log.levels.WARN)
+      say("Language servers", s.name .. " had no open buffers to restart for", vim.log.levels.WARN)
       return
     end
     s.state = "starting"
@@ -315,7 +317,7 @@ function actions.restart(key)
     for _, buf in ipairs(bufs) do
       local ok, id = pcall(vim.lsp.start, cfg, { bufnr = buf })
       if not ok then
-        vim.notify("Couldn't restart " .. s.name .. ": " .. tostring(id), vim.log.levels.ERROR)
+        say("Language servers", "Couldn't restart " .. s.name .. ": " .. tostring(id), vim.log.levels.ERROR)
         s.state = "exited"
         break
       end
@@ -1030,10 +1032,10 @@ function M.setup(opts)
         end
       end
       if n == 0 then
-        vim.notify("No language server " .. (name and ("named " .. name) or "for this buffer") .. " to " .. arg, vim.log.levels.WARN)
+        say("Language servers", "No language server " .. (name and ("named " .. name) or "for this buffer") .. " to " .. arg, vim.log.levels.WARN)
       end
     elseif arg then
-      vim.notify("LspStatus: unknown argument " .. arg .. " (toggle, log, details, restart, stop)", vim.log.levels.ERROR)
+      say("Language servers", "unknown argument " .. arg .. " (toggle, log, details, restart, stop)", vim.log.levels.ERROR)
     else
       widget:focus()
     end

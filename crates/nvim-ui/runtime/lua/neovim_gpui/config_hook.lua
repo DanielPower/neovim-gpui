@@ -89,6 +89,7 @@ if not hook.loader then
   table.insert(package.loaders, hook.loader)
 end
 local gui = require("neovim_gpui")
+local say = gui.message
 gui._environment = environment
 gui._setup(chan, ui_method)
 require("neovim_gpui.pum")._setup(function(win)
@@ -113,7 +114,7 @@ vim.api.nvim_create_user_command("Gpui", function(opts)
   elseif sub == "focus" and a then
     local w = gui.get_widget(a)
     if not w then
-      vim.notify("Gpui: no widget " .. a, vim.log.levels.ERROR)
+      say("neovim-gpui", "no widget " .. a, vim.log.levels.ERROR)
     else
       w:focus()
     end
@@ -128,11 +129,11 @@ vim.api.nvim_create_user_command("Gpui", function(opts)
       if file then
         vim.cmd.edit(vim.fn.fnameescape(file))
       else
-        vim.notify("Gpui: no layout module in use; see require(\"neovim_gpui\").layout()", vim.log.levels.WARN)
+        say("neovim-gpui", "no layout module in use; see require(\"neovim_gpui\").layout()", vim.log.levels.WARN)
       end
     end
   else
-    vim.notify(usage, vim.log.levels.ERROR)
+    say("neovim-gpui", usage, vim.log.levels.ERROR)
   end
 end, {
   nargs = "+",
@@ -396,7 +397,7 @@ local function wait_for_extensions(want)
     return true
   end, 5)
   if not done then
-    vim.notify("neovim-gpui: waited 2 s at startup for the app to turn off "
+    say("neovim-gpui", "waited 2 s at startup for the app to turn off "
       .. table.concat(want, ", ") .. "; it hasn't yet. See :help neovim-gpui-noice",
       vim.log.levels.WARN)
   end
@@ -416,7 +417,7 @@ local function on_enter()
   gui._shortcuts_changed()
   local plan = gui._ext_plan(config)
   if plan.warning then
-    vim.notify("neovim-gpui: " .. plan.warning
+    say("neovim-gpui", plan.warning
       .. " For noice.nvim, set native_ui = false. See :help neovim-gpui-noice",
       vim.log.levels.WARN)
   end

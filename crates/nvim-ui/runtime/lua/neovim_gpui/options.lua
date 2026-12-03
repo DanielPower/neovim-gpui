@@ -160,10 +160,12 @@ function M.problems(name, defaults, opts, extra)
   return validate(name .. ": ", spec_of(defaults, extra, true), opts, {})
 end
 
-local function notify(msg)
-  if warned[msg] then return end
-  warned[msg] = true
-  pcall(vim.notify, msg, vim.log.levels.WARN)
+-- Once per Neovim for the same message, from `source` (the setup() a
+-- problem is in, or the app for g:neovim_gpui).
+local function notify(source, msg)
+  if warned[source .. msg] then return end
+  warned[source .. msg] = true
+  pcall(require("neovim_gpui.message"), source, msg, vim.log.levels.WARN)
 end
 
 --- Check a plugin's options against its defaults, warning about each
@@ -177,7 +179,13 @@ function M.check(name, defaults, opts, extra)
   local ok, problems = pcall(M.problems, name, defaults, opts, extra)
   if not ok then return {} end
   for _, p in ipairs(problems) do
-    notify(p)
+    -- Each starts "<name>: ", which says where it's from.
+    local prefix = tostring(name) .. ": "
+    if p:sub(1, #prefix) == prefix then
+      notify(tostring(name), p:sub(#prefix + 1))
+    else
+      notify(tostring(name), p)
+    end
   end
   return problems
 end
@@ -200,7 +208,7 @@ end
 function M.check_config(config)
   local ok, problems = pcall(M.config_problems, config)
   if not ok or #problems == 0 then return {} end
-  notify("neovim-gpui: g:neovim_gpui has mistakes, which it ignores:\n  "
+  notify("neovim-gpui", "g:neovim_gpui has mistakes, which it ignores:\n  "
     .. table.concat(problems, "\n  ")
     .. "\nSee :checkhealth neovim_gpui and :help neovim-gpui-options")
   return problems
