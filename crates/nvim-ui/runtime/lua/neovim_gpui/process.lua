@@ -31,7 +31,7 @@ local QUIT_WAIT = 1000 -- ms Neovim waits on quitting for SIGTERM to work
 local GRACE = 3000
 
 local live = {} -- [job] = true while it runs
-local stopping = {} -- [job] = true from a stop until its SIGKILL is due
+local stopping = {} -- [job] = its SIGKILL timer, from a stop until it's due
 
 local function report(err)
   vim.schedule(function()
@@ -240,6 +240,16 @@ Job.__index = Job
 
 local finish, kick
 
+-- A stopped job's SIGKILL is no longer needed: nothing of it is left.
+local function unstop(job)
+  local t = stopping[job]
+  stopping[job] = nil
+  if t and not t:is_closing() then
+    t:stop()
+    t:close()
+  end
+end
+
 local function read_start(job)
   for _, s in ipairs({ "stdout", "stderr" }) do
     local pipe = job.pipes[s]
@@ -444,7 +454,12 @@ finish = function(job)
     end
     job.task:done(status, text)
   end
-  -- A SIGKILL to come (after `grace`) keeps its own timer.
+  -- A SIGKILL to come (after `grace`) keeps its own timer, unless nothing
+  -- is left for it: then the job stops counting as stopping, so quitting
+  -- doesn't wait out a grace it has no use for.
+  if stopping[job] and not tree_alive(job) then
+    unstop(job)
+  end
 end
 
 -- The program exited (a fast event). Its output may still be in the pipes,
@@ -624,13 +639,12 @@ function Job:stop()
   end
   signal_tree(self, "sigterm")
   if self.grace and self.grace > 0 then
-    stopping[self] = true
     local t = uv.new_timer()
+    stopping[self] = t
     t:start(self.grace, 0, function()
-      t:close()
       vim.schedule(function()
-        if stopping[self] then
-          stopping[self] = nil
+        if stopping[self] == t then
+          unstop(self)
           if tree_alive(self) then
             signal_tree(self, "sigkill")
           end
@@ -690,9 +704,10 @@ function M._on_leave()
     -- Its SIGKILL timer wouldn't fire once Neovim has exited: it's sent
     -- below instead.
     job.grace = false
-    stopping[job] = nil
+    unstop(job)
     job:stop()
-    if grace and grace > 0 then
+    -- A job with nothing left running needs no time to stop.
+    if grace and grace > 0 and tree_alive(job) then
       wait = math.max(wait, math.min(grace, QUIT_WAIT))
     end
   end

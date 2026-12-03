@@ -71,11 +71,9 @@ local function remains(job)
   return pids
 end
 
--- Each test ends with its jobs finished and their processes gone. A job
--- it stopped still waits for its SIGKILL timer (3 s by default) when
--- there's nothing left to kill, and quitting would count it (the quit
--- test would wait QUIT_WAIT for it), so that goes too: with nothing
--- running, _on_leave just drops it. A test that leaves anything running
+-- Each test ends with its jobs finished and their processes gone, then
+-- _on_leave stops whatever is left (with nothing running, it just drops
+-- any SIGKILL timer still to come). A test that leaves anything running
 -- fails here, and what it left is stopped.
 local function test(name, fn)
   started = {}
@@ -416,6 +414,32 @@ test("quitting stops everything, and SIGKILLs it before Neovim exits", function(
   check(not running(root), "the job is gone")
   check(not running(pid), "and its stubborn grandchild")
   check(job:wait(1000), "and it finished")
+end)
+
+test("a stopped job that's gone doesn't make quitting wait for another's grace", function()
+  -- Stopped and gone: its 3 s SIGKILL timer has nothing left to kill.
+  local gone = gui.run({ "sleep", "1000" })
+  gone:stop()
+  check(gone:wait(3000), "the stopped job finished")
+  eq(remains(gone), {}, "nothing of it left")
+  -- Ignores SIGTERM, with a grace shorter than QUIT_WAIT (1000 ms).
+  local ready = false
+  local stubborn = gui.run({ "sh", "-c", "trap '' TERM; echo ready; while :; do sleep 0.05; done" }, {
+    grace = 300,
+    on_line = function()
+      ready = true
+    end,
+  })
+  check(vim.wait(3000, function()
+    return ready
+  end, 10), "the stubborn job started")
+  local t0 = vim.uv.hrtime()
+  process._on_leave()
+  local took = (vim.uv.hrtime() - t0) / 1e6
+  -- Its own grace (300 ms), not QUIT_WAIT's 1000.
+  check(took < 750, "quitting waited the stubborn job's grace, not QUIT_WAIT", took)
+  check(stubborn:wait(1000), "the stubborn job finished")
+  eq(stubborn.result.signal, 9, "SIGKILL")
 end)
 
 test("a log's budget: a burst within it is sent whole, a new burst after a pause gets it again", function()
