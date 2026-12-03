@@ -12,13 +12,13 @@ use std::rc::Rc;
 use gpui::{
     AnyElement, App, Context, Entity, FocusHandle, KeyDownEvent, ListAlignment, ListOffset,
     ListState, MouseButton, MouseDownEvent, Pixels, Point, ScrollStrategy, SharedString,
-    UniformListScrollHandle, WeakEntity, Window, anchored, deferred, div, prelude::*, px,
-    uniform_list,
+    UniformListScrollHandle, WeakEntity, Window, div, prelude::*, px, uniform_list,
 };
 use gui_model::layout::Side;
 use gui_model::protocol::{Column, Element, HandlerId, MenuItem, Span, spans_text};
 use rmpv::Value;
 
+use crate::context_menu::{self, ContextMenu, MenuState};
 use crate::elements::{Ctx, element, icon, styled, styled_on};
 use crate::host::Host;
 use crate::input::keystroke_to_nvim;
@@ -68,7 +68,7 @@ pub struct OpenMenu {
     pub position: Point<Pixels>,
     pub entries: Vec<MenuEntry>,
     /// The entry the keyboard is on.
-    pub selected: Option<usize>,
+    pub keyboard: MenuState,
 }
 
 /// A right-click waiting for a list's `menu` function to answer.
@@ -372,7 +372,7 @@ pub fn open_menu(
     state.borrow_mut().menu = Some(OpenMenu {
         position,
         entries,
-        selected,
+        keyboard: MenuState::new(selected),
     });
     if let Some(dock) = dock.upgrade() {
         dock.update(cx, |_, cx| cx.notify());
@@ -1932,15 +1932,8 @@ impl DockView {
             (None, None) => return,
         };
         cx.stop_propagation();
-        if self.state.borrow().menu.is_some() {
-            if self.menu_key(&lhs, cx) {
-                return;
-            }
-            self.state.borrow_mut().menu = None;
-            cx.notify();
-            if lhs == "<Esc>" {
-                return;
-            }
+        if self.state.borrow().menu.is_some() && !self.menu_key(&lhs, cx) {
+            return;
         }
         self.press(&lhs, Some(k), cx);
     }
@@ -2083,7 +2076,7 @@ impl DockView {
         self.state.borrow_mut().menu = Some(OpenMenu {
             position,
             entries,
-            selected,
+            keyboard: MenuState::new(selected),
         });
         cx.notify();
     }
@@ -2106,7 +2099,7 @@ impl DockView {
         self.state.borrow_mut().menu = Some(OpenMenu {
             position,
             entries,
-            selected: None,
+            keyboard: MenuState::new(None),
         });
         cx.notify();
     }
@@ -2262,37 +2255,32 @@ impl DockView {
         }
     }
 
-    /// Keys while a menu is open: move, pick, close. Returns whether the key
-    /// was the menu's.
+    /// Keys while a menu is open: move, pick, close
+    /// ([`context_menu::DOCK_KEYS`]). Returns whether the key goes on to
+    /// the dock.
     fn menu_key(&mut self, lhs: &str, cx: &mut Context<Self>) -> bool {
         let mut state = self.state.borrow_mut();
         let Some(menu) = state.menu.as_mut() else {
-            return false;
+            return true;
         };
         let enabled: Vec<bool> = menu.entries.iter().map(|e| !e.disabled).collect();
-        match lhs {
-            "j" | "<Down>" | "<C-n>" | "<Tab>" => {
-                menu.selected = crate::elements::menu_step(&enabled, menu.selected, true);
-            }
-            "k" | "<Up>" | "<C-p>" | "<S-Tab>" => {
-                menu.selected = crate::elements::menu_step(&enabled, menu.selected, false);
-            }
-            "<CR>" | "<Space>" => {
-                let entry = menu
-                    .selected
-                    .and_then(|i| menu.entries.get(i))
-                    .filter(|e| !e.disabled)
-                    .cloned();
-                state.menu = None;
-                drop(state);
-                if let Some(entry) = entry {
-                    self.pick(entry, cx);
-                }
-            }
-            _ => return false,
+        let action = menu.keyboard.key(&context_menu::DOCK_KEYS, &enabled, lhs);
+        let entry = match action {
+            context_menu::Action::Pick(i) => menu.entries.get(i).cloned(),
+            _ => None,
+        };
+        if !matches!(action, context_menu::Action::Stay) {
+            state.menu = None;
         }
+        drop(state);
         cx.notify();
-        true
+        if let Some(entry) = entry {
+            self.pick(entry, cx);
+        }
+        matches!(
+            action,
+            context_menu::Action::Pass | context_menu::Action::Ignore
+        )
     }
 
     /// Vim-style movement in the focused list or tree.
@@ -2462,74 +2450,45 @@ impl DockView {
         let state = self.state.borrow();
         let menu = state.menu.as_ref()?;
         let host = self.host.read(cx);
-        let chrome = host.chrome;
-        let ui = host.ui;
-        let mut panel = crate::elements::menu_panel("context-menu", chrome).on_mouse_down_out(
-            cx.listener(|this, _, _, cx| {
-                this.state.borrow_mut().menu = None;
-                cx.notify();
-            }),
-        );
-        let any_icon = menu.entries.iter().any(|e| e.icon.is_some() || e.checked);
-        for (i, entry) in menu.entries.iter().enumerate() {
-            let picked = entry.clone();
-            let disabled = entry.disabled;
-            let (mut row, fg) = crate::elements::menu_row(
-                ("menu-item", i),
-                chrome,
-                ui,
-                menu.selected == Some(i),
-                disabled,
-            );
-            if any_icon {
-                let glyph = if entry.checked {
-                    Some("check")
-                } else {
-                    entry.icon.as_deref()
-                };
-                row = row.child(div().w(ui.icon).flex_none().when_some(glyph, |d, g| {
-                    d.child(crate::elements::icon_view(
-                        host,
-                        g,
-                        if entry.checked { chrome.accent } else { fg },
-                    ))
-                }));
-            }
-            row = row.child(div().flex_1().child(styled(host, &entry.label)));
-            if let Some(key) = &entry.key {
-                row = row.child(
-                    div()
-                        .text_size(ui.small)
-                        .text_color(chrome.muted)
-                        .font_features(crate::theme::key_features())
-                        .child(crate::elements::key_label(key)),
-                );
-            }
-            if !disabled {
-                row = row.on_click(cx.listener(move |this, _, _, cx| {
-                    this.state.borrow_mut().menu = None;
-                    this.pick(picked.clone(), cx);
-                    cx.notify();
-                }));
-            }
-            panel = panel.child(row);
-        }
-        if menu.entries.is_empty() {
-            panel = panel.child(
-                div()
-                    .h(ui.popup_row)
-                    .px(px(8.))
-                    .flex()
-                    .items_center()
-                    .text_color(chrome.muted)
-                    .child("Nothing to do here"),
-            );
-        }
-        Some(
-            deferred(anchored().position(menu.position).child(panel))
-                .with_priority(1)
-                .into_any_element(),
+        let rows = menu
+            .entries
+            .iter()
+            .map(|e| {
+                Some(context_menu::Row {
+                    label: context_menu::Label::Spans(e.label.clone()),
+                    icon: e.icon.clone(),
+                    checked: e.checked,
+                    hint: e.key.clone().map(context_menu::Hint::Key),
+                    disabled: e.disabled,
+                })
+            })
+            .collect();
+        let el = ContextMenu::new(
+            "context-menu",
+            menu.position,
+            rows,
+            &menu.keyboard,
+            &context_menu::DOCK_KEYS,
         )
+        .empty("Nothing to do here")
+        .on_pick(cx.listener(|this, &i: &usize, _, cx| {
+            let entry = this
+                .state
+                .borrow_mut()
+                .menu
+                .take()
+                .and_then(|m| m.entries.get(i).cloned());
+            if let Some(entry) = entry {
+                this.pick(entry, cx);
+            }
+            cx.notify();
+        }))
+        .on_dismiss(cx.listener(|this, _, _, cx| {
+            this.state.borrow_mut().menu = None;
+            cx.notify();
+        }))
+        .render(Some(host), host.chrome, host.ui);
+        Some(el)
     }
 
     /// Open the menu a list's `menu` function answered with, if it's the
@@ -2562,7 +2521,7 @@ impl DockView {
             state.menu = Some(OpenMenu {
                 position,
                 entries,
-                selected,
+                keyboard: MenuState::new(selected),
             });
         }
     }
