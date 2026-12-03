@@ -11,10 +11,10 @@ use std::time::{Duration, Instant};
 use gpui::{
     AsyncWindowContext, Bounds, Context, CursorStyle, DispatchPhase, ElementInputHandler, Entity,
     EntityInputHandler, FocusHandle, FutureExt as _, Hitbox, HitboxBehavior, KeyDownEvent,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollDelta,
-    ScrollEvent, TouchPhase, UTF16Selection, WeakEntity, Window, canvas, div, prelude::*, px,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent,
+    TouchPhase, UTF16Selection, WeakEntity, Window, canvas, div, prelude::*, px,
 };
-use nvim_ui::gesture::{Axis, Phase, ScrollRequest, Scroller};
+use nvim_ui::gesture::{Axis, Phase, ScrollRequest};
 use nvim_ui::redraw::{GridId, Handle, RedrawEvent};
 use nvim_ui::ui::{Border, GLOBAL_GRID, UiState};
 use nvim_ui::{
@@ -33,6 +33,7 @@ use crate::renderer::{
     FontSettings, Fonts, Frame, GridBox, Layout, MessageRows, Metrics, Strips, TabHit, box_at,
     build_frame, build_grid_frame, hover_metrics, tabline_height,
 };
+use crate::scrolling::{Opacity, Scrolling, wheel_distance};
 
 /// The smallest font zooming out goes to, in points.
 const MIN_FONT_SIZE: f32 = 6.0;
@@ -267,8 +268,6 @@ pub struct Editor {
     /// Uncommitted IME composition text.
     preedit: Option<String>,
     drag: Option<MouseDrag>,
-    /// Scroll distance not yet sent, in wheel notches.
-    scroll_remainder: Point<f32>,
     /// From the last frame: where the IME popup goes, and clickable tabs.
     ime_cursor: Option<Bounds<Pixels>>,
     /// The command-line palette was at the bottom of the editor last frame.
@@ -280,28 +279,19 @@ pub struct Editor {
     tab_hover: Option<TabHit>,
     /// Height of the tabline in the last frame; the grid area starts below it.
     tabline_height: Pixels,
-    /// When the last frame of a smooth scroll was drawn, while one is running.
-    last_scroll_frame: Option<Instant>,
-    /// Each window's last seen scroll serial, and when it changed, for
-    /// showing scrollbars after a scroll.
-    scroll_seen: HashMap<GridId, (u64, Option<Instant>)>,
-    /// Wakes the view when a shown scrollbar starts to fade, and when.
-    _scrollbar_task: Option<gpui::Task<()>>,
-    scrollbar_due: Option<Instant>,
+    /// Scroll input, smooth scrolling and the scrollbars' fade.
+    scrolling: Scrolling,
     /// Wakes the view for the next step of a scroll or fade animation when
     /// it's capped (see [`animation::next_frame`]).
     _animation_task: Option<gpui::Task<()>>,
-    /// Turns scroll input into smooth scrolling.
-    scroller: Scroller,
     /// Where the editor was laid out in the last frame, in window
     /// coordinates. Mouse events come in window coordinates too.
     bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// The grid area before the first layout.
     initial_area: gpui::Size<Pixels>,
     /// From the last frame, for external windows drawn in docks: whether a
-    /// blinking cursor was on, and the scrollbars showing.
+    /// blinking cursor was on.
     cursor_on: bool,
-    scrollbars: HashMap<GridId, f32>,
     /// How many redraws Neovim has finished (`flush`).
     flushes: u64,
     /// The size last asked for each external window's grid.
@@ -434,7 +424,6 @@ impl Editor {
             metrics_key: None,
             focused: true,
             cursor_on: true,
-            scrollbars: HashMap::new(),
             flushes: 0,
             external_sizes: HashMap::new(),
             blink: Blink::new(Instant::now()),
@@ -456,7 +445,6 @@ impl Editor {
             focus_handle,
             preedit: None,
             drag: None,
-            scroll_remainder: Point::default(),
             ime_cursor: None,
             cmdline_below: false,
             mouse_menu: MouseMenuState::default(),
@@ -464,12 +452,8 @@ impl Editor {
             tab_hits: Vec::new(),
             tab_hover: None,
             tabline_height: px(0.),
-            last_scroll_frame: None,
-            scroll_seen: HashMap::new(),
-            _scrollbar_task: None,
-            scrollbar_due: None,
+            scrolling: Scrolling::default(),
             _animation_task: None,
-            scroller: Scroller::default(),
             bounds: Rc::new(Cell::new(None)),
             messages: Messages::default(),
             message_rows: MessageRows::default(),
@@ -562,7 +546,7 @@ impl Editor {
                 .is_some_and(|p| p.is_external())
         };
         let busy = self.ui.cursor.is_some_and(|c| external(&c.grid))
-            || self.scrollbars.keys().any(external)
+            || self.scrolling.bars.shown().keys().any(external)
             || self
                 .ui
                 .scroll
@@ -1325,29 +1309,16 @@ impl Editor {
         if !self.ui.mouse_enabled {
             return;
         }
-        // Wheels report notches: Linux as 3 lines each, macOS as about 1.
-        // Each is worth 'mousescroll' rows (3 by default) or columns (6).
-        // Trackpads and precise wheels report pixels.
-        const LINES_PER_NOTCH: f32 = if cfg!(target_os = "macos") { 1.0 } else { 3.0 };
-        const ROWS_PER_NOTCH: f32 = 3.0;
-        const COLS_PER_NOTCH: f32 = 6.0;
         // Trackpads move the text with the fingers, so in a hover float's
         // smaller cells the same swipe is more rows.
-        let (cell_w, cell_h) = self
+        let cell = self
             .grid_boxes
             .iter()
             .find(|b| b.grid == grid)
             .map_or((self.metrics.cell_width, self.metrics.cell_height), |b| {
                 (b.cell_width, b.cell_height)
             });
-        let (down, right, precise) = match event.delta {
-            ScrollDelta::Pixels(p) => (-p.y / cell_h, -p.x / cell_w, true),
-            ScrollDelta::Lines(l) => (
-                -l.y / LINES_PER_NOTCH * ROWS_PER_NOTCH,
-                -l.x / LINES_PER_NOTCH * COLS_PER_NOTCH,
-                false,
-            ),
-        };
+        let (down, right, precise) = wheel_distance(event.delta, cell);
 
         // A terminal taking keys gets the wheel as Neovim's own TUI gives it:
         // to the program in it if that wants the mouse, else Neovim leaves
@@ -1358,17 +1329,8 @@ impl Editor {
         let win = self.ui.scroll.get(&grid).and_then(|s| s.win);
         let Some(win) = win.filter(|_| !terminal_input) else {
             // Not a window (or Neovim hasn't described it yet): plain wheel
-            // events, in whole notches; the remainder carries over so trackpad
-            // scrolling adds up over many small events.
-            self.scroll_remainder.y -= down / ROWS_PER_NOTCH;
-            self.scroll_remainder.x -= right / COLS_PER_NOTCH;
-            let steps = |amount: &mut f32| -> i32 {
-                let whole = amount.trunc();
-                *amount -= whole;
-                whole as i32
-            };
-            let dy = steps(&mut self.scroll_remainder.y);
-            let dx = steps(&mut self.scroll_remainder.x);
+            // events, in whole notches.
+            let (dy, dx) = self.scrolling.input.notches(down, right);
             let mods = mouse_modifiers(&event.modifiers);
             let send = |action: &str, n: i32| {
                 for _ in 0..n.unsigned_abs() {
@@ -1385,7 +1347,7 @@ impl Editor {
             TouchPhase::Ended | TouchPhase::Cancelled => Phase::Ended,
         };
         let now = Instant::now();
-        let requests = self.scroller.scroll(
+        let requests = self.scrolling.input.scroll(
             &mut self.ui,
             now,
             (grid, win),
@@ -1400,7 +1362,7 @@ impl Editor {
 
     /// Wake the scroller when it next has something to do.
     fn schedule_scroll_tick(&mut self, cx: &mut Context<Self>) {
-        let Some(at) = self.scroller.next_deadline() else {
+        let Some(at) = self.scrolling.input.next_deadline() else {
             return;
         };
         cx.spawn(async move |this, cx| {
@@ -1412,7 +1374,7 @@ impl Editor {
     }
 
     fn tick_scroller(&mut self, cx: &mut Context<Self>) {
-        let requests = self.scroller.tick(&mut self.ui, Instant::now());
+        let requests = self.scrolling.input.tick(&mut self.ui, Instant::now());
         if !requests.is_empty() {
             self.send_scroll_requests(requests, cx);
             self.schedule_scroll_tick(cx);
@@ -1466,84 +1428,6 @@ impl Editor {
         .detach();
     }
 
-    /// Advance smooth scrolling to now. Returns whether it needs more frames.
-    fn step_scroll_animation(&mut self) -> bool {
-        let now = Instant::now();
-        if self.ui.is_scrolling() {
-            // The first frame of a scroll starts it off; after that, real time
-            // (capped, so a stall doesn't skip the whole slide).
-            let dt = self
-                .last_scroll_frame
-                .map_or(1.0 / 120.0, |t| (now - t).as_secs_f32().min(0.05));
-            self.ui.advance_scroll(dt);
-        }
-        let animating = self.ui.is_scrolling();
-        self.last_scroll_frame = animating.then_some(now);
-        animating
-    }
-
-    /// How visible each window's scrollbar is: fully for a moment after the
-    /// window scrolls, then fading out. Also returns whether any is fading,
-    /// so frames keep coming until it's gone, and otherwise when the next
-    /// fade starts (fully shown needs no frames until then).
-    fn scrollbar_opacity(&mut self) -> (HashMap<GridId, f32>, bool, Option<Instant>) {
-        const SHOW: f32 = 0.8;
-        const FADE: f32 = 0.3;
-        let now = Instant::now();
-        self.scroll_seen
-            .retain(|grid, _| self.ui.scroll.contains_key(grid));
-        let mut out = HashMap::new();
-        let mut fading = false;
-        let mut fade_at: Option<Instant> = None;
-        for (&grid, scroll) in &self.ui.scroll {
-            let seen = self
-                .scroll_seen
-                .entry(grid)
-                .or_insert((scroll.serial, None));
-            if seen.0 != scroll.serial {
-                *seen = (scroll.serial, Some(now));
-            }
-            let Some(at) = seen.1 else { continue };
-            // Compared as instants, so the timer for `start` always lands
-            // in the fade.
-            let start = at + Duration::from_secs_f32(SHOW);
-            if now < start {
-                out.insert(grid, 1.0);
-                fade_at = Some(fade_at.map_or(start, |s| s.min(start)));
-                continue;
-            }
-            let t = (now - at).as_secs_f32();
-            let alpha = (1.0 - (t - SHOW) / FADE).min(1.0);
-            if alpha > 0.0 {
-                out.insert(grid, alpha);
-                // Keep drawing until it has faded out.
-                fading = true;
-            } else {
-                seen.1 = None;
-            }
-        }
-        (out, fading, fade_at)
-    }
-
-    /// Wake the view when a scrollbar starts to fade, keeping the timer
-    /// already set for that moment.
-    fn wake_for_fade(&mut self, at: Option<Instant>, cx: &mut Context<Self>) {
-        if self.scrollbar_due == at {
-            return;
-        }
-        self.scrollbar_due = at;
-        let Some(at) = at else {
-            self._scrollbar_task = None;
-            return;
-        };
-        self._scrollbar_task = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(at.saturating_duration_since(Instant::now()))
-                .await;
-            this.update(cx, |_, cx| cx.notify()).ok();
-        }));
-    }
-
     /// Start a timer for each new message that should go away on its own.
     fn schedule_message_dismissal(&mut self, cx: &mut Context<Self>) {
         self.messages
@@ -1567,7 +1451,7 @@ impl Editor {
             focused: self.focused,
             cursor_on: self.cursor_on,
             mouse: None,
-            scrollbars: self.scrollbars.clone(),
+            scrollbars: self.scrolling.bars.shown().clone(),
             ui_font: self.ui_font(),
             ui_metrics: self.ui_metrics(),
             float_frames: !self.ui_settings.plain_floats,
@@ -2213,8 +2097,15 @@ impl Render for Editor {
         self.hold_until = None;
         self.schedule_message_dismissal(cx);
 
-        let animating = self.step_scroll_animation();
-        let (scrollbars, fading, fade_at) = self.scrollbar_opacity();
+        let animating = self
+            .scrolling
+            .input
+            .step_animation(&mut self.ui, Instant::now());
+        let Opacity {
+            alpha: scrollbars,
+            fading,
+            fade_at,
+        } = self.scrolling.bars.opacity(&self.ui.scroll, Instant::now());
         self._animation_task = None;
         if animating || fading {
             match animation::next_frame(cx.power_mode()) {
@@ -2233,12 +2124,11 @@ impl Render for Editor {
             }
         }
         // While fully shown, nothing changes until the fade starts.
-        self.wake_for_fade(fade_at, cx);
+        self.scrolling.bars.wake_for_fade(fade_at, cx);
 
         let blink = self.ui.cursor_style().blink.filter(|_| self.focused);
         let cursor_on = self.blink.phase(blink, cx);
         self.cursor_on = cursor_on;
-        self.scrollbars = scrollbars.clone();
         let layout = Layout {
             tabline_height: self.tabline_height,
             area,
