@@ -24,6 +24,7 @@ use nvim_ui::{
     decode_scrolled, decode_view,
 };
 
+use crate::animation;
 use crate::input::{ALT_IS_META, escape_text, keystroke_to_nvim, mouse_modifiers};
 use crate::menu;
 use crate::renderer::{
@@ -283,7 +284,7 @@ pub struct Editor {
     _scrollbar_task: Option<gpui::Task<()>>,
     scrollbar_due: Option<Instant>,
     /// Wakes the view for the next step of a scroll or fade animation when
-    /// it's capped (see [`next_animation_frame`]).
+    /// it's capped (see [`animation::next_frame`]).
     _animation_task: Option<gpui::Task<()>>,
     /// Turns scroll input into smooth scrolling.
     scroller: Scroller,
@@ -2117,40 +2118,6 @@ async fn session(
     }
 }
 
-/// How often the app's own animations (smooth scrolling, scrollbar fades,
-/// progress bars) draw while capped.
-pub(crate) const CAPPED_ANIMATION_FPS: f32 = 30.0;
-
-/// How much earlier than 1/30 s the timer for a capped animation frame fires.
-const CAPPED_ANIMATION_SLACK: Duration = Duration::from_millis(4);
-
-/// When to draw the next frame of one of the app's own animations.
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum AnimationFrame {
-    /// At the display's next frame.
-    Next,
-    /// After this long.
-    After(Duration),
-}
-
-/// The window isn't throttled (see `windows.rs`), so frames for input and
-/// Neovim's redraws come as fast as the display allows. The app's own
-/// animations are capped instead, in Low Power mode and in windows in the
-/// background. They step by elapsed time, so capped they only show fewer
-/// frames.
-fn next_animation_frame(power: gpui::PowerMode, window_active: bool) -> AnimationFrame {
-    if power == gpui::PowerMode::LowPower || !window_active {
-        // The frame is drawn at the display's next refresh after the timer,
-        // so a full 1/30 s would usually miss the refresh it lands on and
-        // wait for one more (about 20 fps at 60 Hz). Wake a little early.
-        AnimationFrame::After(
-            Duration::from_secs_f32(1.0 / CAPPED_ANIMATION_FPS) - CAPPED_ANIMATION_SLACK,
-        )
-    } else {
-        AnimationFrame::Next
-    }
-}
-
 impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some(error) = &self.error {
@@ -2208,9 +2175,9 @@ impl Render for Editor {
         let (scrollbars, fading, fade_at) = self.scrollbar_opacity();
         self._animation_task = None;
         if animating || fading {
-            match next_animation_frame(cx.power_mode(), window.is_window_active()) {
-                AnimationFrame::Next => window.request_animation_frame(),
-                AnimationFrame::After(delay) => {
+            match animation::next_frame(cx.power_mode(), window.is_window_active()) {
+                animation::Frame::Next => window.request_animation_frame(),
+                animation::Frame::After(delay) => {
                     // From now, not from when the task first runs (after
                     // this frame is painted).
                     let due = Instant::now() + delay;
@@ -2620,25 +2587,7 @@ impl EntityInputHandler for Editor {
 
 #[cfg(test)]
 mod tests {
-    use super::{AnimationFrame, Resize, Resizes, next_animation_frame};
-    use gpui::PowerMode;
-    use std::time::Duration;
-
-    #[test]
-    fn animations_are_capped_in_low_power_and_in_the_background() {
-        let capped =
-            AnimationFrame::After(Duration::from_secs_f32(1.0 / 30.0) - Duration::from_millis(4));
-        for power in [
-            PowerMode::Unknown,
-            PowerMode::Balanced,
-            PowerMode::HighPower,
-        ] {
-            assert_eq!(next_animation_frame(power, true), AnimationFrame::Next);
-            assert_eq!(next_animation_frame(power, false), capped);
-        }
-        assert_eq!(next_animation_frame(PowerMode::LowPower, true), capped);
-        assert_eq!(next_animation_frame(PowerMode::LowPower, false), capped);
-    }
+    use super::{Resize, Resizes};
 
     fn sizes(r: Option<Resize>) -> Option<(u64, u64)> {
         r.map(|r| r.size)

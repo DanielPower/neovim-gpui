@@ -1970,11 +1970,14 @@ fn progress(
                 .w(gpui::relative(0.3))
                 .rounded_full()
                 .bg(fill)
+                // Capped always, not only in Low Power mode: a bar sliding
+                // past doesn't need more than 30 fps, and it can run for a
+                // long time.
                 .with_animation(
                     SharedString::from(format!("{}:{path}:progress", ctx.widget)),
                     Animation::new(Duration::from_millis(1400))
                         .repeat()
-                        .with_max_fps(crate::editor::CAPPED_ANIMATION_FPS),
+                        .with_max_fps(crate::animation::CAPPED_FPS),
                     |d, t| d.left(gpui::relative(-0.3 + 1.3 * t)),
                 ),
         ),
