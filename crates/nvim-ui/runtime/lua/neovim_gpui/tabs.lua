@@ -546,14 +546,18 @@ sync = function()
       wins[#wins + 1] = { win = win, bufs = l }
     end
   end
-  -- Two tabs called main.rs get their folders as a hint.
-  local count, same = {}, {}
+  -- Two buffers called main.rs get their folders as a hint. A buffer
+  -- listed in two splits is still one file, so it counts once.
+  local count, same, seen = {}, {}, {}
   for _, w in ipairs(wins) do
     for _, b in ipairs(w.bufs) do
-      local t, hint = title(b)
-      count[t] = (count[t] or 0) + 1
-      local k = t .. "\0" .. (hint or "")
-      same[k] = (same[k] or 0) + 1
+      if not seen[b] then
+        seen[b] = true
+        local t, hint = title(b)
+        count[t] = (count[t] or 0) + 1
+        local k = t .. "\0" .. (hint or "")
+        same[k] = (same[k] or 0) + 1
+      end
     end
   end
   local here = #roots > 0 and root_of(vim.fs.normalize(vim.fn.getcwd())) or nil
