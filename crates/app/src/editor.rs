@@ -101,6 +101,8 @@ pub struct Editor {
     /// The 'guifont' value last checked for missing fonts, so each is
     /// reported once.
     warned_guifont: Option<String>,
+    /// When to list the installed fonts again for a `guifont` they lack.
+    font_refresh: crate::fonts::RefreshOnMiss,
     /// `guifont`, zoom and `linespace` that `metrics` was made for.
     metrics_key: Option<(String, i32, i64)>,
     /// Font size change from zooming, in points.
@@ -220,7 +222,7 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let installed_fonts = crate::fonts::installed(cx);
+        let (installed_fonts, fonts_fresh) = crate::fonts::for_new_window(cx);
         let default_font = FontSettings::platform_default(&installed_fonts)
             .with_symbol_fallbacks(&installed_fonts);
         let metrics = Metrics::new(default_font.clone(), 0, window);
@@ -300,6 +302,7 @@ impl Editor {
             zoom: 0,
             ui_settings: Default::default(),
             warned_guifont: None,
+            font_refresh: crate::fonts::RefreshOnMiss::new(fonts_fresh),
             metrics_key: None,
             focused: true,
             cursor_on: true,
@@ -486,10 +489,16 @@ impl Editor {
         };
         let mut installed = crate::fonts::installed(cx);
         let (mut settings, mut missing) = resolve(&installed);
-        // The list is the app's, made at startup: a font installed since
-        // shows up only when it's made again. Neovim's own default names
-        // fonts most machines lack, so missing those isn't worth the wait.
-        if !missing.is_empty() && !FontSettings::is_neovim_default(&guifont) {
+        // The list may predate a font installed since. Neovim's own default
+        // names fonts most machines lack, so it isn't worth the wait, nor is
+        // resolving the same guifont again (zoom, linespace).
+        let chosen = FontSettings::from_guifont(&guifont).is_some()
+            && !FontSettings::is_neovim_default(&guifont);
+        if chosen
+            && self
+                .font_refresh
+                .should_refresh(&guifont, !missing.is_empty())
+        {
             installed = crate::fonts::refresh(cx);
             (settings, missing) = resolve(&installed);
         }

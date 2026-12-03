@@ -65,7 +65,6 @@ fn main() {
             ) {
                 log::error!("failed to load the bundled UI font: {err:#}");
             }
-            fonts::preload(cx);
 
             menu::install(cx);
 
