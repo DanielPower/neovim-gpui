@@ -338,6 +338,7 @@ impl Render for PickerView {
                                 .bg(chrome.badge_bg)
                                 .text_color(chrome.panel_fg)
                                 .font_weight(gpui::FontWeight::MEDIUM)
+                                .font_features(crate::theme::key_features())
                                 .child(SharedString::from(*key)),
                         )
                         .child(SharedString::from(*what))

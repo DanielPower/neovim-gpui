@@ -370,7 +370,8 @@ the frame (`renderer/floats.rs`):
   text, in a `badge_bg` chip in `muted` (`elements::key_label` turns
   Neovim's notation into symbols: ⏎, ⎋, ⌃R or Ctrl+R; typed characters
   keep their case, since `s` and `S` differ, and sequences read `gt`,
-  `Ctrl+W l`).
+  `Ctrl+W l`). Keys are drawn with `theme::key_features()`, the UI font's
+  `l` with a tail, so `l` doesn't read as `I`.
 - **Selects:** a dropdown is a text button (raised, `border_strong`
   hairline) with the current choice and a `muted` chevron; its menu is a
   context menu with the current choice checked in the accent. A segmented

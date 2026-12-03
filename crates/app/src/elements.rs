@@ -576,6 +576,7 @@ impl Render for Tooltip {
                         .rounded(crate::theme::RADIUS_SM)
                         .bg(chrome.badge_bg)
                         .text_color(chrome.muted)
+                        .font_features(crate::theme::key_features())
                         .child(key),
                 )
             })

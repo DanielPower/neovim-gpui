@@ -15,6 +15,13 @@ use nvim_ui::ui::UiState;
 
 /// The family name of the bundled UI font (Inter; see
 /// `scripts/build-ui-font.py`).
+/// The font features key hints are drawn with: the UI font's `l` with a
+/// tail (Inter's `cv05`, kept in the bundled subset), so a key `l` doesn't
+/// read as `I`. Labels keep the plain `l`.
+pub fn key_features() -> gpui::FontFeatures {
+    gpui::FontFeatures(std::sync::Arc::new(vec![("cv05".into(), 1)]))
+}
+
 pub const UI_FAMILY: &str = "Neovim GPUI Sans";
 /// The bundled UI font's styles.
 pub const BUNDLED_UI_FONTS: [&[u8]; 6] = [

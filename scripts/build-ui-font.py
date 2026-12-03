@@ -47,8 +47,9 @@ def main() -> None:
     for style in STYLES:
         font = TTFont(io.BytesIO(archive.read(f"extras/ttf/Inter-{style}.ttf")))
         options = subset.Options()
-        # Keep kerning, tabular figures and contextual alternates.
-        options.layout_features = ["kern", "liga", "calt", "tnum", "case", "ccmp", "locl", "mark", "mkmk"]
+        # Keep kerning, tabular figures and contextual alternates, and the
+        # l with a tail (cv05) that key hints use, so `l` and `I` differ.
+        options.layout_features = ["kern", "liga", "calt", "tnum", "case", "ccmp", "locl", "mark", "mkmk", "cv05"]
         options.name_IDs = ["*"]
         options.notdef_outline = True
         subsetter = subset.Subsetter(options)

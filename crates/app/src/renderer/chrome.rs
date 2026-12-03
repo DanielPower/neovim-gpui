@@ -359,7 +359,30 @@ impl Builder<'_> {
         size: Pixels,
         weight: FontWeight,
     ) -> (gpui::ShapedLine, Pixels) {
+        self.ui_line_in(self.ui_font.clone(), text, fg, size, weight)
+    }
+
+    /// [`Self::ui_line`] for a key hint (`theme::key_features`).
+    fn key_line(
+        &self,
+        text: &str,
+        fg: Hsla,
+        size: Pixels,
+        weight: FontWeight,
+    ) -> (gpui::ShapedLine, Pixels) {
         let mut font = self.ui_font.clone();
+        font.features = crate::theme::key_features();
+        self.ui_line_in(font, text, fg, size, weight)
+    }
+
+    fn ui_line_in(
+        &self,
+        mut font: gpui::Font,
+        text: &str,
+        fg: Hsla,
+        size: Pixels,
+        weight: FontWeight,
+    ) -> (gpui::ShapedLine, Pixels) {
         font.weight = weight;
         // Icons go to the icon font by name, not through the UI font's
         // fallbacks, which can't reach the bundled font on macOS.
@@ -912,7 +935,7 @@ impl Builder<'_> {
         let mut items = Vec::new();
         let mut width = px(0.);
         for (i, choice) in choices.iter().enumerate() {
-            let (key, kw) = self.ui_line(&choice.key, c.panel_fg, small, FontWeight::SEMIBOLD);
+            let (key, kw) = self.key_line(&choice.key, c.panel_fg, small, FontWeight::SEMIBOLD);
             let fg = if choice.default { c.panel_fg } else { c.muted };
             let (name, nw) = self.ui_line(&choice.name, fg, small, FontWeight::NORMAL);
             let chip_w = kw.max(px(8.)) + px(10.);

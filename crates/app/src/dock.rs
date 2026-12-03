@@ -2501,6 +2501,7 @@ impl DockView {
                     div()
                         .text_size(ui.small)
                         .text_color(chrome.muted)
+                        .font_features(crate::theme::key_features())
                         .child(crate::elements::key_label(key)),
                 );
             }
