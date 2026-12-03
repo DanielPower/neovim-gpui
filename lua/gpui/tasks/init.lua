@@ -1325,13 +1325,14 @@ function M.setup(opts)
     end,
   })
 
-  local subs = { "run", "stop", "rerun", "toggle", "refresh", "show" }
-  api.nvim_create_user_command("Tasks", function(o)
-    local sub, rest = o.fargs[1], table.concat(vim.list_slice(o.fargs, 2), " ")
-    if not sub then
-      M.focus()
-    elseif sub == "run" then
-      if rest == "" then
+  require("gpui.panel_command")("Tasks", {
+    widget = widget,
+    focus = M.focus,
+    subs = {
+      run = function(_, rest)
+        if rest ~= "" then
+          return M.run(rest)
+        end
         local t = selected_task()
         if t then
           run(t.id)
@@ -1347,31 +1348,23 @@ function M.setup(opts)
             end
           end)
         end
-      else
-        M.run(rest)
-      end
-    elseif sub == "stop" then
-      M.stop(rest ~= "" and rest or nil)
-    elseif sub == "rerun" then
-      M.rerun()
-    elseif sub == "toggle" then
-      M.toggle()
-    elseif sub == "refresh" then
-      refresh()
-    elseif sub == "show" then
-      M.show(rest ~= "" and rest or nil)
-    else
-      say("Tasks", "unknown argument " .. sub .. " for :Tasks (" .. table.concat(subs, ", ") .. ")", vim.log.levels.ERROR)
-    end
-  end, {
-    nargs = "*",
-    complete = function(lead, line)
-      local args = vim.split(line, "%s+", { trimempty = true })
-      if #args <= 1 or (#args == 2 and not line:match("%s$")) then
-        return vim.tbl_filter(function(s)
-          return s:find(lead, 1, true) == 1
-        end, subs)
-      end
+      end,
+      stop = function(_, rest)
+        M.stop(rest ~= "" and rest or nil)
+      end,
+      rerun = function()
+        M.rerun()
+      end,
+      toggle = M.toggle,
+      refresh = function()
+        refresh()
+      end,
+      show = function(_, rest)
+        M.show(rest ~= "" and rest or nil)
+      end,
+    },
+    -- After run, stop or show: a task's name.
+    complete = function(lead)
       if state.stale then
         refresh()
       end
@@ -1381,7 +1374,7 @@ function M.setup(opts)
         return t.name
       end, state.tasks))
     end,
-    desc = "Tasks panel: run, stop, rerun, toggle, refresh, show",
+    desc = "Tasks panel: focus it, or run, stop, rerun, toggle, close, refresh, show",
   })
 end
 

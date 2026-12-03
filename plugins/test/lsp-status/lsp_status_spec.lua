@@ -303,7 +303,7 @@ t:wait(function()
   local c = vim.lsp.get_clients({ name = "beta" })[1]
   return c and c.initialized
 end)
-eq(vim.fn.getcompletion("LspStatus ", "cmdline"), { "toggle", "log", "details", "restart", "stop" })
+eq(vim.fn.getcompletion("LspStatus ", "cmdline"), { "close", "details", "log", "restart", "stop", "toggle" })
 eq(vim.fn.getcompletion("LspStatus restart ", "cmdline"), { "beta" })
 local focus = #t:ops("focus")
 vim.cmd("LspStatus")

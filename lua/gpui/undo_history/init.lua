@@ -803,11 +803,15 @@ function M.setup(opts)
       state.opened[b] = state.opened[b] or os.time()
     end
   end
-  api.nvim_create_user_command("UndoHistory", function()
-    -- Not widget:focus(): with the preview showing, that would put the
-    -- cursor in the diff's window rather than on the tree.
-    widget:show()
-  end, { desc = "Show the Undo history panel" })
+  require("gpui.panel_command")("UndoHistory", {
+    title = "Undo history",
+    widget = widget,
+    -- The states get the keyboard, not the diff's window.
+    focus = function()
+      widget:focus({ view = false })
+    end,
+    desc = "Undo history panel: focus it, or toggle, close",
+  })
 end
 
 -- For tests.

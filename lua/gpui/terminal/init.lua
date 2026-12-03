@@ -333,26 +333,6 @@ function M.list()
   return vim.deepcopy(terms)
 end
 
-local function command(opts)
-  local sub = opts.fargs[1]
-  if not sub then
-    M.focus()
-  elseif sub == "new" then
-    local rest = opts.args:gsub("^%s*new%s*", "")
-    M.new({ cmd = rest ~= "" and rest or nil })
-  elseif sub == "toggle" then
-    M.toggle()
-  elseif sub == "close" then
-    M.close()
-  elseif sub == "next" then
-    M.step(1)
-  elseif sub == "prev" then
-    M.step(-1)
-  else
-    say("Terminal", "usage: :Terminal [new [cmd]|toggle|close|next|prev]", vim.log.levels.ERROR)
-  end
-end
-
 function M.setup(opts)
   -- Warn about unknown options and wrong types (once; never throws).
   local has_gui, gpui = pcall(require, "neovim_gpui")
@@ -442,17 +422,30 @@ function M.setup(opts)
   if config.toggle_key then
     vim.keymap.set({ "n", "i", "t", "x" }, config.toggle_key, M.toggle, { desc = "Toggle the terminal panel" })
   end
-  api.nvim_create_user_command("Terminal", command, {
-    nargs = "*",
-    complete = function(lead, line)
-      if line:match("^%s*%S+%s+%S*$") then
-        return vim.tbl_filter(function(s)
-          return s:find(lead, 1, true) == 1
-        end, { "new", "toggle", "close", "next", "prev" })
-      end
-      return {}
-    end,
-    desc = "The terminal panel",
+  require("gpui.panel_command")("Terminal", {
+    widget = widget,
+    focus = M.focus,
+    subs = {
+      new = function(_, rest)
+        M.new({ cmd = rest ~= "" and rest or nil })
+      end,
+      toggle = M.toggle,
+      -- Here close kills the selected terminal (the panel hides after the
+      -- last one), as it always has; hide hides the panel.
+      close = function()
+        M.close()
+      end,
+      hide = function()
+        widget:hide()
+      end,
+      next = function()
+        M.step(1)
+      end,
+      prev = function()
+        M.step(-1)
+      end,
+    },
+    desc = "The terminal panel: focus it, or new [cmd], toggle, hide, close (the terminal), next, prev",
   })
 end
 

@@ -7,8 +7,6 @@
 
 local M = {}
 
-local say = require("gpui.message")
-
 local api = vim.api
 
 local config = {
@@ -1481,27 +1479,26 @@ function M.setup(opts)
     end,
   })
 
-  api.nvim_create_user_command("Outline", function(a)
-    local arg = a.args
-    if arg == "" or arg == "focus" then
-      widget:focus()
-    elseif arg == "show" then
-      widget:show()
-    elseif arg == "follow" then
-      M.toggle_follow()
-    elseif arg == "sort" then
-      M.toggle_sort()
-    elseif arg == "refresh" then
-      M.refresh(true)
-    else
-      say("Outline", "unknown argument " .. arg .. " for :Outline", vim.log.levels.ERROR)
-    end
-  end, {
-    nargs = "?",
-    complete = function()
-      return { "focus", "show", "follow", "sort", "refresh" }
-    end,
-    desc = "Focus the Outline panel",
+  require("gpui.panel_command")("Outline", {
+    widget = widget,
+    subs = {
+      focus = function()
+        widget:focus()
+      end,
+      show = function()
+        widget:show()
+      end,
+      follow = function()
+        M.toggle_follow()
+      end,
+      sort = function()
+        M.toggle_sort()
+      end,
+      refresh = function()
+        M.refresh(true)
+      end,
+    },
+    desc = "Outline panel: focus it, or show, follow, sort, refresh, toggle, close",
   })
 end
 

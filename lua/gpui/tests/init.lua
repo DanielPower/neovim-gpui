@@ -1501,26 +1501,21 @@ function M.setup(opts)
       M.reveal()
     end,
   }
-  api.nvim_create_user_command("Tests", function(o)
-    local sub = o.fargs[1]
-    M.attach()
-    if not sub then
-      M.focus()
-    elseif subs[sub] then
-      subs[sub]()
-    else
-      say("Tests", "unknown argument " .. sub .. " for :Tests", vim.log.levels.ERROR)
+  -- Every subcommand finds neotest first, in case it loaded after setup().
+  for name, fn in pairs(subs) do
+    subs[name] = function()
+      M.attach()
+      fn()
     end
-  end, {
-    nargs = "?",
-    complete = function(lead)
-      local names = vim.tbl_keys(subs)
-      table.sort(names)
-      return vim.tbl_filter(function(s)
-        return s:find(lead, 1, true) == 1
-      end, names)
+  end
+  require("gpui.panel_command")("Tests", {
+    widget = widget,
+    focus = function()
+      M.attach()
+      M.focus()
     end,
-    desc = "Tests panel: all, file, nearest, failed, debug, stop, watch, toggle, reveal",
+    subs = subs,
+    desc = "Tests panel: focus it, or all, file, nearest, failed, debug, stop, watch, toggle, close, reveal",
   })
 end
 

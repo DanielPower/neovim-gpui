@@ -1008,45 +1008,46 @@ function M.setup(opts)
     end,
   })
 
-  api.nvim_create_user_command("LspStatus", function(o)
-    local arg = o.fargs[1]
-    if arg == "toggle" then
-      M.toggle()
-    elseif arg == "log" or arg == "details" then
-      view = arg
-      if arg == "details" then
+  local function show_view(name)
+    return function()
+      view = name
+      if name == "details" then
         details:set(details_md(servers[selected or ""]))
       end
       widget:focus()
       render()
-    elseif arg == "restart" or arg == "stop" then
+    end
+  end
+  local function each_server(what)
+    return function(o)
       local name = o.fargs[2]
       local n = 0
       for key, s in pairs(servers) do
-        if (name == nil or s.name == name) and (arg == "restart" or live_client(s)) then
+        if (name == nil or s.name == name) and (what == "restart" or live_client(s)) then
           local cur = api.nvim_get_current_buf()
-          if name ~= nil or s.bufs[cur] or (arg == "restart" and s.last_bufs[cur]) then
-            actions[arg](key)
+          if name ~= nil or s.bufs[cur] or (what == "restart" and s.last_bufs[cur]) then
+            actions[what](key)
             n = n + 1
           end
         end
       end
       if n == 0 then
-        say("Language servers", "No language server " .. (name and ("named " .. name) or "for this buffer") .. " to " .. arg, vim.log.levels.WARN)
+        say("Language servers", "No language server " .. (name and ("named " .. name) or "for this buffer") .. " to " .. what, vim.log.levels.WARN)
       end
-    elseif arg then
-      say("Language servers", "unknown argument " .. arg .. " for :LspStatus (toggle, log, details, restart, stop)", vim.log.levels.ERROR)
-    else
-      widget:focus()
     end
-  end, {
-    nargs = "*",
-    complete = function(lead, line)
-      if line:match("^%s*%S+%s+%S*$") then
-        return vim.tbl_filter(function(s)
-          return s:find(lead, 1, true) == 1
-        end, { "toggle", "log", "details", "restart", "stop" })
-      end
+  end
+  require("gpui.panel_command")("LspStatus", {
+    title = "Language servers",
+    widget = widget,
+    subs = {
+      toggle = M.toggle,
+      log = show_view("log"),
+      details = show_view("details"),
+      restart = each_server("restart"),
+      stop = each_server("stop"),
+    },
+    -- After restart or stop: a server's name.
+    complete = function(lead)
       local names = {}
       for _, s in pairs(servers) do
         names[s.name] = true
@@ -1055,7 +1056,7 @@ function M.setup(opts)
         return s:find(lead, 1, true) == 1
       end, vim.tbl_keys(names))
     end,
-    desc = "Language servers: focus the panel, or restart or stop a server",
+    desc = "Language servers: focus the panel, or toggle, close, log, details, restart or stop a server",
   })
 end
 

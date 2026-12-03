@@ -739,9 +739,10 @@ function M.setup(opts)
       end)
     end,
   })
-  api.nvim_create_user_command("Registers", function()
-    widget:focus()
-  end, { desc = "Focus the Registers panel" })
+  require("gpui.panel_command")("Registers", {
+    widget = widget,
+    desc = "Registers panel: focus it, or toggle, close",
+  })
 end
 
 -- For tests.
