@@ -565,6 +565,14 @@ impl Frame {
                 // A picker's dimming of what's behind it doesn't hide the
                 // strips; they still work.
                 Item::Rect(_, c) if c.a < 0.5 => continue,
+                // Text alone (an emoji cluster's), clipped only at its sides.
+                Item::Clip(_, items)
+                    if items
+                        .iter()
+                        .all(|i| matches!(i, Item::Text(..) | Item::CellText(..))) =>
+                {
+                    continue;
+                }
                 Item::Rect(b, _)
                 | Item::Rounded(b, _, _)
                 | Item::Pill(b, _)
@@ -1215,7 +1223,7 @@ impl Builder<'_> {
                         self.push_text(cell.text.to_string(), cell.hl, pos, 1, None);
                     }
                 }
-                RowPiece::Text(run) if run.wide && run.text.chars().nth(1).is_some() => {
+                RowPiece::Text(run) if run.wide && is_cluster(&run.text) => {
                     self.push_wide_run(run, origin);
                 }
                 RowPiece::Text(run) => {
@@ -1328,9 +1336,14 @@ impl Builder<'_> {
     /// A run of several wide characters, shaped as one line when each glyph
     /// lands on its own pair of cells, and one character at a time when
     /// not: a character no font covers shapes to the missing-glyph box,
-    /// narrower than a cell, which force width would bunch up (#52).
+    /// narrower than a cell, which force width would bunch up (#52). A
+    /// cell of several code points is never split: see `push_cluster`.
     fn push_wide_run(&mut self, run: RowRun, origin: Point<Pixels>) {
         let pos = origin + point(self.m.cell_width * run.col as f32, px(0.));
+        if run.cluster {
+            self.push_cluster(run.text, run.hl, pos, None);
+            return;
+        }
         let Some(line) = self.shape_text(run.text, run.hl, 2, None) else {
             return;
         };
@@ -1348,6 +1361,28 @@ impl Builder<'_> {
             let col = run.col + 2 * i;
             let pos = origin + point(self.m.cell_width * col as f32, px(0.));
             self.push_text(ch.to_string(), run.hl, pos, 2, None);
+        }
+    }
+
+    /// One wide cell holding several code points (a skin-tone modifier, a
+    /// ZWJ sequence, a flag, a variation selector, combining marks): shaped
+    /// whole, so font fallback can find a font with the whole sequence, and
+    /// clipped to its two columns, so a font without it, which shapes it to
+    /// several glyphs, can't draw over the cells beside it (#144).
+    fn push_cluster(
+        &mut self,
+        text: String,
+        hl: HlId,
+        pos: Point<Pixels>,
+        fg_override: Option<u32>,
+    ) {
+        if let Some(line) = self.shape_text(text, hl, 2, fg_override) {
+            let (w, h) = (self.m.cell_width * 2., self.m.cell_height);
+            let text = Item::CellText(pos, Box::new(line), h);
+            // Clipped only at the sides: a colour emoji may rise above a
+            // tight line, as a lone one beside it does.
+            let clip = Bounds::new(pos - point(px(0.), h), size(w, h * 3.));
+            self.frame.items.push(Item::Clip(clip, vec![text]));
         }
     }
 
@@ -1539,7 +1574,9 @@ impl Builder<'_> {
         self.frame.rect(bounds, color(cursor_bg));
 
         // Redraw the character on top of a block cursor in the contrasting color.
-        if style.shape == CursorShape::Block {
+        if style.shape == CursorShape::Block && wide && is_cluster(&cell.text) {
+            self.push_cluster(cell.text.to_string(), cell.hl, origin, Some(cursor_fg));
+        } else if style.shape == CursorShape::Block {
             self.push_text(
                 cell.text.to_string(),
                 cell.hl,
@@ -1576,6 +1613,11 @@ fn mergeable_wide(cell: &Cell) -> bool {
     chars.next().is_some_and(is_wide_char) && chars.next().is_none()
 }
 
+/// Whether a cell's text is more than one code point.
+fn is_cluster(text: &str) -> bool {
+    text.chars().nth(1).is_some()
+}
+
 /// Whether every character of `text` has a glyph `pitch` past the last
 /// one's, given the shaped line's glyphs as (byte index, x).
 ///
@@ -1610,6 +1652,9 @@ struct RowRun {
     hl: HlId,
     /// Each glyph takes two cells.
     wide: bool,
+    /// One wide cell of several code points, alone in its run (see
+    /// `mergeable_wide`), which must be drawn whole and never split.
+    cluster: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -1649,6 +1694,7 @@ fn row_pieces(
         let icon = is_icon(cell);
         let start = col;
         let mut text = String::new();
+        let cluster = wide && is_cluster(&cell.text);
         if wide {
             text.push_str(&cell.text);
             col += 2;
@@ -1682,6 +1728,7 @@ fn row_pieces(
             text,
             hl: cell.hl,
             wide,
+            cluster,
         }));
     }
     pieces
@@ -1714,6 +1761,18 @@ mod tests {
             text: text.to_string(),
             hl,
             wide,
+            cluster: false,
+        })
+    }
+
+    /// A wide cell of several code points, in a run of its own.
+    fn cluster(col: usize, text: &str, hl: HlId) -> RowPiece {
+        RowPiece::Text(RowRun {
+            col,
+            text: text.to_string(),
+            hl,
+            wide: true,
+            cluster: true,
         })
     }
 
@@ -1764,10 +1823,45 @@ mod tests {
             runs(&row),
             [
                 run(0, "漢", 1, true),
-                run(2, "\u{2764}\u{FE0F}", 1, true),
-                run(4, "👩\u{200D}💻", 1, true),
-                run(6, "か\u{3099}", 1, true),
+                cluster(2, "\u{2764}\u{FE0F}", 1),
+                cluster(4, "👩\u{200D}💻", 1),
+                cluster(6, "か\u{3099}", 1),
                 run(8, "字中", 1, true),
+            ]
+        );
+    }
+
+    #[test]
+    fn emoji_sequences_are_one_cluster_each() {
+        // #144: a skin tone, a ZWJ family and two flags, each one cell of
+        // several code points, between characters that still share runs.
+        let row = cells(&[
+            ("漢", 1),
+            ("", 1),
+            ("字", 1),
+            ("", 1),
+            ("👍\u{1F3FD}", 1),
+            ("", 1),
+            ("🎉", 1),
+            ("", 1),
+            ("👨\u{200D}👩\u{200D}👧", 1),
+            ("", 1),
+            ("🇨🇦", 1),
+            ("", 1),
+            ("🇯🇵", 1),
+            ("", 1),
+            ("|", 1),
+        ]);
+        assert_eq!(
+            runs(&row),
+            [
+                run(0, "漢字", 1, true),
+                cluster(4, "👍\u{1F3FD}", 1),
+                run(6, "🎉", 1, true),
+                cluster(8, "👨\u{200D}👩\u{200D}👧", 1),
+                cluster(10, "🇨🇦", 1),
+                cluster(12, "🇯🇵", 1),
+                run(14, "|", 1, false),
             ]
         );
     }
