@@ -32,6 +32,18 @@ pub const MIN_VERSION: Version = Version {
     patch: 0,
 };
 
+/// The first Neovim that sends a newly attached UI its window grids in full
+/// (neovim/neovim#42667, in 0.13 nightlies from 2026-11-16).
+const GRIDS_RESENT_ON_ATTACH: Version = Version {
+    major: 0,
+    minor: 13,
+    patch: 0,
+};
+
+/// Where the windows of a tab page are: `(window, row, col)` on the global
+/// grid.
+pub type WindowLayout = Vec<(Handle, u64, u64)>;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Version {
     pub major: u64,
@@ -151,9 +163,9 @@ vim.api.nvim_create_autocmd("UILeave", {
 })
 "#;
 
-/// Behind [`Neovim::window_layout`]. Setting a float's config to itself has
-/// Neovim place it again; the windows in the layout have no such trick, so
-/// their positions come back instead.
+/// Run by [`Neovim::ui_attach_shared`] right after attaching. Setting a
+/// float's config to itself has Neovim place it again; the windows in the
+/// layout have no such trick, so their positions come back instead.
 const WINDOW_LAYOUT_LUA: &str = r#"
 local layout, floats = {}, false
 for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
@@ -1236,23 +1248,82 @@ impl Neovim {
         self.client.notify("nvim_ui_detach", vec![])
     }
 
-    /// Make a server that an earlier UI drew draw its windows afresh for the
-    /// next one. Call before [`Neovim::ui_attach`] on a server we connected
-    /// to (`:connect`).
+    /// Attach as the UI of a server we connected to (`:connect`), which an
+    /// earlier UI may have drawn and detached from. Returns where the
+    /// windows of the current tab page are, as `(window, row, col)` on the
+    /// global grid, for [`crate::ui::UiState::pending_layout`]. Not for a
+    /// Neovim we started: use [`Neovim::ui_attach`].
     ///
-    /// Neovim keeps each window's grid after the UI that drew it detaches,
-    /// and sends a new UI only the cells that differ from it: the text the
-    /// last UI saw never reaches the next, so its windows come up blank
-    /// (#98; fixed in Neovim by neovim/neovim#42667, after 0.12). With a UI
-    /// attached that doesn't use `ext_multigrid`, Neovim draws everything
-    /// into the global grid and drops the windows' grids, so attach one,
-    /// let it draw, and detach it: the next UI gets new grids, drawn in
-    /// full. (Floats keep theirs: see [`Neovim::window_layout`].) Does
-    /// nothing for a Neovim we started.
-    pub async fn renew_window_grids(&self, size: (u64, u64)) -> Result<(), RpcError> {
+    /// Neovim assumes such a UI already has two things it doesn't (#98):
+    ///
+    /// - The windows' contents. Window grids outlive the UI that drew them,
+    ///   and Neovim sends only the cells that differ, so the text the last
+    ///   UI saw never reaches us. Fixed in Neovim by neovim/neovim#42667;
+    ///   for older ones, see [`Neovim::renew_window_grids`].
+    /// - Where the windows are. `win_pos` is sent only for windows that
+    ///   moved since it last was (upstream too), so the layout is read here
+    ///   and the floats are placed again (see [`WINDOW_LAYOUT_LUA`]).
+    pub async fn ui_attach_shared(
+        &self,
+        width: u64,
+        height: u64,
+        opts: &UiOptions,
+        version: Version,
+    ) -> Result<WindowLayout, RpcError> {
+        if version < GRIDS_RESENT_ON_ATTACH
+            && let Err(err) = self.renew_window_grids((width, height)).await
+        {
+            log::warn!("could not have Neovim redraw its windows: {err}");
+        }
+        // Sent one after the other, so the layout costs no round trip of its
+        // own, and read after attaching's redraw.
+        let (attached, layout) = futures::join!(
+            self.ui_attach(width, height, opts),
+            self.exec_lua(WINDOW_LAYOUT_LUA, vec![])
+        );
+        attached?;
+        let layout = layout?;
+        let Value::Array(wins) = layout else {
+            return Err(RpcError::UnexpectedResponse(format!(
+                "window layout: {layout}"
+            )));
+        };
+        Ok(wins
+            .iter()
+            .filter_map(|w| {
+                let w = w.as_array()?;
+                let num = |i: usize| w.get(i).and_then(Value::as_i64);
+                Some((
+                    Handle(num(0)?),
+                    num(1)?.max(0) as u64,
+                    num(2)?.max(0) as u64,
+                ))
+            })
+            .collect())
+    }
+
+    /// Have the server drop the windows' grids, so the UI that attaches
+    /// next gets new ones, drawn in full. With a UI attached that doesn't
+    /// use `ext_multigrid`, Neovim draws everything into the global grid and
+    /// drops them, so attach one on a second connection, let it draw, and
+    /// detach it. (Floats keep theirs: see [`WINDOW_LAYOUT_LUA`].)
+    ///
+    /// Skipped while another UI is attached: Neovim uses multigrid only if
+    /// every UI does, so the helper would take that UI's grids away too, and
+    /// it would never be told where the new ones go.
+    ///
+    /// Delete this, and [`GRIDS_RESENT_ON_ATTACH`], once [`MIN_VERSION`] has
+    /// neovim/neovim#42667.
+    async fn renew_window_grids(&self, size: (u64, u64)) -> Result<(), RpcError> {
         let Some(addr) = &self.server else {
             return Ok(());
         };
+        let uis = self
+            .exec_lua("return #vim.api.nvim_list_uis()", vec![])
+            .await?;
+        if uis.as_u64() != Some(0) {
+            return Ok(());
+        }
         Self::renew_server_grids(addr, size).await
     }
 
@@ -1280,34 +1351,6 @@ impl Neovim {
     #[cfg(not(unix))]
     async fn renew_server_grids(_addr: &str, _size: (u64, u64)) -> Result<(), RpcError> {
         Ok(())
-    }
-
-    /// Where the windows of the current tab page are, as `(window, row,
-    /// col)` on the global grid. Call after attaching to a server another
-    /// UI drew: Neovim sends `win_pos` only for windows that moved since it
-    /// last did, so a new UI isn't told where the others are (see
-    /// [`crate::ui::UiState::place_windows`]). If there are floats, this
-    /// also has Neovim place them again and redraw everything, which sends
-    /// them in full ([`Neovim::renew_window_grids`] doesn't cover them).
-    pub async fn window_layout(&self) -> Result<Vec<(Handle, u64, u64)>, RpcError> {
-        let value = self.exec_lua(WINDOW_LAYOUT_LUA, vec![]).await?;
-        let Value::Array(wins) = value else {
-            return Err(RpcError::UnexpectedResponse(format!(
-                "window layout: {value}"
-            )));
-        };
-        Ok(wins
-            .iter()
-            .filter_map(|w| {
-                let w = w.as_array()?;
-                let num = |i: usize| w.get(i).and_then(Value::as_i64);
-                Some((
-                    Handle(num(0)?),
-                    num(1)?.max(0) as u64,
-                    num(2)?.max(0) as u64,
-                ))
-            })
-            .collect())
     }
 
     pub fn client(&self) -> &Client {

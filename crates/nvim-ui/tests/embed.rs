@@ -1305,13 +1305,15 @@ fn reattaching_to_a_server_draws_its_windows() {
 
     // The next UI, as the app attaches to a shared server.
     let (next, rx) = Neovim::connect(addr).expect("reconnect");
-    block_on(next.renew_window_grids(size)).unwrap();
-    block_on(next.ui_attach(size.0, size.1, &UiOptions::default())).unwrap();
-    let layout = block_on(next.window_layout()).unwrap();
+    let version = block_on(next.get_api_info()).unwrap().version;
+    let layout =
+        block_on(next.ui_attach_shared(size.0, size.1, &UiOptions::default(), version)).unwrap();
     assert_eq!(layout.len(), 2, "the split's windows: {layout:?}");
-    let (mut ui, mut pending) = (nvim_ui::ui::UiState::new(), Vec::new());
+    let mut ui = nvim_ui::ui::UiState::new();
+    ui.pending_layout = Some(layout);
+    let mut pending = Vec::new();
     drain(&rx, &mut ui, &mut pending, 500);
-    assert!(ui.place_windows(&layout), "Neovim didn't place them");
+    assert!(ui.pending_layout.is_none(), "the first flush placed them");
 
     let text = |win: &nvim_ui::ui::Placement| {
         let (grid, _) = ui.placements.iter().find(|(_, p)| *p == win).unwrap();
