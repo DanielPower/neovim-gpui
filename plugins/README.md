@@ -108,6 +108,7 @@ Threads keep running in the background; one that needs your permission
 shows the `agent` status item and a dot on the panel's tab. They're kept between runs, along with
 sessions you started in the agent's own CLI, in
 `stdpath("data")/neovim-gpui/agent-threads` (`store = ...` moves it).
+If a thread can't be saved there, it still runs, and you're warned once.
 Right-click a thread to rename, archive or delete it.
 
 **Worktrees.** The branch button under the title (`:AgentPanel worktree
