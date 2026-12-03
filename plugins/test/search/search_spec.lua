@@ -391,7 +391,7 @@ eq(read("d.txt"), { "changed stale foo", "" }, "a changed line isn't touched")
 ----------------------------------------------------------------------------
 local function the_stale_bar()
   return t:find(ID, function(e)
-    return e.t == "text" and plain(e.text or {}):match("^Nothing was replaced in ")
+    return e.t == "text" and plain(e.text or {}):match(" changed on disk since ")
   end)
 end
 local stamp = vim.fn.tempname()
@@ -414,7 +414,7 @@ eq(api.nvim_buf_get_lines(o_buf, 0, -1, false), { "keep foo", "other line" }, "t
 check(not vim.bo[o_buf].modified, "and unmodified")
 local bar = the_stale_bar()
 check(bar, "the panel says which file was skipped", t:tree(ID))
-check(plain(bar.text):match("o%.txt: it changed on disk"), "and why", plain(bar.text))
+check(plain(bar.text):match("^o%.txt changed on disk since it was opened, so it was skipped"), "and why", plain(bar.text))
 -- A change on another line counts too: the whole buffer would be written.
 write("o.txt", { "keep foo", "EXTERNAL EDIT", "" })
 vim.fn.system({ "touch", "-r", stamp, dir .. "/o.txt" })
@@ -423,7 +423,7 @@ t:action(tree, "m\31o.txt\0311", "replace")
 settle()
 eq(read("o.txt"), { "keep foo", "EXTERNAL EDIT", "" }, "a change on another line survives")
 -- Reload it, and the replace goes through.
-t:click(ID, { label = "Reload it" })
+t:click(ID, { label = "Reload and search again" })
 settle()
 check(not the_stale_bar(), "reloading closes the bar")
 eq(api.nvim_buf_get_lines(o_buf, 0, -1, false), { "keep foo", "EXTERNAL EDIT" }, "the buffer has the change")

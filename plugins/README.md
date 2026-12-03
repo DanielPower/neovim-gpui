@@ -199,7 +199,7 @@ replaces a line or file, `R` everything, `x` dismisses a row. Replacing
 goes through buffers, so `u` undoes it in an open file. A line that
 changed since the search is skipped, and so is an open file whose copy
 on disk changed after it was read (saving the buffer would undo that
-change): a bar above the results names it and reloads it.
+change): a bar above the results names it, and reloads it and searches again.
 
 `:Search [text]` (or `:'<,'>Search`) focuses it;
 `require("gpui.search").open_cursor()` searches the word under the cursor.

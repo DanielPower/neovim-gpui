@@ -1587,15 +1587,13 @@ local function stale_bar()
     return nil
   end
   local n = #stale.paths
-  local text
-  if n == 1 then
-    text = ("Nothing was replaced in %s: it changed on disk after it was opened, and saving it would undo that change. Reload it, then replace again"):format(stale.paths[1])
-  else
-    text = ("Nothing was replaced in %d files that changed on disk after they were opened (%s): saving them would undo those changes. Reload them, then replace again"):format(
-      n,
-      table.concat(stale.paths, ", ")
-    )
+  local names = vim.list_slice(stale.paths, 1, 3)
+  local list = table.concat(names, ", ")
+  if n > 3 then
+    list = ("%s and %d more"):format(list, n - 3)
   end
+  local text = n == 1 and ("%s changed on disk since it was opened, so it was skipped. Reload it, then replace again"):format(list)
+    or ("%s changed on disk since they were opened, so they were skipped. Reload them, then replace again"):format(list)
   return gui.col({
     pad = 4,
     gui.col({
@@ -1605,7 +1603,7 @@ local function stale_bar()
       gui.row({
         gap = 6,
         gui.icon("triangle-alert", "gui.warn"),
-        gui.text(text, nil, { grow = true }),
+        gui.text(text, nil, { grow = true, tooltip = n > 3 and table.concat(stale.paths, "\n") or nil }),
         gui.button({ icon = "x", tooltip = "Close", on_click = function()
           state.stale = nil
           render()
@@ -1613,19 +1611,25 @@ local function stale_bar()
       }),
       gui.row({
         gap = 4,
-        gui.button({ label = n == 1 and "Reload it" or "Reload them", icon = "refresh-cw", hl = "gui.primary", on_click = function()
-          for _, p in ipairs(stale.paths) do
-            local b = find_buf(vim.fs.joinpath(stale.root, p))
-            if b and api.nvim_buf_is_loaded(b) and not vim.bo[b].modified then
-              -- :edit, not :checktime: the time may not have changed.
-              pcall(api.nvim_buf_call, b, function()
-                vim.cmd("silent edit")
-              end)
+        gui.button({
+          label = "Reload and search again",
+          icon = "refresh-cw",
+          hl = "gui.primary",
+          tooltip = "Saving the old buffer would undo the change on disk",
+          on_click = function()
+            for _, p in ipairs(stale.paths) do
+              local b = find_buf(vim.fs.joinpath(stale.root, p))
+              if b and api.nvim_buf_is_loaded(b) and not vim.bo[b].modified then
+                -- :edit, not :checktime: the time may not have changed.
+                pcall(api.nvim_buf_call, b, function()
+                  vim.cmd("silent edit")
+                end)
+              end
             end
-          end
-          state.stale = nil
-          start(true)
-        end }),
+            state.stale = nil
+            start(true)
+          end,
+        }),
       }),
     }),
   })
