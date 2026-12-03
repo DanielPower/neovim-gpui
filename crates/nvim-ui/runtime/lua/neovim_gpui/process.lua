@@ -251,8 +251,12 @@ local function reader(job, s)
       if job.stopped then
         return -- dropped unread
       end
-      job.q[#job.q + 1] = s
-      job.q[#job.q + 1] = data
+      -- Appended at an explicit tail: drain clears entries from the head,
+      -- and `#` on a table with nils in front can return any border.
+      local tail = job.tail
+      job.q[tail + 1] = s
+      job.q[tail + 2] = data
+      job.tail = tail + 2
       job.waiting = job.waiting + #data
       if job.waiting > HIGH and not job.paused then
         job.paused = true
@@ -309,7 +313,7 @@ local function drain(job)
   local q, budget = job.q, TURN
   local segs = {} -- { stream, text } runs of one stream, in order
   local i = job.head
-  while q[i] and budget > 0 and not job.stopped do
+  while i < job.tail and budget > 0 and not job.stopped do
     local s, data = q[i], q[i + 1]
     q[i], q[i + 1] = nil, nil
     i = i + 2
@@ -323,8 +327,8 @@ local function drain(job)
     end
   end
   job.head = i
-  if not q[i] then
-    job.q, job.head = {}, 1
+  if i > job.tail then
+    job.q, job.head, job.tail = {}, 1, 0
   end
   for _, seg in ipairs(segs) do
     if job.stopped then
@@ -351,7 +355,7 @@ local function drain(job)
     job.paused = false
     read_start(job)
   end
-  if job.q[job.head] then
+  if job.head <= job.tail then
     kick(job)
   elseif job.exited and not job.open.stdout and not job.open.stderr then
     finish(job)
@@ -481,8 +485,9 @@ function M.run(cmd, opts)
     on_line = opts.on_line,
     on_exit = opts.on_exit,
     grace = opts.grace == nil and GRACE or opts.grace,
-    q = {},
+    q = {}, -- stream, data, stream, data, ... from head to tail
     head = 1,
+    tail = 0,
     waiting = 0,
     open = { stdout = true, stderr = true },
     partial = { stdout = {}, stderr = {} },
@@ -586,7 +591,7 @@ function Job:stop()
     return false
   end
   self.stopped = true
-  self.q, self.head, self.waiting = {}, 1, 0
+  self.q, self.head, self.tail, self.waiting = {}, 1, 0, 0
   if self.paused then
     -- Keep reading (and dropping), so nothing blocks writing while it
     -- cleans up.

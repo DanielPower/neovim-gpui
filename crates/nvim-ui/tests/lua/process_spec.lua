@@ -136,6 +136,62 @@ test("a flood is read in batches, keeps the loop free, and sends a bounded log",
   eq(lines[#lines], string.rep("x", 100), "and ends with the end")
 end)
 
+test("the queue keeps every chunk, in order, through pause and resume", function()
+  -- Chunks fed to the job's readers by hand, as libuv would hand them over,
+  -- in bursts past the pause mark (1 MB), each after the last has drained
+  -- below the mark where reading starts again (256 KB). Each burst lands
+  -- behind a queue whose front has been read and cleared: where a length
+  -- (#) can't be trusted for the end.
+  local got = { stdout = {}, stderr = {} }
+  local job = gui.run({ "cat" }, {
+    stdin = true,
+    on_output = function(data, stream)
+      got[stream][#got[stream] + 1] = data
+    end,
+  })
+  local sent = { stdout = {}, stderr = {} }
+  local total, n = 0, 0
+  for _ = 1, 6 do
+    while not job.paused do
+      n = n + 1
+      local stream = n % 7 == 0 and "stderr" or "stdout"
+      local data = ("%07d:"):format(n) .. string.rep(string.char(97 + n % 26), 30000) .. "\n"
+      sent[stream][#sent[stream] + 1] = data
+      total = total + #data
+      job.readers[stream](nil, data)
+    end
+    -- Drained until reading starts again (below 256 KB), so the next burst
+    -- lands behind a queue that's mostly gone.
+    vim.wait(2000, function()
+      return not job.paused
+    end, 1)
+    check(not job.paused, "reading started again", job.waiting)
+  end
+  check(job:wait(1) == nil, "still running")
+  vim.wait(5000, function()
+    return not job.paused and job.waiting == 0
+  end, 10)
+  eq(job.waiting, 0, "nothing left waiting")
+  job:write(nil)
+  local res = job:wait(5000)
+  eq(res and res.code, 0, "it finished")
+  local bytes = #table.concat(got.stdout) + #table.concat(got.stderr)
+  eq(bytes, total, "every byte")
+  eq(table.concat(got.stdout) == table.concat(sent.stdout), true, "stdout whole and in order")
+  eq(table.concat(got.stderr) == table.concat(sent.stderr), true, "stderr whole and in order")
+end)
+
+test("a 20 MB flood arrives whole", function()
+  local bytes = 0
+  local res = gui.run({ "sh", "-c", "yes 'a line of output, again and again' | head -c 20000000" }, {
+    on_output = function(data)
+      bytes = bytes + #data
+    end,
+  }):wait(30000)
+  eq(res and res.code, 0, "it finished")
+  eq(bytes, 20000000, "every byte")
+end)
+
 test("stopping kills the whole tree, across groups and sessions", function()
   local pidfile = vim.fn.tempname()
   local job = gui.run({
