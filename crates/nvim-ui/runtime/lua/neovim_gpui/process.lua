@@ -360,6 +360,43 @@ local function deliver(job, s, text)
   end
 end
 
+-- Where to cut a chunk to fit `room` bytes: after its last newline that
+-- fits, or failing that not inside a UTF-8 character or a CSI escape, so
+-- each piece is text a consumer can use on its own (the GUI drops a log
+-- append that isn't valid UTF-8). 0: nothing fits.
+local function cut_at(data, room)
+  for at = room, math.max(1, room - 4096), -1 do
+    if data:byte(at) == 10 then
+      return at
+    end
+  end
+  local cut = room
+  -- Not before a continuation byte (0x80-0xBF): back to the lead byte.
+  while cut > 0 and cut > room - 4 do
+    local b = data:byte(cut + 1)
+    if not b or b < 0x80 or b > 0xBF then
+      break
+    end
+    cut = cut - 1
+  end
+  -- Not inside an escape: one that starts near the end and isn't complete
+  -- by the cut waits for the next piece.
+  local from = math.max(1, cut - 64)
+  local esc
+  local at = data:find("\27", from, true)
+  while at and at <= cut do
+    esc = at
+    at = data:find("\27", at + 1, true)
+  end
+  if esc then
+    local _, e = data:find("^\27%[[0-?]*[ -/]*[@-~]", esc)
+    if data:byte(esc + 1) == 91 and (not e or e > cut) or esc == cut then
+      cut = esc - 1
+    end
+  end
+  return cut
+end
+
 -- One turn's share of what's waiting: pieces of at most PIECE bytes, one
 -- after another until SLICE has passed or TURN bytes have gone, so each
 -- turn is short however slow the plugin's callbacks are per byte. The
@@ -382,9 +419,15 @@ local function drain(job)
       local data = q[i + 1]
       local room = PIECE - size
       if #data > room then
-        parts[#parts + 1] = data:sub(1, room)
-        q[i + 1] = data:sub(room + 1)
-        size = PIECE
+        local cut = cut_at(data, room)
+        if cut == 0 and size > 0 then
+          break -- this piece ends before the chunk
+        end
+        cut = math.max(cut, 1)
+        parts[#parts + 1] = data:sub(1, cut)
+        q[i + 1] = data:sub(cut + 1)
+        size = size + cut
+        break
       else
         parts[#parts + 1] = data
         size = size + #data

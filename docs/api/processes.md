@@ -77,7 +77,9 @@ end,
 ## What it does for you
 
 **Output never holds Neovim up.** Output is read in the background and
-handed to your callbacks in pieces of at most 16 KB, until 8 ms or
+handed to your callbacks in pieces of at most 16 KB (cut after a newline
+where there's one; a pipe can still split a line, or a character, between
+two calls), until 8 ms or
 256 KB per turn of Neovim's event loop, so typing and a click (the user
 pressing Stop) are handled between two batches however much output is
 waiting, and however slow your callbacks are. When more than 1 MB is waiting the

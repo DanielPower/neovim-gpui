@@ -300,6 +300,84 @@ test("a slow on_output gets small pieces, and the loop a turn every 8 ms", funct
   check(most > 0 and most <= 2, "two pieces a turn at most", most)
 end)
 
+-- Whether `s` is whole UTF-8 characters (the GUI drops a log append that
+-- isn't, or did before it read them lossily).
+local function utf8_ok(s)
+  local i, n = 1, #s
+  while i <= n do
+    local b = s:byte(i)
+    local len = b < 0x80 and 1 or b >= 0xF0 and 4 or b >= 0xE0 and 3 or b >= 0xC2 and 2 or 0
+    if len == 0 or i + len - 1 > n then
+      return false
+    end
+    for k = i + 1, i + len - 1 do
+      local c = s:byte(k)
+      if c < 0x80 or c > 0xBF then
+        return false
+      end
+    end
+    i = i + len
+  end
+  return true
+end
+
+test("a piece never ends inside a character or an escape", function()
+  local log = gui.log_model()
+  local pieces, appends = {}, {}
+  local watched = log.id
+  local take = t._take
+  t._take = function(self, op)
+    if op.op == "model" and op.id == watched then
+      for _, c in ipairs(op.changes or {}) do
+        if c.k == "log" then
+          appends[#appends + 1] = c.text
+        end
+      end
+    end
+    return take(self, op)
+  end
+  local job = gui.run({ "cat" }, {
+    stdin = true,
+    log = log,
+    on_output = function(data)
+      pieces[#pieces + 1] = data
+    end,
+  })
+  -- One chunk, no newline near the cuts: "é" across the first 16 KB
+  -- boundary, a colour escape across the second.
+  local data = string.rep("x", 16383) .. "é" .. string.rep("y", 16381) .. "\27[31m" .. string.rep("z", 20000) .. "\n"
+  eq(data:sub(16384, 16385), "é", "the character straddles 16 KB")
+  eq(data:sub(32767, 32768), "\27[", "the escape straddles 32 KB")
+  job.readers.stdout(nil, data)
+  vim.wait(2000, function()
+    return job.waiting == 0
+  end, 10)
+  job:write(nil)
+  eq(job:wait(5000).code, 0, "it finished")
+  t:flush()
+  check(#pieces >= 3, "cut into pieces", #pieces)
+  eq(table.concat(pieces) == data, true, "whole and in order")
+  for i, p in ipairs(pieces) do
+    check(utf8_ok(p), "piece " .. i .. " is whole characters", #p)
+    check(not p:find("\27%[?[0-?]*[ -/]*$"), "piece " .. i .. " doesn't end in an escape", p:sub(-8))
+  end
+  for i, a in ipairs(appends) do
+    check(utf8_ok(a), "log append " .. i .. " is whole characters", #a)
+  end
+  eq(t.logs[log.id] == data, true, "the log has it all")
+
+  -- Cut by the pipe instead: the log holds a split character back.
+  local log2 = gui.log_model()
+  appends, watched = {}, log2.id
+  log2:append("ab\195")
+  t:flush()
+  log2:append("\169c\n")
+  t:flush()
+  t._take = nil
+  eq(t.logs[log2.id], "abéc\n", "the log has it whole")
+  eq(appends, { "ab", "éc\n" }, "and sent whole characters")
+end)
+
 test("a 20 MB flood arrives whole", function()
   local bytes = 0
   local res = gui.run({ "sh", "-c", "yes 'a line of output, again and again' | head -c 20000000" }, {

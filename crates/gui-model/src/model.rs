@@ -213,7 +213,11 @@ fn decode_change(v: &Value) -> Option<Change> {
         },
         "set_text" => Change::SetText(get(v, "text")?.as_str()?.to_string()),
         "append" => Change::Append(get(v, "text")?.as_str()?.to_string()),
-        "log" => Change::LogAppend(get(v, "text")?.as_str()?.to_string()),
+        // Program output: bytes that aren't UTF-8 (Latin-1, say) show as
+        // replacement characters rather than losing the whole append.
+        "log" => {
+            Change::LogAppend(String::from_utf8_lossy(get(v, "text")?.as_slice()?).into_owned())
+        }
         "log_clear" => Change::LogClear,
         // A malformed limit is ignored rather than read as 0 (no limit).
         "log_max" => {
@@ -1305,6 +1309,18 @@ mod tests {
         let took = start.elapsed();
         // Generous for a debug build on a slow machine; release is ~20x faster.
         assert!(took.as_millis() < 1500, "took {took:?}");
+    }
+
+    #[test]
+    fn a_log_append_that_is_not_utf8_is_kept() {
+        // A msgpack str whose bytes aren't UTF-8, as Neovim sends one.
+        let mut bytes: &[u8] = b"\xa7caf\xe9 ok";
+        let text = rmpv::decode::read_value(&mut bytes).unwrap();
+        let change = Value::Map(vec![("k".into(), "log".into()), ("text".into(), text)]);
+        let Some(Change::LogAppend(text)) = decode_change(&change) else {
+            panic!("dropped")
+        };
+        assert_eq!(text, "caf\u{fffd} ok");
     }
 
     #[test]
