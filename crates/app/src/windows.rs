@@ -170,13 +170,12 @@ fn open_with(
                 traffic_light_position: Some(point(px(12.), px(10.))),
             }),
             window_decorations: Some(gpui::WindowDecorations::Client),
-            // GPUI caps a window at 30 fps in Low Power mode and while it's
-            // in the background, whatever the frame is for, so typing lagged
-            // (#67) and some Wayland compositors showed the first frame late.
-            // Frames for input and Neovim's redraws aren't capped; the app's
-            // own animations are instead (see `editor::next_animation_frame`).
+            // GPUI caps a window at 30 fps in Low Power mode, whatever the
+            // frame is for, so typing lagged (#67). Frames for input and
+            // Neovim's redraws aren't capped; the app's own animations are
+            // instead (see `animation::next_frame`). Windows in the
+            // background keep GPUI's cap: they get no input.
             low_power_frame_interval: None,
-            inactive_frame_interval: None,
             ..Default::default()
         },
         |window, cx| cx.new(|cx| Workspace::new(config, import, prestart, window, cx)),

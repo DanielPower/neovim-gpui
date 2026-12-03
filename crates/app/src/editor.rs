@@ -2175,7 +2175,7 @@ impl Render for Editor {
         let (scrollbars, fading, fade_at) = self.scrollbar_opacity();
         self._animation_task = None;
         if animating || fading {
-            match animation::next_frame(cx.power_mode(), window.is_window_active()) {
+            match animation::next_frame(cx.power_mode()) {
                 animation::Frame::Next => window.request_animation_frame(),
                 animation::Frame::After(delay) => {
                     // From now, not from when the task first runs (after
