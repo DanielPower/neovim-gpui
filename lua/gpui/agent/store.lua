@@ -34,30 +34,55 @@ end
 -- Make a folder. Another window can make it (or a parent) at the same
 -- moment, and then mkdir() fails with E739 although the folder is there, so
 -- try again rather than raise: an error here would stop whatever saved the
--- thread, such as the prompt that waits for a new session.
+-- thread, such as the prompt that waits for a new session. Returns nil and
+-- the reason when the folder can't be made.
 local function ensure_dir(d)
+  local why
   for _ = 1, 5 do
     if vim.fn.isdirectory(d) == 1 then
       return true
     end
-    pcall(vim.fn.mkdir, d, "p")
+    local ok, err = pcall(vim.fn.mkdir, d, "p")
+    if not ok then
+      why = tostring(err):gsub("^Vim[^:]*:", "")
+    end
   end
-  return vim.fn.isdirectory(d) == 1
+  if vim.fn.isdirectory(d) == 1 then
+    return true
+  end
+  return nil, why or ("couldn't make " .. d)
 end
 
 -- Write through a temporary file, so another window never reads half a file.
+-- Returns true, or nil and the reason; it doesn't raise.
 local function write_json(path, data)
-  if not ensure_dir(vim.fn.fnamemodify(path, ":h")) then
-    return false
+  local ok, err = ensure_dir(vim.fn.fnamemodify(path, ":h"))
+  if not ok then
+    return nil, err
+  end
+  local encoded
+  ok, encoded = pcall(vim.json.encode, data)
+  if not ok then
+    return nil, tostring(encoded)
   end
   local tmp = path .. ".tmp" .. vim.fn.getpid()
-  local f = io.open(tmp, "w")
+  local f
+  f, err = io.open(tmp, "w")
   if not f then
-    return false
+    return nil, err
   end
-  f:write(vim.json.encode(data))
+  ok, err = f:write(encoded)
   f:close()
-  return os.rename(tmp, path)
+  if not ok then
+    os.remove(tmp)
+    return nil, err
+  end
+  ok, err = os.rename(tmp, path)
+  if not ok then
+    os.remove(tmp)
+    return nil, err
+  end
+  return true
 end
 
 --- Every thread, by id.
@@ -71,14 +96,16 @@ function M.get(id)
 end
 
 --- Change one thread: `fn(record)` returns the new record (nil removes it).
+--- Returns the record, and the reason when it couldn't be saved.
 function M.update(id, fn)
   local all = M.all()
   all[id] = fn(all[id] and vim.deepcopy(all[id]) or nil)
-  write_json(index_path(), { version = 1, threads = next(all) and all or vim.empty_dict() })
-  return all[id]
+  local ok, err = write_json(index_path(), { version = 1, threads = next(all) and all or vim.empty_dict() })
+  return all[id], not ok and err or nil
 end
 
---- Merge `fields` into a thread's record (creating it).
+--- Merge `fields` into a thread's record (creating it). Returns the record,
+--- and the reason when it couldn't be saved.
 function M.put(id, fields)
   return M.update(id, function(rec)
     rec = rec or { id = id, created = os.time() }
@@ -100,8 +127,9 @@ function M.remove(id)
   os.remove(dir .. "/" .. id .. ".json")
 end
 
+--- Returns true, or nil and the reason it couldn't be saved.
 function M.save_transcript(id, entries)
-  write_json(dir .. "/" .. id .. ".json", { version = 1, entries = entries })
+  return write_json(dir .. "/" .. id .. ".json", { version = 1, entries = entries })
 end
 
 function M.load_transcript(id)

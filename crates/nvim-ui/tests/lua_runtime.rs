@@ -1269,6 +1269,65 @@ fn a_thread_store_made_by_another_window_meanwhile_doesnt_stop_the_prompt() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn a_thread_that_cant_be_saved_still_runs_and_warns_once() {
+    let Some(gui) = start() else { return };
+    let dir = temp_dir().join(format!("gpui-agent-unsaved-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // A file where the thread store's folder should go: nothing can be saved.
+    std::fs::write(dir.join("data"), "not a folder").unwrap();
+    let plugin = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+    gui.lua(&format!(
+        r#"vim.opt.rtp:append({plugin:?}); vim.cmd.cd({dir:?})
+        require('gpui.agent').setup({{
+          agents = {{ Fake = {{ cmd = {{ vim.v.progpath, '-l', {fake:?} }} }} }},
+          store = {store:?},
+        }})
+        _G.warnings = {{}}
+        local notify = vim.notify
+        vim.notify = function(msg, level, ...)
+          if level == vim.log.levels.WARN then table.insert(_G.warnings, msg) end
+          return notify(msg, level, ...)
+        end"#,
+        dir = dir.to_str().unwrap(),
+        fake = format!("{plugin}/plugins/test/agent/fake_agent.lua"),
+        store = dir.join("data/agent-threads").to_str().unwrap(),
+    ));
+    let warnings = || match gui.lua("return _G.warnings") {
+        Value::Array(list) => list
+            .into_iter()
+            .map(|v| v.as_str().unwrap_or_default().to_owned())
+            .collect::<Vec<_>>(),
+        other => panic!("{other:?}"),
+    };
+    // The first prompt waits for the new session, which saves the thread
+    // before it runs the prompt: it runs all the same, and the agent answers.
+    assert!(ask_agent(&gui, "context please").contains("<editor-state>"));
+    let first = warnings();
+    assert_eq!(first.len(), 1, "{first:?}");
+    assert!(first[0].contains("Couldn't save agent thread"), "{first:?}");
+    assert!(first[0].contains("file already exists"), "{first:?}");
+    // Later saves (the title, the end of each turn) don't warn again.
+    ask_agent(&gui, "hello");
+    assert_eq!(warnings().len(), 1, "{:?}", warnings());
+
+    // A store that raises doesn't stop the prompt either, and the new thread
+    // warns once with the error.
+    gui.lua(
+        "local store = require('gpui.agent.store')
+        store.put = function() error('disk on fire') end
+        store.save_transcript = function() error('disk on fire') end
+        require('gpui.agent').new_session()",
+    );
+    assert!(ask_agent(&gui, "context please").contains("<editor-state>"));
+    ask_agent(&gui, "hello");
+    let all = warnings();
+    assert_eq!(all.len(), 2, "{all:?}");
+    assert!(all[1].contains("disk on fire"), "{all:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Send a prompt to the fake agent and wait for its answer: the text of the
 /// last entry.
 fn ask_agent(gui: &Gui, prompt: &str) -> String {
