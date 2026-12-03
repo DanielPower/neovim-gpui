@@ -244,6 +244,22 @@ fn layout_cells(
     width: usize,
     mark: Option<usize>,
 ) -> (Vec<Vec<Cell>>, Option<(usize, usize)>) {
+    layout_cells_in(chunks, width, mark, false)
+}
+
+/// [`layout_cells`] for prose (messages, prompts): a word that doesn't fit
+/// goes to the next row whole, unless it would leave less than half a row
+/// behind (a long path, a URL), which still breaks where the row ends.
+fn layout_words(chunks: &[StyledChunk], width: usize) -> Vec<Vec<Cell>> {
+    layout_cells_in(chunks, width, None, true).0
+}
+
+fn layout_cells_in(
+    chunks: &[StyledChunk],
+    width: usize,
+    mark: Option<usize>,
+    words: bool,
+) -> (Vec<Vec<Cell>>, Option<(usize, usize)>) {
     let width = width.max(2);
     let mut rows: Vec<Vec<Cell>> = vec![Vec::new()];
     let mut byte = 0;
@@ -272,10 +288,20 @@ fn layout_cells(
                     let last = row.last_mut().unwrap();
                     last.text = format!("{}{c}", last.text).into();
                 }
+                ' ' if words && row.len() >= width => {
+                    // A space at the edge just ends the row.
+                    rows.push(Vec::new());
+                }
                 c => {
                     let cells = if is_wide_char(c) { 2 } else { 1 };
                     if row.len() + cells > width {
-                        rows.push(Vec::new());
+                        let carry = match row.iter().rposition(|cell| cell.text == " ") {
+                            Some(space) if words && space + 1 >= width / 2 => {
+                                row.split_off(space + 1)
+                            }
+                            _ => Vec::new(),
+                        };
+                        rows.push(carry);
                     }
                     let row = rows.last_mut().unwrap();
                     row.push(Cell {
@@ -290,7 +316,8 @@ fn layout_cells(
                     }
                 }
             }
-            if rows.last().unwrap().len() >= width {
+            // Prose waits for the next character to know where to break.
+            if !words && rows.last().unwrap().len() >= width {
                 rows.push(Vec::new());
             }
         }
@@ -697,7 +724,7 @@ impl Builder<'_> {
         let block: Vec<Vec<Cell>> = confirm
             .map(|m| &m.content)
             .chain(&self.ui.cmdline_block)
-            .flat_map(|line| layout_cells(line, max_cols, None).0)
+            .flat_map(|line| layout_words(line, max_cols))
             .collect();
         let (lines, cursor) = layout_cells(&chunks, max_cols, Some(cursor_byte));
         let content_cols = block
@@ -1267,7 +1294,7 @@ impl Builder<'_> {
             return;
         }
         for message in shown {
-            let (mut rows, _) = layout_cells(&message.content, max_cols, None);
+            let mut rows = layout_words(&message.content, max_cols);
             // Keep huge outputs (`:ls`, `:set all`) to their last lines, and
             // say how much was left out.
             let max_rows = (self.rows / 2).max(3);
@@ -1364,7 +1391,7 @@ impl Builder<'_> {
         let cols = self.cols.saturating_sub(8).clamp(10, 120);
         let mut rows: Vec<Vec<Cell>> = entries
             .iter()
-            .flat_map(|(_, content)| layout_cells(content, cols, None).0)
+            .flat_map(|(_, content)| layout_words(content, cols))
             .collect();
         if rows.is_empty() {
             rows.push(Vec::new());
@@ -1554,6 +1581,23 @@ mod tests {
     fn wraps_at_width_and_newlines() {
         let (rows, _) = layout_cells(&[chunk("abcdef\ngh")], 4, None);
         assert_eq!(text(&rows), ["abcd", "ef", "gh"]);
+    }
+
+    #[test]
+    fn prose_wraps_between_words() {
+        let text = |rows: Vec<Vec<Cell>>| -> Vec<String> {
+            rows.iter()
+                .map(|r| r.iter().map(|c| c.text.as_str()).collect())
+                .collect()
+        };
+        let rows = layout_words(&[chunk("Type the folder instead.")], 12);
+        assert_eq!(text(rows), ["Type the ", "folder ", "instead."]);
+        // A word longer than half a row still breaks at the edge.
+        let rows = layout_words(&[chunk("see /a/very/long/path")], 10);
+        assert_eq!(text(rows), ["see /a/ver", "y/long/pat", "h"]);
+        // A space at the edge doesn't start the next row.
+        let rows = layout_words(&[chunk("abcd efgh")], 4);
+        assert_eq!(text(rows), ["abcd", "efgh"]);
     }
 
     #[test]
