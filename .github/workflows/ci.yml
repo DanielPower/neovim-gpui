@@ -2,7 +2,17 @@ name: CI
 
 on:
   push:
+    branches: [main]
   pull_request:
+  workflow_dispatch:
+
+# One group per pull request, so a new commit cancels the run it replaces.
+# Pushes to main get a group of their own (the run ID): a shared group would
+# still cancel a queued run when a third arrives, and main is never cancelled.
+# Manual runs fall back to the ref and are not cancelled while running.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || (github.ref == 'refs/heads/main' && github.run_id) || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
