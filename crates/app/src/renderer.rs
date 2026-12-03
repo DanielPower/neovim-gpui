@@ -1179,41 +1179,22 @@ impl Builder<'_> {
     }
 
     fn row_text(&mut self, row: &[Cell], origin: Point<Pixels>) {
-        let mut col = 0;
-        while col < row.len() {
-            let cell = &row[col];
-            if cell.is_continuation() {
-                col += 1;
-                continue;
-            }
-            let wide = row.get(col + 1).is_some_and(Cell::is_continuation);
-            if !wide && self.draw_box(cell, origin, col) {
-                col += 1;
-                continue;
-            }
-            let icon = self.is_icon_cell(cell);
-            let start = col;
-            let mut text = String::new();
-            if wide {
-                text.push_str(&cell.text);
-                col += 2;
-            } else {
-                // Extend over following single-width cells with the same highlight
-                // and the same font (icon or not).
-                while col < row.len()
-                    && row[col].hl == cell.hl
-                    && !row[col].is_continuation()
-                    && !row.get(col + 1).is_some_and(Cell::is_continuation)
-                    && self.is_icon_cell(&row[col]) == icon
-                    && !is_box_cell(&row[col])
-                {
-                    text.push_str(&row[col].text);
-                    col += 1;
+        let icon_font = self.m.icon_font.is_some();
+        for piece in row_pieces(row, |cell| is_icon_cell(icon_font, cell)) {
+            match piece {
+                RowPiece::Box(col) => {
+                    let cell = &row[col];
+                    if !self.draw_box(cell, origin, col) {
+                        let pos = origin + point(self.m.cell_width * col as f32, px(0.));
+                        self.push_text(cell.text.to_string(), cell.hl, pos, 1, None);
+                    }
+                }
+                RowPiece::Text(run) => {
+                    let pos = origin + point(self.m.cell_width * run.col as f32, px(0.));
+                    let width_cells = if run.wide { 2 } else { 1 };
+                    self.push_text(run.text, run.hl, pos, width_cells, None);
                 }
             }
-            let width_cells = if wide { 2 } else { 1 };
-            let pos = origin + point(self.m.cell_width * start as f32, px(0.));
-            self.push_text(text, cell.hl, pos, width_cells, None);
         }
     }
 
@@ -1313,10 +1294,6 @@ impl Builder<'_> {
         );
         let fg = color(self.ui.colors(cell.hl).fg);
         boxdraw::draw(c, bounds, fg, &mut self.frame.items)
-    }
-
-    fn is_icon_cell(&self, cell: &Cell) -> bool {
-        self.m.icon_font.is_some() && cell.text.chars().next().is_some_and(is_icon_char)
     }
 
     /// Shape `text` in highlight `hl`, one glyph per `width_cells` cells.
@@ -1512,9 +1489,209 @@ impl Builder<'_> {
     }
 }
 
+/// Whether a cell is drawn in the icon font (when there is one).
+fn is_icon_cell(icon_font: bool, cell: &Cell) -> bool {
+    icon_font && cell.text.chars().next().is_some_and(is_icon_char)
+}
+
+/// A wide cell holding one code point, which can share a run with its
+/// neighbours: each glyph is forced to two cells. Clusters of several code
+/// points (a variation selector, a ZWJ sequence, combining marks) are shaped
+/// on their own, so a cluster that shapes to more than one glyph keeps its
+/// place.
+fn mergeable_wide(cell: &Cell) -> bool {
+    let mut chars = cell.text.chars();
+    chars.next().is_some() && chars.next().is_none()
+}
+
+/// One stretch of a row's text, shaped as one line.
+#[derive(Debug, PartialEq)]
+struct RowRun {
+    /// The column it starts at.
+    col: usize,
+    text: String,
+    hl: HlId,
+    /// Each glyph takes two cells.
+    wide: bool,
+}
+
+#[derive(Debug, PartialEq)]
+enum RowPiece {
+    /// A box-drawing cell at this column, drawn as shapes.
+    Box(usize),
+    Text(RowRun),
+}
+
+/// Split a row into the runs it's drawn with: neighbouring cells with the
+/// same highlight and the same font (icon or not) share a run, single-width
+/// and double-width cells apart.
+fn row_pieces(row: &[Cell], is_icon: impl Fn(&Cell) -> bool) -> Vec<RowPiece> {
+    let wide_at = |col: usize| row.get(col + 1).is_some_and(Cell::is_continuation);
+    let mut pieces = Vec::new();
+    let mut col = 0;
+    while col < row.len() {
+        let cell = &row[col];
+        if cell.is_continuation() {
+            col += 1;
+            continue;
+        }
+        let wide = wide_at(col);
+        if !wide && is_box_cell(cell) {
+            pieces.push(RowPiece::Box(col));
+            col += 1;
+            continue;
+        }
+        let icon = is_icon(cell);
+        let start = col;
+        let mut text = String::new();
+        if wide {
+            text.push_str(&cell.text);
+            col += 2;
+            // Following wide characters in the same highlight and font.
+            while mergeable_wide(cell)
+                && col < row.len()
+                && wide_at(col)
+                && row[col].hl == cell.hl
+                && mergeable_wide(&row[col])
+                && is_icon(&row[col]) == icon
+            {
+                text.push_str(&row[col].text);
+                col += 2;
+            }
+        } else {
+            // Following single-width cells in the same highlight and font.
+            while col < row.len()
+                && row[col].hl == cell.hl
+                && !row[col].is_continuation()
+                && !wide_at(col)
+                && is_icon(&row[col]) == icon
+                && !is_box_cell(&row[col])
+            {
+                text.push_str(&row[col].text);
+                col += 1;
+            }
+        }
+        pieces.push(RowPiece::Text(RowRun {
+            col: start,
+            text,
+            hl: cell.hl,
+            wide,
+        }));
+    }
+    pieces
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn cells(spec: &[(&str, HlId)]) -> Vec<Cell> {
+        // A wide character is followed by its empty continuation cell.
+        let mut row = Vec::new();
+        for &(text, hl) in spec {
+            row.push(Cell {
+                text: text.into(),
+                hl,
+            });
+        }
+        row
+    }
+
+    fn runs(row: &[Cell]) -> Vec<RowPiece> {
+        row_pieces(row, |c| is_icon_cell(true, c))
+    }
+
+    fn run(col: usize, text: &str, hl: HlId, wide: bool) -> RowPiece {
+        RowPiece::Text(RowRun {
+            col,
+            text: text.to_string(),
+            hl,
+            wide,
+        })
+    }
+
+    #[test]
+    fn wide_cells_with_the_same_highlight_share_a_run() {
+        let row = cells(&[
+            ("a", 1),
+            ("b", 1),
+            ("漢", 1),
+            ("", 1),
+            ("字", 1),
+            ("", 1),
+            ("中", 2),
+            ("", 2),
+            ("c", 2),
+        ]);
+        assert_eq!(
+            runs(&row),
+            [
+                run(0, "ab", 1, false),
+                run(2, "漢字", 1, true),
+                run(6, "中", 2, true),
+                run(8, "c", 2, false),
+            ]
+        );
+    }
+
+    #[test]
+    fn multi_code_point_clusters_stay_alone() {
+        let row = cells(&[
+            ("漢", 1),
+            ("", 1),
+            // Emoji presentation selector.
+            ("\u{2764}\u{FE0F}", 1),
+            ("", 1),
+            // ZWJ sequence.
+            ("👩\u{200D}💻", 1),
+            ("", 1),
+            // Combining mark on a wide character.
+            ("か\u{3099}", 1),
+            ("", 1),
+            ("字", 1),
+            ("", 1),
+            ("中", 1),
+            ("", 1),
+        ]);
+        assert_eq!(
+            runs(&row),
+            [
+                run(0, "漢", 1, true),
+                run(2, "\u{2764}\u{FE0F}", 1, true),
+                run(4, "👩\u{200D}💻", 1, true),
+                run(6, "か\u{3099}", 1, true),
+                run(8, "字中", 1, true),
+            ]
+        );
+    }
+
+    #[test]
+    fn wide_icons_and_box_cells_split_runs() {
+        // A Nerd Font icon (drawn in the icon font) between wide characters,
+        // and a box-drawing cell between letters.
+        let row = cells(&[
+            ("漢", 1),
+            ("", 1),
+            ("\u{F0001}", 1),
+            ("", 1),
+            ("字", 1),
+            ("", 1),
+            ("a", 1),
+            ("│", 1),
+            ("b", 1),
+        ]);
+        assert_eq!(
+            runs(&row),
+            [
+                run(0, "漢", 1, true),
+                run(2, "\u{F0001}", 1, true),
+                run(4, "字", 1, true),
+                run(6, "a", 1, false),
+                RowPiece::Box(7),
+                run(8, "b", 1, false),
+            ]
+        );
+    }
 
     #[test]
     fn guifont_parsing() {
