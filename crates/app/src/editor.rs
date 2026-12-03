@@ -128,7 +128,6 @@ pub struct Editor {
     /// milliseconds after it, so frames in between don't respawn it.
     blink_due: Option<(Instant, u128)>,
     default_font: FontSettings,
-    installed_fonts: Vec<String>,
     metrics: Metrics,
     /// Metrics for hover floats, by font scale.
     hover_metrics: Vec<(f32, Metrics)>,
@@ -221,7 +220,7 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let installed_fonts = cx.text_system().all_font_names();
+        let installed_fonts = crate::fonts::installed(cx);
         let default_font = FontSettings::platform_default(&installed_fonts)
             .with_symbol_fallbacks(&installed_fonts);
         let metrics = Metrics::new(default_font.clone(), 0, window);
@@ -316,7 +315,6 @@ impl Editor {
             pointer: CursorStyle::Arrow,
             last_move_cell: None,
             default_font,
-            installed_fonts,
             metrics,
             hover_metrics: Vec::new(),
             grid_boxes: Vec::new(),
@@ -468,7 +466,7 @@ impl Editor {
     }
 
     /// Recompute cell metrics if `guifont` or `linespace` changed.
-    fn update_metrics(&mut self, window: &Window) {
+    fn update_metrics(&mut self, window: &Window, cx: &mut Context<Self>) {
         let guifont = self.ui.option_str("guifont").unwrap_or("");
         let linespace = self.ui.option_i64("linespace").unwrap_or(0);
         // Resolving fonts walks the installed list, so skip it on frames
@@ -482,12 +480,21 @@ impl Editor {
         }
         let guifont = guifont.to_string();
         self.metrics_key = Some((guifont.clone(), self.zoom, linespace));
-        let (settings, missing) = match FontSettings::from_guifont(&guifont) {
-            Some(f) => f.split_installed(&self.installed_fonts),
+        let resolve = |installed: &[String]| match FontSettings::from_guifont(&guifont) {
+            Some(f) => f.split_installed(installed),
             None => (None, Vec::new()),
         };
+        let mut installed = crate::fonts::installed(cx);
+        let (mut settings, mut missing) = resolve(&installed);
+        // The list is the app's, made at startup: a font installed since
+        // shows up only when it's made again. Neovim's own default names
+        // fonts most machines lack, so missing those isn't worth the wait.
+        if !missing.is_empty() && !FontSettings::is_neovim_default(&guifont) {
+            installed = crate::fonts::refresh(cx);
+            (settings, missing) = resolve(&installed);
+        }
         let settings = settings
-            .map(|f| f.with_symbol_fallbacks(&self.installed_fonts))
+            .map(|f| f.with_symbol_fallbacks(&installed))
             .unwrap_or_else(|| self.default_font.clone());
         if self.warned_guifont.as_deref() != Some(&guifont) {
             let default = FontSettings::is_neovim_default(&guifont);
@@ -1906,7 +1913,7 @@ impl Render for Editor {
             return self.error_screen(error, cx).into_any_element();
         }
 
-        self.update_metrics(window);
+        self.update_metrics(window, cx);
         if self.attached {
             self.sync_title(window);
         }

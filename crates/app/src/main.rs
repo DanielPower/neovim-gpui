@@ -5,6 +5,7 @@ mod buftabs;
 mod dock;
 mod editor;
 mod elements;
+mod fonts;
 mod host;
 mod icons;
 mod input;
@@ -64,6 +65,7 @@ fn main() {
             ) {
                 log::error!("failed to load the bundled UI font: {err:#}");
             }
+            fonts::preload(cx);
 
             menu::install(cx);
 
