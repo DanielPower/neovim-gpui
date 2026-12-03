@@ -631,7 +631,7 @@ render = function()
       scroll = true,
       -- Like VS Code, staged changes show only when there are some.
       state.n_staged > 0 and gui.section({
-        title = "Staged Changes",
+        title = "Staged changes",
         actions = {
           count_badge(state.n_staged),
           gui.button({ icon = "minus", tooltip = "Unstage all", key = "U", on_click = function() actions.unstage_all() end }),
@@ -697,7 +697,7 @@ function M.setup(opts)
   staged, changes, history = gui.list_model(), gui.list_model(), gui.list_model()
   widget = gui.widget({
     id = "git-explorer",
-    title = "Source Control",
+    title = "Source control",
     icon = "git-branch",
     on_show = function()
       M.refresh()

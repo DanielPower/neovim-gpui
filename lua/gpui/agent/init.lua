@@ -2237,7 +2237,7 @@ local function registry_view()
         state.view = "chat"
         render()
       end }),
-      gui.text("Agent Registry", "gui.fg", { grow = true }),
+      gui.text("Agent registry", "gui.fg", { grow = true }),
       gui.button({ icon = "refresh-cw", tooltip = "Refresh", on_click = load_registry }),
     }),
     gui.input({

@@ -40,7 +40,7 @@ t:wait(function()
   return #t:rows(changes) == 2
 end)
 assert(vim.deep_equal(t:outline(changes), { "changes:a.txt", "changes:b.txt" }), vim.inspect(t:outline(changes)))
-assert(not section("Staged Changes"), "nothing staged yet")
+assert(not section("Staged changes"), "nothing staged yet")
 
 -- The menu of a change, and staging from it.
 local labels = vim.tbl_map(function(e)
@@ -49,7 +49,7 @@ end, t:menu(changes, "changes:a.txt"))
 assert(vim.deep_equal(labels, { "Open changes", "Open file", "Stage", "Discard changes" }), vim.inspect(labels))
 t:menu_click(changes, "changes:a.txt", "Stage")
 t:wait(function()
-  return section("Staged Changes") ~= nil
+  return section("Staged changes") ~= nil
 end)
 local staged = t:models("git-explorer")[1]
 t:wait(function()
@@ -81,7 +81,7 @@ assert(t:key("git-explorer", "c"))
 local p = t:answer("second")
 assert(p.input and p.prompt == "Commit message: ", vim.inspect(p))
 t:wait(function()
-  return section("Staged Changes") == nil and t:find("git-explorer", { text = "  No changes" }) ~= nil
+  return section("Staged changes") == nil and t:find("git-explorer", { text = "  No changes" }) ~= nil
 end)
 local log = vim.system({ "git", "log", "--format=%s" }, { cwd = dir, text = true }):wait().stdout
 assert(log == "second\nfirst\n", log)
@@ -137,11 +137,11 @@ vim.cmd.tabonly()
 vim.cmd.cd(fresh)
 require("gpui.git_explorer").refresh()
 t:wait(function()
-  return section("Staged Changes") ~= nil and #t:rows(t:models("git-explorer")[1]) == 1
+  return section("Staged changes") ~= nil and #t:rows(t:models("git-explorer")[1]) == 1
 end)
 t:menu_click(t:models("git-explorer")[1], "staged:x.txt", "Unstage")
 t:wait(function()
-  return section("Staged Changes") == nil
+  return section("Staged changes") == nil
 end)
 vim.fn.delete(fresh, "rf")
 
