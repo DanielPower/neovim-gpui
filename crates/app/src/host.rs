@@ -76,11 +76,12 @@ pub struct Host {
     pub line_height: Pixels,
     /// Selected item of each list or tree, by model id.
     pub selection: HashMap<u64, String>,
-    /// A status item's right-click menu while it's open: where, and its
-    /// entries.
+    /// A status item's right-click menu while it's open: where, its
+    /// entries, and its keyboard.
     pub status_menu: Option<(
         gpui::Point<gpui::Pixels>,
         Vec<gui_model::protocol::MenuItem>,
+        crate::context_menu::MenuState,
     )>,
     /// Buffer tabs of the windows on screen, and the current window.
     pub tabs: Vec<WinTabs>,

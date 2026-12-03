@@ -867,17 +867,12 @@ impl Editor {
         let Some(menu) = self.open_mouse_menu() else {
             return false;
         };
-        let Some(lhs) = keystroke_to_nvim(k, ALT_IS_META).or_else(|| {
-            k.key_char
-                .clone()
-                .filter(|c| !c.is_empty())
-                .map(|c| escape_text(&c))
-        }) else {
+        let Some(lhs) = crate::context_menu::lhs(k) else {
             return false;
         };
         let selectable: Vec<bool> = menu.items.iter().map(Option::is_some).collect();
-        use crate::context_menu::{Action, MOUSE_KEYS};
-        match self.mouse_menu.keyboard.key(&MOUSE_KEYS, &selectable, &lhs) {
+        use crate::context_menu::Action;
+        match self.mouse_menu.keyboard.key(&selectable, &lhs) {
             Action::Stay => true,
             Action::Pick(i) => {
                 self.pick_mouse_menu(i);
@@ -887,11 +882,14 @@ impl Editor {
                 self.cancel_mouse_menu();
                 true
             }
-            Action::Pass => {
+            Action::Pass { after_g } => {
                 self.cancel_mouse_menu();
+                // The `g` the menu held back goes first (`gt`).
+                if after_g {
+                    self.send_keys("g".into());
+                }
                 false
             }
-            Action::Ignore => false,
         }
     }
 
@@ -900,6 +898,7 @@ impl Editor {
     fn mouse_menu_view(
         &mut self,
         frame: &Frame,
+        window_height: Pixels,
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
         let menu = self.open_mouse_menu()?;
@@ -917,7 +916,7 @@ impl Editor {
             origin,
             rows,
             &self.mouse_menu.keyboard,
-            &crate::context_menu::MOUSE_KEYS,
+            window_height,
         )
         .font(self.ui_font(), ui.text)
         .pick_on_right_release()
@@ -2195,7 +2194,7 @@ impl Render for Editor {
             && neovim_size != Some(self.requested_size)
             && let Some(frame) = self.last_frame.clone()
         {
-            return self.frame_view(frame, cx);
+            return self.frame_view(frame, window, cx);
         }
         self.hold_until = None;
         self.schedule_message_dismissal(cx);
@@ -2263,7 +2262,7 @@ impl Render for Editor {
         self.grid_boxes = std::mem::take(&mut frame.grid_boxes);
         let frame = Rc::new(frame);
         self.last_frame = Some(frame.clone());
-        self.frame_view(frame, cx)
+        self.frame_view(frame, window, cx)
     }
 }
 
@@ -2288,13 +2287,18 @@ impl Editor {
     }
 
     /// The editor's element: input handling, and `frame` painted.
-    fn frame_view(&mut self, frame: Rc<Frame>, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn frame_view(
+        &mut self,
+        frame: Rc<Frame>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
         let entity = cx.entity();
         let focus_handle = self.focus_handle.clone();
         let pointer = self.pointer;
         let dragging = self.drag.is_some();
         let shared_bounds = self.bounds.clone();
-        let mouse_menu = self.mouse_menu_view(&frame, cx);
+        let mouse_menu = self.mouse_menu_view(&frame, window.viewport_size().height, cx);
         div()
             .size_full()
             .bg(frame.background)

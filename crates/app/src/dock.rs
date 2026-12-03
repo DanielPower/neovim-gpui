@@ -2238,15 +2238,15 @@ impl DockView {
     }
 
     /// Keys while a menu is open: move, pick, close
-    /// ([`context_menu::DOCK_KEYS`]). Returns whether the key goes on to
-    /// the dock.
+    /// (see [`context_menu`]). Returns whether the key goes on to the
+    /// dock.
     fn menu_key(&mut self, lhs: &str, cx: &mut Context<Self>) -> bool {
         let mut state = self.state.borrow_mut();
         let Some(menu) = state.menu.as_mut() else {
             return true;
         };
         let enabled: Vec<bool> = menu.entries.iter().map(|e| !e.disabled).collect();
-        let action = menu.keyboard.key(&context_menu::DOCK_KEYS, &enabled, lhs);
+        let action = menu.keyboard.key(&enabled, lhs);
         let entry = match action {
             context_menu::Action::Pick(i) => menu.entries.get(i).cloned(),
             _ => None,
@@ -2259,10 +2259,16 @@ impl DockView {
         if let Some(entry) = entry {
             self.pick(entry, cx);
         }
-        matches!(
-            action,
-            context_menu::Action::Pass | context_menu::Action::Ignore
-        )
+        match action {
+            context_menu::Action::Pass { after_g } => {
+                // The `g` the menu held back goes first (`gt`).
+                if after_g {
+                    self.press("g", None, cx);
+                }
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Vim-style movement in the focused list or tree.
@@ -2428,7 +2434,7 @@ impl DockView {
         cx.notify();
     }
 
-    fn context_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn context_menu(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let state = self.state.borrow();
         let menu = state.menu.as_ref()?;
         let host = self.host.read(cx);
@@ -2450,7 +2456,7 @@ impl DockView {
             menu.position,
             rows,
             &menu.keyboard,
-            &context_menu::DOCK_KEYS,
+            window.viewport_size().height,
         )
         .empty("Nothing to do here")
         .on_pick(cx.listener(|this, &i: &usize, _, cx| {
@@ -2649,7 +2655,7 @@ impl Render for DockView {
         self.state.borrow_mut().focused = focused;
         self.report_focus(focused, cx);
         let tab_bar = self.tab_bar(focused, cx);
-        let menu = self.context_menu(cx);
+        let menu = self.context_menu(window, cx);
         let find_bar = self.find_bar(window, cx);
         let dock = cx.weak_entity();
         let host = self.host.read(cx);

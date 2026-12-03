@@ -286,8 +286,10 @@ menu = function(args)
 end
 ```
 
-Menus have the keyboard while they're open: `j`/`k` or the arrows move,
-Enter picks, Escape closes.
+Menus have the keyboard while they're open, with the same keys as every
+other menu in the app (see [Configuration](../configuration.md)): `j`/`k`
+or the arrows move, Enter or Space picks, Escape, Ctrl+C or `q` closes,
+and any other key closes the menu and goes on to the dock.
 
 ## Row actions
 

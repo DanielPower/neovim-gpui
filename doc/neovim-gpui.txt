@@ -183,6 +183,20 @@ In a dock                                             *neovim-gpui-dock-keys*
 
 A panel that uses q, /, n or N itself keeps it (Outline's / filters).
 
+In a context menu                                     *neovim-gpui-menu-keys*
+
+A dock row's menu, a buffer tab's, a status item's, and Neovim's mouse
+menu all take the same keys. The keyboard goes back to where it was when
+the menu opened.
+
+  j, k, <Down>, <Up>     The next or previous entry.
+  CTRL-N, CTRL-P         The same.
+  <Tab>, <S-Tab>         The same.
+  gg, G, <Home>, <End>   The first or last entry.
+  <CR>, <Space>          Pick the entry.
+  <Esc>, CTRL-C, q       Close the menu.
+  Any other key          Close the menu, and do what the key does there.
+
 ==============================================================================
 6. Buffer tabs                                             *neovim-gpui-tabs*
 
