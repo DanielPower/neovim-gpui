@@ -524,7 +524,7 @@ mod tests {
         let err = login_shell_env(OsStr::new("/nonexistent/shell")).unwrap_err();
         assert!(err.contains("could not run /nonexistent/shell"), "{err}");
         // Runs, but prints no environment.
-        let err = login_shell_env(OsStr::new("/bin/false")).unwrap_err();
+        let err = login_shell_env(OsStr::new("true")).unwrap_err();
         assert!(err.contains("could not read"), "{err}");
     }
 
