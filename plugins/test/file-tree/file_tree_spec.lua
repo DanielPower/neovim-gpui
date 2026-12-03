@@ -76,16 +76,22 @@ local function release(path)
 end
 
 -- Pairs of keys the tree must never have at once (a renamed file in its old
--- place and its new one), checked against every batch sent to the GUI.
-local never_both = {}
-local both_seen
+-- place and its new one), and pairs it must have one of (a file renamed
+-- within its folder), checked against every batch sent to the GUI.
+local never_both, one_of = {}, {}
+local bad_batch
 local take = t._take
 t._take = function(self, op)
   take(self, op)
   if op.op == "model" and tree and op.id == tree.id then
     for _, pair in ipairs(never_both) do
       if tree._nodes[pair[1]] and tree._nodes[pair[2]] then
-        both_seen = both_seen or (pair[1] .. " and " .. pair[2] .. " both listed")
+        bad_batch = bad_batch or (pair[1] .. " and " .. pair[2] .. " both listed")
+      end
+    end
+    for _, pair in ipairs(one_of) do
+      if not tree._nodes[pair[1]] and not tree._nodes[pair[2]] then
+        bad_batch = bad_batch or (pair[1] .. " and " .. pair[2] .. " both gone")
       end
     end
   end
@@ -134,14 +140,18 @@ assert(p.input, vim.inspect(p))
 assert(vim.fn.readfile(dir .. "/b.txt")[1] == "b", "b.txt was replaced")
 assert(vim.fn.filereadable(dir .. "/a.txt") == 1, "a.txt went")
 
-step("rename moves the file and its buffer")
+step("rename moves the file and its buffer, in place in its folder")
+never_both[#never_both + 1] = { dir .. "/a.txt", dir .. "/c.txt" }
+one_of[#one_of + 1] = { dir .. "/a.txt", dir .. "/c.txt" }
 vim.cmd.edit(dir .. "/a.txt")
 t:select(tree, dir .. "/a.txt")
 assert(t:key(ID, "r"))
 t:answer("c.txt")
 t:wait(function()
-  return t:rows(tree)[#t:rows(tree)].key == dir .. "/c.txt"
+  assert(not bad_batch, bad_batch)
+  return t:rows(tree)[#t:rows(tree)].key == dir .. "/c.txt" and t:selected(tree) == dir .. "/c.txt"
 end)
+table.remove(one_of) -- c.txt moves on below
 assert(vim.fn.filereadable(dir .. "/a.txt") == 0 and vim.fn.readfile(dir .. "/c.txt")[1] == "a")
 assert(vim.fs.normalize(vim.api.nvim_buf_get_name(0)) == dir .. "/c.txt", vim.api.nvim_buf_get_name(0))
 
@@ -181,7 +191,7 @@ held[dir] = false
 t:answer("src/moved/c.txt")
 assert(vim.fn.filereadable(dir .. "/c.txt") == 0 and vim.fn.filereadable(dir .. "/src/moved/c.txt") == 1)
 t:wait(function()
-  assert(not both_seen, both_seen)
+  assert(not bad_batch, bad_batch)
   if t:selected(tree) == dir .. "/src/moved/c.txt" then
     release(dir)
   end
@@ -201,7 +211,7 @@ t:wait(function()
 end)
 assert(vim.fn.filereadable(dir .. "/b.txt") == 0)
 
-assert(not both_seen, both_seen)
+assert(not bad_batch, bad_batch)
 
 step("files made outside show up (the watcher's on from here)")
 watcher_on = true

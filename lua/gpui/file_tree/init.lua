@@ -467,7 +467,10 @@ function actions.rename(path)
         end
       end
     end
-    drop(path)
+    -- Within one folder, its one rescan swaps the names in place.
+    if vim.fs.dirname(path) ~= vim.fs.dirname(target) then
+      drop(path)
+    end
     refresh(vim.fs.dirname(path))
     refresh_above(target)
     reveal(target)
