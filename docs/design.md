@@ -396,7 +396,14 @@ the frame (`renderer/floats.rs`):
   of tabs out of view and a chevron, on `tabbar_bg`, which lists the
   split's tabs as a context menu with the active one checked. It's
   measured from the strip's scroll as last drawn, and drawn again if that
-  was stale.
+  was stale. A tab brought into view (a new current tab) stops clear of
+  the fades and the button, so its name and close button show whole,
+  the last tab too (the strip scrolls a button and a fade past it).
+- **A context menu taller than the window** (a list of 100 tabs) is
+  capped at the room on the taller side of where it opens, less
+  `SPACE_2` (`elements::menu_max_height`), and scrolls: with the wheel,
+  and with the keyboard, which keeps its entry in view. It opens scrolled
+  to its keyboard entry (the active tab).
 - **A buffer tab's menu** (right-click) is one of these too, drawn by the
   workspace (`Workspace::tab_menu_element`): it takes the keyboard while
   open, hands it back to the editor when it closes, and the tab's tooltip

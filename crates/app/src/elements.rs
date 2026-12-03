@@ -461,6 +461,16 @@ pub fn menu_panel(id: &'static str, chrome: Chrome) -> gpui::Stateful<gpui::Div>
         .occlude()
 }
 
+/// The most a context menu opened at `y` in a window `height` tall may
+/// take: the room on the taller side of `y` (gpui's `anchored` opens it
+/// upward when it doesn't fit below), less a margin from the window's
+/// edge. A menu with more entries than that scrolls (`max_h`,
+/// `overflow_y_scroll`).
+pub fn menu_max_height(height: gpui::Pixels, y: gpui::Pixels) -> gpui::Pixels {
+    let room = (height - y).max(y) - crate::theme::SPACE_2;
+    room.max(px(0.))
+}
+
 /// A context menu row, `popup_row` tall: on `selection_bg` while the
 /// keyboard is on it (`on`) or the pointer is over it, `muted` and inert
 /// when disabled. Returns it with its text colour, for icons.
@@ -2176,7 +2186,18 @@ impl Render for DragGhost {
 
 #[cfg(test)]
 mod tests {
-    use super::{key_label, menu_step};
+    use gpui::px;
+
+    use super::{key_label, menu_max_height, menu_step};
+
+    #[test]
+    fn menus_fit_the_taller_side_of_the_window() {
+        // Opened near the top: the room below it.
+        assert_eq!(menu_max_height(px(800.), px(40.)), px(752.));
+        // Near the bottom: the room above it.
+        assert_eq!(menu_max_height(px(800.), px(700.)), px(692.));
+        assert_eq!(menu_max_height(px(4.), px(0.)), px(0.));
+    }
 
     #[test]
     fn menu_keys_skip_separators_and_wrap() {
