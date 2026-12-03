@@ -1783,7 +1783,9 @@ mod tests {
             vec![chunk(
                 "a few words that wrap between them\nsee /a/very/long/path/to/it here",
             )],
-            vec![chunk("abcd efgh ij   klm \u{301}nop  \n  q r s t u v w x y z\n")],
+            vec![chunk(
+                "abcd efgh ij   klm \u{301}nop  \n  q r s t u v w x y z\n",
+            )],
             vec![chunk(&format!("{long}\n{long}\n{long}\nend"))],
             vec![
                 chunk("tab\there\n\t\t\tx\nwide 漢字漢字漢字漢字\n"),
