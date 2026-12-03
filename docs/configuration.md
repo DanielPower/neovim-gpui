@@ -152,16 +152,19 @@ out of your layout, or set `laststatus=0` (or `3` for one global line).
 | Variable | |
 | --- | --- |
 | `NVIM_GPUI_NVIM` | the `nvim` to run, if it isn't on `PATH` |
-| `NVIM_GPUI_NO_LOGIN_SHELL` | `1` runs Neovim in the environment the app was started with, without asking the login shell |
+| `NVIM_GPUI_NO_LOGIN_SHELL` | any value but empty or `0` (`1`, `true`, `yes`) runs Neovim in the environment the app was started with, without asking the login shell |
 | `RUST_LOG` | `debug` logs RPC traffic and which font drew each icon, `trace` unhandled UI events |
 
 Started without a terminal (from the Dock, Finder or a desktop launcher,
-or detached with `nohup`, `setsid` or a script), the app asks your login
-shell (`$SHELL -l -i`) for its environment and fills in what its own
-lacks, so Neovim finds the same `PATH` and language servers as your
-terminal. What the app was started with is kept: its variables keep their
-values, and the login shell's `PATH` entries go after its own, so an
-activated virtualenv, `nix develop` or direnv still wins. Set
+or detached with `nohup`, `setsid`, tmux `run-shell` or a script), the app
+asks your login shell (`$SHELL -l -i`) for its environment and fills in
+what its own lacks, so Neovim finds the same `PATH` and language servers
+as your terminal. What the app was started with is kept: its variables
+keep their values, and every `PATH` entry it had stays, in its order. Each
+entry only the login shell has goes where the login shell puts it: just
+before the next entry the two share, or at the end. So a launcher's bare
+`/usr/bin:/bin` gets your `~/.local/bin` or Homebrew in front of it, and
+an activated virtualenv, `nix develop` or direnv still wins. Set
 `NVIM_GPUI_NO_LOGIN_SHELL=1` to skip the login shell altogether.
 `:checkhealth neovim_gpui` says which environment Neovim got and why. To
 find `nvim`, the app also looks in the usual install folders (Homebrew,

@@ -1210,7 +1210,15 @@ fn detached_child(expect: &str) {
     assert_eq!(got[4], expect);
     if expect == "merged" {
         assert_eq!(got[2], "login");
-        assert_eq!(got[3], format!("{launch_path}:/login/bin"));
+        // The login PATH is /login/bin:/usr/bin: its new entry goes just
+        // before /usr/bin, or last if the launch PATH lacks /usr/bin.
+        let mut want: Vec<&str> = launch_path.split(':').collect();
+        let at = want
+            .iter()
+            .position(|d| *d == "/usr/bin")
+            .unwrap_or(want.len());
+        want.insert(at, "/login/bin");
+        assert_eq!(got[3], want.join(":"));
     } else {
         assert_eq!(got[2], "nil");
         assert_eq!(got[3], launch_path);

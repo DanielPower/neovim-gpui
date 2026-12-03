@@ -30,16 +30,23 @@ const END_MARKER: &str = "__NEOVIM_GPUI_ENV_END__";
 /// app was started with, without asking the login shell.
 pub const OPT_OUT_VAR: &str = "NVIM_GPUI_NO_LOGIN_SHELL";
 
-/// Path lists: the inherited entries stay first, in order, and the login
-/// shell's are added after them. Only `PATH`: it's what finds language
-/// servers and tools, and appending to it can't change which one is found
-/// when the inherited `PATH` has it. (Library and data paths can, and keep
-/// their inherited value as everything else does.)
+/// Path lists, which get the login shell's entries they lack (see
+/// [`merge_path`]). Only `PATH`: it's what finds language servers and tools.
+/// Library and data paths keep their inherited value, as everything else
+/// does: adding to them can change what gets loaded.
 const PATH_LISTS: &[&str] = &["PATH"];
 
-/// Variables that describe the login shell itself, not the user's setup, so
-/// they're never taken from it.
-const SHELL_ONLY: &[&str] = &["_", "PWD", "OLDPWD", "SHLVL"];
+/// Variables that describe the login shell itself, or the terminal its rc
+/// files expect, not the user's setup, so they're never taken from it.
+const SHELL_ONLY: &[&str] = &[
+    "_",
+    "PWD",
+    "OLDPWD",
+    "SHLVL",
+    "TERM",
+    "COLORTERM",
+    "GPG_TTY",
+];
 
 /// Which environment Neovim runs in, and why. Shown by
 /// `:checkhealth neovim_gpui`.
@@ -51,13 +58,15 @@ pub enum EnvSource {
     /// `$NVIM_GPUI_NO_LOGIN_SHELL` is set: the inherited environment, as it is.
     OptedOut,
     /// The inherited environment, with what it lacked filled in from the login
-    /// shell: the variables in `added`, and the `PATH` entries in `appended`.
+    /// shell: the variables in `added`, and the `PATH` entries in
+    /// `path_added`.
     Merged {
         added: Vec<String>,
-        appended: Vec<String>,
+        path_added: Vec<String>,
     },
-    /// The login shell was asked but couldn't say (it failed or took too
-    /// long), so the inherited environment, as it is.
+    /// The login shell was asked but didn't answer, so the inherited
+    /// environment, as it is. `error` says what happened ("timed out after
+    /// 5 s", "exited with an error (exit code 1)").
     ShellFailed { error: String },
 }
 
@@ -109,7 +118,7 @@ pub fn choose(
             let merged = merge(inherited, vars);
             let source = EnvSource::Merged {
                 added: merged.added,
-                appended: merged.appended,
+                path_added: merged.path_added,
             };
             (merged.set, source)
         }
@@ -124,14 +133,14 @@ pub struct Merged {
     pub set: Vec<(OsString, OsString)>,
     /// The names of variables the inherited environment lacked.
     pub added: Vec<String>,
-    /// The `PATH` entries added after the inherited ones.
-    pub appended: Vec<String>,
+    /// The `PATH` entries only the login shell had, now added.
+    pub path_added: Vec<String>,
 }
 
 /// Fill in what `inherited` lacks from `login`, the login shell's environment.
 /// A variable `inherited` has keeps its value, even an empty one, except a
-/// path list (`PATH`), which gets the login shell's entries it doesn't have
-/// appended.
+/// path list (`PATH`), which gets the login shell's entries it lacks (see
+/// [`merge_path`]).
 pub fn merge(inherited: &[(OsString, OsString)], login: Vec<(OsString, OsString)>) -> Merged {
     let mut merged = Merged::default();
     let get = |name: &OsStr| {
@@ -154,30 +163,52 @@ pub fn merge(inherited: &[(OsString, OsString)], login: Vec<(OsString, OsString)
         if !PATH_LISTS.contains(&&*name_str) {
             continue;
         }
-        let have_dirs: Vec<PathBuf> = std::env::split_paths(have).collect();
-        let mut extra: Vec<PathBuf> = Vec::new();
-        for dir in std::env::split_paths(&value) {
-            if !dir.as_os_str().is_empty() && !have_dirs.contains(&dir) && !extra.contains(&dir) {
-                extra.push(dir);
-            }
-        }
-        if extra.is_empty() {
+        let (dirs, path_added) = merge_path(have, &value);
+        if path_added.is_empty() {
             continue;
         }
-        let Ok(tail) = std::env::join_paths(&extra) else {
+        let Ok(joined) = std::env::join_paths(&dirs) else {
             continue;
         };
-        let mut joined = have.clone();
-        if !joined.is_empty() {
-            joined.push(if cfg!(windows) { ";" } else { ":" });
-        }
-        joined.push(tail);
         merged
-            .appended
-            .extend(extra.iter().map(|d| d.to_string_lossy().into_owned()));
+            .path_added
+            .extend(path_added.iter().map(|d| d.to_string_lossy().into_owned()));
         merged.set.push((name, joined));
     }
     merged
+}
+
+/// Merge the login shell's `PATH` (`login`) into the inherited one (`have`).
+/// Every inherited entry stays, in its order. Each entry only the login
+/// shell has goes just before the first entry after it in the login `PATH`
+/// that the inherited one has too, or at the end if none does. So a desktop
+/// launcher's bare `/usr/bin:/bin` gets the login shell's order
+/// (`~/.local/bin`, Homebrew and nvm before `/usr/bin`), while a terminal's
+/// `PATH`, which has the login entries already, stays exactly as it was,
+/// venv or `nix develop` prefix first. Returns the merged entries and the
+/// ones added.
+fn merge_path(have: &OsStr, login: &OsStr) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let inherited: Vec<PathBuf> = if have.is_empty() {
+        Vec::new()
+    } else {
+        std::env::split_paths(have).collect()
+    };
+    let login: Vec<PathBuf> = std::env::split_paths(login).collect();
+    let mut dirs = inherited.clone();
+    let mut added: Vec<PathBuf> = Vec::new();
+    for (i, dir) in login.iter().enumerate() {
+        if dir.as_os_str().is_empty() || inherited.contains(dir) || added.contains(dir) {
+            continue;
+        }
+        let at = login[i + 1..]
+            .iter()
+            .find(|next| !next.as_os_str().is_empty() && inherited.contains(next))
+            .and_then(|next| dirs.iter().position(|d| d == next))
+            .unwrap_or(dirs.len());
+        dirs.insert(at, dir.clone());
+        added.push(dir.clone());
+    }
+    (dirs, added)
 }
 
 /// The user's login shell: `$SHELL`, or `/bin/sh`.
@@ -187,25 +218,41 @@ pub fn login_shell() -> OsString {
         .unwrap_or_else(|| "/bin/sh".into())
 }
 
-/// The environment of the login shell `shell` (`$SHELL -l -i`), or why it
-/// couldn't be read in time. Interactive too, since many people set `PATH` in
-/// `.zshrc` or `.bashrc` rather than a profile.
+/// The environment of the login shell `shell` (`$SHELL -l -i`), or what
+/// went wrong ("timed out after 5 s"). Interactive too, since many people
+/// set `PATH` in `.zshrc` or `.bashrc` rather than a profile.
 pub fn login_shell_env(shell: &OsStr) -> Result<Vec<(OsString, OsString)>, String> {
     if cfg!(windows) {
         return Err("there's no login shell to ask on Windows".into());
     }
-    let shell_name = Path::new(shell).display().to_string();
     let script = format!("printf '%s' '{MARKER}'; /usr/bin/env -0; printf '%s' '{END_MARKER}'");
-    let mut child = Command::new(shell)
+    let mut command = Command::new(shell);
+    command
         .args(["-l", "-i", "-c", &script])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::null());
+    // A session of its own, so it has no controlling terminal. Started with
+    // `nohup neovim-gpui . &` from a terminal, an interactive shell would
+    // otherwise try to take that terminal over, be stopped for it
+    // (SIGTTIN), and never answer.
+    #[cfg(unix)]
+    unsafe {
+        use std::os::unix::process::CommandExt;
+        command.pre_exec(|| {
+            if libc::setsid() == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let mut child = command
         .spawn()
-        .map_err(|err| format!("could not run {shell_name}: {err}"))?;
-    let mut stdout = child.stdout.take().ok_or("no stdout")?;
+        .map_err(|err| format!("could not be started ({err})"))?;
+    let mut stdout = child.stdout.take().ok_or("could not be read")?;
     // Read up to the end marker rather than EOF: a daemon the rc files
-    // start can keep stdout open long after the shell exits.
+    // start can keep stdout open long after the shell exits, and logout
+    // files or an EXIT trap can print, or take their time, after it.
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let mut out = Vec::new();
@@ -215,44 +262,101 @@ pub fn login_shell_env(shell: &OsStr) -> Result<Vec<(OsString, OsString)>, Strin
                 Ok(0) | Err(_) => break,
                 Ok(n) => out.extend_from_slice(&buf[..n]),
             }
-            if out.ends_with(END_MARKER.as_bytes()) {
+            if answer(&out).is_some() {
                 break;
             }
         }
         let _ = tx.send(out);
     });
     let started = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if started.elapsed() < SHELL_TIMEOUT => {
-                std::thread::sleep(Duration::from_millis(10))
-            }
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!(
-                    "{shell_name} took longer than {}s to report its environment",
-                    SHELL_TIMEOUT.as_secs()
-                ));
+    let mut exited: Option<(Instant, std::process::ExitStatus)> = None;
+    let out = loop {
+        match rx.recv_timeout(Duration::from_millis(10)) {
+            Ok(out) => break out,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break Vec::new(),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+        }
+        if exited.is_none()
+            && let Ok(Some(status)) = child.try_wait()
+        {
+            exited = Some((Instant::now(), status));
+        }
+        // Exited, but something it started still holds stdout open.
+        if let Some((at, status)) = exited
+            && at.elapsed() > Duration::from_millis(500)
+        {
+            return Err(exit_error(status));
+        }
+        if started.elapsed() >= SHELL_TIMEOUT {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("timed out after {} s", SHELL_TIMEOUT.as_secs()));
+        }
+    };
+    // No answer and stdout closed: it's exiting, so say how.
+    if answer(&out).is_none() {
+        let deadline = Instant::now() + Duration::from_millis(500);
+        while exited.is_none() && Instant::now() < deadline {
+            match child.try_wait() {
+                Ok(Some(status)) => exited = Some((Instant::now(), status)),
+                Ok(None) => std::thread::sleep(Duration::from_millis(5)),
+                Err(_) => break,
             }
         }
     }
-    let left = SHELL_TIMEOUT.saturating_sub(started.elapsed());
-    let Ok(out) = rx.recv_timeout(left.max(Duration::from_millis(500))) else {
-        return Err(format!(
-            "{shell_name} did not finish reporting its environment"
-        ));
-    };
-    parse_env(&out).ok_or_else(|| format!("could not read the environment of {shell_name}"))
+    // Let it finish its logout files without waiting for it, but don't leave
+    // it running for long.
+    std::thread::spawn(move || {
+        let started = Instant::now();
+        while matches!(child.try_wait(), Ok(None)) {
+            if started.elapsed() >= SHELL_TIMEOUT {
+                let _ = child.kill();
+                let _ = child.wait();
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    });
+    if answer(&out).is_none()
+        && let Some((_, status)) = exited
+        && !status.success()
+    {
+        return Err(exit_error(status));
+    }
+    parse_env(&out).ok_or_else(|| "exited without printing its environment".to_string())
 }
 
-/// Parse `env -0` output that follows [`MARKER`] (anything a shell's startup
-/// files print comes before it).
-fn parse_env(out: &[u8]) -> Option<Vec<(OsString, OsString)>> {
+/// What went wrong for a shell that exited with `status` without answering.
+fn exit_error(status: std::process::ExitStatus) -> String {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if let Some(signal) = status.signal() {
+            return format!("was killed by signal {signal}");
+        }
+    }
+    match status.code() {
+        Some(code) if code != 0 => format!("exited with an error (exit code {code})"),
+        _ => "exited without printing its environment".to_string(),
+    }
+}
+
+/// The `env -0` output between [`MARKER`] and the first [`END_MARKER`] after
+/// it, once both have arrived. Anything a shell's startup files print comes
+/// before it, and what logout files or an EXIT trap print, after.
+fn answer(out: &[u8]) -> Option<&[u8]> {
     let start = find(out, MARKER.as_bytes())? + MARKER.len();
     let out = &out[start..];
-    let out = out.strip_suffix(END_MARKER.as_bytes()).unwrap_or(out);
+    Some(&out[..find(out, END_MARKER.as_bytes())?])
+}
+
+/// Parse `env -0` output that follows [`MARKER`], up to the first
+/// [`END_MARKER`] (or the end, if it never came).
+fn parse_env(out: &[u8]) -> Option<Vec<(OsString, OsString)>> {
+    let out = answer(out).or_else(|| {
+        let start = find(out, MARKER.as_bytes())? + MARKER.len();
+        Some(&out[start..])
+    })?;
     let vars = out
         .split(|&b| b == 0)
         .filter_map(|entry| {
@@ -421,11 +525,14 @@ mod tests {
             ("PWD", "/h"),
             ("SHLVL", "2"),
             ("_", "/usr/bin/env"),
+            ("TERM", "xterm-256color"),
+            ("COLORTERM", "truecolor"),
+            ("GPG_TTY", "/dev/pts/3"),
         ]);
         let merged = merge(&inherited, login);
         assert_eq!(merged.set, vars(&[("CARGO_HOME", "/h/.cargo")]));
         assert_eq!(merged.added, ["CARGO_HOME"]);
-        assert!(merged.appended.is_empty());
+        assert!(merged.path_added.is_empty());
     }
 
     #[test]
@@ -438,31 +545,75 @@ mod tests {
         );
     }
 
+    fn merged_path(inherited: &str, login: &str) -> (String, Vec<String>) {
+        let merged = merge(&vars(&[("PATH", inherited)]), vars(&[("PATH", login)]));
+        let path = merged
+            .set
+            .iter()
+            .find(|(k, _)| k == "PATH")
+            .map(|(_, v)| v.to_string_lossy().into_owned())
+            .unwrap_or_else(|| inherited.to_string());
+        (path, merged.path_added)
+    }
+
     #[test]
     #[cfg(unix)]
-    fn path_keeps_inherited_entries_first_and_appends_new_ones_once() {
-        let inherited = vars(&[("PATH", "/proj/.venv/bin:/usr/bin:/bin:/usr/bin")]);
-        let login = vars(&[(
-            "PATH",
-            "/h/.cargo/bin:/usr/bin::/opt/x/bin:/h/.cargo/bin:/bin",
-        )]);
-        let merged = merge(&inherited, login);
+    fn a_desktop_launch_gets_the_login_shells_path_order() {
+        let login =
+            "/h/.local/bin:/h/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/games";
+        let (path, added) = merged_path("/usr/local/bin:/usr/bin:/bin", login);
+        assert_eq!(path, login);
         assert_eq!(
-            merged.set,
-            vars(&[(
-                "PATH",
-                "/proj/.venv/bin:/usr/bin:/bin:/usr/bin:/h/.cargo/bin:/opt/x/bin"
-            )])
+            added,
+            [
+                "/h/.local/bin",
+                "/h/.cargo/bin",
+                "/opt/homebrew/bin",
+                "/usr/games"
+            ]
         );
-        assert_eq!(merged.appended, ["/h/.cargo/bin", "/opt/x/bin"]);
-        assert!(merged.added.is_empty());
+    }
 
-        // Nothing new: PATH is left alone.
-        let login = vars(&[("PATH", "/usr/bin:/bin")]);
-        assert_eq!(merge(&inherited, login), Merged::default());
+    #[test]
+    #[cfg(unix)]
+    fn a_terminal_launch_keeps_its_path_exactly() {
+        let login = "/h/.local/bin:/h/.nvm/bin:/usr/local/bin:/usr/bin:/bin";
+        // A venv, a `PATH=… neovim-gpui` prefix, and `nix develop`.
+        for have in [
+            "/proj/.venv/bin:/h/.local/bin:/h/.nvm/bin:/usr/local/bin:/usr/bin:/bin",
+            "/tmp/tools:/h/.local/bin:/h/.nvm/bin:/usr/local/bin:/usr/bin:/bin",
+            "/nix/store/abc-rust/bin:/nix/store/def-ra/bin:/h/.local/bin:/h/.nvm/bin:/usr/local/bin:/usr/bin:/bin",
+        ] {
+            assert_eq!(merged_path(have, login), (have.to_string(), Vec::new()));
+        }
+        // The same entries in another order: still left alone.
+        let have = "/usr/bin:/bin:/h/.local/bin:/h/.nvm/bin:/usr/local/bin";
+        assert_eq!(merged_path(have, login), (have.to_string(), Vec::new()));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn an_inherited_entry_the_login_shell_lacks_keeps_its_place() {
+        let (path, added) = merged_path("/usr/bin:/opt/x/bin:/bin", "/h/.local/bin:/bin:/usr/bin");
+        assert_eq!(path, "/usr/bin:/opt/x/bin:/h/.local/bin:/bin");
+        assert_eq!(added, ["/h/.local/bin"]);
+        // A venv first, a login entry after a shared one.
+        let (path, _) = merged_path("/venv/bin:/usr/bin:/bin", "/usr/bin:/h/bin:/bin");
+        assert_eq!(path, "/venv/bin:/usr/bin:/h/bin:/bin");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn path_edge_cases() {
+        // Inherited duplicates and empty entries stay; login ones are added
+        // once, and its empty entries never.
+        let (path, added) = merged_path("/usr/bin::/usr/bin", "/a:/a::/usr/bin:/b");
+        assert_eq!(path, "/a:/usr/bin::/usr/bin:/b");
+        assert_eq!(added, ["/a", "/b"]);
+        // Nothing shared: appended in the login shell's order.
+        assert_eq!(merged_path("/x", "/a:/b").0, "/x:/a:/b");
         // An empty inherited PATH gets the login shell's entries.
-        let merged = merge(&vars(&[("PATH", "")]), vars(&[("PATH", "/a:/b")]));
-        assert_eq!(merged.set, vars(&[("PATH", "/a:/b")]));
+        assert_eq!(merged_path("", "/a::/b:/a").0, "/a:/b");
         // No inherited PATH: the login shell's, whole.
         let merged = merge(&[], vars(&[("PATH", "/a::/a")]));
         assert_eq!(merged.set, vars(&[("PATH", "/a::/a")]));
@@ -513,19 +664,84 @@ mod tests {
             source,
             EnvSource::Merged {
                 added: vec!["B".into()],
-                appended: vec!["/usr/bin".into()],
+                path_added: vec!["/usr/bin".into()],
             }
         );
     }
 
     #[test]
+    fn output_after_the_end_marker_is_ignored() {
+        let out = format!("{MARKER}A=1\0B=2\0{END_MARKER}logout junk\0C=3\0{END_MARKER}");
+        assert_eq!(
+            parse_env(out.as_bytes()).unwrap(),
+            vars(&[("A", "1"), ("B", "2")])
+        );
+        assert!(answer(format!("{MARKER}A=1\0").as_bytes()).is_none());
+    }
+
+    /// A stand-in login shell running `script`, in a folder of its own.
     #[cfg(unix)]
-    fn a_shell_that_fails_is_reported() {
+    fn fake_shell(name: &str, script: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("nvim-ui-shell-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let shell = dir.join("sh");
+        std::fs::write(&shell, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
+        shell
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_shell_that_fails_says_what_happened() {
         let err = login_shell_env(OsStr::new("/nonexistent/shell")).unwrap_err();
-        assert!(err.contains("could not run /nonexistent/shell"), "{err}");
+        assert!(err.starts_with("could not be started"), "{err}");
         // Runs, but prints no environment.
         let err = login_shell_env(OsStr::new("true")).unwrap_err();
-        assert!(err.contains("could not read"), "{err}");
+        assert_eq!(err, "exited without printing its environment");
+        let shell = fake_shell("fails", "echo oops; exit 3");
+        let err = login_shell_env(shell.as_os_str()).unwrap_err();
+        assert_eq!(err, "exited with an error (exit code 3)");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn the_answer_counts_once_the_end_marker_is_in() {
+        // Logout files or an EXIT trap that print after the answer and take
+        // their time don't hold it up.
+        let shell = fake_shell(
+            "slow-logout",
+            &format!(
+                "trap 'printf junk; sleep 3' EXIT\n\
+                 printf '%s' '{MARKER}'; printf 'A=1\\0'; printf '%s' '{END_MARKER}'"
+            ),
+        );
+        let started = Instant::now();
+        let env = login_shell_env(shell.as_os_str()).unwrap();
+        assert_eq!(env, vars(&[("A", "1")]));
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn the_shell_has_no_controlling_terminal() {
+        // Fields 6 and 7 of /proc/<pid>/stat: the session and the terminal.
+        let shell = fake_shell(
+            "setsid",
+            &format!(
+                "set -- $(cat /proc/$$/stat)\n\
+                 printf '%s' '{MARKER}'; printf 'PID=%s\\0SID=%s\\0TTY=%s\\0' $$ $6 $7; \
+                 printf '%s' '{END_MARKER}'"
+            ),
+        );
+        let env = login_shell_env(shell.as_os_str()).unwrap();
+        let get = |k: &str| env.iter().find(|(n, _)| n == k).unwrap().1.clone();
+        assert_eq!(get("SID"), get("PID"), "a session of its own");
+        assert_eq!(get("TTY"), "0", "no controlling terminal");
     }
 
     #[test]

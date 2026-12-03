@@ -141,39 +141,41 @@ end
 local function check_environment()
   health.start("Environment")
   local env = require("neovim_gpui")._environment
-  local launched = "The environment the app was started with"
+  local uses = "Neovim uses the environment the app was started with"
   if type(env) ~= "table" then
     health.info("Not known: the app didn't start this Neovim (:connect), so it has the environment of what did.")
   elseif env.source == "inherited" then
-    health.ok(launched .. ", as it is (" .. tostring(env.reason) .. ").")
+    health.ok(("%s (%s)."):format(uses, tostring(env.reason)))
   elseif env.source == "opted_out" then
-    health.ok(launched .. ", as it is: NVIM_GPUI_NO_LOGIN_SHELL is set, so the login shell wasn't asked.")
+    health.ok(uses .. ": NVIM_GPUI_NO_LOGIN_SHELL is set, so the login shell wasn't asked.")
   elseif env.source == "merged" then
-    local added, appended = env.added or {}, env.appended or {}
-    health.ok(("%s, with what it lacked filled in from the login shell (%s, %d ms)."):format(
-      launched,
+    local added, path_added = env.added or {}, env.path_added or {}
+    health.ok(("%s, plus what it lacked from your login shell (%s, %d ms)."):format(
+      uses,
       tostring(env.shell),
       env.ms or 0
     ))
     if #added > 0 then
       health.info("Variables from the login shell: " .. table.concat(added, ", "))
     end
-    if #appended > 0 then
-      health.info("PATH entries from the login shell, after the inherited ones: " .. table.concat(appended, ", "))
+    if #path_added > 0 then
+      health.info("PATH entries from the login shell: " .. table.concat(path_added, ", "))
     end
-    if #added == 0 and #appended == 0 then
+    if #added == 0 and #path_added == 0 then
       health.info("The login shell had nothing the app wasn't started with.")
     end
   elseif env.source == "shell_failed" then
-    health.warn(("%s, as it is: the login shell couldn't say (%s), so what only it sets up may be missing."):format(
-      launched,
+    health.warn(("%s: your login shell (%s) didn't answer: it %s. What only it sets up may be missing."):format(
+      uses,
+      tostring(env.shell),
       tostring(env.reason)
     ), {
       "Start the app from a terminal, or speed up your shell's startup files.",
       "Set NVIM_GPUI_NO_LOGIN_SHELL=1 to stop asking the login shell: :help neovim-gpui-environment",
     })
   end
-  health.info("PATH: " .. (vim.env.PATH or ""))
+  local path = vim.split(vim.env.PATH or "", vim.fn.has("win32") == 1 and ";" or ":", { plain = true })
+  health.info("PATH, in the order Neovim searches it:\n" .. table.concat(path, "\n"))
 end
 
 local function check_plugins()

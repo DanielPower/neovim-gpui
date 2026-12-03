@@ -104,12 +104,15 @@ impl SpawnConfig {
             },
         );
         match &source {
-            env::EnvSource::Merged { added, appended } => log::info!(
+            env::EnvSource::Merged { added, path_added } => log::info!(
                 "filled in {} variables and {} PATH entries from the login shell",
                 added.len(),
-                appended.len()
+                path_added.len()
             ),
-            env::EnvSource::ShellFailed { error } => log::warn!("{error}"),
+            env::EnvSource::ShellFailed { error } => log::warn!(
+                "the login shell {} {error}",
+                shell.as_deref().unwrap_or_default()
+            ),
             _ => {}
         }
         self.env.extend(vars);
@@ -434,10 +437,10 @@ fn environment_value(report: &env::EnvReport) -> Value {
             put("reason", reason.as_str().into());
         }
         env::EnvSource::OptedOut => put("source", "opted_out".into()),
-        env::EnvSource::Merged { added, appended } => {
+        env::EnvSource::Merged { added, path_added } => {
             put("source", "merged".into());
             put("added", strings(added));
-            put("appended", strings(appended));
+            put("path_added", strings(path_added));
         }
         env::EnvSource::ShellFailed { error } => {
             put("source", "shell_failed".into());

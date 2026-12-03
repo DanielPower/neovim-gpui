@@ -3219,6 +3219,7 @@ dependencies = [
  "async-channel",
  "futures",
  "gui-model",
+ "libc",
  "log",
  "rmpv",
  "serde_json",

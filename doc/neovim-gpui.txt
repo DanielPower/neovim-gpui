@@ -172,14 +172,19 @@ runs in, and why (|neovim-gpui-environment|).
 9. Environment                                      *neovim-gpui-environment*
 
 Started without a terminal (a desktop launcher, the Dock, `nohup`,
-`setsid`, a script), the app asks your login shell (`$SHELL -l -i`) for its
-environment and fills in what the app's own environment lacks. Variables it
-was started with keep their values, and the login shell's `PATH` entries go
-after its own, so a virtualenv, `nix develop` or direnv still wins.
+`setsid`, tmux `run-shell`, a script), the app asks your login shell
+(`$SHELL -l -i`) for its environment and fills in what the app's own
+environment lacks. Variables it was started with keep their values, and
+every `PATH` entry it had stays, in its order. Each entry only the login
+shell has goes just before the next entry the two share (or at the end), so
+a launcher's bare `/usr/bin:/bin` gets your `~/.local/bin` in front, and a
+virtualenv, `nix develop` or direnv still wins. `:checkhealth neovim_gpui`
+says which environment Neovim got and why.
 
                                                   *$NVIM_GPUI_NO_LOGIN_SHELL*
-NVIM_GPUI_NO_LOGIN_SHELL	Set to 1 to skip the login shell and run Neovim
-			in the environment the app was started with.
+NVIM_GPUI_NO_LOGIN_SHELL	Any value but empty or 0 (1, true, yes) skips
+			the login shell and runs Neovim in the
+			environment the app was started with.
 NVIM_GPUI_NVIM		The `nvim` to run, if it isn't on `PATH`.
 
  vim:tw=78:ts=8:ft=help:norl:

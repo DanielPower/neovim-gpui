@@ -940,13 +940,13 @@ fn help_and_health_are_on_the_runtimepath() {
     // Which environment Neovim got, and why.
     gui.lua(
         "vim.cmd('bwipeout') require('neovim_gpui')._environment = { source = 'merged', \
-         shell = '/bin/zsh', ms = 120, added = { 'CARGO_HOME' }, appended = { '/opt/x/bin' } }",
+         shell = '/bin/zsh', ms = 120, added = { 'CARGO_HOME' }, path_added = { '/opt/x/bin' } }",
     );
     gui.lua("vim.cmd('checkhealth neovim_gpui')");
     let text = gui.lua("return table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), '\\n')");
     let text = text.as_str().unwrap();
     assert!(
-        text.contains("filled in from the login shell (/bin/zsh, 120 ms)"),
+        text.contains("plus what it lacked from your login shell (/bin/zsh, 120 ms)"),
         "{text}"
     );
     assert!(
@@ -954,21 +954,30 @@ fn help_and_health_are_on_the_runtimepath() {
         "{text}"
     );
     assert!(
-        text.contains("after the inherited ones: /opt/x/bin"),
+        text.contains("PATH entries from the login shell: /opt/x/bin"),
         "{text}"
     );
     gui.lua(
         "vim.cmd('bwipeout') require('neovim_gpui')._environment = \
-         { source = 'shell_failed', reason = '/bin/zsh took longer than 5s' }",
+         { source = 'shell_failed', shell = '/bin/zsh', reason = 'timed out after 5 s' }",
     );
     gui.lua("vim.cmd('checkhealth neovim_gpui')");
     let text = gui.lua("return table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), '\\n')");
     let text = text.as_str().unwrap();
     assert!(
-        text.contains("couldn't say (/bin/zsh took longer than 5s)"),
+        text.contains("your login shell (/bin/zsh) didn't answer: it timed out after 5 s."),
         "{text}"
     );
     assert!(text.contains("NVIM_GPUI_NO_LOGIN_SHELL=1"), "{text}");
+    // PATH, one entry per line, in order.
+    let lines: Vec<&str> = text.lines().map(str::trim).collect();
+    let at = lines
+        .iter()
+        .position(|l| l.ends_with("PATH, in the order Neovim searches it:"))
+        .expect(text);
+    let path = gui.lua("return vim.env.PATH");
+    let path: Vec<&str> = path.as_str().unwrap().split(':').collect();
+    assert_eq!(lines[at + 1..at + 1 + path.len()], path[..], "{text}");
     gui.lua("require('neovim_gpui')._environment = nil");
 
     // noice.nvim needs all three ext options off, and ext_cmdline alone
