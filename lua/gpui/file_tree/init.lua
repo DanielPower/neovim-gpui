@@ -376,6 +376,17 @@ local function rel(path)
   return path:sub(#join(root, "") + 1)
 end
 
+-- Refresh the folder that shows `path`: the nearest loaded one above it.
+-- (A folder made on the way to `path` isn't loaded, so refreshing it would do
+-- nothing, and the new folder would only show up if the watcher saw it.)
+local function refresh_above(path)
+  local dir = vim.fs.dirname(path)
+  while not loaded[dir] and dir ~= root and vim.startswith(dir, join(root, "")) do
+    dir = vim.fs.dirname(dir)
+  end
+  refresh(dir)
+end
+
 -- File operations. Each one refreshes what changed right away, rather than
 -- waiting for the watcher.
 local actions = {}
@@ -399,7 +410,7 @@ function actions.new_file(path)
       end
       open(target, nil, true)
     end
-    refresh(vim.fs.dirname(target:gsub(sep .. "$", "")))
+    refresh_above((target:gsub(sep .. "$", "")))
     reveal((target:gsub(sep .. "$", "")))
   end)
 end
@@ -442,7 +453,7 @@ function actions.rename(path)
       end
     end
     refresh(vim.fs.dirname(path))
-    refresh(vim.fs.dirname(target))
+    refresh_above(target)
     reveal(target)
   end)
 end
