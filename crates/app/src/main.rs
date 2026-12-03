@@ -5,6 +5,7 @@ mod buftabs;
 mod dock;
 mod editor;
 mod elements;
+mod fonts;
 mod host;
 mod icons;
 mod input;
