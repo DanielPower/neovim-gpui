@@ -73,7 +73,8 @@ app draws none of it, even when a plugin asks Neovim for it.
 The editor's font comes from `'guifont'` (`set guifont=JetBrains\ Mono:h14`),
 with the platform's usual monospace font as the fallback. `:b` and `:i` pick
 bold and italic, `'linespace'` adds room between lines, and a font that
-isn't installed gets a warning.
+isn't installed gets a warning, which `:checkhealth neovim_gpui` repeats
+with the font used instead.
 
 Nerd Font and Powerline icons work without installing anything, since the
 app bundles Nerd Fonts' symbols. If your `guifont` includes a patched Nerd

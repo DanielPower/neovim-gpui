@@ -178,6 +178,37 @@ local function check_environment()
   health.info("PATH, in the order Neovim searches it:\n" .. table.concat(path, "\n"))
 end
 
+-- What the app made of 'guifont' (crates/app/src/editor.rs sends it each
+-- time it resolves the font): the families it found, those it didn't, and
+-- the one it uses instead.
+local function check_font()
+  health.start("Font")
+  local font = require("neovim_gpui")._font
+  if type(font) ~= "table" then
+    health.info("Not known yet: the app hasn't drawn with 'guifont' since this Neovim started.")
+    return
+  end
+  local resolved = font.resolved or {}
+  local missing = font.missing or {}
+  if font.guifont == "" then
+    health.ok(("'guifont' is empty, so the app uses %s."):format(tostring(font.using)))
+    return
+  end
+  health.info(("'guifont' is %q."):format(font.guifont))
+  if #missing > 0 and not font.default then
+    health.warn(("Not installed: %s. Using %s instead."):format(table.concat(missing, ", "), tostring(font.using)), {
+      "Install the font, or set 'guifont' to one you have.",
+      "List fallbacks after a comma, e.g. vim.o.guifont = \"JetBrains Mono,DejaVu Sans Mono:h14\".",
+    })
+  elseif #missing > 0 then
+    health.ok(("Neovim's default 'guifont': using %s, the first of its fonts installed here."):format(tostring(font.using)))
+  elseif #resolved > 0 then
+    health.ok("Installed: " .. table.concat(resolved, ", "))
+  else
+    health.ok(("Using %s."):format(tostring(font.using)))
+  end
+end
+
 local function check_plugins()
   health.start("Bundled plugins")
   local ok = pcall(require, "gpui.file_tree")
@@ -195,6 +226,7 @@ function M.check()
   check_environment()
   check_config()
   check_layout()
+  check_font()
   check_plugins()
 end
 

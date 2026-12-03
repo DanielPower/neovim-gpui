@@ -1017,6 +1017,59 @@ fn help_and_health_are_on_the_runtimepath() {
     assert!(text.contains("Take out ext_popupmenu = true"), "{text}");
 }
 
+/// `:checkhealth neovim_gpui` repeats the "font not installed" warning,
+/// from what the app sends when it resolves 'guifont'
+/// (`require("neovim_gpui")._font`).
+#[test]
+fn health_reports_fonts_that_are_not_installed() {
+    let Some(gui) = start() else { return };
+    let health = |font: &str| {
+        gui.lua(&format!(
+            "pcall(vim.cmd, 'bwipeout') require('neovim_gpui')._font = {font} \
+             vim.cmd('checkhealth neovim_gpui') \
+             return table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), '\\n')"
+        ))
+        .as_str()
+        .unwrap()
+        .to_string()
+    };
+    let text = health("nil");
+    assert!(text.contains("Font"), "{text}");
+    assert!(text.contains("Not known yet"), "{text}");
+
+    // A family that isn't installed: named, with the font used instead.
+    let text = health(
+        "{ guifont = 'JetBrains Mono:h14', resolved = {}, missing = { 'JetBrains Mono' }, \
+         using = 'DejaVu Sans Mono', default = false }",
+    );
+    assert!(
+        text.contains("'guifont' is \"JetBrains Mono:h14\""),
+        "{text}"
+    );
+    assert!(
+        text.contains("WARNING Not installed: JetBrains Mono. Using DejaVu Sans Mono instead."),
+        "{text}"
+    );
+
+    // Every family installed.
+    let text = health(
+        "{ guifont = 'DejaVu Sans Mono:h12', resolved = { 'DejaVu Sans Mono' }, missing = {}, \
+         using = 'DejaVu Sans Mono', default = false }",
+    );
+    assert!(text.contains("OK Installed: DejaVu Sans Mono"), "{text}");
+    assert!(!text.contains("Not installed"), "{text}");
+
+    // Neovim's own default names fonts most machines lack: no warning.
+    let text = health(
+        "{ guifont = 'Source Code Pro,DejaVu Sans Mono,Courier New,monospace', \
+         resolved = { 'DejaVu Sans Mono' }, missing = { 'Source Code Pro' }, \
+         using = 'DejaVu Sans Mono', default = true }",
+    );
+    assert!(!text.contains("Not installed"), "{text}");
+    assert!(text.contains("OK Neovim's default 'guifont'"), "{text}");
+    gui.lua("require('neovim_gpui')._font = nil");
+}
+
 /// A tab with unsaved changes moves to another Neovim (another window of
 /// the app) with its text and undo history.
 #[test]
