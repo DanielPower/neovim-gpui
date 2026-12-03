@@ -1322,20 +1322,20 @@ impl Builder<'_> {
     /// narrower than a cell, which force width would bunch up (#52).
     fn push_wide_run(&mut self, run: RowRun, origin: Point<Pixels>) {
         let pos = origin + point(self.m.cell_width * run.col as f32, px(0.));
-        let Some(line) = self.shape_text(&run.text, run.hl, 2, None) else {
+        let Some(line) = self.shape_text(run.text, run.hl, 2, None) else {
             return;
         };
         let glyphs = line
             .runs
             .iter()
             .flat_map(|r| r.glyphs.iter().map(|g| (g.index, g.position.x)));
-        if glyphs_on_grid(&run.text, glyphs, self.m.cell_width * 2.) {
+        if glyphs_on_grid(&line.text, glyphs, self.m.cell_width * 2.) {
             self.frame
                 .items
                 .push(Item::CellText(pos, Box::new(line), self.m.cell_height));
             return;
         }
-        for (i, ch) in run.text.chars().enumerate() {
+        for (i, ch) in line.text.chars().enumerate() {
             let col = run.col + 2 * i;
             let pos = origin + point(self.m.cell_width * col as f32, px(0.));
             self.push_text(ch.to_string(), run.hl, pos, 2, None);
@@ -1351,7 +1351,7 @@ impl Builder<'_> {
         width_cells: usize,
         fg_override: Option<u32>,
     ) {
-        if let Some(line) = self.shape_text(&text, hl, width_cells, fg_override) {
+        if let Some(line) = self.shape_text(text, hl, width_cells, fg_override) {
             self.frame
                 .items
                 .push(Item::CellText(pos, Box::new(line), self.m.cell_height));
@@ -1362,7 +1362,7 @@ impl Builder<'_> {
     /// `None` when there's nothing to draw.
     fn shape_text(
         &mut self,
-        text: &str,
+        text: String,
         hl: HlId,
         width_cells: usize,
         fg_override: Option<u32>,
@@ -1411,7 +1411,7 @@ impl Builder<'_> {
             strikethrough,
         };
         let line = self.window.text_system().shape_line(
-            SharedString::from(text.to_string()),
+            SharedString::from(text),
             self.m.settings.size,
             &[run],
             Some(self.m.cell_width * width_cells as f32),
