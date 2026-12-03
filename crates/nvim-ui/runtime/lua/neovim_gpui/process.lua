@@ -216,31 +216,59 @@ local function terminal_program(argv)
   return M.command_name(table.concat(argv, " "))
 end
 
--- What a shell at `pid` runs in the foreground, by name, or nil at its
--- prompt. On Linux: the terminal's foreground process group, when it isn't
--- the shell's own, so background children (`cmd &`, a prompt's gitstatusd)
--- don't count. Elsewhere: any child that's alive (found without ps; ps
--- names it). A shell started from it is looked into the same way.
-local function shell_foreground(pid, depth)
+-- The process group of `pid` and its terminal's foreground group, or nil
+-- when they can't be found. On Linux from /proc; elsewhere (macOS, the
+-- BSDs) from one ps call. Not on Windows, which has neither.
+local function groups(pid)
   if is_linux then
     local fields = stat(pid)
-    local pgrp, fg = fields and tonumber(fields[3]), fields and tonumber(fields[6])
+    if fields then
+      return tonumber(fields[3]), tonumber(fields[6])
+    end
+    return nil
+  end
+  if is_win then
+    return nil
+  end
+  local ok, res = pcall(function()
+    return vim.system({ "ps", "-o", "pgid=,tpgid=", "-p", tostring(pid) }, { text = true }):wait(2000)
+  end)
+  if not ok or res.code ~= 0 then
+    return nil
+  end
+  local pgrp, fg = (res.stdout or ""):match("^%s*(%-?%d+)%s+(%-?%d+)")
+  return tonumber(pgrp), tonumber(fg)
+end
+
+-- What a shell at `pid` runs in the foreground, by name, or nil at its
+-- prompt: the terminal's foreground process group, when it isn't the
+-- shell's own, so background children (`cmd &`, a prompt's gitstatusd)
+-- don't count. On Windows, which has no process groups: any child that's
+-- alive. A shell started from it is looked into the same way.
+local function shell_foreground(pid, depth)
+  depth = depth or 0
+  if not is_win then
+    local pgrp, fg = groups(pid)
+    if not pgrp then
+      -- Gone (it exited as we looked), or ps couldn't say.
+      return nil
+    end
     if not fg or fg <= 0 or fg == pgrp then
       return nil
     end
     local name = M.name(fg)
-    if name and SHELLS[base(name)] and (depth or 0) < 3 then
-      return shell_foreground(fg, (depth or 0) + 1)
+    -- A shell the job's shell started (toggleterm's `zsh -c 'zsh;…'`):
+    -- what runs in it.
+    if name and SHELLS[base(name)] and depth < 3 then
+      return shell_foreground(fg, depth + 1)
     end
     return name or "the running program"
   end
   for _, c in ipairs(children(pid)) do
     if exists(c) then
       local name = M.name(c)
-      -- A shell the job's shell started (toggleterm's `zsh -c 'zsh;…'`):
-      -- what runs in it.
-      if name and SHELLS[base(name)] and (depth or 0) < 3 then
-        return shell_foreground(c, (depth or 0) + 1)
+      if name and SHELLS[base(name)] and depth < 3 then
+        return shell_foreground(c, depth + 1)
       end
       return name or "the running program"
     end
@@ -251,8 +279,8 @@ end
 --- What closing terminal buffer `buf` would stop, by name ("python3"), or
 --- nil when there's nothing: its job has exited, or it's a shell at its
 --- prompt. A program other than a shell (`:term python3`) counts until it
---- exits. Cheap: /proc on Linux, and no ps unless there's something to
---- name.
+--- exits. Cheap: /proc on Linux; elsewhere one ps call, and another to
+--- name what's found.
 function M.terminal_busy(buf)
   local chan = vim.bo[buf].channel
   if not chan or chan <= 0 or vim.fn.jobwait({ chan }, 0)[1] ~= -1 then
