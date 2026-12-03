@@ -24,9 +24,24 @@ local function read(path)
   return text
 end
 
+-- The first of names that the folder holds, spelled exactly so. A stat
+-- would match any case on a case-insensitive file system (macOS), so
+-- "makefile" would find a "Makefile" and the task would open the wrong
+-- name; the folder's listing has the real spelling.
 local function first_existing(root, names)
+  local present = {}
+  local handle = uv.fs_scandir(root)
+  if handle then
+    while true do
+      local name = uv.fs_scandir_next(handle)
+      if not name then
+        break
+      end
+      present[name] = true
+    end
+  end
   for _, n in ipairs(names) do
-    if exists(root .. "/" .. n) then
+    if present[n] then
       return n
     end
   end

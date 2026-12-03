@@ -157,6 +157,53 @@ eq(recipes[1].desc, "Build it", "a recipe's comment")
 
 eq(vim.json.decode(discover.strip_jsonc('{ // c\n "a": "http://x", /* b */ "b": [1, 2,],\n}')), { a = "http://x", b = { 1, 2 } }, "JSONC")
 
+-- On a case-insensitive file system (macOS) a stat of "makefile" finds a
+-- "Makefile", so the name must come from the folder's listing. Linux is
+-- case-sensitive, so make stat case-insensitive for the folder here.
+local function files_of(tasks, source)
+  local seen = {}
+  for _, task in ipairs(tasks) do
+    if task.source == source then
+      seen[task.file] = true
+    end
+  end
+  return vim.tbl_keys(seen)
+end
+local ci = vim.fn.tempname()
+vim.fn.mkdir(ci, "p")
+ci = vim.uv.fs_realpath(ci)
+write(ci .. "/Makefile", { "build:", "\t@true" })
+write(ci .. "/Justfile", { "hello:", "    echo hi" })
+local real_stat = vim.uv.fs_stat
+vim.uv.fs_stat = function(path, ...)
+  local dir_of, base = path:match("^(.*)/([^/]+)$")
+  if dir_of == ci then
+    for name in vim.fs.dir(ci) do
+      if name:lower() == base:lower() then
+        return real_stat(ci .. "/" .. name, ...)
+      end
+    end
+  end
+  return real_stat(path, ...)
+end
+check(vim.uv.fs_stat(ci .. "/makefile") ~= nil, "stat ignores case in the folder")
+local ci_tasks = discover.discover(ci)
+vim.uv.fs_stat = real_stat
+eq(files_of(ci_tasks, "make"), { "Makefile" }, "Makefile spelled as it is in the folder")
+eq(files_of(ci_tasks, "just"), { "Justfile" }, "Justfile spelled as it is in the folder")
+-- With several in one folder, make's own order wins. Only a case-sensitive
+-- file system (Linux) can hold both makefile and Makefile.
+write(ci .. "/makefile", { "build:", "\t@true" })
+local makefiles = 0
+for name in vim.fs.dir(ci) do
+  makefiles = makefiles + (name:lower() == "makefile" and 1 or 0)
+end
+if makefiles == 2 then
+  eq(files_of(discover.discover(ci), "make"), { "makefile" }, "makefile before Makefile")
+end
+write(ci .. "/GNUmakefile", { "build:", "\t@true" })
+eq(files_of(discover.discover(ci), "make"), { "GNUmakefile" }, "GNUmakefile first")
+
 ----------------------------------------------------------------------------
 -- A folder with every manifest
 ----------------------------------------------------------------------------
