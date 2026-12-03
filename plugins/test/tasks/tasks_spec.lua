@@ -252,6 +252,30 @@ panel.setup({
 })
 local state, list, errors = panel._state()
 check(not t:find(ID, { t = "list" }), "nothing rendered while hidden")
+
+-- Saving any file a source reads marks the list stale (#25: JUSTFILE was
+-- found but not watched).
+local watched = {}
+for _, au in ipairs(vim.api.nvim_get_autocmds({ group = "gpui.tasks", event = "BufWritePost" })) do
+  watched[au.pattern] = true
+end
+for source, files in pairs(discover.files) do
+  for _, f in ipairs(files) do
+    check(watched[vim.fs.basename(f)], "saving " .. f .. " refreshes the " .. source .. " tasks")
+  end
+end
+-- In a folder of its own: on a case-insensitive file system a JUSTFILE
+-- beside the justfile above would be the same file.
+local was_stale = state.stale
+local other = vim.fn.resolve(vim.fn.tempname())
+vim.fn.mkdir(other, "p")
+state.stale = false
+vim.cmd.edit(other .. "/JUSTFILE")
+vim.cmd("silent write")
+check(state.stale, "saving a JUSTFILE marks the tasks stale")
+vim.cmd("bwipeout!")
+vim.fn.delete(other, "rf")
+state.stale = was_stale
 t:show(ID)
 
 local names = vim.tbl_map(function(r)

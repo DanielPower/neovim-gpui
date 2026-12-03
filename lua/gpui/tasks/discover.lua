@@ -8,6 +8,17 @@
 
 local M = {}
 
+-- The file names each source reads, in the order it looks for them. The
+-- panel refreshes when one of these is saved, so a name added here is
+-- watched too.
+M.files = {
+  cargo = { "Cargo.toml" },
+  npm = { "package.json" },
+  make = { "GNUmakefile", "makefile", "Makefile" },
+  just = { "justfile", "Justfile", ".justfile", "JUSTFILE" },
+  vscode = { ".vscode/tasks.json" },
+}
+
 local uv = vim.uv
 
 local function exists(path)
@@ -52,7 +63,7 @@ end
 ---------------------------------------------------------------------------
 
 local function cargo(root, out)
-  local text = read(root .. "/Cargo.toml")
+  local text = read(root .. "/" .. M.files.cargo[1])
   if not text then
     return
   end
@@ -93,7 +104,7 @@ end
 ---------------------------------------------------------------------------
 
 local function npm(root, out, skipped)
-  local text = read(root .. "/package.json")
+  local text = read(root .. "/" .. M.files.npm[1])
   if not text then
     return
   end
@@ -164,7 +175,7 @@ function M.make_targets(text)
 end
 
 local function make(root, out)
-  local file = first_existing(root, { "GNUmakefile", "makefile", "Makefile" })
+  local file = first_existing(root, M.files.make)
   if not file then
     return
   end
@@ -229,7 +240,7 @@ function M.just_recipes(text)
 end
 
 local function just(root, out)
-  local file = first_existing(root, { "justfile", "Justfile", ".justfile", "JUSTFILE" })
+  local file = first_existing(root, M.files.just)
   if not file then
     return
   end
@@ -325,7 +336,7 @@ local function quote(arg)
 end
 
 local function vscode(root, out, skipped, ctx)
-  local file = ".vscode/tasks.json"
+  local file = M.files.vscode[1]
   local text = read(root .. "/" .. file)
   if not text then
     return
@@ -437,6 +448,18 @@ M.sources = {
   { name = "just", fn = just },
   { name = "vscode", fn = vscode },
 }
+
+--- Autocmd patterns for every file a source reads (the last part of each
+--- path, which a pattern without a slash matches against).
+function M.file_patterns()
+  local out = {}
+  for _, s in ipairs(M.sources) do
+    for _, f in ipairs(M.files[s.name] or {}) do
+      out[#out + 1] = vim.fs.basename(f)
+    end
+  end
+  return out
+end
 
 --- The tasks in a folder. `enabled` names the sources to look at (all by
 --- default); ctx = { file, line } fills ${file} and friends in tasks.json.
