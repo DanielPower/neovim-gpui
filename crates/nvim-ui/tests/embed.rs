@@ -1224,3 +1224,115 @@ fn detached_child(expect: &str) {
         assert_eq!(got[3], launch_path);
     }
 }
+
+/// A server started by [`listen`], stopped when the test ends, pass or fail.
+#[cfg(unix)]
+struct Server(std::process::Child, std::path::PathBuf);
+
+#[cfg(unix)]
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+        if let Some(dir) = self.1.parent() {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+}
+
+/// Start `nvim --headless --listen` in a fresh folder, as `:connect` finds a
+/// server, and wait for its socket.
+#[cfg(unix)]
+fn listen(name: &str, args: &[&str]) -> Option<Server> {
+    let dir = temp_dir().join(format!("nvim-gpui-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let addr = dir.join("nvim.sock");
+    let _ = std::fs::remove_file(&addr);
+    let Ok(server) = std::process::Command::new("nvim")
+        .args(["--headless", "--clean", "-n", "--listen"])
+        .arg(&addr)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+    else {
+        eprintln!("skipping: no nvim");
+        return None;
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !addr.exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    Some(Server(server, addr))
+}
+
+/// #98: a UI that attaches to a server an earlier UI drew (and detached
+/// from) gets every window's text and position, not a blank screen.
+#[cfg(unix)]
+#[test]
+fn reattaching_to_a_server_draws_its_windows() {
+    let Some(server) = listen("reattach", &[]) else {
+        return;
+    };
+    let addr = server.1.to_str().unwrap();
+    let size = (60, 16);
+
+    // The first UI: set up a split and a float, and see them drawn.
+    let (first, rx) = Neovim::connect(addr).expect("connect");
+    block_on(first.ui_attach(size.0, size.1, &UiOptions::default())).unwrap();
+    block_on(first.exec_lua(
+        r#"
+        vim.api.nvim_buf_set_lines(0, 0, -1, false, { "top line", "second" })
+        vim.cmd("split")
+        local buf = vim.api.nvim_create_buf(false, true)
+        vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "floating" })
+        vim.api.nvim_open_win(buf, false,
+          { relative = "editor", row = 3, col = 10, width = 12, height = 1 })
+        "#,
+        vec![],
+    ))
+    .unwrap();
+    let (mut ui, mut pending) = (nvim_ui::ui::UiState::new(), Vec::new());
+    drain(&rx, &mut ui, &mut pending, 500);
+    assert_eq!(
+        ui.placements.len(),
+        3,
+        "two windows and a float: {:?}",
+        ui.placements
+    );
+    first.ui_detach().unwrap();
+    drop((first, rx));
+
+    // The next UI, as the app attaches to a shared server.
+    let (next, rx) = Neovim::connect(addr).expect("reconnect");
+    let version = block_on(next.get_api_info()).unwrap().version;
+    let layout =
+        block_on(next.ui_attach_shared(size.0, size.1, &UiOptions::default(), version)).unwrap();
+    assert_eq!(layout.len(), 2, "the split's windows: {layout:?}");
+    let mut ui = nvim_ui::ui::UiState::new();
+    ui.pending_layout = Some(layout);
+    let mut pending = Vec::new();
+    drain(&rx, &mut ui, &mut pending, 500);
+    assert!(ui.pending_layout.is_none(), "the first flush placed them");
+
+    let text = |win: &nvim_ui::ui::Placement| {
+        let (grid, _) = ui.placements.iter().find(|(_, p)| *p == win).unwrap();
+        ui.grids[grid].row_text(0).trim_end().to_string()
+    };
+    let windows: Vec<_> = ui
+        .placements
+        .values()
+        .filter(|p| matches!(p, nvim_ui::ui::Placement::Window { .. }))
+        .collect();
+    assert_eq!(windows.len(), 2, "{:?}", ui.placements);
+    for win in windows {
+        assert_eq!(text(win), "top line", "{win:?}");
+    }
+    let float = ui
+        .placements
+        .values()
+        .find(|p| matches!(p, nvim_ui::ui::Placement::Float { .. }))
+        .expect("the float is placed");
+    assert_eq!(text(float), "floating");
+    assert_eq!(float.origin(), (3.0, 10.0));
+}

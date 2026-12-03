@@ -504,6 +504,10 @@ pub struct UiState {
     mouse_menu_serial: u64,
     /// Viewport and smooth-scroll state for each window grid.
     pub scroll: HashMap<GridId, WindowScroll>,
+    /// Where the windows of a server we reattached to are, from
+    /// [`crate::Neovim::ui_attach_shared`]: the next flush places the grids
+    /// Neovim sent no `win_pos` for (see [`UiState::place_windows`]).
+    pub pending_layout: Option<crate::WindowLayout>,
     /// Each window's `leftcol` and its limit, as Neovim last reported them
     /// (see [`crate::VIEW_NOTIFICATION`]).
     views: HashMap<Handle, (i64, Option<i64>)>,
@@ -712,6 +716,9 @@ impl UiState {
                     .set_margins(top, bottom);
             }
             E::Flush => {
+                if let Some(layout) = self.pending_layout.take() {
+                    self.place_windows(&layout);
+                }
                 self.serial_at_flush = self.message_serial;
                 for (grid, scroll) in &mut self.scroll {
                     if let Some(g) = self.grids.get(grid) {
@@ -1152,6 +1159,28 @@ impl UiState {
                     .any(|&(r2, c2, _, w2)| r2 == row + 1 && c2 <= c + w && c2 + w2 >= c)
         });
         horizontal.then_some(Border::Horizontal)
+    }
+
+    /// Place the grids of windows Neovim hasn't sent `win_pos` for: it sends
+    /// it only for windows that moved since it last did, so after attaching
+    /// to a server another UI drew, the windows are drawn and resized but
+    /// never placed. A grid that has a placement, or whose window isn't
+    /// listed (it's in another tab page), is left alone. Returns whether any
+    /// grid was placed.
+    fn place_windows(&mut self, layout: &[(Handle, u64, u64)]) -> bool {
+        let mut placed = false;
+        for (grid, scroll) in &self.scroll {
+            let Some(win) = scroll.win else { continue };
+            if self.placements.contains_key(grid) || !self.grids.contains_key(grid) {
+                continue;
+            }
+            if let Some(&(_, row, col)) = layout.iter().find(|(w, ..)| *w == win) {
+                self.placements
+                    .insert(*grid, Placement::Window { win, row, col });
+                placed = true;
+            }
+        }
+        placed
     }
 
     /// The grid of an external window, shown in a dock.

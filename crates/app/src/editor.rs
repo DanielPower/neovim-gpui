@@ -114,7 +114,8 @@ async fn start_neovim(config: SpawnConfig, size: (u64, u64)) -> Result<Started, 
         .and_then(|config| Neovim::spawn(&config))
         .inspect_err(|err| log::error!("{err}"))?;
     let nvim = Arc::new(nvim);
-    let attach = attach_ui(&nvim, size).await;
+    // We started it: there's no layout to restore.
+    let attach = attach_ui(&nvim, size).await.map(|(info, _)| info);
     Ok(Started {
         nvim,
         notifications,
@@ -1906,7 +1907,12 @@ fn connect(_addr: &str) -> std::io::Result<(Neovim, async_channel::Receiver<Noti
 
 /// Check Neovim's version, then attach to it as its UI, at a grid size of
 /// `(cols, rows)`.
-async fn attach_ui(nvim: &Neovim, (cols, rows): (u64, u64)) -> anyhow::Result<nvim_ui::ApiInfo> {
+/// For a server we connected to, also where its windows are, for the
+/// session's [`UiState::pending_layout`].
+async fn attach_ui(
+    nvim: &Neovim,
+    (cols, rows): (u64, u64),
+) -> anyhow::Result<(nvim_ui::ApiInfo, Option<nvim_ui::WindowLayout>)> {
     let info = nvim.get_api_info().await?;
     if info.version < MIN_VERSION {
         anyhow::bail!(
@@ -1918,8 +1924,17 @@ async fn attach_ui(nvim: &Neovim, (cols, rows): (u64, u64)) -> anyhow::Result<nv
     if let Err(err) = nvim.install_config_hook(info.channel_id).await {
         log::warn!("could not install the config hook: {err}");
     }
-    nvim.ui_attach(cols, rows, &UiOptions::default()).await?;
-    Ok(info)
+    let layout = if nvim.is_shared() {
+        // A server an earlier UI may have drawn (`:connect`, #98).
+        Some(
+            nvim.ui_attach_shared(cols, rows, &UiOptions::default(), info.version)
+                .await?,
+        )
+    } else {
+        nvim.ui_attach(cols, rows, &UiOptions::default()).await?;
+        None
+    };
+    Ok((info, layout))
 }
 
 /// One Neovim, from attaching until it goes away.
@@ -1931,9 +1946,12 @@ async fn session(
     cx: &mut AsyncWindowContext,
 ) -> Ended {
     let early = matches!(attach, Attach::Done(_));
-    let result = match attach {
-        Attach::Size(size) => attach_ui(nvim, size).await,
-        Attach::Done(result) => result,
+    let (result, layout) = match attach {
+        Attach::Size(size) => match attach_ui(nvim, size).await {
+            Ok((info, layout)) => (Ok(info), layout),
+            Err(err) => (Err(err), None),
+        },
+        Attach::Done(result) => (result, None),
     };
     let ok = this
         .update(cx, |editor, cx| {
@@ -1945,6 +1963,7 @@ async fn session(
                         info.channel_id
                     );
                     editor.attached();
+                    editor.ui.pending_layout = layout;
                     // Neovim was sized before the window was laid out (and
                     // the user's 'guifont' changes the cell size): don't
                     // draw its first screen at the wrong size.
