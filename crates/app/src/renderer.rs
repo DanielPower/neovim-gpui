@@ -565,6 +565,14 @@ impl Frame {
                 // A picker's dimming of what's behind it doesn't hide the
                 // strips; they still work.
                 Item::Rect(_, c) if c.a < 0.5 => continue,
+                // Text alone (an emoji cluster's), clipped only at its sides.
+                Item::Clip(_, items)
+                    if items
+                        .iter()
+                        .all(|i| matches!(i, Item::Text(..) | Item::CellText(..))) =>
+                {
+                    continue;
+                }
                 Item::Rect(b, _)
                 | Item::Rounded(b, _, _)
                 | Item::Pill(b, _)
@@ -1359,7 +1367,7 @@ impl Builder<'_> {
     /// One wide cell holding several code points (a skin-tone modifier, a
     /// ZWJ sequence, a flag, a variation selector, combining marks): shaped
     /// whole, so font fallback can find a font with the whole sequence, and
-    /// clipped to its two cells, so a font without it, which shapes it to
+    /// clipped to its two columns, so a font without it, which shapes it to
     /// several glyphs, can't draw over the cells beside it (#144).
     fn push_cluster(
         &mut self,
@@ -1371,9 +1379,10 @@ impl Builder<'_> {
         if let Some(line) = self.shape_text(text, hl, 2, fg_override) {
             let (w, h) = (self.m.cell_width * 2., self.m.cell_height);
             let text = Item::CellText(pos, Box::new(line), h);
-            self.frame
-                .items
-                .push(Item::Clip(Bounds::new(pos, size(w, h)), vec![text]));
+            // Clipped only at the sides: a colour emoji may rise above a
+            // tight line, as a lone one beside it does.
+            let clip = Bounds::new(pos - point(px(0.), h), size(w, h * 3.));
+            self.frame.items.push(Item::Clip(clip, vec![text]));
         }
     }
 
