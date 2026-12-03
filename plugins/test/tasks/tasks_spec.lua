@@ -367,13 +367,19 @@ local main_rs = vim.fn.bufnr(dir .. "/src/main.rs")
 check(main_rs > 0, "a buffer for the file with problems")
 local diags = vim.diagnostic.get(main_rs, { namespace = vim.api.nvim_create_namespace("tasks") })
 eq(#diags, 2, "two diagnostics in the tasks namespace", diags)
-eq(t:rows(errors)[1].item.text, "made-up problem", "the problems under the output")
+-- make writes the error to stderr and the warning to stdout, and the two
+-- pipes are read apart, so the problems can arrive in either order.
+local problem = {}
+for _, row in ipairs(t:rows(errors)) do
+  problem[row.item.text] = row.key
+end
+check(problem["made-up problem"] and problem["made-up warning"], "the problems under the output", problem)
 check(t:find(ID, { t = "list", max_rows = 4 }), "the problems list is fitted")
 check(t:find(ID, function(el)
   return el.t == "text" and plain(el.text):match("^Failed in .* %(exit code 2%)")
 end), "the header says it failed")
 -- Opening a problem goes there.
-t:open(errors, "1", "mouse")
+t:open(errors, problem["made-up problem"], "mouse")
 eq(vim.api.nvim_buf_get_name(0), dir .. "/src/main.rs", "opened the file")
 eq(vim.api.nvim_win_get_cursor(0), { 2, 8 }, "at the problem")
 -- A link in the log too.
