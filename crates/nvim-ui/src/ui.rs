@@ -390,8 +390,13 @@ pub struct MessageText {
     bytes: usize,
     /// `'\n'`s in the plain text.
     newlines: usize,
-    /// The plain text after the last `'\n'` (all of it without one).
-    last_line: String,
+    /// Where the last line (the plain text after the last `'\n'`, all of
+    /// it without one) starts: a chunk index and a byte offset into that
+    /// chunk. Kept as a position rather than a copy, so one very long line
+    /// isn't stored twice.
+    last_line_start: (usize, usize),
+    /// Length of the last line in bytes.
+    last_line_len: usize,
 }
 
 impl MessageText {
@@ -405,16 +410,12 @@ impl MessageText {
         match text.rfind('\n') {
             Some(i) => {
                 self.newlines += text.matches('\n').count();
-                self.last_line.clear();
-                self.last_line.push_str(&text[i + 1..]);
+                self.last_line_start = (self.chunks.len(), i + 1);
+                self.last_line_len = text.len() - (i + 1);
             }
-            None => self.last_line.push_str(text),
+            None => self.last_line_len += text.len(),
         }
         self.chunks.push(chunk);
-    }
-
-    pub fn chunks(&self) -> &[StyledChunk] {
-        &self.chunks
     }
 
     /// Length of the plain text in bytes.
@@ -426,12 +427,25 @@ impl MessageText {
     /// trailing newline ends the last line rather than starting another,
     /// and an empty text has none.
     pub fn lines(&self) -> usize {
-        self.newlines + usize::from(!self.last_line.is_empty())
+        self.newlines + usize::from(self.last_line_len != 0)
     }
 
-    /// The plain text of the last line: everything after the last newline.
-    pub fn last_line(&self) -> &str {
-        &self.last_line
+    /// The plain text of the last line (everything after the last
+    /// newline), in the pieces the chunks hold it in.
+    pub fn last_line(&self) -> impl Iterator<Item = &str> {
+        let (chunk, offset) = self.last_line_start;
+        self.chunks
+            .get(chunk..)
+            .unwrap_or_default()
+            .iter()
+            .enumerate()
+            .map(move |(i, c)| {
+                if i == 0 {
+                    &c.text[offset..]
+                } else {
+                    c.text.as_str()
+                }
+            })
     }
 
     /// The plain text, all chunks joined.
@@ -443,13 +457,32 @@ impl MessageText {
     /// different length answers at once, so it costs nothing on a long
     /// output that keeps growing.
     pub fn plain_eq(&self, text: &str) -> bool {
-        if self.bytes != text.len() || !text.ends_with(self.last_line.as_str()) {
+        if self.bytes != text.len() || !self.ends_with_last_line(text) {
             return false;
         }
         let mut rest = text;
         self.chunks
             .iter()
             .all(|c| match rest.strip_prefix(c.text.as_str()) {
+                Some(r) => {
+                    rest = r;
+                    true
+                }
+                None => false,
+            })
+    }
+
+    /// Whether `text` ends with the last line.
+    fn ends_with_last_line(&self, text: &str) -> bool {
+        let Some(mut rest) = text
+            .len()
+            .checked_sub(self.last_line_len)
+            .and_then(|start| text.get(start..))
+        else {
+            return false;
+        };
+        self.last_line()
+            .all(|piece| match rest.strip_prefix(piece) {
                 Some(r) => {
                     rest = r;
                     true
@@ -486,15 +519,6 @@ impl FromIterator<StyledChunk> for MessageText {
 impl From<StyledText> for MessageText {
     fn from(chunks: StyledText) -> Self {
         chunks.into_iter().collect()
-    }
-}
-
-impl<'a> IntoIterator for &'a MessageText {
-    type Item = &'a StyledChunk;
-    type IntoIter = std::slice::Iter<'a, StyledChunk>;
-
-    fn into_iter(self) -> Self::IntoIter {
-        self.chunks.iter()
     }
 }
 
@@ -1672,7 +1696,7 @@ mod tests {
         assert_eq!(text.bytes(), plain.len(), "{plain:?}");
         assert_eq!(text.lines(), plain.lines().count(), "{plain:?}");
         let last = plain.rsplit('\n').next().unwrap();
-        assert_eq!(text.last_line(), last, "{plain:?}");
+        assert_eq!(text.last_line().collect::<String>(), last, "{plain:?}");
         assert_eq!(text.plain(), plain);
         assert!(text.plain_eq(&plain));
     }
@@ -1681,7 +1705,8 @@ mod tests {
     fn message_text_counts_as_it_grows() {
         let mut text = MessageText::new();
         check_counts(&text);
-        assert_eq!((text.bytes(), text.lines(), text.last_line()), (0, 0, ""));
+        assert_eq!((text.bytes(), text.lines()), (0, 0));
+        assert_eq!(text.last_line().count(), 0);
         // Lines that span chunks, newlines at the start, end and middle of
         // chunks, empty chunks, and chunks in different highlights.
         let steps = [
@@ -1701,20 +1726,66 @@ mod tests {
             check_counts(&text);
         }
         assert_eq!(text.lines(), 7);
-        assert_eq!(text.last_line(), "last line, no newline");
+        assert_eq!(
+            text.last_line().collect::<String>(),
+            "last line, no newline"
+        );
         text.push(chunk(0, "\n"));
         check_counts(&text);
         assert_eq!(text.lines(), 7);
-        assert_eq!(text.last_line(), "");
+        assert_eq!(text.last_line().collect::<String>(), "");
         // Highlights stay with their chunks.
         let hls: Vec<_> = text.iter().map(|c| c.hl).collect();
         assert_eq!(hls, [1, 2, 0, 1, 3, 0, 0, 2, 2, 0, 0]);
         // Built at once or a chunk at a time, it's the same.
-        let chunks = text.chunks().to_vec();
+        let chunks = text.to_vec();
         assert_eq!(MessageText::from(chunks.clone()), text);
         let mut extended = MessageText::from(chunks[..4].to_vec());
         extended.extend(chunks[4..].iter().cloned());
         assert_eq!(extended, text);
+    }
+
+    /// Message timeouts count lines with `MessageText::lines`, where they
+    /// used to join the text and count `str::lines`: the two must agree,
+    /// on the edge cases too, whichever way the text is split into chunks.
+    #[test]
+    fn message_text_lines_matches_str_lines() {
+        for plain in [
+            "",
+            "\n",
+            "\n\n",
+            "one",
+            "one\n",
+            "one\ntwo",
+            "one\ntwo\n",
+            "one\n\ntwo\n\n",
+            "\none",
+            "\r",
+            "\r\n",
+            "one\r\ntwo\r\n",
+            "one\r\ntwo",
+            "one\r",
+            "one\n\r",
+            "a\rb\nc",
+            "é\n€\n",
+        ] {
+            let want = plain.lines().count();
+            let whole: MessageText = [chunk(0, plain)].into_iter().collect();
+            assert_eq!(whole.lines(), want, "{plain:?}");
+            // Split at every char boundary, and one char per chunk.
+            for (i, _) in plain.char_indices() {
+                let split: MessageText = [chunk(0, &plain[..i]), chunk(1, &plain[i..])]
+                    .into_iter()
+                    .collect();
+                assert_eq!(split.lines(), want, "{plain:?} split at {i}");
+            }
+            let per_char: MessageText = plain
+                .chars()
+                .map(|c| chunk(0, c.encode_utf8(&mut [0; 4])))
+                .collect();
+            assert_eq!(per_char.lines(), want, "{plain:?} a char per chunk");
+        }
+        assert_eq!(MessageText::new().lines(), 0);
     }
 
     #[test]
@@ -1730,6 +1801,24 @@ mod tests {
             "ab\nc\ndd",
             "",
             "abc\n\nd",
+        ] {
+            assert_eq!(
+                text.plain_eq(candidate),
+                crate::redraw::styled_plain(&text) == candidate,
+                "{candidate:?}"
+            );
+        }
+        // A last line spread over chunks, starting part way into one.
+        let text: MessageText = [chunk(1, "ab\ncé"), chunk(2, "f"), chunk(0, "g")]
+            .into_iter()
+            .collect();
+        for candidate in [
+            "ab\ncéfg",
+            "ab\ncéfh",
+            "ab\nxéfg",
+            "xb\ncéfg",
+            "ab\ncéf",
+            "abcéfg",
         ] {
             assert_eq!(
                 text.plain_eq(candidate),
