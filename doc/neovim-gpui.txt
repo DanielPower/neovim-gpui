@@ -88,7 +88,10 @@ Saving the module changes the window straight away. See docs/layout.md.
                         another.
 :Gpui window            Open another window, with its own Neovim.
 :Gpui folder [{dir}]    Open a window in another folder.
-:Gpui recent            Pick a recently used folder to open.
+:Gpui recent            Pick a recently used folder to move this window
+                        to (unsaved changes are asked about). CTRL-Enter
+                        (Cmd-Enter on macOS) opens it in a new window,
+                        Shift-Delete takes it off the list.
 
 Started without files, the app opens the folder you used last.
 `neovim-gpui {dir}` starts in {dir}.

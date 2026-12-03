@@ -89,6 +89,9 @@ pub struct Editor {
     pub messages_inset: Rc<Cell<Pixels>>,
     ui: UiState,
     config: SpawnConfig,
+    /// The Neovim to start once this one has quit, instead of closing the
+    /// window: [`Editor::switch_folder`].
+    switch_to: Option<SpawnConfig>,
     error: Option<StartError>,
     nvim: Option<Arc<Neovim>>,
     /// Set once `nvim_ui_attach` has succeeded; resizes before that are moot.
@@ -277,6 +280,7 @@ impl Editor {
         let mut editor = Editor {
             ui: UiState::new(),
             config,
+            switch_to: None,
             error: None,
             nvim: None,
             attached: false,
@@ -477,6 +481,18 @@ impl Editor {
         {
             log::warn!("failed to send input to Neovim: {err}");
         }
+    }
+
+    /// Move the window to another folder: Neovim quits (unsaved changes are
+    /// lost, so Lua deals with them first) and one started with `config`
+    /// takes its place. The docks and the window stay; Lua's plugins start
+    /// over with the new Neovim, as after `:restart`.
+    pub fn switch_folder(&mut self, config: SpawnConfig) {
+        if !self.attached {
+            return;
+        }
+        self.switch_to = Some(config);
+        self.send(|nvim| nvim.notify_lua("vim.cmd('qall!')", Vec::new()));
     }
 
     /// What Neovim last said about the current buffer and folder.
@@ -1482,29 +1498,63 @@ async fn run(
     // An embedded Neovim stops when we let go of it; the server `:restart`
     // starts in its place should too. One we `:connect` to is the user's.
     loop {
-        let (addr, restart) = match session(&nvim, notifications, size, &this, cx).await {
-            Ended::Exited => break,
+        let (next, rx) = match session(&nvim, notifications, size, &this, cx).await {
             Ended::Stop => return,
-            Ended::MoveTo { addr, restart } => (addr, restart),
-        };
-        log::info!("attaching to the Neovim at {addr}");
-        let (next, rx) = match connect(&addr) {
-            Ok(pair) => pair,
-            Err(err) => {
-                log::error!("could not connect to {addr}: {err}");
-                this.update(cx, |editor, cx| {
-                    editor.error = Some(StartError::new(format!(
-                        "Couldn't connect to the Neovim at {addr}: {err}"
-                    )));
-                    cx.notify();
-                })
-                .ok();
-                return;
+            Ended::Exited => {
+                // Quit to move to another folder: start Neovim there.
+                let Ok(Some(config)) = this.update(cx, |editor, _| editor.switch_to.take()) else {
+                    break;
+                };
+                let dir = config.cwd.clone().unwrap_or_default();
+                log::info!("starting Neovim in {}", dir.display());
+                let spawned = {
+                    let config = config.clone();
+                    cx.background_executor()
+                        .spawn(async move { config.resolve() })
+                        .await
+                        .and_then(|config| Neovim::spawn(&config))
+                };
+                match spawned {
+                    Ok(pair) => {
+                        this.update(cx, |editor, _| editor.config = config).ok();
+                        pair
+                    }
+                    Err(err) => {
+                        log::error!("could not start Neovim in {}: {err}", dir.display());
+                        this.update(cx, |editor, cx| {
+                            editor.config = config;
+                            editor.nvim = None;
+                            editor.attached = false;
+                            editor.error = Some(StartError::new(err.to_string()));
+                            cx.notify();
+                        })
+                        .ok();
+                        return;
+                    }
+                }
+            }
+            Ended::MoveTo { addr, restart } => {
+                log::info!("attaching to the Neovim at {addr}");
+                let (next, rx) = match connect(&addr) {
+                    Ok(pair) => pair,
+                    Err(err) => {
+                        log::error!("could not connect to {addr}: {err}");
+                        this.update(cx, |editor, cx| {
+                            editor.error = Some(StartError::new(format!(
+                                "Couldn't connect to the Neovim at {addr}: {err}"
+                            )));
+                            cx.notify();
+                        })
+                        .ok();
+                        return;
+                    }
+                };
+                if restart && let Err(err) = next.own_server() {
+                    log::warn!("could not set up the restarted Neovim: {err}");
+                }
+                (next, rx)
             }
         };
-        if restart && let Err(err) = next.own_server() {
-            log::warn!("could not set up the restarted Neovim: {err}");
-        }
         let next = Arc::new(next);
         let Ok(next_size) = this.update(cx, |editor, cx| {
             editor.nvim = Some(next.clone());

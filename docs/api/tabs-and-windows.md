@@ -101,9 +101,21 @@ recent first (absolute paths that still exist; every window shares it): a
 window's folder goes to the front when Neovim starts or `:cd`s there and
 whenever the window comes to the front. `gui.open_recent()` (or
 `:Gpui recent`, or a click on the title bar's `project` item) offers them
-in the quick pick, with "Open Folder…" last. Opening a folder that a window
-is already in, from there or with `gui.open_folder(dir)`, brings that
-window to the front instead of starting another.
+in the quick pick, after "Open Folder…" (which stays whatever you type).
+Folders with the same name get as much of their parent path as tells them
+apart ("app — work", "app — personal"). Enter moves this window there;
+Ctrl+Enter (Cmd+Enter on macOS) opens a new window instead. A row's ×, or
+Shift+Delete, takes the folder off the list, as
+`gui.forget_recent_folder(dir)` does; it comes back once it's used again.
+
+`gui.switch_folder(dir)` moves this window to `dir`: its Neovim quits and
+a new one starts there, so buffers, terminals and language servers don't
+carry over, but the window, its size and its docks stay, and plugins'
+panels come back as after `:restart`. With unsaved changes it asks first:
+save all and switch, discard and switch, open `dir` in a new window
+instead, or cancel. Opening or switching to a folder that a window is
+already in, from there or with `gui.open_folder(dir)`, brings that window
+to the front instead of starting another.
 
 
 ## Prompts
@@ -122,7 +134,17 @@ Two options of our own go beside `format_item`: `format_detail(item)`
 returns muted text shown after the item (a path, a shortcut), which the
 filter also matches below the items' own text, and `format_icon(item)` an
 icon name ([Colours and icons](colours-and-icons.md)) shown before it.
-Other `vim.ui.select` implementations ignore them.
+Other `vim.ui.select` implementations ignore them, and these:
+
+- `pinned(item)`: true for an item shown whatever is typed, after the
+  matches (an action such as "Open Folder…", so it's there when nothing
+  matches).
+- `on_remove(item, idx)`: every item but the pinned ones gets a × on the
+  selected or hovered row, and Shift+Delete; either removes the row,
+  keeps the picker open on the next one, and calls `on_remove`.
+- `alt = { label = "new window", on_choice = function(item, idx) end }`:
+  Ctrl+Enter (Cmd+Enter on macOS) or a Ctrl-click picks with `alt.on_choice`
+  instead of `on_choice`; the footer shows the key with `label`.
 
 ```lua
 vim.ui.select(dirs, {
@@ -130,6 +152,8 @@ vim.ui.select(dirs, {
   format_item = function(d) return vim.fn.fnamemodify(d, ":t") end,
   format_detail = function(d) return vim.fn.fnamemodify(d, ":~") end,
   format_icon = function() return "folder" end,
+  on_remove = function(d) gui.forget_recent_folder(d) end,
+  alt = { label = "new tab", on_choice = function(d) vim.cmd.tcd(d) end },
 }, function(dir) if dir then vim.cmd.cd(dir) end end)
 ```
 

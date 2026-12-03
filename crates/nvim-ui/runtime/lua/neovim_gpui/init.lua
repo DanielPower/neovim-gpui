@@ -2858,27 +2858,188 @@ function M.recent_folders()
   return vim.deepcopy(recent_folders)
 end
 
---- Pick a recent folder to open (in its window if one is open there, else
---- a new window), or "Open Folder…" for the system's folder picker.
-function M.open_recent()
-  local cwd = vim.fs.normalize(vim.fn.getcwd())
-  local items = {}
-  for _, dir in ipairs(recent_folders) do
-    if vim.fs.normalize(dir) ~= cwd then
-      items[#items + 1] = dir
+--- Take `dir` off the recent folders, in every window of the app. It
+--- comes back once it's used again.
+function M.forget_recent_folder(dir)
+  vim.validate("dir", dir, "string")
+  local path = vim.fs.normalize(vim.fn.fnamemodify(vim.fn.expand(dir), ":p"))
+  if #path > 1 then
+    path = path:gsub("/$", "")
+  end
+  recent_folders = vim.tbl_filter(function(d)
+    return vim.fs.normalize(d) ~= path
+  end, recent_folders)
+  M._send({ op = "forget_recent_folder", path = path })
+end
+
+--- Labels for a list of folders: each one's name, and where two share a
+--- name, as much of their parent folders as tells them apart
+--- ("app — work", "app — personal").
+function M._folder_labels(dirs)
+  local parents, names = {}, {}
+  for i, dir in ipairs(dirs) do
+    local path = vim.fn.fnamemodify(dir, ":~")
+    names[i] = vim.fn.fnamemodify(dir, ":t")
+    -- The parent folders, nearest first ("~" for the home folder).
+    local parent = vim.fn.fnamemodify(path, ":h")
+    local segments = {}
+    for seg in parent:gmatch("[^/]+") do
+      table.insert(segments, 1, seg)
+    end
+    if parent:sub(1, 1) == "/" then
+      segments[#segments + 1] = ""
+    end
+    parents[i] = segments
+  end
+  -- The last `n` parent folders of `i`, as a path.
+  local function tail(i, n)
+    local segs = {}
+    for k = math.min(n, #parents[i]), 1, -1 do
+      segs[#segs + 1] = parents[i][k]
+    end
+    local text = table.concat(segs, "/")
+    return text == "" and "/" or text
+  end
+  local labels = {}
+  for i in ipairs(dirs) do
+    local same = {}
+    for j in ipairs(dirs) do
+      if j ~= i and names[j] == names[i] then
+        same[#same + 1] = j
+      end
+    end
+    labels[i] = names[i]
+    if #same > 0 then
+      local n = 1
+      while n < #parents[i] do
+        local unique = true
+        for _, j in ipairs(same) do
+          if tail(j, n) == tail(i, n) then
+            unique = false
+            break
+          end
+        end
+        if unique then
+          break
+        end
+        n = n + 1
+      end
+      labels[i] = names[i] .. " \u{2014} " .. tail(i, n)
     end
   end
-  if #items == 0 then
+  return labels
+end
+
+--- Move this window to folder `dir`: its Neovim quits and a new one starts
+--- there, keeping the window and its docks. If another window of the app is
+--- in `dir` already, that one comes to the front instead. Unsaved changes
+--- are asked about first.
+function M.switch_folder(dir)
+  vim.validate("dir", dir, "string")
+  local path = vim.fs.normalize(vim.fn.fnamemodify(vim.fn.expand(dir), ":p"))
+  if #path > 1 then
+    path = path:gsub("/$", "")
+  end
+  if vim.fn.isdirectory(path) == 0 then
+    vim.notify("Not a folder: " .. dir, vim.log.levels.ERROR)
+    return
+  end
+  M._send({ op = "switch_folder", cwd = path })
+end
+
+--- The buffers with unsaved changes.
+local function modified_buffers()
+  return vim.tbl_filter(function(b)
+    return vim.api.nvim_buf_is_loaded(b)
+      and vim.bo[b].modified
+      and (vim.bo[b].buftype == "" or vim.bo[b].buftype == "acwrite")
+  end, vim.api.nvim_list_bufs())
+end
+
+--- From the GUI: no window is in `dir`, so this one moves there. With
+--- unsaved changes, ask first whether to save them, drop them, or open
+--- `dir` in a new window instead.
+function M._switch_folder(dir)
+  local function go()
+    M._send({ op = "switch_folder", cwd = dir, confirmed = true })
+  end
+  local modified = modified_buffers()
+  if #modified == 0 then
+    return go()
+  end
+  local choices = {
+    { "save", "Save all and switch", "save" },
+    { "discard", "Discard and switch", "trash-2" },
+    { "window", "Open in new window", "external-link" },
+    { "cancel", "Cancel", "x" },
+  }
+  local what = #modified == 1 and vim.fn.fnamemodify(vim.api.nvim_buf_get_name(modified[1]), ":t")
+  if what == "" then
+    what = "1 buffer"
+  end
+  vim.ui.select(choices, {
+    prompt = (what or (#modified .. " buffers")) .. " not saved",
+    kind = "neovim_gpui.switch_folder",
+    format_item = function(c)
+      return c[2]
+    end,
+    format_icon = function(c)
+      return c[3]
+    end,
+  }, function(choice)
+    choice = choice and choice[1]
+    if choice == "save" then
+      local ok, err = pcall(vim.cmd.wall)
+      if not ok or #modified_buffers() > 0 then
+        vim.notify("Not switching: " .. (ok and "some buffers couldn't be saved" or tostring(err)),
+          vim.log.levels.ERROR)
+        return
+      end
+      go()
+    elseif choice == "discard" then
+      go()
+    elseif choice == "window" then
+      M.open_folder(dir)
+    end
+  end)
+end
+
+--- Pick a recent folder to move this window to (Ctrl+Enter, Cmd+Enter on
+--- macOS: to open in a new window), or "Open Folder…" for the system's
+--- folder picker. A row's × (or Shift+Delete) takes it off the list.
+function M.open_recent()
+  local cwd = vim.fs.normalize(vim.fn.getcwd())
+  local dirs = {}
+  for _, dir in ipairs(recent_folders) do
+    if vim.fs.normalize(dir) ~= cwd then
+      dirs[#dirs + 1] = dir
+    end
+  end
+  if #dirs == 0 then
     return M.open_folder()
   end
+  local labels = {}
+  for i, label in ipairs(M._folder_labels(dirs)) do
+    labels[dirs[i]] = label
+  end
   local other = {} -- the "Open Folder…" row
-  items[#items + 1] = other
+  local items = { other }
+  vim.list_extend(items, dirs)
   local key = vim.fn.has("mac") == 1 and "\u{2318}O" or "Ctrl+Shift+O"
+  local function pick(dir, new_window)
+    if dir == other then
+      M.open_folder()
+    elseif dir and new_window then
+      M.open_folder(dir)
+    elseif dir then
+      M.switch_folder(dir)
+    end
+  end
   vim.ui.select(items, {
     prompt = "Recent",
     kind = "neovim_gpui.recent_folders",
     format_item = function(dir)
-      return dir == other and "Open Folder\u{2026}" or vim.fn.fnamemodify(dir, ":t")
+      return dir == other and "Open Folder\u{2026}" or labels[dir]
     end,
     format_detail = function(dir)
       return dir == other and key or vim.fn.fnamemodify(dir, ":~")
@@ -2886,12 +3047,20 @@ function M.open_recent()
     format_icon = function(dir)
       return dir == other and "folder-open" or "folder"
     end,
+    pinned = function(dir)
+      return dir == other
+    end,
+    on_remove = function(dir)
+      M.forget_recent_folder(dir)
+    end,
+    alt = {
+      label = "new window",
+      on_choice = function(dir)
+        pick(dir, true)
+      end,
+    },
   }, function(dir)
-    if dir == other then
-      M.open_folder()
-    elseif dir then
-      M.open_folder(dir)
-    end
+    pick(dir, false)
   end)
 end
 
@@ -2916,6 +3085,8 @@ end
 ---------------------------------------------------------------------------
 
 local pickers = {}
+-- Pickers' on_remove, by id.
+local removers = {}
 local next_picker = 1
 local builtin_select, builtin_input
 
@@ -2930,21 +3101,36 @@ local function select(items, opts, on_choice)
   end
   opts = opts or {}
   local format = opts.format_item or tostring
-  local labels, details, icons = {}, {}, {}
+  local labels, details, icons, pinned, removable = {}, {}, {}, {}, {}
   for i, item in ipairs(items) do
     labels[i] = tostring(format(item)):gsub("\n", " ")
     -- Our own additions to vim.ui.select's options: muted text after each
-    -- item, and an icon before it.
+    -- item, an icon before it, items that show whatever is typed, and a
+    -- remove button on the others.
     details[i] = opts.format_detail and tostring(opts.format_detail(item) or ""):gsub("\n", " ") or ""
     icons[i] = opts.format_icon and tostring(opts.format_icon(item) or "") or ""
+    pinned[i] = opts.pinned and opts.pinned(item) and true or false
+    removable[i] = opts.on_remove ~= nil and not pinned[i]
   end
+  local alt = type(opts.alt) == "table" and type(opts.alt.on_choice) == "function" and opts.alt or nil
   local id = next_picker
   next_picker = next_picker + 1
-  pickers[id] = function(answer)
+  pickers[id] = function(answer, how)
     if type(answer) == "number" and items[answer] ~= nil then
-      on_choice(items[answer], answer)
+      if how == true and alt then
+        alt.on_choice(items[answer], answer)
+      else
+        on_choice(items[answer], answer)
+      end
     else
       on_choice(nil, nil)
+    end
+  end
+  if opts.on_remove then
+    removers[id] = function(i)
+      if items[i] ~= nil then
+        opts.on_remove(items[i], i)
+      end
     end
   end
   M._send({
@@ -2954,6 +3140,9 @@ local function select(items, opts, on_choice)
     items = labels,
     details = opts.format_detail and details or nil,
     icons = opts.format_icon and icons or nil,
+    pinned = opts.pinned and pinned or nil,
+    removable = opts.on_remove and removable or nil,
+    alt = alt and tostring(alt.label or "other action") or nil,
   })
 end
 
@@ -2975,15 +3164,23 @@ local function input(opts, on_confirm)
 end
 
 --- From the GUI: the answer to a quick pick (an item's index, the text
---- typed, or nil).
-function M._picked(id, answer)
+--- typed, or nil), and whether it was its other action (Ctrl+Enter).
+function M._picked(id, answer, alt)
   local done = pickers[id]
-  pickers[id] = nil
+  pickers[id], removers[id] = nil, nil
   if done then
     if answer == vim.NIL then
       answer = nil
     end
-    done(answer)
+    done(answer, alt == true)
+  end
+end
+
+--- From the GUI: an item was removed from an open quick pick.
+function M._picker_removed(id, index)
+  local remove = removers[id]
+  if remove then
+    remove(index)
   end
 end
 

@@ -20,8 +20,12 @@ const MAX_ROWS: usize = 12;
 
 pub enum PickerEvent {
     /// The answer for `_picked`: a 1-based item index or the text typed,
-    /// or nil if cancelled.
-    Done(u64, Value),
+    /// or nil if cancelled, and whether it was picked with Ctrl+Enter
+    /// (Cmd+Enter on macOS) or a Ctrl-click: the item's other action.
+    Done(u64, Value, bool),
+    /// The 1-based item was removed (its × or Shift+Delete); the picker
+    /// stays open.
+    Removed(u64, u64),
 }
 
 impl EventEmitter<PickerEvent> for PickerView {}
@@ -41,6 +45,12 @@ pub struct PickerView {
     /// in the item or (when only that matched) in its detail.
     matches: Vec<(usize, Vec<usize>, Part)>,
     selected: usize,
+    /// What's typed in the filter.
+    query: String,
+    /// Items removed while the picker is open.
+    removed: Vec<bool>,
+    /// The row under the pointer, which shows its remove button.
+    hovered: Option<usize>,
     ui: UiMetrics,
     scroll: UniformListScrollHandle,
     done: bool,
@@ -79,19 +89,16 @@ impl PickerView {
             &field,
             |this: &mut Self, _, event: &FieldEvent, cx| match event {
                 FieldEvent::Changed(text) => {
-                    this.filter(text);
+                    this.query = text.clone();
+                    this.filter();
                     cx.notify();
                 }
                 FieldEvent::Submitted(text) => {
-                    let answer = if this.spec.input {
-                        Value::from(text.as_str())
+                    if this.spec.input {
+                        this.finish(Value::from(text.as_str()), cx);
                     } else {
-                        match this.matches.get(this.selected) {
-                            Some((i, _, _)) => Value::from(*i as u64 + 1),
-                            None => return,
-                        }
-                    };
-                    this.finish(answer, cx);
+                        this.pick(this.selected, false, cx);
+                    }
                 }
                 FieldEvent::Cancelled => this.finish(Value::Nil, cx),
             },
@@ -105,11 +112,14 @@ impl PickerView {
             field,
             matches: Vec::new(),
             selected: 0,
+            query: String::new(),
+            removed: Vec::new(),
+            hovered: None,
             scroll: UniformListScrollHandle::new(),
             done: false,
             _subscription: sub,
         };
-        this.filter("");
+        this.filter();
         this
     }
 
@@ -119,36 +129,58 @@ impl PickerView {
 
     /// Close with `answer`, once.
     pub fn finish(&mut self, answer: Value, cx: &mut Context<Self>) {
+        self.finish_with(answer, false, cx);
+    }
+
+    fn finish_with(&mut self, answer: Value, alt: bool, cx: &mut Context<Self>) {
         if !std::mem::replace(&mut self.done, true) {
-            cx.emit(PickerEvent::Done(self.spec.id, answer));
+            cx.emit(PickerEvent::Done(self.spec.id, answer, alt));
         }
     }
 
-    fn filter(&mut self, query: &str) {
-        let details = &self.spec.details;
-        let mut scored: Vec<(i64, usize, Vec<usize>, Part)> = self
-            .spec
-            .items
-            .iter()
-            .enumerate()
-            .filter_map(|(i, item)| {
-                if let Some((score, pos)) = fuzzy(query, item) {
-                    return Some((score, i, pos, Part::Label));
-                }
-                // The detail (a folder's path) matches too, below every
-                // item whose own text does.
-                let detail = details.get(i).filter(|d| !d.is_empty())?;
-                fuzzy(query, detail).map(|(score, pos)| (score - 1_000_000, i, pos, Part::Detail))
-            })
-            .collect();
-        if !query.is_empty() {
-            // Best first; ties keep the plugin's order.
-            scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    /// Pick the match in row `row`; `alt` for its other action (only when
+    /// the picker has one).
+    fn pick(&mut self, row: usize, alt: bool, cx: &mut Context<Self>) {
+        if let Some((i, _, _)) = self.matches.get(row) {
+            let answer = Value::from(*i as u64 + 1);
+            self.finish_with(answer, alt && self.spec.alt.is_some(), cx);
         }
-        self.matches = scored
-            .into_iter()
-            .map(|(_, i, pos, part)| (i, pos, part))
-            .collect();
+    }
+
+    fn is_removed(&self, item: usize) -> bool {
+        self.removed.get(item).copied().unwrap_or(false)
+    }
+
+    fn removable(&self, item: usize) -> bool {
+        self.spec.removable.get(item).copied().unwrap_or(false) && !self.is_removed(item)
+    }
+
+    /// Remove the item in row `row`, if it can be: the row after it (or
+    /// the one before, at the end) is selected.
+    fn remove(&mut self, row: usize, cx: &mut Context<Self>) {
+        let Some(&(item, _, _)) = self.matches.get(row) else {
+            return;
+        };
+        if self.done || !self.removable(item) {
+            return;
+        }
+        if self.removed.len() <= item {
+            self.removed.resize(item + 1, false);
+        }
+        self.removed[item] = true;
+        self.matches.remove(row);
+        if row < self.selected || self.selected >= self.matches.len() {
+            self.selected = self.selected.saturating_sub(1);
+        }
+        self.hovered = None;
+        self.scroll
+            .scroll_to_item(self.selected, ScrollStrategy::Nearest);
+        cx.emit(PickerEvent::Removed(self.spec.id, item as u64 + 1));
+        cx.notify();
+    }
+
+    fn filter(&mut self) {
+        self.matches = matches(&self.spec, &self.removed, &self.query);
         self.selected = 0;
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
     }
@@ -173,6 +205,20 @@ impl PickerView {
     fn key_down(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let k = &e.keystroke;
         let ctrl = k.modifiers.control;
+        if !self.spec.input {
+            match k.key.as_str() {
+                // The item's other action ("new window").
+                "enter" if k.modifiers.secondary(cx) && self.spec.alt.is_some() => {
+                    self.pick(self.selected, true, cx);
+                    return cx.stop_propagation();
+                }
+                "delete" if k.modifiers.shift => {
+                    self.remove(self.selected, cx);
+                    return cx.stop_propagation();
+                }
+                _ => {}
+            }
+        }
         let delta = match k.key.as_str() {
             "up" => -1,
             "down" => 1,
@@ -189,6 +235,47 @@ impl PickerView {
         }
         cx.stop_propagation();
     }
+}
+
+/// The rows for `query`: each matching item (not `removed`) with the
+/// matched positions, best first (in the plugin's order when nothing is
+/// typed), then the pinned items that didn't match.
+fn matches(spec: &PickerSpec, removed: &[bool], query: &str) -> Vec<(usize, Vec<usize>, Part)> {
+    let flag = |list: &[bool], i: usize| list.get(i).copied().unwrap_or(false);
+    let mut pinned = Vec::new();
+    let mut scored: Vec<(i64, usize, Vec<usize>, Part)> = spec
+        .items
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !flag(removed, *i))
+        .filter_map(|(i, item)| {
+            if let Some((score, pos)) = fuzzy(query, item) {
+                return Some((score, i, pos, Part::Label));
+            }
+            // The detail (a folder's path) matches too, below every item
+            // whose own text does.
+            let matched = spec
+                .details
+                .get(i)
+                .filter(|d| !d.is_empty())
+                .and_then(|detail| fuzzy(query, detail))
+                .map(|(score, pos)| (score - 1_000_000, i, pos, Part::Detail));
+            if matched.is_none() && flag(&spec.pinned, i) {
+                // Shown anyway ("Open Folder…"), after the matches.
+                pinned.push((i, Vec::new(), Part::Label));
+            }
+            matched
+        })
+        .collect();
+    if !query.is_empty() {
+        // Best first; ties keep the plugin's order.
+        scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    }
+    scored
+        .into_iter()
+        .map(|(_, i, pos, part)| (i, pos, part))
+        .chain(pinned)
+        .collect()
 }
 
 /// A subsequence match of `query` in `text`, ignoring case: a score
@@ -349,7 +436,7 @@ impl Render for PickerView {
             panel = panel.child(footer(&[("\u{23ce}", "confirm"), ("Esc", "cancel")], None));
         } else {
             let count = self.matches.len();
-            let total = self.spec.items.len();
+            let total = self.spec.items.len() - self.removed.iter().filter(|r| **r).count();
             panel = panel.child(div().h(px(1.)).bg(chrome.border));
             if count == 0 {
                 panel = panel.child(
@@ -377,6 +464,8 @@ impl Render for PickerView {
                                 .get(*item)
                                 .filter(|i| crate::icons::get(i).is_some());
                             let selected = ix == this.selected;
+                            let removable =
+                                this.removable(*item) && (selected || this.hovered == Some(ix));
                             let muted = if selected {
                                 chrome.selection_muted
                             } else {
@@ -387,6 +476,8 @@ impl Render for PickerView {
                                 Part::Label => (positions, &none),
                                 Part::Detail => (&none, positions),
                             };
+                            let remove_picker = picker.clone();
+                            let hover_picker = picker.clone();
                             let picker = picker.clone();
                             div()
                                 .id(("picker-item", ix))
@@ -430,13 +521,47 @@ impl Render for PickerView {
                                             .child(highlighted(detail, detail_pos, chrome)),
                                     )
                                 })
-                                .on_click(move |_, _, cx| {
-                                    picker.update(cx, |p, cx| {
-                                        if let Some((i, _, _)) = p.matches.get(ix) {
-                                            let answer = Value::from(*i as u64 + 1);
-                                            p.finish(answer, cx);
+                                .when(removable, |d| {
+                                    d.child(div().flex_1()).child(
+                                        div()
+                                            .id(("picker-remove", ix))
+                                            .flex_none()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .size(px(20.))
+                                            .rounded(crate::theme::RADIUS_SM)
+                                            .cursor_pointer()
+                                            .hover(move |s| s.bg(chrome.hover_bg))
+                                            .tooltip(crate::elements::tooltip(
+                                                "Remove from list".into(),
+                                                chrome,
+                                            ))
+                                            .child(
+                                                gpui::svg()
+                                                    .path(crate::icons::path("x"))
+                                                    .size(px(14.))
+                                                    .text_color(muted),
+                                            )
+                                            .on_click(move |_, _, cx| {
+                                                cx.stop_propagation();
+                                                remove_picker.update(cx, |p, cx| p.remove(ix, cx));
+                                            }),
+                                    )
+                                })
+                                .on_hover(move |hovered, _, cx| {
+                                    hover_picker.update(cx, |p, cx| {
+                                        if *hovered {
+                                            p.hovered = Some(ix);
+                                        } else if p.hovered == Some(ix) {
+                                            p.hovered = None;
                                         }
+                                        cx.notify();
                                     })
+                                })
+                                .on_click(move |e, _, cx| {
+                                    let alt = e.modifiers().secondary(cx);
+                                    picker.update(cx, |p, cx| p.pick(ix, alt, cx))
                                 })
                         })
                         .collect()
@@ -446,12 +571,26 @@ impl Render for PickerView {
                 .h(row_h * rows as f32);
                 panel = panel.child(div().p(px(4.)).child(list));
             }
+            let mut hints = vec![("\u{2191}\u{2193}", "move"), ("\u{23ce}", "pick")];
+            if let Some(alt) = &self.spec.alt {
+                let key = if cfg!(target_os = "macos") {
+                    "\u{2318}\u{23ce}"
+                } else {
+                    "Ctrl+\u{23ce}"
+                };
+                hints.push((key, alt.as_str()));
+            }
+            if self.spec.removable.iter().any(|r| *r) {
+                let key = if cfg!(target_os = "macos") {
+                    "\u{21e7}\u{2326}"
+                } else {
+                    "Shift+Del"
+                };
+                hints.push((key, "remove"));
+            }
+            hints.push(("Esc", "cancel"));
             panel = panel.child(footer(
-                &[
-                    ("\u{2191}\u{2193}", "move"),
-                    ("\u{23ce}", "pick"),
-                    ("Esc", "cancel"),
-                ],
+                &hints,
                 Some(if count == total {
                     format!("{total}")
                 } else {
@@ -475,7 +614,47 @@ impl Render for PickerView {
 
 #[cfg(test)]
 mod tests {
-    use super::fuzzy;
+    use super::{PickerSpec, fuzzy, matches};
+
+    fn spec(items: &[&str], pinned: &[bool]) -> PickerSpec {
+        PickerSpec {
+            id: 1,
+            prompt: None,
+            items: items.iter().map(|i| i.to_string()).collect(),
+            details: Vec::new(),
+            icons: Vec::new(),
+            pinned: pinned.to_vec(),
+            removable: Vec::new(),
+            alt: None,
+            input: false,
+            default: None,
+        }
+    }
+
+    fn rows(spec: &PickerSpec, removed: &[bool], query: &str) -> Vec<usize> {
+        matches(spec, removed, query)
+            .into_iter()
+            .map(|m| m.0)
+            .collect()
+    }
+
+    #[test]
+    fn pinned_items_show_whatever_is_typed() {
+        let s = spec(&["Open Folder", "alpha", "beta"], &[true]);
+        assert_eq!(rows(&s, &[], ""), vec![0, 1, 2]);
+        // After the matches, so Enter picks the match.
+        assert_eq!(rows(&s, &[], "bet"), vec![2, 0]);
+        assert_eq!(rows(&s, &[], "zzz"), vec![0]);
+        // Matching, it's ranked like the rest.
+        assert_eq!(rows(&s, &[], "open"), vec![0]);
+    }
+
+    #[test]
+    fn removed_items_are_gone() {
+        let s = spec(&["Open Folder", "alpha", "beta"], &[true]);
+        assert_eq!(rows(&s, &[false, true], ""), vec![0, 2]);
+        assert_eq!(rows(&s, &[false, true], "alp"), vec![0]);
+    }
 
     #[test]
     fn subsequences_match_ignoring_case() {
