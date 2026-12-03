@@ -195,8 +195,9 @@ test("a flood is read in batches, keeps the loop free, and sends a bounded log",
   eq(count, 300000, "every line")
   local cbs = { slowest = slow, most_bytes = most, callbacks = calls }
   check(slow.ms < 250, "the loop stayed free", cbs)
-  -- 256 KB a turn at most, and the line it ends in.
-  check(most <= 256 * 1024 + 101, "each turn hands over a bounded share", cbs)
+  -- A turn stops once it has handed over 256 KB, so at most one 16 KB
+  -- piece past that, and the line it ends in.
+  check(most <= (256 + 16) * 1024 + 101, "each turn hands over a bounded share", cbs)
   t:flush()
   -- Its budget (1 MB), then at most the last 64 KB (and a "… not shown …"
   -- line) each time it shows what it held: once a second for as long as
