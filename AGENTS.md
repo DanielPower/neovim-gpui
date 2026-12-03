@@ -57,10 +57,12 @@ there, not in the PNGs).
 
 ## Releasing
 
-Run the Bump version workflow (Actions > Bump version > Run workflow) with
-patch, minor, major or an exact version. It sets the version in
-`crates/app/Cargo.toml`, commits it to `main`, tags it and runs the Release
-workflow, which builds every platform, starts each build against a real
-Neovim, and publishes a GitHub release with checksums. Pushing a `v*` tag
-yourself does the same without the bump; running Release by hand only
-builds the files.
+Every push to `main` cuts a release: the Bump version workflow raises the
+minor version in `crates/app/Cargo.toml`, commits it to `main` (so pull
+after pushing), tags it and runs the Release workflow, which builds every
+platform, starts each build against a real Neovim, and publishes a GitHub
+release with checksums. Pushes that land while a release is being cut are
+batched into the next one. For a patch, major or exact version, run Bump
+version by hand (Actions > Bump version > Run workflow). Pushing a `v*` tag
+yourself releases without a bump; running Release by hand only builds the
+files.

@@ -1,10 +1,18 @@
 name: Bump version
 
-# Actions > Bump version > Run workflow: raises the version in
+# Every push to main raises the minor version: it sets it in
 # crates/app/Cargo.toml, commits that to main, tags it (v0.2.0) and runs the
 # Release workflow for the tag, which builds every platform and publishes the
-# GitHub release.
+# GitHub release. Actions > Bump version > Run workflow does the same with a
+# patch, major or exact version instead.
+#
+# Runs share one queue: pushes made while a release is being cut wait, and
+# only the newest waiting run goes ahead, so a burst of pushes makes one
+# release. The bump commit is pushed with the workflow's token, which doesn't
+# start workflows, so it doesn't bump again.
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
     inputs:
       bump:
@@ -23,6 +31,7 @@ jobs:
   bump:
     name: Bump and tag
     runs-on: ubuntu-latest
+    if: github.actor != 'github-actions[bot]'
     permissions:
       contents: write
     outputs:
@@ -32,34 +41,46 @@ jobs:
         with:
           ref: main
 
-      - name: Bump the version
+      - name: Bump, commit, tag and push
         id: bump
         env:
-          BUMP: ${{ inputs.bump }}
+          # Empty on a push, which raises the minor version.
+          BUMP: ${{ inputs.bump || 'minor' }}
           EXACT: ${{ inputs.version }}
         run: |
-          old=$(sed -n 's/^version = "\(.*\)"/\1/p' crates/app/Cargo.toml | head -1)
-          if [ -n "$EXACT" ]; then
-            new="${EXACT#v}"
-            if ! [[ "$new" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
-              echo "::error::'$EXACT' isn't a version like 1.2.3 or 1.2.3-beta.1"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # Another push can land on main while this runs; start again from
+          # the new main when the push is refused.
+          for attempt in 1 2 3 4 5; do
+            git fetch --tags --force origin main
+            git checkout -q -B main FETCH_HEAD
+            if [ "${{ github.event_name }}" = push ] && git tag --points-at HEAD | grep -q '^v'; then
+              echo "main is already released as $(git tag --points-at HEAD | grep '^v' | head -1)"
+              exit 0
+            fi
+            old=$(sed -n 's/^version = "\(.*\)"/\1/p' crates/app/Cargo.toml | head -1)
+            if [ -n "$EXACT" ]; then
+              new="${EXACT#v}"
+              if ! [[ "$new" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+                echo "::error::'$EXACT' isn't a version like 1.2.3 or 1.2.3-beta.1"
+                exit 1
+              fi
+            else
+              IFS=. read -r major minor patch <<< "${old%%-*}"
+              case "$BUMP" in
+                major) new="$((major + 1)).0.0" ;;
+                minor) new="$major.$((minor + 1)).0" ;;
+                patch) new="$major.$minor.$((patch + 1))" ;;
+              esac
+            fi
+            if git ls-remote --exit-code --tags origin "refs/tags/v$new" > /dev/null; then
+              echo "::error::v$new is already tagged"
               exit 1
             fi
-          else
-            IFS=. read -r major minor patch <<< "${old%%-*}"
-            case "$BUMP" in
-              major) new="$((major + 1)).0.0" ;;
-              minor) new="$major.$((minor + 1)).0" ;;
-              patch) new="$major.$minor.$((patch + 1))" ;;
-            esac
-          fi
-          if git ls-remote --exit-code --tags origin "refs/tags/v$new" > /dev/null; then
-            echo "::error::v$new is already tagged"
-            exit 1
-          fi
-          # The app's own version, in its manifest and in Cargo.lock.
-          sed -i "0,/^version = \".*\"/s//version = \"$new\"/" crates/app/Cargo.toml
-          python3 - "$new" <<'EOF'
+            # The app's own version, in its manifest and in Cargo.lock.
+            sed -i "0,/^version = \".*\"/s//version = \"$new\"/" crates/app/Cargo.toml
+            python3 - "$new" <<'EOF'
           import re, sys
           lock = open("Cargo.lock").read()
           lock, n = re.subn(r'(\[\[package\]\]\nname = "neovim-gpui"\nversion = )"[^"]*"',
@@ -67,26 +88,28 @@ jobs:
           assert n == 1, "neovim-gpui not found in Cargo.lock"
           open("Cargo.lock", "w").write(lock)
           EOF
-          git diff
-          echo "Bumping $old to $new"
-          echo "tag=v$new" >> "$GITHUB_OUTPUT"
-
-      - name: Commit, tag and push
-        env:
-          TAG: ${{ steps.bump.outputs.tag }}
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          # Nothing to commit when releasing the version already set (v0.1.0).
-          git diff --quiet || git commit -am "Release $TAG"
-          git tag -a "$TAG" -m "$TAG"
-          git push --atomic origin HEAD:main "$TAG"
+            git diff
+            echo "Bumping $old to $new"
+            tag="v$new"
+            # Nothing to commit when releasing the version already set (v0.1.0).
+            git diff --quiet || git commit -qam "Release $tag"
+            git tag -f -a "$tag" -m "$tag"
+            if git push --atomic origin HEAD:main "$tag"; then
+              echo "tag=$tag" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            git tag -d "$tag"
+            sleep $((attempt * 5))
+          done
+          echo "::error::main kept moving; couldn't push the bump"
+          exit 1
 
   # A tag pushed with the workflow's token doesn't start other workflows, so
   # run the release from here.
   release:
     name: Release
     needs: bump
+    if: needs.bump.outputs.tag != ''
     permissions:
       contents: write
     uses: ./.github/workflows/release.yml
