@@ -127,3 +127,9 @@ you've stopped the command.
 
 `gui.strip_ansi(text)` takes out terminal escapes: colours, cursor moves,
 window titles.
+
+`gui.confirm_stop_terminal(buf, on_stop)` is for closing a terminal
+buffer. When only the shell's prompt runs in it, it calls `on_stop()` at
+once. Otherwise it asks "Stop {program}?" (with `confirm()`, scheduled)
+and calls `on_stop()` on Stop. Closing a busy terminal's editor tab asks
+the same way.

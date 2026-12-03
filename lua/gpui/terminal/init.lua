@@ -68,14 +68,8 @@ local function kill(buf)
   if not buf or not index_of(buf) then
     return
   end
-  local running = require("neovim_gpui.process").terminal_busy(buf)
-  if not running then
-    return M.close(buf)
-  end
-  -- Scheduled, so a click's RPC call doesn't wait on the answer.
-  vim.schedule(function()
-    local ok, answer = pcall(vim.fn.confirm, ("Stop %s?"):format(running), "&Stop\n&Cancel", 1)
-    if ok and answer == 1 and index_of(buf) then
+  gui.confirm_stop_terminal(buf, function()
+    if index_of(buf) then
       M.close(buf)
     end
   end)
