@@ -56,9 +56,10 @@ rest. `:FileTree` focuses it, `:FileTree reveal` shows the current file.
 
 A Source Control panel: staged changes and changes (untracked files
 included), then the current file's history. Click a change to compare it
-side by side in Neovim's diff mode, or a commit to see what it changed in
-the file. It only runs git while it's showing, and refreshes on save, when
-the index or HEAD changes, and when the window regains focus.
+side by side in Neovim's diff mode (in one tab, which the next change you
+open reuses), or a commit to see what it changed in the file. It only runs
+git while it's showing, and refreshes on save, when the index or HEAD
+changes, and when the window regains focus.
 
 Keys: `s` stage, `u` unstage, `X` discard (also buttons on each change),
 `A` stage everything, `U` unstage everything, `c` commit, `R` refresh;
@@ -104,7 +105,7 @@ tools.
 switches between them (`:AgentPanel switch`), and the clock button
 (Ctrl+T, `:AgentPanel threads`) lists the project's threads with a search field.
 Threads keep running in the background; one that needs your permission
-shows the `agent` status item. They're kept between runs, along with
+shows the `agent` status item and a dot on the panel's tab. They're kept between runs, along with
 sessions you started in the agent's own CLI, in
 `stdpath("data")/neovim-gpui/agent-threads` (`store = ...` moves it).
 Right-click a thread to rename, archive or delete it.
@@ -153,7 +154,7 @@ behind its upstream. Click it to switch branches or make a new one.
 The diagnostics of every open buffer, from any source, grouped by file.
 Moving through them moves the editor's cursor to each; Enter goes there.
 The `problems` status item counts errors and warnings and toggles the
-panel.
+panel, and the panel's tab shows the errors (else the warnings).
 
 Keys: `f` cycles the severity filter, `c` shows only the current file, `W`
 collapses or expands everything, `a` asks for a quick fix, `y` copies the
@@ -227,7 +228,8 @@ buffer itself. `:UndoHistory` shows it.
 
 A Tests panel for [neotest](https://github.com/nvim-neotest/neotest): the
 test tree with each test's result and time, and the selected test's output
-beside it. Failures show in Problems. Add it to neotest's setup with
+beside it. Failures show in Problems and as a count on the panel's tab.
+Add it to neotest's setup with
 `consumers = { gpui_tests = require("gpui.tests").consumer }`.
 
 Keys: `a` run all, `F` the current file, `n` the nearest test, `f` the
@@ -243,8 +245,10 @@ The tasks a project defines (cargo, package.json scripts, Makefile
 targets, justfile recipes, `.vscode/tasks.json`) and your own
 (`setup({ tasks = { name = "cmd" } })`), each with its last result, and
 the selected task's output beside them. Compiler errors become
-diagnostics in Problems. Stopping a task stops everything it started,
-and tasks still running when Neovim quits are stopped with it.
+diagnostics in Problems. The panel's tab counts the tasks running, or
+shows a red dot when one failed while you weren't looking. Stopping a
+task stops everything it started, and tasks still running when Neovim
+quits are stopped with it.
 
 Keys: `r` run, `x` stop, `.` run the last task again, `t` run it in the
 terminal panel, `C` clear the output, `R` refresh. `:Tasks` focuses it.
