@@ -961,7 +961,7 @@ impl Builder<'_> {
         // A confirm question goes with its answer, above the prompt.
         let confirm = self.ui.messages.iter().filter(|m| m.is_confirm());
         let block: Vec<Vec<Cell>> = confirm
-            .map(|m| m.content.chunks())
+            .map(|m| &m.content[..])
             .chain(self.ui.cmdline_block.iter().map(Vec::as_slice))
             .flat_map(|line| layout_words(line, max_cols))
             .collect();

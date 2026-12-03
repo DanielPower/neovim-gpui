@@ -1556,10 +1556,7 @@ impl Editor {
             {
                 continue;
             }
-            let lines = nvim_ui::redraw::styled_plain(&message.content)
-                .lines()
-                .count()
-                .max(1) as u64;
+            let lines = message.content.lines().max(1) as u64;
             let base = if message.is_error() { 8000 } else { 4000 };
             let delay = Duration::from_millis(base + 500 * (lines - 1).min(10));
             let serial = message.serial;
