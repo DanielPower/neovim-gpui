@@ -3,7 +3,7 @@
 What goes in the docks and bars is set by your layout: see
 [Laying out the window](layout.md). Inside the app, `:help neovim-gpui`
 has the essentials of these pages, and `:checkhealth neovim_gpui` checks
-your setup (options, layout, clipboard).
+your setup (options, layout, clipboard, shortcuts).
 
 neovim-gpui is configured from your Neovim config. It sets
 `vim.g.neovim_gpui_running` before your config runs, so you can check for
@@ -94,7 +94,8 @@ as shapes, so borders and statuslines join up even with `'linespace'`.
   clipboard), Cmd+Z and Cmd+Shift+Z undo and redo, Cmd+A select all, Cmd+W
   `:confirm quit` (closes the split, or the app's window if it's the last),
   Cmd+Q quit. On Linux and Windows, Ctrl+Shift+C and Ctrl+Shift+V copy and
-  paste. `:map <D-s>` shows what they run.
+  paste. `:map <D-s>` shows what they run, and `:checkhealth neovim_gpui`
+  lists the ones skipped because the key was already mapped.
 - Alt sends `<M-…>` on Linux. On macOS, Option types characters (é, ß),
   except on special keys like arrows, where it's `<M-…>`. Option counts as
   Meta whenever Cmd or Ctrl is held, so Cmd+Option+B is `<D-M-b>`.
@@ -110,7 +111,7 @@ as shapes, so borders and statuslines join up even with `'linespace'`.
   you map `<C-h>` and friends to `<C-w>h`, use
   `require("neovim_gpui").wincmd("h")` instead to keep the docks in reach.
 - In a dock: `?` lists the keys that work there, `gt`/`gT` (or
-  Ctrl+PageDown/PageUp) switch its tabs, Shift+F10 opens the selected row's
+  Ctrl+Tab/Ctrl+Shift+Tab, Ctrl+PageDown/PageUp) switch its tabs, Shift+F10 opens the selected row's
   menu, and Ctrl+W c closes the dock.
 - Map your own keys to the `<Plug>` mappings below and they show in the
   tooltips of the buttons and tabs that do the same:

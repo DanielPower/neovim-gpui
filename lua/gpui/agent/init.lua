@@ -2349,6 +2349,8 @@ local function entry_view(e, i)
         label = option.name,
         hl = allow and "gui.primary" or nil,
         key = key,
+        -- The keyboard is in the prompt, where `?` types: show the key.
+        show_key = key ~= nil,
         on_click = function()
           answer_permission(e, option)
         end,

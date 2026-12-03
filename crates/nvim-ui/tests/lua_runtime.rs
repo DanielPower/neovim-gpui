@@ -1262,6 +1262,157 @@ fn health_reports_fonts_that_are_not_installed() {
     assert!(text.contains("OK Neovim's default 'guifont'"), "{text}");
 }
 
+/// The config hook keeps the default shortcuts it added and those it
+/// skipped because the key was taken, and `:checkhealth neovim_gpui` names
+/// each key that isn't the app's, whether it was taken before the hook ran
+/// or mapped over afterwards, with what's there now and what to map
+/// instead. Running the hook again (`:connect`) starts the lists over.
+#[test]
+fn health_reports_shortcuts_skipped_or_mapped_over() {
+    let Some(gui) = start() else { return };
+    let checkhealth = || {
+        gui.lua(
+            "pcall(vim.cmd, 'bwipeout') vim.cmd('checkhealth neovim_gpui') \
+             return table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), '\\n')",
+        )
+        .as_str()
+        .unwrap()
+        .to_string()
+    };
+    let records = |list: &str| {
+        let got = gui.lua(&format!(
+            "return vim.tbl_map(function(s) return table.concat({{ s.mode, s.lhs, s.desc, s.how or '' }}, '|') \
+             end, require('neovim_gpui')._{list}_mappings)"
+        ));
+        got.as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap().to_string())
+            .collect::<Vec<_>>()
+    };
+    let keys = gui.lua(
+        "local keys = {} for _, s in ipairs(require('neovim_gpui')._added_mappings) do \
+         keys[s.lhs] = true end return vim.tbl_count(keys)",
+    );
+    let keys = keys.as_u64().unwrap();
+    assert!(keys > 10, "{keys}");
+    assert!(records("skipped").is_empty());
+    let added = records("added");
+    assert!(
+        added.contains(
+            &"n|<C-w>l|window l, or the dock that way|require(\"neovim_gpui\").wincmd(\"l\")"
+                .into()
+        ),
+        "{added:?}"
+    );
+    let text = checkhealth();
+    assert!(text.contains("Shortcuts ~"), "{text}");
+    assert!(
+        text.contains(&format!("OK {keys} of the app's shortcuts are mapped")),
+        "{text}"
+    );
+    assert!(!text.contains("isn't the app's"), "{text}");
+
+    // Someone else's <C-w>l in Normal and Visual mode, then the hook again,
+    // twice.
+    gui.lua(
+        "vim.keymap.set('n', '<C-w>l', '<Cmd>echo 1<CR>', { desc = 'my right' }) \
+         vim.keymap.set('x', '<C-w>l', '<Cmd>echo 2<CR>')",
+    );
+    let info = block_on(gui.nvim.get_api_info()).unwrap();
+    for _ in 0..2 {
+        gui.lua("require('neovim_gpui')._skipped_mappings = nil");
+        block_on(gui.nvim.install_config_hook(info.channel_id)).expect("hook");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while gui.lua("return require('neovim_gpui')._skipped_mappings ~= nil") != Value::from(true)
+        {
+            assert!(Instant::now() < deadline, "the hook didn't run again");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    assert_eq!(
+        records("skipped"),
+        [
+            "n|<C-w>l|window l, or the dock that way|require(\"neovim_gpui\").wincmd(\"l\")",
+            "x|<C-w>l|window l, or the dock that way|require(\"neovim_gpui\").wincmd(\"l\")",
+        ]
+    );
+    assert_eq!(
+        records("added").len(),
+        added.len() - 2,
+        "not doubled by the runs"
+    );
+    let text = checkhealth();
+    assert!(
+        text.contains(&format!(
+            "OK {} of the app's shortcuts are mapped",
+            keys - 1
+        )),
+        "{text}"
+    );
+    assert!(
+        text.contains(
+            "WARNING <C-w>l in n mode isn't the app's \"window l, or the dock that way\": \
+             the key is already mapped to \"my right\" (<Cmd>echo 1<CR>)."
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains(
+            "WARNING <C-w>l in x mode isn't the app's \"window l, or the dock that way\": \
+             the key is already mapped to <Cmd>echo 2<CR>."
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains("map another key to require(\"neovim_gpui\").wincmd(\"l\")."),
+        "{text}"
+    );
+
+    // A plugin loaded later (vim-tmux-navigator, say) maps <C-w>h over
+    // ours, from a script: health says so, and where.
+    let script = temp_dir().join(format!("gpui-later-{}.vim", std::process::id()));
+    std::fs::write(&script, "nnoremap <C-w>h <Cmd>echo 3<CR>\n").unwrap();
+    gui.call_lua("vim.cmd.source(...)", vec![script.to_str().unwrap().into()]);
+    let text = checkhealth();
+    assert!(
+        text.contains(&format!(
+            "OK {} of the app's shortcuts are mapped",
+            keys - 1
+        )),
+        "<C-w>h is still ours in Visual mode: {text}"
+    );
+    let script_name = gui.call_lua(
+        "local m = vim.fn.maparg('<C-w>h', 'n', false, true) \
+         return vim.fn.getscriptinfo({ sid = m.sid })[1].name",
+        vec![],
+    );
+    assert!(
+        text.contains(
+            "WARNING <C-w>h in n mode isn't the app's \"window h, or the dock that way\" any more: \
+             it was mapped again after the app added it, to <Cmd>echo 3<CR>."
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!(
+            "Remove that mapping (set in {}:1), or map another key to require(\"neovim_gpui\").wincmd(\"h\").",
+            script_name.as_str().unwrap()
+        )),
+        "{text}"
+    );
+    let _ = std::fs::remove_file(&script);
+
+    // With default_mappings = false, none are added, and health says so.
+    gui.lua("vim.g.neovim_gpui = { default_mappings = false }");
+    let text = checkhealth();
+    assert!(
+        text.contains("default_mappings = false: the app adds none of its shortcuts"),
+        "{text}"
+    );
+    assert!(!text.contains("isn't the app's"), "{text}");
+}
+
 /// A tab with unsaved changes moves to another Neovim (another window of
 /// the app) with its text and undo history.
 #[test]
@@ -1452,13 +1603,21 @@ fn the_agent_panel_talks_to_an_acp_agent() {
 
     // An edit asks first; allowing it writes the buffer.
     gui.lua("vim.cmd('silent write!')");
-    // The prompt's buttons answer to Alt+A and Alt+R (shown in their
-    // tooltips), so it can be answered from the input.
+    // The prompt's buttons answer to Alt+A and Alt+R, so it can be
+    // answered from the input, and show those keys after their labels.
     let keys = |ops: &[Op]| {
         let mut keys = Vec::new();
         if let Some(tree) = tree_of(ops, "agent") {
             tree.visit(&mut |el| {
-                if let Element::Button { key: Some(k), .. } = el {
+                if let Element::Button {
+                    key: Some(k),
+                    show_key,
+                    ..
+                } = el
+                {
+                    if k == "<M-a>" || k == "<M-r>" {
+                        assert!(show_key, "{k} isn't shown on its button");
+                    }
                     keys.push(k.clone());
                 }
             });

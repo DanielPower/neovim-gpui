@@ -267,16 +267,36 @@ vim.api.nvim_create_autocmd({
 -- Shortcuts people expect from a GUI app. Each applies only where the user
 -- (or a plugin) hasn't mapped the key, and `default_mappings = false` in
 -- g:neovim_gpui turns them all off. One of ours from an earlier run of this
--- hook is replaced, as it talks to the channel of that run.
+-- hook is replaced, as it talks to the channel of that run. For
+-- :checkhealth neovim_gpui, require("neovim_gpui")._added_mappings and
+-- _skipped_mappings list those added and those skipped because the key was
+-- taken ({ mode, lhs, desc, how }); health looks at what each key does now.
 local function default_mappings()
+  local added, skipped = {}, {}
+  gui._added_mappings, gui._skipped_mappings = added, skipped
+  -- A call of the public API, as one string: it is both what the key runs
+  -- and what health tells people to map another key to.
+  local function api(code)
+    return { code = code, fn = assert(loadstring(code, "=neovim-gpui shortcut")) }
+  end
+  -- `rhs` is a string, a function (nothing to map another key to), or
+  -- api(...).
   local function map(modes, lhs, rhs, desc)
+    local how = type(rhs) == "string" and rhs or nil
+    if type(rhs) == "table" then
+      how, rhs = rhs.code, rhs.fn
+    end
     for _, mode in ipairs(modes) do
       local current = vim.fn.maparg(lhs, mode, false, true)
+      local record = { mode = mode, lhs = lhs, desc = desc, how = how }
       if vim.tbl_isempty(current) or (current.desc or ""):find("^neovim%-gpui: ") then
         -- <Plug> mappings need remapping; they also name the key in the
         -- tooltips of the buttons that do the same.
         local plug = type(rhs) == "string" and rhs:find("^<Plug>") ~= nil
         vim.keymap.set(mode, lhs, rhs, { desc = "neovim-gpui: " .. desc, silent = true, remap = plug })
+        table.insert(added, record)
+      else
+        table.insert(skipped, record)
       end
     end
   end
@@ -299,11 +319,13 @@ local function default_mappings()
     l = { "l", "<C-l>", "<Right>" },
   }) do
     for _, key in ipairs(keys) do
-      map({ "n", "x" }, "<C-w>" .. key, function() gui.wincmd(dir) end, "window " .. dir .. ", or the dock that way")
+      map({ "n", "x" }, "<C-w>" .. key, api(('require("neovim_gpui").wincmd("%s")'):format(dir)),
+        "window " .. dir .. ", or the dock that way")
     end
   end
   -- And from the terminal panel in Terminal mode (`<C-w>.` sends <C-w>).
-  map({ "t" }, "<C-w>", function() gui.term_ctrl_w() end, "window command in the terminal panel")
+  map({ "t" }, "<C-w>", api('require("neovim_gpui").term_ctrl_w()'),
+    "window command in the terminal panel")
   if platform == "macos" then
     map({ "n", "v", "i" }, "<D-s>", "<Cmd>write<CR>", "save")
     map({ "v" }, "<D-c>", '"+y', "copy")
@@ -321,8 +343,8 @@ local function default_mappings()
     map(all, "<D-+>", zoom(1), "zoom in")
     map(all, "<D-->", zoom(-1), "zoom out")
     map(all, "<D-0>", zoom(0), "reset zoom")
-    map(all, "<D-n>", function() gui.new_window() end, "new window")
-    map(all, "<D-o>", function() gui.open_folder() end, "open folder")
+    map(all, "<D-n>", api('require("neovim_gpui").new_window()'), "new window")
+    map(all, "<D-o>", api('require("neovim_gpui").open_folder()'), "open folder")
     map(all, "<D-b>", "<Plug>(gpui-toggle-left)", "toggle left panel")
     map(all, "<D-M-b>", "<Plug>(gpui-toggle-right)", "toggle right panel")
     map(all, "<D-j>", "<Plug>(gpui-toggle-bottom)", "toggle bottom panel")
@@ -333,8 +355,8 @@ local function default_mappings()
     map(all, "<C-+>", zoom(1), "zoom in")
     map(all, "<C-->", zoom(-1), "zoom out")
     map(all, "<C-0>", zoom(0), "reset zoom")
-    map(all, "<C-S-n>", function() gui.new_window() end, "new window")
-    map(all, "<C-S-o>", function() gui.open_folder() end, "open folder")
+    map(all, "<C-S-n>", api('require("neovim_gpui").new_window()'), "new window")
+    map(all, "<C-S-o>", api('require("neovim_gpui").open_folder()'), "open folder")
     -- Ctrl+B and Ctrl+J are Neovim's own keys, so these take Shift too.
     map(all, "<C-S-b>", "<Plug>(gpui-toggle-left)", "toggle left panel")
     map(all, "<C-M-S-b>", "<Plug>(gpui-toggle-right)", "toggle right panel")
@@ -388,6 +410,8 @@ local function on_enter()
   if type(config) ~= "table" then config = {} end
   if config.default_mappings ~= false then
     default_mappings()
+  else
+    gui._added_mappings, gui._skipped_mappings = {}, {}
   end
   gui._shortcuts_changed()
   local plan = gui._ext_plan(config)

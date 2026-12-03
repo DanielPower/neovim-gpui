@@ -631,7 +631,8 @@ M.row = element("row")
 M.section = element("section")
 --- A clickable label or icon. Props: label, icon, on_click, tooltip, disabled,
 --- hl, pressed (a toggle that's on), key (a key that clicks it while the
---- widget has focus; shown in the tooltip).
+--- widget has focus; shown in the tooltip), show_key (also show the key
+--- after the label, for a key that works while typing in a prompt).
 M.button = element("button")
 --- A choice of one value: a dropdown, or with segmented = true a row of
 --- toggles. Props: items ({ value, label, icon, tooltip }), value,
