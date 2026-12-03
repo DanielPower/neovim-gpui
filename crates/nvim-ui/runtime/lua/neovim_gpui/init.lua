@@ -1532,6 +1532,16 @@ function M._listed(id)
   return current.widgets[id] == true
 end
 
+--- Whether a g:neovim_gpui table turns an ext_* option off: its own value
+--- when it has one, which wins over native_ui; otherwise native_ui = false
+--- turns off ext_cmdline, ext_popupmenu and ext_messages (not ext_tabline).
+--- The startup wait and :checkhealth use it; the app's copy is config_ext_off
+--- in crates/nvim-ui/src/lib.rs.
+function M._ext_off(config, name)
+  if type(config[name]) == "boolean" then return not config[name] end
+  return config.native_ui == false and name ~= "ext_tabline"
+end
+
 --- For :checkhealth: whether a layout is set (and its module), the widget
 --- ids it lists, and which of those no plugin has made.
 function M._layout_health()

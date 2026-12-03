@@ -700,11 +700,7 @@ end
 -- as VimEnter is over (noice.nvim on VeryLazy), so wait here, briefly, until
 -- they're off. The rule for ext_cmdline is config_disabled_extensions'.
 local function wait_for_extensions(config)
-  -- An explicit ext_* wins over native_ui = false, as in config_ext_off.
-  local function off(name)
-    if type(config[name]) == "boolean" then return not config[name] end
-    return config.native_ui == false and name ~= "ext_tabline"
-  end
+  local function off(name) return gui._ext_off(config, name) end
   local want = {}
   for _, name in ipairs({ "ext_cmdline", "ext_popupmenu", "ext_messages", "ext_tabline" }) do
     if off(name) and (name ~= "ext_cmdline" or off("ext_messages")) then
@@ -776,16 +772,17 @@ pub fn config_disabled_extensions(config: &Value) -> Vec<String> {
 pub fn config_extension_warning(config: &Value) -> Option<&'static str> {
     let off = |name: &str| config_ext_off(config, name);
     (off("ext_cmdline") && !off("ext_messages")).then_some(
-        "neovim-gpui: ext_cmdline = false needs ext_messages = false too (Neovim's \
-         ext_messages implies ext_cmdline), so the app's command line stays on. \
-         For noice.nvim, set native_ui = false. See :help neovim-gpui-noice",
+        "neovim-gpui: the command line can't be turned off while ext_messages is on \
+         (Neovim's ext_messages needs it). For noice.nvim, set native_ui = false. \
+         See :help neovim-gpui-noice",
     )
 }
 
 /// Whether a `g:neovim_gpui` table turns an `ext_*` option off: its own
 /// value when it has one, which wins over `native_ui`; otherwise
 /// `native_ui = false` turns off `ext_cmdline`, `ext_popupmenu` and
-/// `ext_messages` (not `ext_tabline`).
+/// `ext_messages` (not `ext_tabline`). The Lua copy is `_ext_off` in
+/// `runtime/lua/neovim_gpui/init.lua`.
 fn config_ext_off(config: &Value, name: &str) -> bool {
     match config_bool(config, name) {
         Some(on) => !on,

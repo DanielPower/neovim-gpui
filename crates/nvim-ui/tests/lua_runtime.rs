@@ -905,7 +905,7 @@ fn help_and_health_are_on_the_runtimepath() {
     let text = gui.lua("return table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), '\\n')");
     let text = text.as_str().unwrap();
     assert!(
-        text.contains("does nothing while ext_messages is on"),
+        text.contains("can't be turned off while ext_messages is on"),
         "{text}"
     );
     assert!(

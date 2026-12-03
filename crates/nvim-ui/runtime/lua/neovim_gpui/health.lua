@@ -24,12 +24,9 @@ local OPTIONS = {
   density = "string",
 }
 
--- Whether g:neovim_gpui turns an ext_* option off: its own value wins over
--- native_ui = false, which turns off the three noice.nvim needs
--- (config_ext_off in crates/nvim-ui/src/lib.rs).
+-- Whether g:neovim_gpui turns an ext_* option off (native_ui included).
 local function ext_off(config, name)
-  if type(config[name]) == "boolean" then return not config[name] end
-  return config.native_ui == false and name ~= "ext_tabline"
+  return require("neovim_gpui")._ext_off(config, name)
 end
 
 -- noice.nvim draws the command line, messages and completion menu, and
@@ -88,8 +85,8 @@ local function check_config()
   end
   if ext_off(config, "ext_cmdline") and not ext_off(config, "ext_messages") then
     fine = false
-    health.warn("ext_cmdline is off, but does nothing while ext_messages is on: Neovim's ext_messages needs it.", {
-      "Turn off ext_messages too (or set native_ui = false for all three), or take ext_cmdline out.",
+    health.warn("The command line can't be turned off while ext_messages is on (Neovim's ext_messages needs it).", {
+      "For noice.nvim, set native_ui = false: :help neovim-gpui-noice. Otherwise turn off ext_messages too, or take ext_cmdline out.",
     })
   end
   if not check_noice(config) then
