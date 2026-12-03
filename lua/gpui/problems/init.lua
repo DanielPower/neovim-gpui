@@ -8,6 +8,8 @@
 
 local M = {}
 
+local say = require("gpui.message")
+
 local api = vim.api
 local sev = vim.diagnostic.severity
 
@@ -339,7 +341,7 @@ local function quick_fix(item)
   end
   jump(item, true)
   if not can_fix(item.buf) then
-    vim.notify("No language server can fix problems in this file", vim.log.levels.WARN)
+    say("Problems", "No language server can fix problems in this file", vim.log.levels.WARN)
     return
   end
   local last = api.nvim_buf_line_count(item.buf)
@@ -793,7 +795,7 @@ function M.setup(opts)
       set_filter(arg)
       widget:focus()
     elseif arg then
-      vim.notify("Problems: unknown argument " .. arg .. " (toggle, current, all, error, warn, info)", vim.log.levels.ERROR)
+      say("Problems", "unknown argument " .. arg .. " for :Problems (toggle, current, all, error, warn, info)", vim.log.levels.ERROR)
     else
       widget:focus()
     end

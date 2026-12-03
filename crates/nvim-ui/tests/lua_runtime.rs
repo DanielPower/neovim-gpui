@@ -1101,7 +1101,15 @@ fn help_and_health_are_on_the_runtimepath() {
     gui.lua("vim.cmd('checkhealth neovim_gpui')");
     let text = gui.lua("return table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), '\\n')");
     let text = text.as_str().unwrap();
-    assert!(text.contains("No layout is set"), "{text}");
+    // No layout is the supported default, so it's OK, not a warning.
+    let no_layout = text
+        .lines()
+        .find(|l| l.contains("No layout: "))
+        .unwrap_or_else(|| panic!("{text}"));
+    assert!(
+        no_layout.contains("OK No layout: the built-in default (Neovim's tab pages in the title bar). To add panels, see :help |neovim-gpui-layout|"),
+        "{no_layout}"
+    );
     assert!(
         text.contains("g:neovim_gpui.densty: unknown option (did you mean density?)"),
         "{text}"
@@ -1715,7 +1723,7 @@ fn a_thread_that_cant_be_saved_still_runs_and_warns_once() {
     let store = dir.join("data/agent-threads");
     assert!(
         first[0].starts_with(&format!(
-            "Couldn't save agent thread \"context please\" in {}, so it won't be there after a restart: ",
+            "Agent: Couldn't save agent thread \"context please\" in {}, so it won't be there after a restart: ",
             store.display()
         )),
         "{first:?}"
@@ -3539,6 +3547,64 @@ fn same_named_folders_get_their_parents() {
 #[test]
 fn option_mistakes_warn_once() {
     run_spec("crates/nvim-ui/tests/lua/options_spec.lua");
+}
+
+/// Messages say where they come from: `gui.message` and `gpui.message`
+/// (#128).
+#[test]
+fn messages_say_where_they_come_from() {
+    run_spec("crates/nvim-ui/tests/lua/message_spec.lua");
+}
+
+/// Every message from the app's Lua and the bundled plugins goes through
+/// the helper, which prefixes its source: no bare `vim.notify` outside it.
+#[test]
+fn no_bare_vim_notify_in_the_lua_sources() {
+    fn lua_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                lua_files(&path, out);
+            } else if path.extension().is_some_and(|e| e == "lua") {
+                out.push(path);
+            }
+        }
+    }
+    let root = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
+    let mut files = Vec::new();
+    lua_files(
+        &root.join("crates/nvim-ui/runtime/lua/neovim_gpui"),
+        &mut files,
+    );
+    lua_files(&root.join("lua/gpui"), &mut files);
+    assert!(files.len() > 20, "{files:?}");
+    let helpers = [
+        "crates/nvim-ui/runtime/lua/neovim_gpui/message.lua",
+        "lua/gpui/message.lua",
+    ];
+    let mut bare = Vec::new();
+    for file in &files {
+        let rel = file
+            .strip_prefix(root)
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
+        if helpers.contains(&rel.as_str()) {
+            continue;
+        }
+        for (i, line) in std::fs::read_to_string(file).unwrap().lines().enumerate() {
+            let code = line.split("--").next().unwrap();
+            // A call, or the function passed on (pcall(vim.notify, ...)).
+            if code.contains("vim.notify(") || code.contains("vim.notify,") {
+                bare.push(format!("{rel}:{}: {}", i + 1, line.trim()));
+            }
+        }
+    }
+    assert!(
+        bare.is_empty(),
+        "use require(\"neovim_gpui\").message or require(\"gpui.message\"):\n{}",
+        bare.join("\n")
+    );
 }
 
 #[test]

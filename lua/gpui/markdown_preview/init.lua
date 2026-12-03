@@ -17,6 +17,8 @@
 
 local M = {}
 
+local say = require("gpui.message")
+
 local api = vim.api
 
 local config = {
@@ -528,7 +530,7 @@ function M.open_link(target, opts)
     end
     local line = heading_line(buf_lines(from), anchor)
     if not line then
-      vim.notify("No heading #" .. anchor .. " in " .. display_name(from), vim.log.levels.WARN)
+      say("Markdown preview", "No heading #" .. anchor .. " in " .. display_name(from), vim.log.levels.WARN)
       return
     end
     if from == state.buf then
@@ -550,7 +552,7 @@ function M.open_link(target, opts)
   end
   path = vim.fs.normalize(path)
   if not vim.uv.fs_stat(path) then
-    vim.notify("Can't find " .. vim.fn.fnamemodify(path, ":~:."), vim.log.levels.WARN)
+    say("Markdown preview", "Can't find " .. vim.fn.fnamemodify(path, ":~:."), vim.log.levels.WARN)
     return
   end
   local ext = (path:match("%.([%w]+)$") or ""):lower()
@@ -581,7 +583,7 @@ function M.pick_link(args)
   end
   local links = M.links(buf_lines(buf))
   if #links == 0 then
-    vim.notify("No links in " .. display_name(buf), vim.log.levels.INFO)
+    say("Markdown preview", "No links in " .. display_name(buf), vim.log.levels.INFO)
     return
   end
   local seen, items = {}, {}
@@ -617,7 +619,7 @@ function M.follow_cursor_link()
       return M.open_link(l.target, { buf = buf })
     end
   end
-  vim.notify("No link under the cursor", vim.log.levels.INFO)
+  say("Markdown preview", "No link under the cursor", vim.log.levels.INFO)
 end
 
 ---------------------------------------------------------------------------
@@ -745,7 +747,7 @@ function M.setup(opts)
   api.nvim_create_user_command("MarkdownPreview", function(cmd)
     local fn = subs[cmd.args ~= "" and cmd.args or "toggle"]
     if not fn then
-      vim.notify("MarkdownPreview: unknown command " .. cmd.args, vim.log.levels.ERROR)
+      say("Markdown preview", "unknown command " .. cmd.args .. " for :MarkdownPreview", vim.log.levels.ERROR)
       return
     end
     fn()

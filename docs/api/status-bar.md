@@ -136,7 +136,16 @@ set it back to 0.
 
 <img src="../images/notify.png" alt="A notification with two actions" width="420">
 
-`vim.notify()` works as usual. When a message has an obvious next step,
+`vim.notify()` works as usual. To say where a message comes from, as in
+`:messages` or with nvim-notify and noice, send it through
+`gui.message(source, msg, level)`: it prefixes `<source>: ` and passes
+`{ title = source }`, so `gui.message("Counter", "can't reach the server",
+vim.log.levels.WARN)` says `Counter: can't reach the server`. Use your
+panel's title as the source. `level` defaults to `INFO`. The bundled plugins
+use it (through `require("gpui.message")`, which does the same outside the
+app).
+
+When a message has an obvious next step,
 `gui.notify(msg, level, opts)` shows it with buttons, at the bottom right
 of the editor:
 

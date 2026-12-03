@@ -65,10 +65,10 @@ local function check_layout()
   local gui = require("neovim_gpui")
   local info = gui._layout_health()
   if not info.set then
-    health.warn("No layout is set, so the docks are empty and the status bar is hidden.", {
-      'Call require("neovim_gpui").layout("me.layout") in your config, with a module listing what goes where.',
-      "README.md and :help neovim-gpui-layout have one to start from.",
-    })
+    -- Supported, not a mistake: the app is also a plain Neovim front end.
+    -- No full stop after the tag, which :checkhealth would take into its link.
+    health.ok("No layout: the built-in default (Neovim's tab pages in the title bar). "
+      .. "To add panels, see :help neovim-gpui-layout")
     return
   end
   health.ok(info.module and ("Layout module: " .. info.module) or "Layout set from a table.")

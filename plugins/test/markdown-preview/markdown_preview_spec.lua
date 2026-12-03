@@ -345,7 +345,7 @@ vim.cmd.edit(links_md)
 vim.wait(20)
 api.nvim_win_set_cursor(0, { 3, 1 })
 vim.cmd("MarkdownPreview link")
-assert(notes[#notes].msg == "No link under the cursor")
+assert(notes[#notes].msg == "Markdown preview: No link under the cursor", notes[#notes].msg)
 local l3 = api.nvim_buf_get_lines(0, 2, 3, false)[1]
 api.nvim_win_set_cursor(0, { 3, l3:find("[top](#links)", 1, true) + 2 }) -- inside [top](#links)
 vim.cmd("MarkdownPreview link")

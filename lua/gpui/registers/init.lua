@@ -9,6 +9,8 @@
 
 local M = {}
 
+local say = require("gpui.message")
+
 local api = vim.api
 
 local config = {
@@ -278,7 +280,7 @@ local function schedule_refresh()
 end
 
 local function notify(msg, level)
-  vim.notify("Registers: " .. msg, level or vim.log.levels.INFO)
+  say("Registers", msg, level or vim.log.levels.INFO)
 end
 
 ---------------------------------------------------------------------------

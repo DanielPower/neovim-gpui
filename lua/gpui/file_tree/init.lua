@@ -6,6 +6,8 @@
 
 local M = {}
 
+local say = require("gpui.message")
+
 local uv = vim.uv
 local sep = package.config:sub(1, 1)
 
@@ -444,13 +446,13 @@ function actions.rename(path)
     -- change of case alone finds the same file on macOS and Windows.)
     local there, here = uv.fs_stat(target), uv.fs_stat(path)
     if there and not (here and there.ino == here.ino and there.dev == here.dev) then
-      vim.notify(rel(target) .. " already exists", vim.log.levels.ERROR)
+      say("Explorer", rel(target) .. " already exists", vim.log.levels.ERROR)
       return
     end
     vim.fn.mkdir(vim.fs.dirname(target), "p")
     local ok, err = uv.fs_rename(path, target)
     if not ok then
-      vim.notify("Rename failed: " .. tostring(err), vim.log.levels.ERROR)
+      say("Explorer", "Rename failed: " .. tostring(err), vim.log.levels.ERROR)
       return
     end
     -- Buffers showing the file (or files under the folder) follow it. An
@@ -488,7 +490,7 @@ function actions.delete(path)
       return
     end
     if vim.fn.delete(path, "rf") ~= 0 then
-      vim.notify("Could not delete " .. path, vim.log.levels.ERROR)
+      say("Explorer", "Could not delete " .. path, vim.log.levels.ERROR)
       return
     end
     for _, buf in ipairs(vim.api.nvim_list_bufs()) do
@@ -506,7 +508,7 @@ function actions.copy_path(path)
   if path then
     vim.fn.setreg("+", path)
     vim.fn.setreg('"', path)
-    vim.notify("Copied " .. path)
+    say("Explorer", "Copied " .. path)
   end
 end
 

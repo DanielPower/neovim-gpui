@@ -5,6 +5,8 @@
 
 local M = {}
 
+local say = require("gpui.message")
+
 local config = {
   -- Commits of the file history loaded at a time; more load as you scroll.
   history_page = 100,
@@ -48,7 +50,7 @@ local function git(args, on_done, opts)
 end
 
 local function notify_err(what, err)
-  vim.notify(what .. ": " .. err, vim.log.levels.ERROR)
+  say("Source control", what .. ": " .. err, vim.log.levels.ERROR)
 end
 
 -- Highlight groups for status letters.
@@ -508,7 +510,7 @@ end
 
 function actions.commit()
   if state.n_staged == 0 then
-    vim.notify("Nothing staged to commit", vim.log.levels.WARN)
+    say("Source control", "Nothing staged to commit", vim.log.levels.WARN)
     return
   end
   vim.ui.input({ prompt = "Commit message: " }, function(msg)
@@ -530,11 +532,11 @@ function actions.commit()
       on_exit = function(res)
         local out = vim.trim(table.concat(lines, "\n"))
         if res.stopped then
-          vim.notify("Commit cancelled", vim.log.levels.WARN)
+          say("Source control", "Commit cancelled", vim.log.levels.WARN)
         elseif res.code ~= 0 then
           notify_err("git commit", out ~= "" and out or (res.error or ("exit code " .. res.code)))
         else
-          vim.notify(vim.split(out, "\n")[1])
+          say("Source control", vim.split(out, "\n")[1])
         end
         M.refresh()
         -- The history of the current file may have a new commit.

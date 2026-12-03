@@ -8,6 +8,8 @@
 
 local M = {}
 
+local say = require("gpui.message")
+
 local api = vim.api
 
 local config = {
@@ -213,7 +215,7 @@ function M.new(opts)
   end)
   if not ok then
     pcall(api.nvim_buf_delete, buf, { force = true })
-    vim.notify("terminal: " .. tostring(err), vim.log.levels.ERROR)
+    say("Terminal", tostring(err), vim.log.levels.ERROR)
     return
   end
   vim.bo[buf].buflisted = false
@@ -347,7 +349,7 @@ local function command(opts)
   elseif sub == "prev" then
     M.step(-1)
   else
-    vim.notify("usage: :Terminal [new [cmd]|toggle|close|next|prev]", vim.log.levels.ERROR)
+    say("Terminal", "usage: :Terminal [new [cmd]|toggle|close|next|prev]", vim.log.levels.ERROR)
   end
 end
 

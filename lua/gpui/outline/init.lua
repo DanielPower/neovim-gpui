@@ -7,6 +7,8 @@
 
 local M = {}
 
+local say = require("gpui.message")
+
 local api = vim.api
 
 local config = {
@@ -1492,7 +1494,7 @@ function M.setup(opts)
     elseif arg == "refresh" then
       M.refresh(true)
     else
-      vim.notify("Outline: unknown argument " .. arg, vim.log.levels.ERROR)
+      say("Outline", "unknown argument " .. arg .. " for :Outline", vim.log.levels.ERROR)
     end
   end, {
     nargs = "?",

@@ -12,6 +12,8 @@
 
 local M = {}
 
+local say = require("neovim_gpui.message")
+
 local api = vim.api
 local VAR = "neovim_gpui_tabs"
 -- The winbar earlier versions reserved for the strip; cleared where a
@@ -714,7 +716,7 @@ function M.close(buf, win)
           if ok and not vim.bo[buf].modified then
             finish(false)
           elseif not ok then
-            vim.notify(tostring(err), vim.log.levels.ERROR)
+            say("neovim-gpui", tostring(err), vim.log.levels.ERROR)
           end
         end
         if api.nvim_buf_get_name(buf) == "" then
@@ -882,12 +884,12 @@ end
 function M.copy_path(buf, relative)
   local name = api.nvim_buf_get_name(buf)
   if name == "" then
-    return vim.notify("This buffer has no file", vim.log.levels.WARN)
+    return say("neovim-gpui", "This buffer has no file", vim.log.levels.WARN)
   end
   local path = relative and vim.fn.fnamemodify(name, ":.") or name
   vim.fn.setreg("+", path)
   vim.fn.setreg('"', path)
-  vim.notify("Copied " .. path)
+  say("neovim-gpui", "Copied " .. path)
 end
 
 --- Select `buf`'s file in the file tree, and give it the keyboard.
@@ -1126,7 +1128,8 @@ function M._setup()
         vim.b[args.buf].neovim_gpui_borrowed = true
         local name = vim.fn.fnamemodify(vim.fn.expand("<afile>"), ":~:.")
         vim.schedule(function()
-          vim.notify(
+          say(
+            "neovim-gpui",
             name .. " is open in another neovim-gpui window, so it opened read-only here."
               .. " Drag its tab into this window to edit it here."
           )

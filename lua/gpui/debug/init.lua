@@ -9,6 +9,8 @@
 
 local M = {}
 
+local say = require("gpui.message")
+
 local api = vim.api
 
 local config = {
@@ -71,7 +73,7 @@ local render, render_soon, refresh_breakpoints
 ---------------------------------------------------------------------------
 
 local function notify(msg, level)
-  vim.notify("Debug: " .. msg, level or vim.log.levels.INFO)
+  say("Run and debug", msg, level or vim.log.levels.INFO)
 end
 
 local function is_split(win)
@@ -1996,7 +1998,7 @@ local function command(o)
   elseif sub == "start" then
     M.start()
   else
-    notify("unknown argument " .. sub .. " (toggle, repl, watch, start)", vim.log.levels.ERROR)
+    notify("unknown argument " .. sub .. " for :DebugPanel (toggle, repl, watch, start)", vim.log.levels.ERROR)
   end
 end
 

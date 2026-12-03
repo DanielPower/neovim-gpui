@@ -23,6 +23,8 @@ local worktree = require("gpui.agent.worktree")
 
 local M = {}
 
+local say = require("gpui.message")
+
 local config = {
   -- Agents by name. `cmd` is the command line; `env` extra environment.
   agents = {
@@ -229,7 +231,8 @@ local function save_failed(T, err)
   end
   T.save_warned = true
   local which = T.title and ("agent thread %q"):format(T.title) or "the agent thread"
-  vim.notify(
+  say(
+    "Agent",
     ("Couldn't save %s in %s, so it won't be there after a restart: %s"):format(
       which,
       store.dir(),
@@ -677,7 +680,7 @@ local function request_permission(params, reply)
       widget:show()
     end
   else
-    vim.notify(("Agent thread %q is waiting for you: %s"):format(T.title or "Untitled", title), vim.log.levels.INFO)
+    say("Agent", ("Agent thread %q is waiting for you: %s"):format(T.title or "Untitled", title), vim.log.levels.INFO)
   end
   update_attention()
 end
@@ -1230,11 +1233,11 @@ function M.send(text)
   end
   local T = ensure_cur()
   if T.readonly then
-    vim.notify("This thread can only be read. Continue it in a new thread to keep going.", vim.log.levels.WARN)
+    say("Agent", "This thread can only be read. Continue it in a new thread to keep going.", vim.log.levels.WARN)
     return
   end
   if T.status == "running" then
-    vim.notify("The agent is still working; stop it first", vim.log.levels.WARN)
+    say("Agent", "The agent is still working; stop it first", vim.log.levels.WARN)
     return
   end
   if not T.title then
@@ -1384,7 +1387,7 @@ function M.open(id)
     store.put(rec.id, rec)
   end
   if store.alive(rec.owner) then
-    vim.notify("That thread is open in another window. Close it there to open it here.", vim.log.levels.WARN)
+    say("Agent", "That thread is open in another window. Close it there to open it here.", vim.log.levels.WARN)
     return
   end
   local T = new_thread({
@@ -1636,7 +1639,7 @@ local function start_worktree_thread(opts)
     folder = config.worktree.folder,
   })
   if not wt then
-    vim.notify("Couldn't make the worktree: " .. err, vim.log.levels.ERROR)
+    say("Agent", "Couldn't make the worktree: " .. err, vim.log.levels.ERROR)
     return nil, err
   end
   local T = new_thread({
@@ -1675,7 +1678,7 @@ function M.new_worktree_thread(opts)
   opts = opts or {}
   local info = worktree.info(vim.fn.getcwd())
   if not info then
-    vim.notify("Worktree threads need a git repository, and this folder isn't in one.", vim.log.levels.WARN)
+    say("Agent", "Worktree threads need a git repository, and this folder isn't in one.", vim.log.levels.WARN)
     return
   end
   if opts.branch then
@@ -1815,7 +1818,7 @@ function M.archive(id, opts)
     if remove_wt and dirty == "commit" then
       local ok, err = worktree.commit(wt, "WIP: " .. ((T and T.title) or (rec and rec.title) or "agent thread"))
       if not ok then
-        vim.notify("Couldn't commit the worktree's changes, so it stays: " .. (err or "?"), vim.log.levels.WARN)
+        say("Agent", "Couldn't commit the worktree's changes, so it stays: " .. (err or "?"), vim.log.levels.WARN)
         remove_wt = false
       end
     elseif dirty == "keep" then
@@ -1824,7 +1827,7 @@ function M.archive(id, opts)
     if remove_wt then
       local ok, err = worktree.remove(wt)
       if not ok then
-        vim.notify("The worktree stays: " .. (err or "?"), vim.log.levels.WARN)
+        say("Agent", "The worktree stays: " .. (err or "?"), vim.log.levels.WARN)
       end
     end
     if store.get(id) then
@@ -2007,7 +2010,7 @@ function M.install(id)
     reg.busy[id] = nil
     if not entry then
       reg.error = err
-      vim.notify(err, vim.log.levels.ERROR)
+      say("Agent", err, vim.log.levels.ERROR)
       return render()
     end
     reg.error = nil

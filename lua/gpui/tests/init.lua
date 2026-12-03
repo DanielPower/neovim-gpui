@@ -17,6 +17,8 @@
 
 local M = {}
 
+local say = require("gpui.message")
+
 local api = vim.api
 local uv = vim.uv
 local S = vim.diagnostic.severity
@@ -126,7 +128,7 @@ local function async(fn)
       local ok2, err = pcall(fn)
       if not ok2 then
         vim.schedule(function()
-          vim.notify("Tests: " .. tostring(err), vim.log.levels.ERROR)
+          say("Tests", tostring(err), vim.log.levels.ERROR)
         end)
       end
     end)
@@ -559,7 +561,7 @@ local function neotest()
   if ok and nt.run then
     return nt
   end
-  vim.notify("Tests: neotest isn't set up", vim.log.levels.WARN)
+  say("Tests", "neotest isn't set up", vim.log.levels.WARN)
 end
 
 local function run_key(key, extra)
@@ -578,7 +580,7 @@ function M.run_all()
     return
   end
   if #state.adapters == 0 then
-    vim.notify("Tests: no tests found", vim.log.levels.INFO)
+    say("Tests", "no tests found", vim.log.levels.INFO)
     return
   end
   for _, a in ipairs(state.adapters) do
@@ -590,7 +592,7 @@ function M.run_file()
   local path = editor_file()
   local key = file_node(path)
   if not key then
-    vim.notify("Tests: the current file has no tests", vim.log.levels.INFO)
+    say("Tests", "the current file has no tests", vim.log.levels.INFO)
     return
   end
   run_key(key)
@@ -600,7 +602,7 @@ function M.run_nearest(extra)
   local path, row = editor_file()
   local key = path and nearest(path, row)
   if not key then
-    vim.notify("Tests: no test near the cursor", vim.log.levels.INFO)
+    say("Tests", "no test near the cursor", vim.log.levels.INFO)
     return
   end
   run_key(key, extra)
@@ -608,7 +610,7 @@ end
 
 function M.debug_nearest()
   if not has_dap() then
-    vim.notify("Tests: debugging needs nvim-dap", vim.log.levels.WARN)
+    say("Tests", "debugging needs nvim-dap", vim.log.levels.WARN)
     return
   end
   M.run_nearest({ strategy = "dap" })
@@ -633,7 +635,7 @@ end
 function M.run_failed()
   local keys = failed_keys()
   if #keys == 0 then
-    vim.notify("Tests: no failed tests", vim.log.levels.INFO)
+    say("Tests", "no failed tests", vim.log.levels.INFO)
     return
   end
   for _, key in ipairs(keys) do
@@ -1507,7 +1509,7 @@ function M.setup(opts)
     elseif subs[sub] then
       subs[sub]()
     else
-      vim.notify("Tests: unknown argument " .. sub, vim.log.levels.ERROR)
+      say("Tests", "unknown argument " .. sub .. " for :Tests", vim.log.levels.ERROR)
     end
   end, {
     nargs = "?",

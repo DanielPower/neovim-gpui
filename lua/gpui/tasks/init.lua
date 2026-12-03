@@ -8,6 +8,8 @@
 
 local M = {}
 
+local say = require("gpui.message")
+
 local api = vim.api
 local uv = vim.uv
 local discover = require("gpui.tasks.discover")
@@ -718,7 +720,7 @@ end
 local function run_in_terminal(task, args)
   local tp = terminal_panel()
   if not tp then
-    vim.notify("Tasks: the terminal panel isn't installed", vim.log.levels.WARN)
+    say("Tasks", "the terminal panel isn't installed", vim.log.levels.WARN)
     return
   end
   local cmd = with_args(task, args)
@@ -1156,7 +1158,7 @@ function M.run(name, opts)
   end
   local t = find(name)
   if not t then
-    vim.notify("Tasks: no task " .. tostring(name), vim.log.levels.WARN)
+    say("Tasks", "no task " .. tostring(name), vim.log.levels.WARN)
     return
   end
   state.selected = t.id
@@ -1176,7 +1178,7 @@ end
 --- Run the last task again, with the same arguments.
 function M.rerun()
   if not state.last or not state.by_id[state.last] then
-    vim.notify("Tasks: nothing run yet", vim.log.levels.INFO)
+    say("Tasks", "nothing run yet", vim.log.levels.INFO)
     return
   end
   state.selected = state.last
@@ -1359,7 +1361,7 @@ function M.setup(opts)
     elseif sub == "show" then
       M.show(rest ~= "" and rest or nil)
     else
-      vim.notify("Tasks: unknown argument " .. sub .. " (" .. table.concat(subs, ", ") .. ")", vim.log.levels.ERROR)
+      say("Tasks", "unknown argument " .. sub .. " for :Tasks (" .. table.concat(subs, ", ") .. ")", vim.log.levels.ERROR)
     end
   end, {
     nargs = "*",
