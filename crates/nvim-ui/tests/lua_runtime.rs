@@ -1306,7 +1306,16 @@ fn a_thread_that_cant_be_saved_still_runs_and_warns_once() {
     assert!(ask_agent(&gui, "context please").contains("<editor-state>"));
     let first = warnings();
     assert_eq!(first.len(), 1, "{first:?}");
-    assert!(first[0].contains("Couldn't save agent thread"), "{first:?}");
+    // The warning names the thread (titled by its first prompt) and the
+    // folder it couldn't save in.
+    let store = dir.join("data/agent-threads");
+    assert!(
+        first[0].starts_with(&format!(
+            "Couldn't save agent thread \"context please\" in {}, so it won't be there after a restart: ",
+            store.display()
+        )),
+        "{first:?}"
+    );
     assert!(first[0].contains("file already exists"), "{first:?}");
     // Later saves (the title, the end of each turn) don't warn again.
     ask_agent(&gui, "hello");

@@ -228,9 +228,11 @@ local function save_failed(T, err)
     return
   end
   T.save_warned = true
+  local which = T.title and ("agent thread %q"):format(T.title) or "the agent thread"
   vim.notify(
-    ("Couldn't save agent thread %q, so it won't be there after a restart: %s"):format(
-      T.title or "Untitled",
+    ("Couldn't save %s in %s, so it won't be there after a restart: %s"):format(
+      which,
+      store.dir(),
       tostring(err or "unknown error")
     ),
     vim.log.levels.WARN
