@@ -713,7 +713,8 @@ end), "and says what it skipped")
 
 -- Many problems: output only marks them changed, and they're sorted at
 -- most five times a second, so a batch costs the same with 20,000
--- problems listed as with 2,000.
+-- problems listed as with 2,000 (before, the sort made it 6 ms and
+-- 72 ms).
 do
   local gui = require("neovim_gpui")
   local Parser = getmetatable(parse.new(pdir)).__index
@@ -721,10 +722,11 @@ do
   local batches, sorts = {}, 0
   gui.run = function(cmd, opts)
     local on_output = opts.on_output
-    opts.on_output = function(...)
+    opts.on_output = function(data, ...)
       local t0 = vim.uv.hrtime()
-      on_output(...)
-      batches[#batches + 1] = (vim.uv.hrtime() - t0) / 1e6
+      on_output(data, ...)
+      local _, lines = data:gsub("\n", "")
+      batches[#batches + 1] = { ms = (vim.uv.hrtime() - t0) / 1e6, lines = lines }
     end
     return run(cmd, opts)
   end
@@ -732,27 +734,46 @@ do
     sorts = sorts + 1
     return sorted(...)
   end
+  -- With the panel open on the task, its problems list is redrawn too.
+  local set, sets = errors.set, 0
+  errors.set = function(...)
+    sets = sets + 1
+    return set(...)
+  end
+  -- What a batch costs while the list is at its longest: the median over
+  -- the second half of the run. It's printed, not checked, as a busy
+  -- machine makes batches bigger and preempts some; the sort count above
+  -- is the check (the per-batch sort fails it at either size).
   local function many(n)
-    batches, sorts = {}, 0
+    t:show(ID)
+    t:select(list, "user:many" .. n)
+    batches, sorts, sets = {}, 0, 0
     local t0 = vim.uv.hrtime()
     vim.cmd("Tasks run user:many" .. n)
     wait_done("user:many" .. n, 60000)
     local secs = (vim.uv.hrtime() - t0) / 1e9
     eq(#state.runs["user:many" .. n].items, n * 200, "every problem listed")
     check(sorts <= secs / 0.2 + 3, "sorted at most five times a second, not per batch", { sorts, #batches, secs })
-    -- The last 10 batches, when the list is at its longest.
-    local tail = 0
-    for i = #batches - 9, #batches do
-      tail = tail + batches[i]
+    check(sets > 1 and sets <= secs / 0.2 + 4, "the open panel's list updated while it ran, not per batch", { sets, secs })
+    eq(#t:rows(errors), n * 200, "the open panel lists them all")
+    local late = vim.list_slice(batches, math.floor(#batches / 2) + 1)
+    local function median(key)
+      local v = vim.tbl_map(function(b)
+        return b[key]
+      end, late)
+      table.sort(v)
+      return v[math.ceil(#v / 2)] or 0
     end
-    return tail / 10, #batches, sorts
+    return ("%.2f ms a batch of %d lines (%d batches, %d sorts, %d list updates)"):format(
+      median("ms"),
+      median("lines"),
+      #batches,
+      sorts,
+      sets
+    )
   end
-  local small, b1, s1 = many(10)
-  local big, b2, s2 = many(100)
-  print(("many problems: %.2f ms a batch at 2,000 (%d batches, %d sorts), %.2f ms at 20,000 (%d batches, %d sorts)")
-    :format(small, b1, s1, big, b2, s2))
-  check(big < 2 * small + 5, "a batch costs no more with 10 times the problems", { small, big })
-  gui.run, Parser.list = run, sorted
+  print("many problems: at 2,000, " .. many(10) .. "; at 20,000, " .. many(100))
+  gui.run, Parser.list, errors.set = run, sorted, set
 end
 
 -- No tasks at all.
