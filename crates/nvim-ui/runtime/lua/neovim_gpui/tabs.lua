@@ -388,6 +388,23 @@ local function window_title(win, buf)
   end
 end
 
+--- What `buf` is called on its tab, with the revision a tab always shows
+--- (`menu.rs (index)`). Shown in `win` without a tab (the quickfix list, a
+--- prompt, a side panel), it's the title its strip shows instead
+--- (`Quickfix list (References)`, `Changed files`). The window title uses
+--- it for buffers that aren't files (terminals, `fugitive://` and other
+--- URLs), so the two agree.
+function M.name(buf, win)
+  if win and api.nvim_win_is_valid(win) and api.nvim_buf_is_valid(buf) and not eligible(buf, win) then
+    local w = window_title(win, buf)
+    if w then
+      return w.desc and ("%s (%s)"):format(w.name, w.desc) or w.name
+    end
+  end
+  local t, hint, _, always = title(buf)
+  return (always and hint) and ("%s (%s)"):format(t, hint) or t
+end
+
 -- Folders whose files get a label on their tabs when the tab page works in
 -- another one (git worktrees of one repo, say), longest first.
 local roots = {}

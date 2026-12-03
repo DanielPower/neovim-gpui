@@ -2260,6 +2260,65 @@ fn url_buffers_get_readable_tabs_and_stand_ins_get_none() {
 }
 
 #[test]
+fn the_window_title_names_non_files_like_their_tabs() {
+    let Some(gui) = start() else { return };
+    // The label the state notification carries, for the current buffer.
+    let label = |setup: &str| {
+        gui.lua(setup);
+        gui.lua(
+            "return require('neovim_gpui.tabs').name(vim.api.nvim_get_current_buf(), \
+             vim.api.nvim_get_current_win())",
+        )
+        .as_str()
+        .unwrap()
+        .to_string()
+    };
+    assert_eq!(
+        label(
+            r#"vim.cmd.enew() vim.bo.buftype = "nowrite"
+            vim.api.nvim_buf_set_name(0, "fugitive:///repo/.git//")"#
+        ),
+        "Git"
+    );
+    assert_eq!(
+        label(
+            r#"vim.cmd.enew()
+            vim.api.nvim_buf_set_name(0, "fugitive:///repo/.git//0/src/menu.rs")"#
+        ),
+        "menu.rs (index)"
+    );
+    assert_eq!(
+        label(
+            r#"vim.cmd.enew() vim.bo.buftype = "acwrite"
+            vim.api.nvim_buf_set_name(0, "oil:///repo/src/")"#
+        ),
+        "src"
+    );
+    // diffview's file panel: the title its strip shows.
+    assert_eq!(
+        label(
+            r#"vim.cmd("topleft vnew") vim.bo.buftype = "nofile"
+            vim.bo.filetype = "DiffviewFiles"
+            vim.api.nvim_buf_set_name(0, "diffview:///panels/0/DiffviewFilePanel")"#
+        ),
+        "Changed files"
+    );
+    assert_eq!(
+        label(r#"vim.cmd("only") vim.cmd.enew() vim.fn.jobstart({ "sh" }, { term = true })"#),
+        "sh"
+    );
+    // The quickfix list, as its strip titles it.
+    assert_eq!(
+        label(
+            r#"vim.fn.setqflist({}, " ", { title = "References", items = {
+              { filename = "a.rs", lnum = 1, text = "x" } } })
+            vim.cmd("copen")"#
+        ),
+        "Quickfix list (References)"
+    );
+}
+
+#[test]
 fn terminal_tabs_are_named_after_their_command() {
     let Some(gui) = start() else { return };
     // A plain :terminal, one started the way toggleterm starts its own, and

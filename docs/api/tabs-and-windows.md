@@ -28,6 +28,14 @@ undotree, aerial, Outline, Trouble, ...) or a scratch buffer in a window
 with a fixed width or height; set `b:neovim_gpui_tabs` to `false` or
 `true` to decide for a buffer.
 
+The window title follows the same names. A file shows its name and folder
+(`main.rs — ~/proj/src`). A terminal or a `scheme://` buffer shows what its
+tab says, with the revision if there is one, and then the working folder
+(`Git — ~/proj`, `menu.rs (index) — ~/proj`, `sh — ~/proj`). The quickfix
+list and side panels show their strip's title (`Quickfix list (References)
+— ~/proj`, `Changed files — ~/proj`). `tabs.name(buf, win)` gives that
+name.
+
 When a split has more tabs than fit, its strip scrolls (the wheel, or
 the active tab is brought into view), fades where tabs run under its
 edges, and ends in a button that says how many are out of view; click it

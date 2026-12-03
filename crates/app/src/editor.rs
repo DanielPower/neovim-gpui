@@ -115,9 +115,9 @@ pub struct Editor {
     buffer_state: BufferState,
     /// What the window title, edited marker and document path were last set to.
     shown_title: Option<(String, bool, Option<std::path::PathBuf>)>,
-    /// What `shown_title` was worked out from: Neovim's title, the buffer's
+    /// What `shown_title` was worked out from: Neovim's title, ours, the buffer's
     /// name and type, and whether it's modified.
-    title_key: Option<(Option<String>, String, String, bool)>,
+    title_key: Option<(Option<String>, String, String, String, bool)>,
     /// The mouse pointer for where it is now.
     pointer: CursorStyle,
     /// Last cell a plain mouse move was reported in, for 'mousemoveevent'.
@@ -539,8 +539,10 @@ impl Editor {
         let state = &self.buffer_state;
         // Checking the path touches the disk, so only redo this when its
         // inputs change.
-        if let Some((title, name, buftype, modified)) = &self.title_key
+        let ours = state.title();
+        if let Some((title, own, name, buftype, modified)) = &self.title_key
             && *title == self.ui.title
+            && *own == ours
             && *name == state.name
             && *buftype == state.buftype
             && *modified == state.modified
@@ -549,6 +551,7 @@ impl Editor {
         }
         self.title_key = Some((
             self.ui.title.clone(),
+            ours.clone(),
             state.name.clone(),
             state.buftype.clone(),
             state.modified,
@@ -556,7 +559,7 @@ impl Editor {
         // Neovim only sends a title when 'title' is set.
         let title = match &self.ui.title {
             Some(title) if !title.is_empty() => title.clone(),
-            _ => state.title(),
+            _ => ours,
         };
         let path = (state.buftype.is_empty() && !state.name.is_empty())
             .then(|| std::path::PathBuf::from(&state.name))
