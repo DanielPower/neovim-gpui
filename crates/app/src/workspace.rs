@@ -108,6 +108,10 @@ pub struct Workspace {
     /// keyboard can work it.
     tab_menu: Option<TabMenu>,
     tab_menu_focus: gpui::FocusHandle,
+    /// The focus a status item's menu takes, for the keyboard.
+    status_menu_focus: gpui::FocusHandle,
+    /// This workspace, for status items' handlers.
+    weak: gpui::WeakEntity<Workspace>,
     _subscriptions: Vec<gpui::Subscription>,
 }
 
@@ -246,6 +250,8 @@ impl Workspace {
             picker: None,
             tab_menu: None,
             tab_menu_focus: cx.focus_handle(),
+            status_menu_focus: cx.focus_handle(),
+            weak: cx.entity().downgrade(),
             _subscriptions: subscriptions,
         }
     }
@@ -253,6 +259,47 @@ impl Workspace {
     fn focus_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let handle = self.editor.read(cx).focus_handle();
         handle.focus(window, cx);
+    }
+
+    /// Where the keyboard goes back to when a menu that takes it (`own`)
+    /// closes: where it was as the menu opened, or for a menu opened over
+    /// another of its kind, where it was before that one (`prev`).
+    fn menu_return(
+        own: &gpui::FocusHandle,
+        prev: Option<gpui::FocusHandle>,
+        window: &Window,
+        cx: &App,
+    ) -> Option<gpui::FocusHandle> {
+        match window.focused(cx) {
+            Some(f) if &f == own => prev,
+            focused => focused,
+        }
+    }
+
+    /// A menu that took the keyboard (`own`) closed: give it back to where
+    /// it was when the menu opened (the editor, if nowhere), and send it
+    /// `pass`, the key that closed the menu, if any.
+    fn menu_closed(
+        &mut self,
+        own: &gpui::FocusHandle,
+        return_to: Option<gpui::FocusHandle>,
+        pass: Option<gpui::Keystroke>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if own.is_focused(window) {
+            match return_to {
+                Some(to) => to.focus(window, cx),
+                None => self.focus_editor(window, cx),
+            }
+        }
+        if let Some(k) = pass {
+            // Once this update is over, as the key may come back here.
+            window.defer(cx, move |window, cx| {
+                window.dispatch_keystroke(k, cx);
+            });
+        }
+        cx.notify();
     }
 
     /// Open a buffer tab's right-click menu at `position`.
@@ -264,6 +311,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let prev = self.tab_menu.take().map(|m| m.keyboard);
         self.show_tab_menu(
             TabMenu {
                 buf,
@@ -272,6 +320,7 @@ impl Workspace {
                 keyboard: MenuState::new(None),
                 list: false,
             },
+            prev,
             window,
             cx,
         );
@@ -286,6 +335,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let prev = self.tab_menu.take().map(|m| m.keyboard);
         let mut menu = TabMenu {
             buf: 0,
             win,
@@ -307,10 +357,18 @@ impl Workspace {
                 .iter()
                 .position(|e| e.as_ref().is_some_and(|e| Some(e.buf) == active)),
         );
-        self.show_tab_menu(menu, window, cx);
+        self.show_tab_menu(menu, prev, window, cx);
     }
 
-    fn show_tab_menu(&mut self, menu: TabMenu, window: &mut Window, cx: &mut Context<Self>) {
+    fn show_tab_menu(
+        &mut self,
+        mut menu: TabMenu,
+        prev: Option<MenuState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let prev = prev.and_then(|p| p.return_to);
+        menu.keyboard.return_to = Self::menu_return(&self.tab_menu_focus, prev, window, cx);
         self.tab_menu = Some(menu);
         self.tab_menu_focus.focus(window, cx);
         cx.notify();
@@ -372,10 +430,16 @@ impl Workspace {
         out
     }
 
-    fn close_tab_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.tab_menu = None;
-        self.focus_editor(window, cx);
-        cx.notify();
+    /// Close the tab menu, sending `pass` on to where the keyboard goes.
+    fn close_tab_menu(
+        &mut self,
+        pass: Option<gpui::Keystroke>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let return_to = self.tab_menu.take().and_then(|m| m.keyboard.return_to);
+        let own = self.tab_menu_focus.clone();
+        self.menu_closed(&own, return_to, pass, window, cx);
     }
 
     fn run_tab_menu(
@@ -385,17 +449,16 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(menu) = self.tab_menu.take() {
+        if let Some(menu) = &self.tab_menu {
+            let win = menu.win;
             self.host.update(cx, |h, cx| {
-                h.call("_tab", vec![action.into(), buf.into(), menu.win.into()], cx)
+                h.call("_tab", vec![action.into(), buf.into(), win.into()], cx)
             });
         }
-        self.focus_editor(window, cx);
-        cx.notify();
+        self.close_tab_menu(None, window, cx);
     }
 
-    /// Keys while the tab menu is open ([`context_menu::TAB_KEYS`]): it
-    /// has the keyboard to itself.
+    /// Keys while the tab menu is open (see [`context_menu`]).
     fn tab_menu_key(
         &mut self,
         e: &gpui::KeyDownEvent,
@@ -408,20 +471,20 @@ impl Workspace {
             return;
         };
         cx.stop_propagation();
-        let lhs = context_menu::bare_lhs(&e.keystroke.key);
-        match menu
-            .keyboard
-            .key(&context_menu::TAB_KEYS, &selectable, &lhs)
-        {
+        let Some(lhs) = context_menu::lhs(&e.keystroke) else {
+            return;
+        };
+        match menu.keyboard.key(&selectable, &lhs) {
             context_menu::Action::Pick(i) => {
                 if let Some(Some(entry)) = entries.get(i) {
                     self.run_tab_menu(entry.action, entry.buf, window, cx);
                 }
             }
-            context_menu::Action::Close | context_menu::Action::Pass => {
-                self.close_tab_menu(window, cx)
+            context_menu::Action::Close => self.close_tab_menu(None, window, cx),
+            context_menu::Action::Pass => {
+                self.close_tab_menu(Some(e.keystroke.clone()), window, cx)
             }
-            context_menu::Action::Stay | context_menu::Action::Ignore => cx.notify(),
+            context_menu::Action::Stay => cx.notify(),
         }
     }
 
@@ -446,10 +509,8 @@ impl Workspace {
             menu.position,
             rows,
             &menu.keyboard,
-            &context_menu::TAB_KEYS,
+            window.viewport_size().height,
         )
-        // A list of more tabs than fit scrolls.
-        .cap(window.viewport_size().height)
         .focus(&self.tab_menu_focus, cx.listener(Self::tab_menu_key))
         .on_pick(cx.listener(|this, &i: &usize, window, cx| {
             let entries = this.tab_menu_entries(cx);
@@ -458,12 +519,13 @@ impl Workspace {
             }
         }))
         .on_dismiss(cx.listener(|this, _, window, cx| {
-            this.tab_menu = None;
-            // A click on something that doesn't take the keyboard
-            // leaves it with the editor, not with the closed menu.
+            let return_to = this.tab_menu.take().and_then(|m| m.keyboard.return_to);
+            // A click on something that doesn't take the keyboard gives it
+            // back, rather than leaving it with the closed menu.
             cx.defer_in(window, |this, window, cx| {
-                if this.tab_menu_focus.is_focused(window) {
-                    this.focus_editor(window, cx);
+                if this.tab_menu.is_none() {
+                    let own = this.tab_menu_focus.clone();
+                    this.menu_closed(&own, return_to, None, window, cx);
                 }
             });
             cx.notify();
@@ -954,9 +1016,9 @@ impl Workspace {
 
     /// A status item's right-click menu, while it's open: the docks'
     /// context menu, at the pointer.
-    fn status_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn status_menu(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let host = self.host.read(cx);
-        let (at, entries) = host.status_menu.as_ref()?;
+        let (at, entries, keyboard) = host.status_menu.as_ref()?;
         let rows = entries
             .iter()
             .map(|e| {
@@ -973,29 +1035,105 @@ impl Workspace {
             "status-menu",
             *at,
             rows,
-            &MenuState::default(),
-            &context_menu::STATUS_KEYS,
+            keyboard,
+            window.viewport_size().height,
         )
-        .on_pick(cx.listener(|this, &i: &usize, _, cx| {
-            this.host.update(cx, |h, cx| {
-                let fire = h
-                    .status_menu
-                    .take()
-                    .and_then(|(_, entries)| entries.get(i).and_then(|e| e.on_click));
-                if let Some(handler) = fire {
-                    h.fire(handler, Value::Nil, cx);
+        .focus(&self.status_menu_focus, cx.listener(Self::status_menu_key))
+        .on_pick(cx.listener(|this, &i: &usize, window, cx| this.run_status_menu(i, window, cx)))
+        .on_dismiss(cx.listener(|this, _, window, cx| {
+            let return_to = this
+                .host
+                .update(cx, |h, _| h.status_menu.take())
+                .and_then(|(_, _, k)| k.return_to);
+            // A click on something that doesn't take the keyboard gives it
+            // back, rather than leaving it with the closed menu.
+            cx.defer_in(window, |this, window, cx| {
+                if this.host.read(cx).status_menu.is_none() {
+                    let own = this.status_menu_focus.clone();
+                    this.menu_closed(&own, return_to, None, window, cx);
                 }
-                cx.notify();
             });
-        }))
-        .on_dismiss(cx.listener(|this, _, _, cx| {
-            this.host.update(cx, |h, cx| {
-                h.status_menu = None;
-                cx.notify();
-            });
+            cx.notify();
         }))
         .render(Some(host), host.chrome, host.ui);
         Some(el)
+    }
+
+    /// Open a status item's menu at `at`, with the keyboard.
+    fn open_status_menu(
+        &mut self,
+        at: Point<Pixels>,
+        entries: Vec<gui_model::protocol::MenuItem>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let own = self.status_menu_focus.clone();
+        let prev = self
+            .host
+            .read(cx)
+            .status_menu
+            .as_ref()
+            .and_then(|(_, _, k)| k.return_to.clone());
+        let mut keyboard = MenuState::new(None);
+        keyboard.return_to = Self::menu_return(&own, prev, window, cx);
+        self.host.update(cx, |h, cx| {
+            h.status_menu = Some((at, entries, keyboard));
+            cx.notify();
+        });
+        own.focus(window, cx);
+    }
+
+    /// Close the status item's menu, running entry `pick` or sending
+    /// `pass` on to where the keyboard goes.
+    fn close_status_menu(
+        &mut self,
+        pick: Option<usize>,
+        pass: Option<gpui::Keystroke>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let return_to = self.host.update(cx, |h, cx| {
+            let (_, entries, keyboard) = h.status_menu.take()?;
+            let fire = pick.and_then(|i| entries.get(i)).and_then(|e| e.on_click);
+            if let Some(handler) = fire {
+                h.fire(handler, Value::Nil, cx);
+            }
+            cx.notify();
+            keyboard.return_to
+        });
+        let own = self.status_menu_focus.clone();
+        self.menu_closed(&own, return_to, pass, window, cx);
+    }
+
+    fn run_status_menu(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_status_menu(Some(i), None, window, cx);
+    }
+
+    /// Keys while a status item's menu is open (see [`context_menu`]).
+    fn status_menu_key(
+        &mut self,
+        e: &gpui::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.stop_propagation();
+        let Some(lhs) = context_menu::lhs(&e.keystroke) else {
+            return;
+        };
+        let action = self.host.update(cx, |h, _| {
+            let (_, entries, keyboard) = h.status_menu.as_mut()?;
+            let selectable: Vec<bool> = entries.iter().map(|e| !e.disabled).collect();
+            Some(keyboard.key(&selectable, &lhs))
+        });
+        match action {
+            Some(context_menu::Action::Pick(i)) => self.run_status_menu(i, window, cx),
+            Some(context_menu::Action::Close) => self.close_status_menu(None, None, window, cx),
+            Some(context_menu::Action::Pass) => {
+                self.close_status_menu(None, Some(e.keystroke.clone()), window, cx)
+            }
+            Some(context_menu::Action::Stay) => cx.notify(),
+            None => {}
+        }
     }
 
     /// One status bar item, built-in or a plugin's, or None when it has
@@ -1186,19 +1324,16 @@ impl Workspace {
                 .on_click(move |_, _, cx| host.update(cx, |h, cx| h.fire(handler, Value::Nil, cx)));
         }
         if !menu.is_empty() {
-            let host = self.host.clone();
+            let this = self.weak.clone();
             item = item
                 .when(on_click.is_none(), |d| {
                     d.hover(move |s| s.bg(chrome.hover_bg).text_color(chrome.panel_fg))
                 })
-                .on_mouse_down(MouseButton::Right, move |e, _, cx| {
+                .on_mouse_down(MouseButton::Right, move |e, window, cx| {
                     cx.stop_propagation();
-                    let at = e.position;
-                    let menu = menu.clone();
-                    host.update(cx, |h, cx| {
-                        h.status_menu = Some((at, menu));
-                        cx.notify();
-                    });
+                    let (at, menu) = (e.position, menu.clone());
+                    this.update(cx, |this, cx| this.open_status_menu(at, menu, window, cx))
+                        .ok();
                 });
         }
         if let Some(tip) = tooltip {
@@ -1691,7 +1826,7 @@ impl Render for Workspace {
             .child(row)
             .children(status_bar)
             .children(self.picker.as_ref().map(|(view, _, _)| view.clone()))
-            .children(self.status_menu(cx));
+            .children(self.status_menu(window, cx));
         crate::titlebar::frame(content.into_any_element(), chrome.border_strong, window)
     }
 }

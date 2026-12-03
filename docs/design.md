@@ -401,8 +401,13 @@ the frame (`renderer/floats.rs`):
   entry is on `selection_bg`. Build them with `context_menu::ContextMenu`
   (on `elements::menu_panel`, `menu_row`, `menu_separator`) and take their
   keys with `context_menu::MenuState::key` (on `menu_step`), so they all
-  look and move alike. How each menu takes keys is its `Keys` (for now
-  the dock, mouse, tab and status menus still differ: #103).
+  look and move alike: j/k, the arrows, Ctrl+N/P and Tab/Shift+Tab move
+  (wrapping, skipping separators and disabled entries), gg/G and
+  Home/End jump, Enter or Space picks (nothing, with no entry selected),
+  Esc, Ctrl+C or q closes, and any other key closes the menu and goes on
+  to where the keyboard was. A menu that takes the keyboard gives it back
+  there when it closes. Every menu is capped to the window and scrolls
+  (below).
 - **A strip with more tabs than fit** fades (`tabbar_bg` to clear, 24px)
   where tabs run under an edge, and ends in an overflow button: the count
   of tabs out of view and a chevron, on `tabbar_bg`, which lists the
@@ -411,7 +416,7 @@ the frame (`renderer/floats.rs`):
   was stale. A tab brought into view (a new current tab) stops clear of
   the fades and the button, so its name and close button show whole,
   the last tab too (the strip scrolls a button and a fade past it).
-- **A context menu taller than the window** (a list of 100 tabs) is
+- **Any context menu taller than the window** (a list of 100 tabs) is
   capped at the room on the taller side of where it opens, less
   `SPACE_2` (`elements::menu_max_height`), and scrolls: with the wheel,
   and with the keyboard, which keeps its entry in view. It opens scrolled

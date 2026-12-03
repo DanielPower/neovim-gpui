@@ -1,7 +1,15 @@
 //! The context menus (docs/design.md, "Context menus"): a dock list's menu
 //! and a select's choices, Neovim's mouse menu, a buffer tab's menu and a
-//! status item's menu. They're all drawn by [`ContextMenu`], and their keys
-//! go through [`MenuState::key`], which [`Keys`] tunes for each one.
+//! status item's menu. They're all drawn by [`ContextMenu`], and take the
+//! same keys through [`MenuState::key`]:
+//!
+//! - j/k, Up/Down, Ctrl+N/P and Tab/Shift+Tab move, wrapping and skipping
+//!   separators and disabled entries; gg/G and Home/End go to the first
+//!   and the last entry.
+//! - Enter or Space picks the keyboard's entry; with none, it does nothing.
+//! - Esc, Ctrl+C or q closes the menu.
+//! - Any other key closes the menu and goes on to where the keyboard was
+//!   when it opened.
 
 use std::rc::Rc;
 
@@ -14,77 +22,6 @@ use gui_model::protocol::Span;
 
 use crate::{host::Host, theme::Chrome};
 
-/// What Enter or Space does with nothing (that can be picked) selected.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Unselected {
-    /// Nothing: the menu stays open.
-    Stay,
-    /// Closes the menu.
-    Close,
-}
-
-/// What a key that isn't the menu's does.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum OtherKey {
-    /// Nothing: the menu takes it and stays open.
-    Swallow,
-    /// Closes the menu and goes on to what's under it.
-    Pass,
-}
-
-/// How a menu takes the keyboard.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Keys {
-    /// Whether it takes keys at all (and shows the keyboard's entry).
-    pub keyboard: bool,
-    /// Ctrl+N/P and Tab/Shift+Tab move, as well as j/k and the arrows.
-    pub more_moves: bool,
-    /// Ctrl+C closes it, as well as Esc.
-    pub ctrl_c_closes: bool,
-    /// Enter or Space with nothing selected.
-    pub unselected: Unselected,
-    /// Any other key.
-    pub other: OtherKey,
-}
-
-/// A dock's context menus, a select's choices and the key help: any other
-/// key closes the menu and is the dock's.
-pub const DOCK_KEYS: Keys = Keys {
-    keyboard: true,
-    more_moves: true,
-    ctrl_c_closes: false,
-    unselected: Unselected::Close,
-    other: OtherKey::Pass,
-};
-
-/// Neovim's mouse menu: any other key closes it and goes to Neovim.
-pub const MOUSE_KEYS: Keys = Keys {
-    keyboard: true,
-    more_moves: true,
-    ctrl_c_closes: true,
-    unselected: Unselected::Close,
-    other: OtherKey::Pass,
-};
-
-/// A buffer tab's menu and the list of a split's tabs: it has the keyboard
-/// to itself while open.
-pub const TAB_KEYS: Keys = Keys {
-    keyboard: true,
-    more_moves: false,
-    ctrl_c_closes: false,
-    unselected: Unselected::Stay,
-    other: OtherKey::Swallow,
-};
-
-/// A status item's menu: the mouse's only.
-pub const STATUS_KEYS: Keys = Keys {
-    keyboard: false,
-    more_moves: false,
-    ctrl_c_closes: false,
-    unselected: Unselected::Close,
-    other: OtherKey::Pass,
-};
-
 /// What a key does to an open menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -94,62 +31,59 @@ pub enum Action {
     Pick(usize),
     /// Close, running nothing.
     Close,
-    /// Close, and the key goes on to what's under the menu.
+    /// Close, and the key goes on to where the keyboard was before.
     Pass,
-    /// The menu doesn't take keys: it stays open, and the key goes on.
-    Ignore,
 }
 
 /// What `lhs` (in Neovim's notation, `<C-n>`) does to a menu whose entries
 /// the keyboard can stop on are `selectable`, with the keyboard on
-/// `selected`: where the keyboard is then, and what else happens.
-pub fn key_action(
-    keys: &Keys,
+/// `selected` and `pending_g` after a `g`: where the keyboard is then, and
+/// what else happens.
+fn key_action(
     selectable: &[bool],
     selected: Option<usize>,
+    pending_g: bool,
     lhs: &str,
 ) -> (Option<usize>, Action) {
-    if !keys.keyboard {
-        return (selected, Action::Ignore);
-    }
     let step = |forward| crate::elements::menu_step(selectable, selected, forward);
+    let first = || selectable.iter().position(|&s| s).or(selected);
+    let last = || selectable.iter().rposition(|&s| s).or(selected);
     match lhs {
-        "j" | "<Down>" => (step(true), Action::Stay),
-        "k" | "<Up>" => (step(false), Action::Stay),
-        "<C-n>" | "<Tab>" if keys.more_moves => (step(true), Action::Stay),
-        "<C-p>" | "<S-Tab>" if keys.more_moves => (step(false), Action::Stay),
+        "j" | "<Down>" | "<C-n>" | "<Tab>" => (step(true), Action::Stay),
+        "k" | "<Up>" | "<C-p>" | "<S-Tab>" => (step(false), Action::Stay),
+        "g" if pending_g => (first(), Action::Stay),
+        "<Home>" => (first(), Action::Stay),
+        "G" | "<End>" => (last(), Action::Stay),
         "<CR>" | "<Space>" => match selected.filter(|&i| selectable.get(i) == Some(&true)) {
             Some(i) => (selected, Action::Pick(i)),
-            None if keys.unselected == Unselected::Stay => (selected, Action::Stay),
-            None => (selected, Action::Close),
+            None => (selected, Action::Stay),
         },
-        "<Esc>" => (selected, Action::Close),
-        "<C-c>" if keys.ctrl_c_closes => (selected, Action::Close),
-        _ if keys.other == OtherKey::Swallow => (selected, Action::Stay),
+        "<Esc>" | "<C-c>" | "q" => (selected, Action::Close),
         _ => (selected, Action::Pass),
     }
 }
 
-/// A key by its name alone, whatever the modifiers held with it, in
-/// Neovim's notation: how the tab menu reads keys (Ctrl+J is `j`).
-pub fn bare_lhs(key: &str) -> String {
-    match key {
-        "down" => "<Down>".into(),
-        "up" => "<Up>".into(),
-        "enter" => "<CR>".into(),
-        "space" => "<Space>".into(),
-        "escape" => "<Esc>".into(),
-        "tab" => "<Tab>".into(),
-        other => other.into(),
-    }
+/// A key in Neovim's notation (`<C-n>`, or the character it types), as
+/// the menus read it.
+pub fn lhs(k: &gpui::Keystroke) -> Option<String> {
+    crate::input::keystroke_to_nvim(k, crate::input::ALT_IS_META).or_else(|| {
+        k.key_char
+            .clone()
+            .filter(|c| !c.is_empty())
+            .map(|c| crate::input::escape_text(&c))
+    })
 }
 
-/// An open menu's keyboard: the entry it's on, and the scroll of a menu
-/// capped to the window ([`ContextMenu::cap`]).
+/// An open menu's keyboard: the entry it's on, the scroll of a menu
+/// taller than the window, and where the keyboard goes back to when it
+/// closes (for a menu that takes it, [`ContextMenu::focus`]).
 #[derive(Clone, Debug, Default)]
 pub struct MenuState {
     pub selected: Option<usize>,
     pub scroll: ScrollHandle,
+    /// The first key of `gg`.
+    pending_g: bool,
+    pub return_to: Option<FocusHandle>,
 }
 
 impl MenuState {
@@ -159,13 +93,23 @@ impl MenuState {
         if let Some(ix) = selected {
             scroll.scroll_to_item(ix);
         }
-        MenuState { selected, scroll }
+        MenuState {
+            selected,
+            scroll,
+            pending_g: false,
+            return_to: None,
+        }
     }
 
-    /// Take a key (see [`key_action`]), keeping the keyboard's entry in
+    /// Take a key (see the module docs), keeping the keyboard's entry in
     /// view.
-    pub fn key(&mut self, keys: &Keys, selectable: &[bool], lhs: &str) -> Action {
-        let (selected, action) = key_action(keys, selectable, self.selected, lhs);
+    pub fn key(&mut self, selectable: &[bool], lhs: &str) -> Action {
+        let pending_g = std::mem::take(&mut self.pending_g);
+        if lhs == "g" && !pending_g {
+            self.pending_g = true;
+            return Action::Stay;
+        }
+        let (selected, action) = key_action(selectable, self.selected, pending_g, lhs);
         self.selected = selected;
         if action == Action::Stay
             && let Some(ix) = selected
@@ -223,8 +167,7 @@ pub struct ContextMenu {
     position: Point<Pixels>,
     rows: Vec<Option<Row>>,
     state: MenuState,
-    keyboard: bool,
-    cap: Option<Pixels>,
+    max_h: Pixels,
     focus: Option<(FocusHandle, Listener<KeyDownEvent>)>,
     empty: Option<&'static str>,
     pick_on_right_release: bool,
@@ -239,15 +182,15 @@ impl ContextMenu {
         position: Point<Pixels>,
         rows: Vec<Option<Row>>,
         state: &MenuState,
-        keys: &Keys,
+        window_height: Pixels,
     ) -> Self {
         ContextMenu {
             id,
             position,
             rows,
             state: state.clone(),
-            keyboard: keys.keyboard,
-            cap: None,
+            // A menu taller than the window scrolls.
+            max_h: crate::elements::menu_max_height(window_height, position.y),
             focus: None,
             empty: None,
             pick_on_right_release: false,
@@ -255,13 +198,6 @@ impl ContextMenu {
             on_pick: None,
             on_dismiss: None,
         }
-    }
-
-    /// Cap it at the room in a window `height` tall
-    /// ([`crate::elements::menu_max_height`]), scrolling the rest.
-    pub fn cap(mut self, height: Pixels) -> Self {
-        self.cap = Some(crate::elements::menu_max_height(height, self.position.y));
-        self
     }
 
     /// Give it the keyboard while open, with `on_key` taking its keys.
@@ -320,14 +256,12 @@ impl ContextMenu {
         if let Some((font, size)) = self.font {
             panel = panel.font(font).text_size(size);
         }
-        if let Some(max_h) = self.cap {
-            // Its children are the entries, so the keyboard's entry is
-            // scrolled to by index.
-            panel = panel
-                .max_h(max_h)
-                .overflow_y_scroll()
-                .track_scroll(&self.state.scroll);
-        }
+        // Its children are the entries, so the keyboard's entry is
+        // scrolled to by index.
+        panel = panel
+            .max_h(self.max_h)
+            .overflow_y_scroll()
+            .track_scroll(&self.state.scroll);
         if let Some((focus, on_key)) = self.focus {
             panel = panel
                 .track_focus(&focus)
@@ -347,7 +281,7 @@ impl ContextMenu {
                 panel = panel.child(crate::elements::menu_separator(chrome));
                 continue;
             };
-            let on = self.keyboard && self.state.selected == Some(i);
+            let on = self.state.selected == Some(i);
             let (mut el, fg) =
                 crate::elements::menu_row((self.id, i), chrome, ui, on, row.disabled);
             // Rows keep their height in a menu that scrolls.
@@ -427,89 +361,83 @@ impl ContextMenu {
 mod tests {
     use super::*;
 
-    /// Open, separator, Copy (disabled), Paste.
-    const ROWS: [bool; 4] = [true, false, false, true];
+    /// Open, separator, Copy (disabled), Paste, Rename.
+    const ROWS: [bool; 5] = [true, false, false, true, true];
 
-    fn act(keys: &Keys, selected: Option<usize>, lhs: &str) -> (Option<usize>, Action) {
-        key_action(keys, &ROWS, selected, lhs)
+    fn keys(selected: Option<usize>, lhs: &[&str]) -> (Option<usize>, Vec<Action>) {
+        let mut state = MenuState::new(selected);
+        let actions = lhs.iter().map(|k| state.key(&ROWS, k)).collect();
+        (state.selected, actions)
     }
 
     #[test]
-    fn dock_menu_keys() {
-        let k = &DOCK_KEYS;
+    fn moves_wrap_and_skip_what_cant_be_picked() {
         for lhs in ["j", "<Down>", "<C-n>", "<Tab>"] {
-            assert_eq!(act(k, Some(0), lhs), (Some(3), Action::Stay), "{lhs}");
+            assert_eq!(
+                keys(Some(0), &[lhs]),
+                (Some(3), vec![Action::Stay]),
+                "{lhs}"
+            );
+            assert_eq!(
+                keys(Some(4), &[lhs]),
+                (Some(0), vec![Action::Stay]),
+                "{lhs}"
+            );
+            assert_eq!(keys(None, &[lhs]), (Some(0), vec![Action::Stay]), "{lhs}");
         }
         for lhs in ["k", "<Up>", "<C-p>", "<S-Tab>"] {
-            assert_eq!(act(k, Some(0), lhs), (Some(3), Action::Stay), "{lhs}");
-        }
-        assert_eq!(act(k, None, "j"), (Some(0), Action::Stay));
-        assert_eq!(act(k, Some(3), "<CR>"), (Some(3), Action::Pick(3)));
-        assert_eq!(act(k, Some(3), "<Space>"), (Some(3), Action::Pick(3)));
-        // Nothing selected, or a disabled entry: Enter closes.
-        assert_eq!(act(k, None, "<CR>"), (None, Action::Close));
-        assert_eq!(act(k, Some(2), "<CR>"), (Some(2), Action::Close));
-        assert_eq!(act(k, Some(0), "<Esc>"), (Some(0), Action::Close));
-        // Ctrl+C and the rest close it and are the dock's.
-        assert_eq!(act(k, Some(0), "<C-c>"), (Some(0), Action::Pass));
-        assert_eq!(act(k, Some(0), "x"), (Some(0), Action::Pass));
-        assert_eq!(act(k, Some(0), "q"), (Some(0), Action::Pass));
-    }
-
-    #[test]
-    fn mouse_menu_keys() {
-        let k = &MOUSE_KEYS;
-        assert_eq!(act(k, Some(0), "<Tab>"), (Some(3), Action::Stay));
-        assert_eq!(act(k, Some(3), "<C-p>"), (Some(0), Action::Stay));
-        assert_eq!(act(k, Some(0), "<CR>"), (Some(0), Action::Pick(0)));
-        // Nothing selected: Enter cancels it.
-        assert_eq!(act(k, None, "<CR>"), (None, Action::Close));
-        assert_eq!(act(k, None, "<Esc>"), (None, Action::Close));
-        assert_eq!(act(k, None, "<C-c>"), (None, Action::Close));
-        // The rest cancel it and go to Neovim.
-        assert_eq!(act(k, None, "x"), (None, Action::Pass));
-    }
-
-    #[test]
-    fn tab_menu_keys() {
-        let k = &TAB_KEYS;
-        assert_eq!(act(k, Some(0), "j"), (Some(3), Action::Stay));
-        assert_eq!(act(k, Some(0), "<Up>"), (Some(3), Action::Stay));
-        // Ctrl+N/P and Tab don't move it; they and every other key are
-        // swallowed.
-        for lhs in ["<C-n>", "<C-p>", "<Tab>", "<S-Tab>", "<C-c>", "q", "x"] {
-            assert_eq!(act(k, Some(0), lhs), (Some(0), Action::Stay), "{lhs}");
-        }
-        assert_eq!(act(k, Some(3), "<Space>"), (Some(3), Action::Pick(3)));
-        // Nothing selected: Enter does nothing.
-        assert_eq!(act(k, None, "<CR>"), (None, Action::Stay));
-        assert_eq!(act(k, None, "<Esc>"), (None, Action::Close));
-        // Keys are read by name alone (Ctrl+J is j, Shift+Tab is Tab).
-        assert_eq!(bare_lhs("j"), "j");
-        assert_eq!(bare_lhs("down"), "<Down>");
-        assert_eq!(bare_lhs("enter"), "<CR>");
-        assert_eq!(bare_lhs("space"), "<Space>");
-        assert_eq!(bare_lhs("escape"), "<Esc>");
-        assert_eq!(bare_lhs("tab"), "<Tab>");
-    }
-
-    #[test]
-    fn status_menu_keys() {
-        // No keyboard: every key goes on, and the menu stays open.
-        for lhs in ["j", "<CR>", "<Esc>", "x"] {
             assert_eq!(
-                act(&STATUS_KEYS, None, lhs),
-                (None, Action::Ignore),
+                keys(Some(3), &[lhs]),
+                (Some(0), vec![Action::Stay]),
+                "{lhs}"
+            );
+            assert_eq!(
+                keys(Some(0), &[lhs]),
+                (Some(4), vec![Action::Stay]),
+                "{lhs}"
+            );
+            assert_eq!(keys(None, &[lhs]), (Some(4), vec![Action::Stay]), "{lhs}");
+        }
+    }
+
+    #[test]
+    fn first_and_last() {
+        let stay = vec![Action::Stay];
+        assert_eq!(keys(Some(3), &["<Home>"]), (Some(0), stay.clone()));
+        assert_eq!(keys(None, &["<End>"]), (Some(4), stay.clone()));
+        assert_eq!(keys(Some(0), &["G"]), (Some(4), stay));
+        assert_eq!(keys(Some(4), &["g", "g"]), (Some(0), vec![Action::Stay; 2]));
+        // A g then another key: the key as itself.
+        assert_eq!(
+            keys(Some(4), &["g", "j"]),
+            (Some(0), vec![Action::Stay, Action::Stay])
+        );
+        assert_eq!(
+            keys(Some(4), &["g", "x"]).1,
+            vec![Action::Stay, Action::Pass]
+        );
+    }
+
+    #[test]
+    fn enter_or_space_picks_the_keyboard_entry() {
+        assert_eq!(keys(Some(3), &["<CR>"]).1, vec![Action::Pick(3)]);
+        assert_eq!(keys(Some(3), &["<Space>"]).1, vec![Action::Pick(3)]);
+        // Nothing selected, or an entry that can't be picked: it stays open.
+        assert_eq!(keys(None, &["<CR>"]), (None, vec![Action::Stay]));
+        assert_eq!(keys(Some(2), &["<Space>"]), (Some(2), vec![Action::Stay]));
+    }
+
+    #[test]
+    fn esc_ctrl_c_or_q_close_and_other_keys_go_on() {
+        for lhs in ["<Esc>", "<C-c>", "q"] {
+            assert_eq!(keys(Some(0), &[lhs]).1, vec![Action::Close], "{lhs}");
+        }
+        for lhs in ["x", "a", "<C-j>", "<M-k>", "<F2>", ":"] {
+            assert_eq!(
+                keys(Some(0), &[lhs]),
+                (Some(0), vec![Action::Pass]),
                 "{lhs}"
             );
         }
-    }
-
-    #[test]
-    fn keys_scroll_to_the_keyboard_entry() {
-        let mut state = MenuState::new(Some(0));
-        assert_eq!(state.key(&TAB_KEYS, &ROWS, "j"), Action::Stay);
-        assert_eq!(state.selected, Some(3));
-        assert_eq!(state.key(&TAB_KEYS, &ROWS, "<CR>"), Action::Pick(3));
     }
 }
