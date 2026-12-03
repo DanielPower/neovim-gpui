@@ -695,9 +695,15 @@ struct TextElement {
     focused: bool,
 }
 
+/// The width of the text cursor's bar.
+const CURSOR_WIDTH: Pixels = px(2.);
+
 struct Prepaint {
     selection: Vec<Bounds<Pixels>>,
     cursor: Option<Bounds<Pixels>>,
+    /// How far the text is moved right: a placeholder clears the cursor
+    /// bar in front of it.
+    text_x: Pixels,
 }
 
 /// Shape the text (or the placeholder) at a width.
@@ -913,10 +919,23 @@ impl Element for TextElement {
                 } else {
                     field.position_of(cursor)
                 }?;
-                Some(Bounds::new(bounds.origin + p, size(px(2.), line_height)))
+                Some(Bounds::new(
+                    bounds.origin + p,
+                    size(CURSOR_WIDTH, line_height),
+                ))
             })
             .flatten();
-        Prepaint { selection, cursor }
+        // Focused or not, so the placeholder doesn't shift as focus comes.
+        let text_x = if placeholder {
+            CURSOR_WIDTH + px(2.)
+        } else {
+            px(0.)
+        };
+        Prepaint {
+            selection,
+            cursor,
+            text_x,
+        }
     }
 
     fn paint(
@@ -951,7 +970,7 @@ impl Element for TextElement {
         for l in lines.iter() {
             l.line
                 .paint(
-                    bounds.origin + point(px(0.), l.y),
+                    bounds.origin + point(prepaint.text_x, l.y),
                     line_height,
                     gpui::TextAlign::Left,
                     None,
