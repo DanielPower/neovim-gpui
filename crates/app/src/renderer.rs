@@ -10,7 +10,9 @@
 //! their own, two cells per glyph: neighbouring ones that are wide by nature
 //! (see `is_wide_char`) share a run, while ones Neovim makes wide through
 //! 'ambiwidth' or setcellwidths(), multi-code-point clusters and underlined or
-//! struck-through text are shaped one character at a time.
+//! struck-through text are shaped one character at a time. A merged wide run
+//! whose glyphs don't land on their cells (a character no font covers shapes
+//! to a narrow missing-glyph box) is redrawn one character at a time too.
 
 use gpui::{
     App, BorderStyle, Bounds, ContentMask, Corners, Edges, Font, FontFallbacks, FontStyle,
@@ -1210,6 +1212,9 @@ impl Builder<'_> {
                         self.push_text(cell.text.to_string(), cell.hl, pos, 1, None);
                     }
                 }
+                RowPiece::Text(run) if run.wide && run.text.chars().nth(1).is_some() => {
+                    self.push_wide_run(run, origin);
+                }
                 RowPiece::Text(run) => {
                     let pos = origin + point(self.m.cell_width * run.col as f32, px(0.));
                     let width_cells = if run.wide { 2 } else { 1 };
@@ -1317,6 +1322,32 @@ impl Builder<'_> {
         boxdraw::draw(c, bounds, fg, &mut self.frame.items)
     }
 
+    /// A run of several wide characters, shaped as one line when each glyph
+    /// lands on its own pair of cells, and one character at a time when
+    /// not: a character no font covers shapes to the missing-glyph box,
+    /// narrower than a cell, which force width would bunch up (#52).
+    fn push_wide_run(&mut self, run: RowRun, origin: Point<Pixels>) {
+        let pos = origin + point(self.m.cell_width * run.col as f32, px(0.));
+        let Some(line) = self.shape_text(run.text, run.hl, 2, None) else {
+            return;
+        };
+        let glyphs = line
+            .runs
+            .iter()
+            .flat_map(|r| r.glyphs.iter().map(|g| (g.index, g.position.x)));
+        if glyphs_on_grid(&line.text, glyphs, self.m.cell_width * 2.) {
+            self.frame
+                .items
+                .push(Item::CellText(pos, Box::new(line), self.m.cell_height));
+            return;
+        }
+        for (i, ch) in line.text.chars().enumerate() {
+            let col = run.col + 2 * i;
+            let pos = origin + point(self.m.cell_width * col as f32, px(0.));
+            self.push_text(ch.to_string(), run.hl, pos, 2, None);
+        }
+    }
+
     /// Shape `text` in highlight `hl`, one glyph per `width_cells` cells.
     fn push_text(
         &mut self,
@@ -1326,10 +1357,26 @@ impl Builder<'_> {
         width_cells: usize,
         fg_override: Option<u32>,
     ) {
+        if let Some(line) = self.shape_text(text, hl, width_cells, fg_override) {
+            self.frame
+                .items
+                .push(Item::CellText(pos, Box::new(line), self.m.cell_height));
+        }
+    }
+
+    /// `text` shaped in highlight `hl`, one glyph per `width_cells` cells;
+    /// `None` when there's nothing to draw.
+    fn shape_text(
+        &mut self,
+        text: String,
+        hl: HlId,
+        width_cells: usize,
+        fg_override: Option<u32>,
+    ) -> Option<ShapedLine> {
         let attrs = self.ui.attrs(hl);
         let decorated = attrs.is_some_and(is_decorated);
         if !decorated && text.chars().all(|c| c == ' ') {
-            return;
+            return None;
         }
         let colors = self.ui.colors(hl);
         let fg = fg_override.unwrap_or(colors.fg);
@@ -1378,9 +1425,7 @@ impl Builder<'_> {
         if icon {
             log_icon_font(&line.text, &line, self.window);
         }
-        self.frame
-            .items
-            .push(Item::CellText(pos, Box::new(line), self.m.cell_height));
+        Some(line)
     }
 
     /// IME composition text at the cursor: underlined, on an opaque background,
@@ -1526,6 +1571,31 @@ fn is_decorated(a: &HlAttrs) -> bool {
 fn mergeable_wide(cell: &Cell) -> bool {
     let mut chars = cell.text.chars();
     chars.next().is_some_and(is_wide_char) && chars.next().is_none()
+}
+
+/// Whether every character of `text` has a glyph `pitch` past the last
+/// one's, given the shaped line's glyphs as (byte index, x).
+///
+/// Wide runs are shaped as one line with each glyph forced to two cells,
+/// but force width leaves a glyph less than half the pitch past the last
+/// one where it is, taking it for a combining mark. A glyph narrower than
+/// a cell, such as the missing-glyph box of a character no font covers,
+/// makes the next one such a glyph, so the run must be drawn cell by cell.
+fn glyphs_on_grid(
+    text: &str,
+    glyphs: impl Iterator<Item = (usize, Pixels)>,
+    pitch: Pixels,
+) -> bool {
+    let mut glyphs = glyphs.peekable();
+    for (k, (index, _)) in text.char_indices().enumerate() {
+        // Marks and extra glyphs before this character's first glyph.
+        while glyphs.next_if(|&(i, _)| i < index).is_some() {}
+        match glyphs.peek() {
+            Some(&(i, x)) if i == index && (x - pitch * k as f32).abs() <= px(1.) => {}
+            _ => return false,
+        }
+    }
+    true
 }
 
 /// One stretch of a row's text, shaped as one line.
@@ -1884,5 +1954,77 @@ mod tests {
         // Nothing to add when no symbol fonts are installed.
         let plain = menlo().with_symbol_fallbacks(&names(&["Menlo", "Monaco"]));
         assert_eq!(plain.families, ["Menlo"]);
+    }
+
+    /// GPUI's `apply_force_width_to_layout`, on one run's glyph x positions.
+    fn force_width(shaped: &[f32], force: f32) -> Vec<f32> {
+        let (mut pos, mut last_shaped, mut last_actual) = (0, f32::NEG_INFINITY, 0.);
+        shaped
+            .iter()
+            .map(|&x| {
+                if x > last_shaped + force * 0.5 {
+                    let forced = pos as f32 * force;
+                    let actual = if (x - forced).abs() > 1. { forced } else { x };
+                    (last_shaped, last_actual, pos) = (x, actual, pos + 1);
+                    actual
+                } else {
+                    last_actual + (x - last_shaped)
+                }
+            })
+            .collect()
+    }
+
+    /// Glyph positions for `text`, one glyph per character, each advancing
+    /// by its entry in `advances` before force width at `pitch`.
+    fn forced_glyphs(text: &str, advances: &[f32], pitch: f32) -> Vec<(usize, Pixels)> {
+        let shaped: Vec<f32> = advances
+            .iter()
+            .scan(0., |x, a| {
+                let at = *x;
+                *x += a;
+                Some(at)
+            })
+            .collect();
+        text.char_indices()
+            .map(|(i, _)| i)
+            .zip(force_width(&shaped, pitch))
+            .map(|(i, x)| (i, px(x)))
+            .collect()
+    }
+
+    #[test]
+    fn covered_wide_characters_stay_in_one_run() {
+        // 13 px CJK glyphs in a 16 px cell pair (8 px cells): force width
+        // puts each on its own pair, so the merged run is kept.
+        let text = "日本語の文字";
+        let glyphs = forced_glyphs(text, &[13.; 6], 16.);
+        assert!(glyphs_on_grid(text, glyphs.into_iter(), px(16.)));
+    }
+
+    #[test]
+    fn missing_glyph_boxes_split_the_run() {
+        // #52: characters no font covers shape to the missing-glyph box,
+        // 7.83 px at 13 px in DejaVu Sans Mono. Force width takes every box
+        // after the first for a combining mark and bunches them up.
+        let text = "\u{2A6D7}\u{2A6D8}\u{2A6D9}";
+        let glyphs = forced_glyphs(text, &[7.83; 3], 16.);
+        assert_eq!(glyphs[1].1, px(7.83));
+        assert!(!glyphs_on_grid(text, glyphs.into_iter(), px(16.)));
+
+        // One box among covered characters throws the rest off too.
+        let text = "日\u{2A6D7}本語";
+        let glyphs = forced_glyphs(text, &[13., 7.83, 13., 13.], 16.);
+        assert!(!glyphs_on_grid(text, glyphs.into_iter(), px(16.)));
+    }
+
+    #[test]
+    fn a_character_without_its_glyph_splits_the_run() {
+        // A character shaped together with the one before it, with no
+        // glyph of its own, leaves the run a cell pair short.
+        let glyphs = vec![(0, px(0.)), (6, px(16.))];
+        assert!(!glyphs_on_grid("日本語", glyphs.into_iter(), px(16.)));
+        // Extra glyphs for one character (a mark) are fine.
+        let glyphs = vec![(0, px(0.)), (0, px(4.)), (3, px(16.))];
+        assert!(glyphs_on_grid("日本", glyphs.into_iter(), px(16.)));
     }
 }
