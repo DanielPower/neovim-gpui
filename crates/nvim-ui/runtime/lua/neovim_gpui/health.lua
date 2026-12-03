@@ -73,25 +73,21 @@ local function check_layout()
   end
   health.ok(info.module and ("Layout module: " .. info.module) or "Layout set from a table.")
   if #info.missing > 0 then
-    local advice = {}
-    -- A near miss of an id that exists, or of a bundled plugin's
-    -- (file_tree for file-tree).
+    -- Not a mistake: a panel may load lazily, on an event. But a near miss
+    -- of an id that exists, or of a bundled plugin's (file_tree for
+    -- file-tree), says which one was meant.
     local options = require("neovim_gpui.options")
     local known = gui.widget_ids()
     for _, id in ipairs(options.BUNDLED_WIDGETS) do
       if not vim.tbl_contains(known, id) then known[#known + 1] = id end
     end
-    for _, id in ipairs(info.missing) do
+    local waiting = vim.tbl_map(function(id)
       local near = options.closest(id, known)
-      if near then
-        advice[#advice + 1] = ("%s: did you mean %s?"):format(id, near)
-      end
-    end
-    vim.list_extend(advice, {
-      'Call the plugin\'s setup() (require("gpui.<name>").setup() for a bundled one), or take the id out of the layout.',
-      "A plugin that loads later (lazily) is fine: its widget shows up when it does.",
-    })
-    health.warn("No plugin has made these widgets the layout lists: " .. table.concat(info.missing, ", "), advice)
+      return near and ("%s (did you mean %s?)"):format(id, near) or id
+    end, info.missing)
+    health.info("Waiting for these widgets the layout lists (fine if they load lazily): "
+      .. table.concat(waiting, ", ")
+      .. '. If one should be there already, call its plugin\'s setup() (require("gpui.<name>").setup() for a bundled one), or fix its id.')
   elseif #info.listed > 0 then
     health.ok("Every widget the layout lists is there: " .. table.concat(info.listed, ", "))
   end

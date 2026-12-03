@@ -3620,13 +3620,13 @@ fn health_suggests_the_widget_id_a_layout_meant() {
     let text = text.as_str().unwrap();
     assert!(
         text.contains(
-            "No plugin has made these widgets the layout lists: file_tree, nothing-like-it"
+            "Waiting for these widgets the layout lists (fine if they load lazily): \
+             file_tree (did you mean file-tree?), nothing-like-it."
         ),
         "{text}"
     );
-    assert!(
-        text.contains("file_tree: did you mean file-tree?"),
-        "{text}"
-    );
-    assert!(!text.contains("nothing-like-it: did you mean"), "{text}");
+    // Waiting isn't a mistake.
+    let layout = text.split("Layout ~").nth(1).unwrap();
+    let layout = layout.split("Font ~").next().unwrap();
+    assert!(!layout.contains("WARNING"), "{text}");
 }

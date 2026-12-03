@@ -174,8 +174,8 @@ docs/plugins.md.
 8. Health                                                *neovim-gpui-health*
 
 `:checkhealth neovim_gpui` checks the Neovim version, the clipboard,
-|g:neovim_gpui|, your layout (and widgets it lists that no plugin made, with the id it
-may have meant),
+|g:neovim_gpui|, your layout (widgets it lists that are still waiting to load, with the
+id it may have meant),
 the fonts 'guifont' names that aren't installed (and the one used instead),
 and that the bundled plugins load. It also says which environment Neovim
 runs in, and why (|neovim-gpui-environment|).
