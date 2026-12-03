@@ -167,10 +167,15 @@ has goes where it puts it: just before the next entry the two share, or at
 the end. So a launcher's bare `/usr/bin:/bin` gets your `~/.local/bin` or
 Homebrew in front of it, and an activated virtualenv, `nix develop` or
 direnv still comes first. Where the two order the same entries
-differently, the order the app was started with wins. An rc file that
-runs a tool by name (`eval "$(mise activate zsh)"`) must put the tool's
-folder on `PATH` first, as most installers' lines do. Set
+differently, the order the app was started with wins. Set
 `NVIM_GPUI_NO_LOGIN_SHELL=1` to skip the login shell altogether.
+
+If mise, direnv or asdf works in your terminal but not in the app, your rc
+file probably runs it by name (`eval "$(mise activate zsh)"`) while its
+folder is put on `PATH` somewhere else, such as your desktop session or a
+parent shell. The login shell starts from the default `PATH`, so it can't
+find the tool there. Put the tool's folder on `PATH` in the rc file before
+that line, or set `NVIM_GPUI_NO_LOGIN_SHELL=1`.
 `:checkhealth neovim_gpui` says which environment Neovim got and why. To
 find `nvim`, the app also looks in the usual install folders (Homebrew,
 Nix, `~/.local/bin`, bob).

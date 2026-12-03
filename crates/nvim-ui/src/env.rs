@@ -236,37 +236,7 @@ fn login_shell_env_within(
     if cfg!(windows) {
         return Err("there's no login shell to ask on Windows".into());
     }
-    let script = format!("printf '%s' '{MARKER}'; /usr/bin/env -0; printf '%s' '{END_MARKER}'");
-    // Found on our PATH, since the shell gets another one.
-    let shell = match find_program(Path::new(shell), std::env::var_os("PATH").as_deref()) {
-        Ok(path) => path.into_os_string(),
-        Err(_) => shell.to_os_string(),
-    };
-    let mut command = Command::new(&shell);
-    command
-        .args(["-l", "-i", "-c", &script])
-        // The system's default PATH rather than ours, so the login PATH holds
-        // only what the profile and rc files add (plus system folders), not
-        // ours with their entries put in front of it: see [`merge_path`].
-        .env("PATH", default_path())
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    // A session of its own, so it has no controlling terminal. Started with
-    // `nohup neovim-gpui . &` from a terminal, an interactive shell would
-    // otherwise try to take that terminal over, be stopped for it
-    // (SIGTTIN), and never answer.
-    #[cfg(unix)]
-    unsafe {
-        use std::os::unix::process::CommandExt;
-        command.pre_exec(|| {
-            if libc::setsid() == -1 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
-    let mut child = command
+    let mut child = capture_command(shell)
         .spawn()
         .map_err(|err| format!("could not be started ({err})"))?;
     let mut stdout = child.stdout.take().ok_or("could not be read")?;
@@ -308,7 +278,7 @@ fn login_shell_env_within(
             return Err(exit_error(status));
         }
         if started.elapsed() >= timeout {
-            kill_session(&mut child);
+            kill_session(&mut child, exited.is_some());
             return Err(format!("timed out after {} s", timeout.as_secs()));
         }
     };
@@ -329,7 +299,8 @@ fn login_shell_env_within(
         let started = Instant::now();
         while matches!(child.try_wait(), Ok(None)) {
             if started.elapsed() >= timeout {
-                kill_session(&mut child);
+                // `try_wait` just said it's still running: not reaped.
+                kill_session(&mut child, false);
                 return;
             }
             std::thread::sleep(Duration::from_millis(50));
@@ -344,15 +315,73 @@ fn login_shell_env_within(
     parse_env(&out).ok_or_else(|| "exited without printing its environment".to_string())
 }
 
+/// Variables startup scripts export to say they've already run, so a nested
+/// shell skips them. The login shell starts from the default `PATH`, so it
+/// must run them again to put their folders back: without that, rc lines
+/// that run starship, zoxide, direnv or mise by name fail.
+/// - `__ETC_PROFILE_NIX_SOURCED`: Nix's `nix-daemon.sh` (`~/.nix-profile/bin`,
+///   the default profile).
+/// - `__NIXOS_SET_ENVIRONMENT_DONE`: NixOS's `/etc/profile` and
+///   `set-environment` (`/run/current-system/sw/bin`,
+///   `/etc/profiles/per-user/*/bin`).
+/// - `__HM_SESS_VARS_SOURCED`: home-manager's `hm-session-vars.sh`.
+///
+/// Only the capture leaves them out; Neovim gets them as inherited.
+const SOURCED_GUARDS: &[&str] = &[
+    "__ETC_PROFILE_NIX_SOURCED",
+    "__NIXOS_SET_ENVIRONMENT_DONE",
+    "__HM_SESS_VARS_SOURCED",
+];
+
+/// The command that runs the login shell `shell` and prints its environment.
+fn capture_command(shell: &OsStr) -> Command {
+    let script = format!("printf '%s' '{MARKER}'; /usr/bin/env -0; printf '%s' '{END_MARKER}'");
+    // Found on our PATH, since the shell gets another one.
+    let shell = match find_program(Path::new(shell), std::env::var_os("PATH").as_deref()) {
+        Ok(path) => path.into_os_string(),
+        Err(_) => shell.to_os_string(),
+    };
+    let mut command = Command::new(&shell);
+    command
+        .args(["-l", "-i", "-c", &script])
+        // The system's default PATH rather than ours, so the login PATH holds
+        // only what the profile and rc files add (plus system folders), not
+        // ours with their entries put in front of it: see [`merge_path`].
+        .env("PATH", default_path())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    for guard in SOURCED_GUARDS {
+        command.env_remove(guard);
+    }
+    // A session of its own, so it has no controlling terminal. Started with
+    // `nohup neovim-gpui . &` from a terminal, an interactive shell would
+    // otherwise try to take that terminal over, be stopped for it
+    // (SIGTTIN), and never answer.
+    #[cfg(unix)]
+    unsafe {
+        use std::os::unix::process::CommandExt;
+        command.pre_exec(|| {
+            if libc::setsid() == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    command
+}
+
 /// Kill the shell and everything else in its process group (it leads its
 /// own, see `setsid` above): a hung rc child, such as `keychain` or
 /// `ssh-add`, would otherwise outlive it, and keep the reader thread waiting
-/// on the stdout it holds. Then reap the shell.
-fn kill_session(child: &mut std::process::Child) {
+/// on the stdout it holds. Then reap the shell. `reaped`: it has been
+/// already, so its pid (and so the group id) may belong to someone else by
+/// now, and only the shell itself is killed (which does nothing).
+fn kill_session(child: &mut std::process::Child, reaped: bool) {
     #[cfg(unix)]
-    if let Ok(pid) = libc::pid_t::try_from(child.id()) {
-        // SAFETY: plain syscall. The shell isn't reaped yet, so its pid is
-        // still its group's id and can't have been reused.
+    if !reaped && let Ok(pid) = libc::pid_t::try_from(child.id()) {
+        // SAFETY: plain syscall. The shell isn't reaped, so its pid is still
+        // its process group's id and can't have been reused.
         unsafe {
             libc::killpg(pid, libc::SIGKILL);
         }
@@ -746,6 +775,22 @@ mod tests {
         shell
     }
 
+    /// Run a [`fake_shell`]. While it's being written, another test's
+    /// process may fork and hold the file open for a moment, so running it
+    /// can fail with "Text file busy": try again then.
+    #[cfg(unix)]
+    fn run_fake(shell: &Path, timeout: Duration) -> Result<Vec<(OsString, OsString)>, String> {
+        for _ in 0..100 {
+            match login_shell_env_within(shell.as_os_str(), timeout) {
+                Err(err) if err.contains("os error 26") => {
+                    std::thread::sleep(Duration::from_millis(10))
+                }
+                result => return result,
+            }
+        }
+        panic!("{} stayed busy", shell.display());
+    }
+
     #[test]
     #[cfg(unix)]
     fn a_shell_that_fails_says_what_happened() {
@@ -755,7 +800,7 @@ mod tests {
         let err = login_shell_env(OsStr::new("true")).unwrap_err();
         assert_eq!(err, "exited without printing its environment");
         let shell = fake_shell("fails", "echo oops; exit 3");
-        let err = login_shell_env(shell.as_os_str()).unwrap_err();
+        let err = run_fake(&shell, SHELL_TIMEOUT).unwrap_err();
         assert_eq!(err, "exited with an error (exit code 3)");
     }
 
@@ -772,7 +817,7 @@ mod tests {
             ),
         );
         let started = Instant::now();
-        let env = login_shell_env(shell.as_os_str()).unwrap();
+        let env = run_fake(&shell, SHELL_TIMEOUT).unwrap();
         assert_eq!(env, vars(&[("A", "1")]));
         assert!(
             started.elapsed() < Duration::from_secs(2),
@@ -800,6 +845,23 @@ mod tests {
     }
 
     #[test]
+    fn the_capture_leaves_out_sourced_guards() {
+        let command = capture_command(OsStr::new("/bin/sh"));
+        let envs: Vec<_> = command.get_envs().collect();
+        for guard in [
+            "__ETC_PROFILE_NIX_SOURCED",
+            "__NIXOS_SET_ENVIRONMENT_DONE",
+            "__HM_SESS_VARS_SOURCED",
+        ] {
+            assert!(
+                envs.contains(&(OsStr::new(guard), None)),
+                "{guard}: {envs:?}"
+            );
+        }
+        assert!(envs.contains(&(OsStr::new("PATH"), Some(default_path()))));
+    }
+
+    #[test]
     #[cfg(unix)]
     fn the_login_shell_starts_from_the_default_path() {
         let shell = fake_shell(
@@ -808,7 +870,7 @@ mod tests {
                 "printf '%s' '{MARKER}'; printf 'PATH=%s\\0' \"$PATH\"; printf '%s' '{END_MARKER}'"
             ),
         );
-        let env = login_shell_env(shell.as_os_str()).unwrap();
+        let env = run_fake(&shell, SHELL_TIMEOUT).unwrap();
         assert_eq!(env, vec![("PATH".into(), default_path().to_os_string())]);
         assert!(!default_path().is_empty());
     }
@@ -820,8 +882,7 @@ mod tests {
         // and hangs.
         let shell = fake_shell("hang", "sleep 30 &\necho $! > \"$0.pid\"\nsleep 30");
         let started = Instant::now();
-        let err =
-            login_shell_env_within(shell.as_os_str(), Duration::from_millis(300)).unwrap_err();
+        let err = run_fake(&shell, Duration::from_millis(300)).unwrap_err();
         assert!(err.starts_with("timed out"), "{err}");
         assert!(
             started.elapsed() < Duration::from_secs(3),
@@ -860,7 +921,7 @@ mod tests {
                  printf '%s' '{END_MARKER}'"
             ),
         );
-        let env = login_shell_env(shell.as_os_str()).unwrap();
+        let env = run_fake(&shell, SHELL_TIMEOUT).unwrap();
         let get = |k: &str| env.iter().find(|(n, _)| n == k).unwrap().1.clone();
         assert_eq!(get("SID"), get("PID"), "a session of its own");
         assert_eq!(get("TTY"), "0", "no controlling terminal");
