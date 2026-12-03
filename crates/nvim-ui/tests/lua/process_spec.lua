@@ -156,17 +156,25 @@ end)
 test("a flood is read in batches, keeps the loop free, and sends a bounded log", function()
   local count = 0
   local log = gui.log_model()
+  local shows, show = 0, log.flush
+  function log:flush()
+    shows = shows + 1
+    return show(self)
+  end
   local job = gui.run({ "sh", "-c", "head -c 30000000 /dev/zero | tr '\\0' 'x' | fold -w 100" }, {
     log = log,
     on_line = function()
       count = count + 1
     end,
   })
-  local maxgap, last = 0, vim.uv.now()
+  -- The longest stretch between two ticks, in Neovim's own CPU time
+  -- (os.clock): what our callbacks took, not how long a busy machine left
+  -- the process waiting (macOS CI stalls it for 100 ms and more).
+  local maxgap, last = 0, os.clock()
   local timer = vim.uv.new_timer()
   timer:start(10, 10, vim.schedule_wrap(function()
-    local now = vim.uv.now()
-    maxgap = math.max(maxgap, now - last)
+    local now = os.clock()
+    maxgap = math.max(maxgap, (now - last) * 1000)
     last = now
   end))
   local res = job:wait(60000)
@@ -176,8 +184,14 @@ test("a flood is read in batches, keeps the loop free, and sends a bounded log",
   eq(count, 300000, "every line")
   check(maxgap < 250, "the loop stayed free", maxgap)
   t:flush()
+  -- Its budget (1 MB), then at most the last 64 KB (and a "… not shown …"
+  -- line) each time it shows what it held: once a second for as long as
+  -- the flood lasts, and at each pause.
   local sent = #t.logs[log.id]
-  check(sent < 1.2 * 1024 * 1024, "the log sent about its budget", sent)
+  check(shows > 0 and sent <= 1024 * 1024 + shows * (64 * 1024 + 64), "the log sent about its budget", {
+    sent = sent,
+    shows = shows,
+  })
   local lines = t:log(log)
   local marker = vim.iter(lines):find(function(l)
     return l:find("not shown", 1, true) ~= nil
