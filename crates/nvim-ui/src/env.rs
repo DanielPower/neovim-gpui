@@ -185,8 +185,11 @@ pub fn merge(inherited: &[(OsString, OsString)], login: Vec<(OsString, OsString)
 /// launcher's bare `/usr/bin:/bin` gets the login shell's order
 /// (`~/.local/bin`, Homebrew and nvm before `/usr/bin`), while a terminal's
 /// `PATH`, which has the login entries already, stays exactly as it was,
-/// venv or `nix develop` prefix first. Returns the merged entries and the
-/// ones added.
+/// venv or `nix develop` prefix first. The login shell starts from the
+/// system's default `PATH` ([`default_path`]), so what its rc files put in
+/// front lands after a venv we were started with, not before it. Where the
+/// two order shared entries differently, ours wins. Returns the merged
+/// entries and the ones added.
 fn merge_path(have: &OsStr, login: &OsStr) -> (Vec<PathBuf>, Vec<PathBuf>) {
     let inherited: Vec<PathBuf> = if have.is_empty() {
         Vec::new()
@@ -222,13 +225,30 @@ pub fn login_shell() -> OsString {
 /// went wrong ("timed out after 5 s"). Interactive too, since many people
 /// set `PATH` in `.zshrc` or `.bashrc` rather than a profile.
 pub fn login_shell_env(shell: &OsStr) -> Result<Vec<(OsString, OsString)>, String> {
+    login_shell_env_within(shell, SHELL_TIMEOUT)
+}
+
+/// [`login_shell_env`], giving up after `timeout`.
+fn login_shell_env_within(
+    shell: &OsStr,
+    timeout: Duration,
+) -> Result<Vec<(OsString, OsString)>, String> {
     if cfg!(windows) {
         return Err("there's no login shell to ask on Windows".into());
     }
     let script = format!("printf '%s' '{MARKER}'; /usr/bin/env -0; printf '%s' '{END_MARKER}'");
-    let mut command = Command::new(shell);
+    // Found on our PATH, since the shell gets another one.
+    let shell = match find_program(Path::new(shell), std::env::var_os("PATH").as_deref()) {
+        Ok(path) => path.into_os_string(),
+        Err(_) => shell.to_os_string(),
+    };
+    let mut command = Command::new(&shell);
     command
         .args(["-l", "-i", "-c", &script])
+        // The system's default PATH rather than ours, so the login PATH holds
+        // only what the profile and rc files add (plus system folders), not
+        // ours with their entries put in front of it: see [`merge_path`].
+        .env("PATH", default_path())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
@@ -287,10 +307,9 @@ pub fn login_shell_env(shell: &OsStr) -> Result<Vec<(OsString, OsString)>, Strin
         {
             return Err(exit_error(status));
         }
-        if started.elapsed() >= SHELL_TIMEOUT {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(format!("timed out after {} s", SHELL_TIMEOUT.as_secs()));
+        if started.elapsed() >= timeout {
+            kill_session(&mut child);
+            return Err(format!("timed out after {} s", timeout.as_secs()));
         }
     };
     // No answer and stdout closed: it's exiting, so say how.
@@ -309,9 +328,8 @@ pub fn login_shell_env(shell: &OsStr) -> Result<Vec<(OsString, OsString)>, Strin
     std::thread::spawn(move || {
         let started = Instant::now();
         while matches!(child.try_wait(), Ok(None)) {
-            if started.elapsed() >= SHELL_TIMEOUT {
-                let _ = child.kill();
-                let _ = child.wait();
+            if started.elapsed() >= timeout {
+                kill_session(&mut child);
                 return;
             }
             std::thread::sleep(Duration::from_millis(50));
@@ -324,6 +342,43 @@ pub fn login_shell_env(shell: &OsStr) -> Result<Vec<(OsString, OsString)>, Strin
         return Err(exit_error(status));
     }
     parse_env(&out).ok_or_else(|| "exited without printing its environment".to_string())
+}
+
+/// Kill the shell and everything else in its process group (it leads its
+/// own, see `setsid` above): a hung rc child, such as `keychain` or
+/// `ssh-add`, would otherwise outlive it, and keep the reader thread waiting
+/// on the stdout it holds. Then reap the shell.
+fn kill_session(child: &mut std::process::Child) {
+    #[cfg(unix)]
+    if let Ok(pid) = libc::pid_t::try_from(child.id()) {
+        // SAFETY: plain syscall. The shell isn't reaped yet, so its pid is
+        // still its group's id and can't have been reused.
+        unsafe {
+            libc::killpg(pid, libc::SIGKILL);
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// The system's default `PATH`, what `getconf PATH` prints, else
+/// `/usr/local/bin:/usr/bin:/bin`.
+pub fn default_path() -> &'static OsStr {
+    static PATH: std::sync::OnceLock<OsString> = std::sync::OnceLock::new();
+    PATH.get_or_init(|| {
+        #[cfg(unix)]
+        {
+            let mut buf = vec![0u8; 1024];
+            // SAFETY: confstr writes at most `buf.len()` bytes, NUL included,
+            // and returns the length the whole value needs.
+            let n = unsafe { libc::confstr(libc::_CS_PATH, buf.as_mut_ptr().cast(), buf.len()) };
+            if n > 1 && n <= buf.len() {
+                buf.truncate(n - 1);
+                return bytes_to_os(&buf);
+            }
+        }
+        "/usr/local/bin:/usr/bin:/bin".into()
+    })
 }
 
 /// What went wrong for a shell that exited with `status` without answering.
@@ -724,6 +779,73 @@ mod tests {
             "{:?}",
             started.elapsed()
         );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn path_specs_for_the_default_path_login_shell() {
+        // (a) A desktop launch: the login shell's additions go first.
+        let (path, _) = merged_path(
+            "/usr/local/bin:/usr/bin:/bin",
+            "/h/.local/bin:/usr/local/bin:/usr/bin:/bin",
+        );
+        assert_eq!(path, "/h/.local/bin:/usr/local/bin:/usr/bin:/bin");
+        // (b) Detached with a venv, and an rc that prepends ~/.local/bin: the
+        // venv stays first.
+        let (path, _) = merged_path(
+            "/venv/bin:/usr/bin",
+            "/h/.local/bin:/usr/local/bin:/usr/bin:/bin",
+        );
+        assert_eq!(path, "/venv/bin:/h/.local/bin:/usr/local/bin:/usr/bin:/bin");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn the_login_shell_starts_from_the_default_path() {
+        let shell = fake_shell(
+            "path",
+            &format!(
+                "printf '%s' '{MARKER}'; printf 'PATH=%s\\0' \"$PATH\"; printf '%s' '{END_MARKER}'"
+            ),
+        );
+        let env = login_shell_env(shell.as_os_str()).unwrap();
+        assert_eq!(env, vec![("PATH".into(), default_path().to_os_string())]);
+        assert!(!default_path().is_empty());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_timeout_kills_what_the_shell_started() {
+        // An rc file that starts a child holding stdout (keychain, ssh-add)
+        // and hangs.
+        let shell = fake_shell("hang", "sleep 30 &\necho $! > \"$0.pid\"\nsleep 30");
+        let started = Instant::now();
+        let err =
+            login_shell_env_within(shell.as_os_str(), Duration::from_millis(300)).unwrap_err();
+        assert!(err.starts_with("timed out"), "{err}");
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "{:?}",
+            started.elapsed()
+        );
+        let pid: libc::pid_t = std::fs::read_to_string(shell.with_extension("pid"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        // Gone (or a zombie until init reaps it): `kill -0` fails, or
+        // /proc says Z.
+        let alive = |pid: libc::pid_t| {
+            // SAFETY: signal 0 only checks that the process exists.
+            (unsafe { libc::kill(pid, 0) } == 0)
+                && !std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                    .is_ok_and(|s| s.contains(") Z "))
+        };
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while alive(pid) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!alive(pid), "the shell's child {pid} outlived the timeout");
     }
 
     #[test]

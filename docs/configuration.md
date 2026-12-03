@@ -160,11 +160,16 @@ or detached with `nohup`, `setsid`, tmux `run-shell` or a script), the app
 asks your login shell (`$SHELL -l -i`) for its environment and fills in
 what its own lacks, so Neovim finds the same `PATH` and language servers
 as your terminal. What the app was started with is kept: its variables
-keep their values, and every `PATH` entry it had stays, in its order. Each
-entry only the login shell has goes where the login shell puts it: just
-before the next entry the two share, or at the end. So a launcher's bare
-`/usr/bin:/bin` gets your `~/.local/bin` or Homebrew in front of it, and
-an activated virtualenv, `nix develop` or direnv still wins. Set
+keep their values, and every `PATH` entry it had stays, in its order. The
+login shell starts from the system's default `PATH` (`getconf PATH`), so
+its `PATH` holds what your profile and rc files add. Each entry only it
+has goes where it puts it: just before the next entry the two share, or at
+the end. So a launcher's bare `/usr/bin:/bin` gets your `~/.local/bin` or
+Homebrew in front of it, and an activated virtualenv, `nix develop` or
+direnv still comes first. Where the two order the same entries
+differently, the order the app was started with wins. An rc file that
+runs a tool by name (`eval "$(mise activate zsh)"`) must put the tool's
+folder on `PATH` first, as most installers' lines do. Set
 `NVIM_GPUI_NO_LOGIN_SHELL=1` to skip the login shell altogether.
 `:checkhealth neovim_gpui` says which environment Neovim got and why. To
 find `nvim`, the app also looks in the usual install folders (Homebrew,
