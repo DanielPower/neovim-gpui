@@ -78,8 +78,9 @@ as shapes, so borders and statuslines join up even with `'linespace'`.
 - Cmd sends `<D-…>`. Unless you've mapped them yourself, the usual Mac
   shortcuts work: Cmd+S save, Cmd+C/X/V copy, cut and paste (system
   clipboard), Cmd+Z and Cmd+Shift+Z undo and redo, Cmd+A select all, Cmd+W
-  close the window, Cmd+Q quit. On Linux, Ctrl+Shift+C and Ctrl+Shift+V copy
-  and paste. `:map <D-s>` shows what they run.
+  `:confirm quit` (closes the split, or the app's window if it's the last),
+  Cmd+Q quit. On Linux and Windows, Ctrl+Shift+C and Ctrl+Shift+V copy and
+  paste. `:map <D-s>` shows what they run.
 - Alt sends `<M-…>` on Linux. On macOS, Option types characters (é, ß),
   except on special keys like arrows, where it's `<M-…>`. Option counts as
   Meta whenever Cmd or Ctrl is held, so Cmd+Option+B is `<D-M-b>`.
@@ -104,9 +105,9 @@ as shapes, so borders and statuslines join up even with `'linespace'`.
   ```lua
   vim.keymap.set("n", "<leader>e", "<Plug>(gpui-focus-file-tree)")
   ```
-- Cmd+= / Cmd+- / Cmd+0 zoom (Ctrl on Linux).
-- Cmd+N opens another window (Ctrl+Shift+N on Linux), Cmd+O opens a folder
-  in a new window (Ctrl+Shift+O).
+- Cmd+= / Cmd+- / Cmd+0 zoom (Ctrl on Linux and Windows).
+- Cmd+N opens another window, Cmd+O opens a folder in a new window
+  (Ctrl+Shift+N and Ctrl+Shift+O on Linux and Windows).
 - Shortcuts work wherever the keyboard is: a Cmd chord pressed in a panel
   runs Neovim's mapping for it, unless the panel takes the key itself.
 
@@ -123,7 +124,7 @@ The clipboard uses Neovim's own providers (`pbcopy` on macOS, `wl-copy` or
 | `:Gpui layout [{module}]` | open the layout module in use, or switch to another |
 | `:Gpui window` | open another window, with its own Neovim, in the same folder |
 | `:Gpui folder [{dir}]` | open a window in another folder; with no `{dir}`, pick one |
-| `:Gpui recent` | pick a recently used folder to move this window to (the title bar's `project` item does this): Ctrl+Enter (Cmd+Enter on macOS) opens it in a new window, Shift+Delete or a row's × takes it off the list |
+| `:Gpui recent` | move this window to a recent folder (as the title bar's `project` item does); its Neovim restarts there, asking about unsaved changes first. Ctrl+Enter (Cmd+Enter on macOS) opens a new window instead; Shift+Delete or × forgets a folder |
 
 Neovim's own `:restart` (and `ZR`) keeps the window: the new Neovim reopens
 your session, your config runs again, and your layout and plugins' panels
@@ -160,5 +161,6 @@ and `/` aren't remembered, since that's where the app lands when nothing
 chose a folder.
 
 Dock sizes, which docks are open and their selected tabs are saved for
-each layout in `~/.local/state/neovim-gpui/layout.json`, and the last 20
-folders you used in `recent-folders` beside it.
+each layout in `layout.json` in `~/.local/state/neovim-gpui` (or
+`$XDG_STATE_HOME/neovim-gpui`), and the last 20 folders you used in
+`recent-folders` beside it.
