@@ -634,11 +634,26 @@ impl Editor {
             installed = crate::fonts::refresh(cx);
             (settings, missing) = resolve(&installed);
         }
+        let resolved = settings
+            .as_ref()
+            .map(|f| f.families.clone())
+            .unwrap_or_default();
         let settings = settings
             .map(|f| f.with_symbol_fallbacks(&installed))
             .unwrap_or_else(|| self.default_font.clone());
+        let default = FontSettings::is_neovim_default(&guifont);
+        // For `:checkhealth neovim_gpui`, which can't see the installed
+        // fonts. Sent on every resolve (a new guifont, zoom or linespace,
+        // or a new Neovim), so it's never stale.
+        let report = nvim_ui::FontReport {
+            guifont: guifont.clone(),
+            resolved,
+            missing: missing.clone(),
+            using: settings.families[0].clone(),
+            default,
+        };
+        self.send(|nvim| nvim.set_font_report(&report));
         if self.warned_guifont.as_deref() != Some(&guifont) {
-            let default = FontSettings::is_neovim_default(&guifont);
             self.warned_guifont = Some(guifont);
             if !missing.is_empty() && !default {
                 let message = format!(

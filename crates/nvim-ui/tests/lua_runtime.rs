@@ -1017,6 +1017,78 @@ fn help_and_health_are_on_the_runtimepath() {
     assert!(text.contains("Take out ext_popupmenu = true"), "{text}");
 }
 
+/// `:checkhealth neovim_gpui` repeats the "font not installed" warning,
+/// from what the app sends when it resolves 'guifont'
+/// ([`Neovim::set_font_report`]).
+#[test]
+fn health_reports_fonts_that_are_not_installed() {
+    let Some(gui) = start() else { return };
+    let checkhealth = || {
+        gui.lua(
+            "pcall(vim.cmd, 'bwipeout') vim.cmd('checkhealth neovim_gpui') \
+             return table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), '\\n')",
+        )
+        .as_str()
+        .unwrap()
+        .to_string()
+    };
+    let health = |guifont: &str, resolved: &[&str], missing: &[&str], default: bool| {
+        let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect();
+        let report = nvim_ui::FontReport {
+            guifont: guifont.into(),
+            resolved: names(resolved),
+            missing: names(missing),
+            using: "DejaVu Sans Mono".into(),
+            default,
+        };
+        gui.nvim.set_font_report(&report).unwrap();
+        checkhealth()
+    };
+    let text = checkhealth();
+    assert!(text.contains("Font ~"), "{text}");
+    assert!(text.contains("Not known yet"), "{text}");
+
+    // A family that isn't installed: named, with the font used instead.
+    let text = health("JetBrains Mono:h14", &[], &["JetBrains Mono"], false);
+    assert!(
+        text.contains("'guifont' is \"JetBrains Mono:h14\""),
+        "{text}"
+    );
+    assert!(
+        text.contains("WARNING Not installed: JetBrains Mono. Using DejaVu Sans Mono instead."),
+        "{text}"
+    );
+    assert!(text.contains("List fallbacks after a comma"), "{text}");
+
+    // Their own list falls back to an installed family: no advice to.
+    let text = health(
+        "JetBrains Mono,DejaVu Sans Mono:h14",
+        &["DejaVu Sans Mono"],
+        &["JetBrains Mono"],
+        false,
+    );
+    assert!(
+        text.contains("WARNING Not installed: JetBrains Mono."),
+        "{text}"
+    );
+    assert!(!text.contains("List fallbacks"), "{text}");
+
+    // Every family installed.
+    let text = health("DejaVu Sans Mono:h12", &["DejaVu Sans Mono"], &[], false);
+    assert!(text.contains("OK Installed: DejaVu Sans Mono"), "{text}");
+    assert!(!text.contains("Not installed"), "{text}");
+
+    // Neovim's own default names fonts most machines lack: no warning.
+    let text = health(
+        "Source Code Pro,DejaVu Sans Mono,Courier New,monospace",
+        &["DejaVu Sans Mono"],
+        &["Source Code Pro"],
+        true,
+    );
+    assert!(!text.contains("Not installed"), "{text}");
+    assert!(text.contains("OK Neovim's default 'guifont'"), "{text}");
+}
+
 /// A tab with unsaved changes moves to another Neovim (another window of
 /// the app) with its text and undo history.
 #[test]

@@ -425,6 +425,34 @@ fn unpack_plugins(base: &std::path::Path) -> Option<std::path::PathBuf> {
     Some(dir)
 }
 
+/// What the app made of `'guifont'`, for `:checkhealth neovim_gpui`, which
+/// can't see the installed fonts: [`Neovim::set_font_report`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FontReport {
+    pub guifont: String,
+    /// The families found installed, in `'guifont'`'s order.
+    pub resolved: Vec<String>,
+    /// The families that weren't (as in the "font not installed" warning).
+    pub missing: Vec<String>,
+    /// The family drawn with.
+    pub using: String,
+    /// Whether `'guifont'` is Neovim's own default, which no one chose.
+    pub default: bool,
+}
+
+/// A [`FontReport`] for Lua (`require("neovim_gpui")._font`, read by
+/// `:checkhealth neovim_gpui`).
+fn font_value(report: &FontReport) -> Value {
+    let strings = |v: &[String]| Value::Array(v.iter().map(|s| s.as_str().into()).collect());
+    Value::Map(vec![
+        ("guifont".into(), report.guifont.as_str().into()),
+        ("resolved".into(), strings(&report.resolved)),
+        ("missing".into(), strings(&report.missing)),
+        ("using".into(), report.using.as_str().into()),
+        ("default".into(), report.default.into()),
+    ])
+}
+
 /// An [`env::EnvReport`] for Lua (`require("neovim_gpui")._environment`,
 /// read by `:checkhealth neovim_gpui`).
 fn environment_value(report: &env::EnvReport) -> Value {
@@ -1203,6 +1231,15 @@ impl Neovim {
         if let Ok(mut e) = self.environment.lock() {
             *e = report;
         }
+    }
+
+    /// Tell `:checkhealth neovim_gpui` what the app made of `'guifont'`.
+    /// Send it each time the font is resolved, so it stays current.
+    pub fn set_font_report(&self, report: &FontReport) -> Result<(), RpcError> {
+        self.notify_lua(
+            "require('neovim_gpui')._font = ...",
+            vec![font_value(report)],
+        )
     }
 
     /// Stop being its UI, leaving the server running.
