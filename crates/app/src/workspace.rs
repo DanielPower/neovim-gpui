@@ -1620,7 +1620,7 @@ impl Render for Workspace {
                 .child(crate::editor::floating_layer(&self.editor))
                 .children(crate::notices::overlay(
                     &self.host,
-                    self.editor.read(cx).messages_inset.clone(),
+                    self.editor.read(cx).messages_inset(),
                     cx,
                 )),
         );
