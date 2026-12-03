@@ -2254,6 +2254,46 @@ fn tab_pages_can_be_named_and_folders_label_their_tabs() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn a_file_in_two_splits_gets_no_folder_hint() {
+    let Some(gui) = start() else { return };
+    let dir = temp_dir().join(format!("nvim-gpui-hint-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::create_dir_all(dir.join("other")).unwrap();
+    for f in ["src/main.rs", "src/shapes.rs", "other/main.rs"] {
+        std::fs::write(dir.join(f), "x\n").unwrap();
+    }
+    let d = dir.to_str().unwrap();
+    // One main.rs and one shapes.rs, shapes.rs shown in two splits.
+    gui.lua(&format!(
+        r#"vim.cmd.cd({d:?})
+        vim.cmd.edit('src/main.rs')
+        vim.cmd.vsplit('src/shapes.rs')
+        vim.cmd.split()"#
+    ));
+    let (wins, _) = tabs_op(&gui);
+    assert_eq!(wins.len(), 3);
+    for w in &wins {
+        for t in &w.tabs {
+            assert_eq!(t.desc, None, "{} in window {}", t.name, w.win);
+        }
+    }
+    // A second main.rs: now both get their folders.
+    gui.lua("vim.cmd.edit('other/main.rs')");
+    let (wins, _) = tabs_op(&gui);
+    let mut descs: Vec<_> = wins
+        .iter()
+        .flat_map(|w| &w.tabs)
+        .filter(|t| t.name == "main.rs")
+        .map(|t| t.desc.clone())
+        .collect();
+    descs.sort();
+    descs.dedup();
+    assert_eq!(descs, [Some("other".to_string()), Some("src".to_string())]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The latest tabs op: the strips, and the layouts' names by tab page.
 fn tabs_op(gui: &Gui) -> (Vec<gui_model::protocol::WinTabs>, HashMap<i64, String>) {
     let mut last = None;
