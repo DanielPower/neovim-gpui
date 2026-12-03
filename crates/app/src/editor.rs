@@ -33,6 +33,7 @@ use crate::renderer::{
     build_frame, build_grid_frame, hover_metrics, tabline_height,
 };
 use crate::scrolling::{Opacity, Scrolling, wheel_distance};
+use crate::session::Session;
 use crate::sizing::{HOLD_FOR_LAYOUT, Resize, Sizing};
 
 /// The smallest font zooming out goes to, in points.
@@ -203,15 +204,15 @@ pub struct Editor {
     messages: Messages,
     /// The toasts' layouts, kept from frame to frame.
     message_rows: MessageRows,
-    ui: UiState,
+    /// The attached Neovim's state, which starts over with each Neovim
+    /// (see [`Editor::new_session`]).
+    session: Session,
     config: SpawnConfig,
     /// The Neovim to start once this one has quit, instead of closing the
     /// window: [`Editor::switch_folder`].
     switch_to: Option<SpawnConfig>,
     error: Option<StartError>,
     nvim: Option<Arc<Neovim>>,
-    /// Set once `nvim_ui_attach` has succeeded; resizes before that are moot.
-    attached: bool,
     /// Keys typed before Neovim attached, sent once it has.
     queued_keys: Vec<String>,
     /// The 'guifont' value last checked for missing fonts, so each is
@@ -382,11 +383,11 @@ impl Editor {
         let this = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
             this.update(cx, |editor, _| match &editor.nvim {
-                Some(nvim) if editor.attached && nvim.is_shared() => {
+                Some(nvim) if editor.session.attached && nvim.is_shared() => {
                     let _ = nvim.ui_detach();
                     true
                 }
-                Some(nvim) if editor.attached => {
+                Some(nvim) if editor.session.attached => {
                     if let Err(err) = nvim.send_input("<Cmd>confirm qall<CR>") {
                         log::warn!("could not ask Neovim to quit: {err}");
                         return true;
@@ -399,12 +400,11 @@ impl Editor {
         });
 
         let mut editor = Editor {
-            ui: UiState::new(),
+            session: Session::new(),
             config,
             switch_to: None,
             error: None,
             nvim: None,
-            attached: false,
             queued_keys: Vec::new(),
             zoom: 0,
             ui_settings: Default::default(),
@@ -472,11 +472,8 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         self.error = None;
-        self.attached = false;
         self.nvim = None;
-        self.sizing.new_session();
-        self.ui = UiState::new();
-        self.messages.reset();
+        self.new_session();
         self._io_task = Some(
             cx.spawn_in(window, async move |this, cx| match start.await {
                 Ok(Started {
@@ -503,6 +500,17 @@ impl Editor {
         cx.notify();
     }
 
+    /// Forget the last Neovim, for one that hasn't attached yet: a new
+    /// [`Session`], and the per-Neovim parts of the window's sizing (the
+    /// resize left in flight) and messages (dismiss timers and the answered
+    /// prompt, by message serial). `take_over` and `run`'s reattach both
+    /// start here.
+    fn new_session(&mut self) {
+        self.session = Session::new();
+        self.sizing.new_session();
+        self.messages.reset();
+    }
+
     /// Apply a redraw batch. Returns true if it ended with `flush`, meaning the
     /// state is consistent and worth drawing.
     fn apply(&mut self, events: Vec<RedrawEvent>) -> bool {
@@ -511,7 +519,7 @@ impl Editor {
             if let RedrawEvent::Unknown { name, .. } = &event {
                 log::trace!("unhandled redraw event: {name}");
             }
-            flushed |= self.ui.apply(event);
+            flushed |= self.session.ui.apply(event);
         }
         if flushed {
             self.flushes += 1;
@@ -526,14 +534,16 @@ impl Editor {
     /// hollow with focus) or one is scrolling or showing its scrollbar.
     pub fn external_redraw_key(&self) -> Option<u64> {
         let external = |grid: &GridId| {
-            self.ui
+            self.session
+                .ui
                 .placements
                 .get(grid)
                 .is_some_and(|p| p.is_external())
         };
-        let busy = self.ui.cursor.is_some_and(|c| external(&c.grid))
+        let busy = self.session.ui.cursor.is_some_and(|c| external(&c.grid))
             || self.scrolling.bars.shown().keys().any(external)
             || self
+                .session
                 .ui
                 .scroll
                 .iter()
@@ -544,7 +554,7 @@ impl Editor {
     /// Answer a "Press any key to continue" that only follows errors
     /// (see [`Messages::answer_error_prompt`]).
     fn skip_error_prompt(&mut self) {
-        if self.messages.answer_error_prompt(&self.ui) {
+        if self.messages.answer_error_prompt(&self.session.ui) {
             self.send(|nvim| nvim.send_input("<Esc>"));
         }
     }
@@ -560,8 +570,8 @@ impl Editor {
     }
 
     fn resolve_metrics(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let guifont = self.ui.option_str("guifont").unwrap_or("");
-        let linespace = self.ui.option_i64("linespace").unwrap_or(0);
+        let guifont = self.session.ui.option_str("guifont").unwrap_or("");
+        let linespace = self.session.ui.option_i64("linespace").unwrap_or(0);
         // Resolving fonts walks the installed list, so skip it on frames
         // where nothing it depends on changed.
         if let Some((font, zoom, space)) = &self.metrics_key
@@ -648,7 +658,7 @@ impl Editor {
     /// Send something to Neovim if it's running, logging failures.
     fn send(&self, f: impl FnOnce(&Neovim) -> Result<(), nvim_ui::RpcError>) {
         if let Some(nvim) = &self.nvim
-            && self.attached
+            && self.session.attached
             && let Err(err) = f(nvim)
         {
             log::warn!("failed to send input to Neovim: {err}");
@@ -660,7 +670,7 @@ impl Editor {
     /// takes its place. The docks and the window stay; Lua's plugins start
     /// over with the new Neovim, as after `:restart`.
     pub fn switch_folder(&mut self, config: SpawnConfig) {
-        if !self.attached {
+        if !self.session.attached {
             return;
         }
         self.switch_to = Some(config);
@@ -680,14 +690,14 @@ impl Editor {
         // Working out the title and the document path touches the disk, and
         // this runs every frame, so only redo it when its inputs change.
         if let Some((title, key)) = &self.title_key
-            && *title == self.ui.title
+            && *title == self.session.ui.title
             && key == state
         {
             return;
         }
-        self.title_key = Some((self.ui.title.clone(), state.clone()));
+        self.title_key = Some((self.session.ui.title.clone(), state.clone()));
         // Neovim only sends a title when 'title' is set.
-        let title = match &self.ui.title {
+        let title = match &self.session.ui.title {
             Some(title) if !title.is_empty() => title.clone(),
             _ => state.title(),
         };
@@ -718,7 +728,7 @@ impl Editor {
                 if self.apply(note.redraw) {
                     // Only a cursor that moved or changed shape restarts
                     // the blink, not every redraw (#39).
-                    self.blink.flushed(&self.ui, Instant::now());
+                    self.blink.flushed(&self.session.ui, Instant::now());
                     cx.notify();
                 }
             }
@@ -738,7 +748,7 @@ impl Editor {
             }
             STATE_NOTIFICATION => {
                 if let Some(state) = note.params.first().and_then(BufferState::from_value) {
-                    self.ui.modified_tabs = state.modified_tabs.clone();
+                    self.session.ui.modified_tabs = state.modified_tabs.clone();
                     if state.cwd != self.buffer_state.cwd {
                         crate::recent::used(&state.cwd, cx);
                     }
@@ -753,19 +763,19 @@ impl Editor {
                         // request, so this shouldn't happen.
                         log::debug!("scroll reported mid-redraw");
                     }
-                    self.ui.scrolled(sc);
+                    self.session.ui.scrolled(sc);
                     cx.notify();
                 }
             }
             HOVER_NOTIFICATION => {
                 if let Some((win, scale)) = decode_hover(&note.params) {
-                    self.ui.hover_wins.insert(win, scale);
+                    self.session.ui.hover_wins.insert(win, scale);
                     cx.notify();
                 }
             }
             VIEW_NOTIFICATION => {
                 if let Some((win, leftcol, max)) = decode_view(&note.params) {
-                    self.ui.window_view(win, leftcol, max);
+                    self.session.ui.window_view(win, leftcol, max);
                 }
             }
             ZOOM_NOTIFICATION => {
@@ -793,11 +803,11 @@ impl Editor {
         if let Some(nvim) = self
             .nvim
             .as_ref()
-            .filter(|n| self.attached && n.is_shared())
+            .filter(|n| self.session.attached && n.is_shared())
         {
             let _ = nvim.ui_detach();
             window.remove_window();
-        } else if self.attached {
+        } else if self.session.attached {
             self.menu_command("<Cmd>confirm qall<CR>");
         } else {
             window.remove_window();
@@ -811,7 +821,7 @@ impl Editor {
 
     /// Neovim's mouse menu, while it shows and the GUI hasn't answered it.
     fn open_mouse_menu(&mut self) -> Option<nvim_ui::ui::MouseMenu> {
-        let menu = self.ui.mouse_menu()?;
+        let menu = self.session.ui.mouse_menu()?;
         if menu.serial != self.mouse_menu.serial {
             self.mouse_menu = MouseMenuState {
                 serial: menu.serial,
@@ -888,7 +898,7 @@ impl Editor {
         let menu = self.open_mouse_menu()?;
         let at = frame.mouse_menu_at?;
         let origin = self.bounds.get().map_or(at, |b| b.origin + at);
-        let chrome = crate::theme::Chrome::from_ui(&self.ui);
+        let chrome = crate::theme::Chrome::from_ui(&self.session.ui);
         let ui = self.ui_metrics();
         let rows = menu
             .items
@@ -921,13 +931,13 @@ impl Editor {
     }
 
     fn in_visual_mode(&self) -> bool {
-        self.ui.mode.starts_with("visual") || self.ui.mode.starts_with("select")
+        self.session.ui.mode.starts_with("visual") || self.session.ui.mode.starts_with("select")
     }
 
     /// Send typed keys, holding on to them until Neovim has attached so that
     /// typing right after launch isn't lost.
     fn send_keys(&mut self, keys: String) {
-        if !self.attached && self.error.is_none() {
+        if !self.session.attached && self.error.is_none() {
             self.queued_keys.push(keys);
             return;
         }
@@ -936,7 +946,7 @@ impl Editor {
 
     /// Mark Neovim as attached and send anything typed while it started.
     fn attached(&mut self) {
-        self.attached = true;
+        self.session.attached = true;
         log::debug!(
             "sending {} keys typed during startup",
             self.queued_keys.len()
@@ -967,8 +977,8 @@ impl Editor {
         }
         // `:messages` and typed commands' output stay up until the next
         // key, like the hit-enter prompt.
-        let history = self.ui.message_history.take().is_some();
-        if self.ui.dismiss_typed_messages() || history {
+        let history = self.session.ui.message_history.take().is_some();
+        if self.session.ui.dismiss_typed_messages() || history {
             cx.notify();
         }
     }
@@ -983,7 +993,7 @@ impl Editor {
     /// The Neovim behind this editor, once attached, for requests that
     /// need an answer.
     pub fn nvim(&self) -> Option<Arc<Neovim>> {
-        self.nvim.clone().filter(|_| self.attached)
+        self.nvim.clone().filter(|_| self.session.attached)
     }
 
     /// The editor's bounds in the window, as last drawn.
@@ -1002,7 +1012,7 @@ impl Editor {
     }
 
     pub fn ui(&self) -> &UiState {
-        &self.ui
+        &self.session.ui
     }
 
     /// The editor's own (monospace) font, with the icon font the grid uses
@@ -1118,7 +1128,7 @@ impl Editor {
         // Clicking a message dismisses it.
         if let Some(dismissed) = self
             .messages
-            .click(self.local(event.position), &mut self.ui)
+            .click(self.local(event.position), &mut self.session.ui)
         {
             if dismissed {
                 cx.notify();
@@ -1144,7 +1154,7 @@ impl Editor {
         let Some(button) = button_name(event.button) else {
             return;
         };
-        if !self.ui.mouse_enabled {
+        if !self.session.ui.mouse_enabled {
             return;
         }
         let Some((grid, r, c)) = self.grid_at(self.local(event.position)) else {
@@ -1165,7 +1175,7 @@ impl Editor {
         // The right press that opened the mouse menu ends on the menu, not
         // in Neovim, which would take the pointer's cell for its own
         // drawing of the menu.
-        if self.ui.mouse_menu().is_some() {
+        if self.session.ui.mouse_menu().is_some() {
             self.drag = None;
             return;
         }
@@ -1220,7 +1230,9 @@ impl Editor {
     /// With 'mousemoveevent' set, tell Neovim when the pointer enters a new
     /// cell, for hover features.
     fn report_mouse_move(&mut self, event: &MouseMoveEvent) {
-        if !self.ui.mouse_enabled || self.ui.option_bool("mousemoveevent") != Some(true) {
+        if !self.session.ui.mouse_enabled
+            || self.session.ui.option_bool("mousemoveevent") != Some(true)
+        {
             return;
         }
         let Some(cell) = self.grid_at(self.local(event.position)) else {
@@ -1239,7 +1251,10 @@ impl Editor {
     /// arrows over window separators and statuslines (dragging them resizes
     /// windows), and an arrow elsewhere.
     fn pointer_at(&self, position: Point<Pixels>) -> CursorStyle {
-        if !self.attached || !self.ui.mouse_enabled || position.y < self.tabline_height {
+        if !self.session.attached
+            || !self.session.ui.mouse_enabled
+            || position.y < self.tabline_height
+        {
             return CursorStyle::Arrow;
         }
         let Some((grid, r, c)) = self.grid_at(position) else {
@@ -1248,7 +1263,7 @@ impl Editor {
         if grid != GLOBAL_GRID {
             return CursorStyle::IBeam;
         }
-        match self.ui.border_at(r, c) {
+        match self.session.ui.border_at(r, c) {
             Some(Border::Vertical) => CursorStyle::ResizeLeftRight,
             Some(Border::Horizontal) => CursorStyle::ResizeUpDown,
             None => CursorStyle::Arrow,
@@ -1257,7 +1272,7 @@ impl Editor {
 
     fn mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         let Some(drag) = self.drag.take() else { return };
-        if self.ui.mouse_menu().is_some() {
+        if self.session.ui.mouse_menu().is_some() {
             return;
         }
         cx.notify();
@@ -1274,7 +1289,7 @@ impl Editor {
     }
 
     fn scroll(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.ui.mouse_enabled {
+        if !self.session.ui.mouse_enabled {
             return;
         }
         let Some((grid, r, c)) = self.grid_at(self.local(event.position)) else {
@@ -1292,7 +1307,7 @@ impl Editor {
         c: u64,
         cx: &mut Context<Self>,
     ) {
-        if !self.ui.mouse_enabled {
+        if !self.session.ui.mouse_enabled {
             return;
         }
         // Trackpads move the text with the fingers, so in a hover float's
@@ -1310,9 +1325,9 @@ impl Editor {
         // to the program in it if that wants the mouse, else Neovim leaves
         // Terminal mode and scrolls. Scrolling the window ourselves does
         // nothing there, as Terminal mode keeps the end in view.
-        let terminal_input =
-            self.ui.mode == "terminal" && self.ui.cursor.is_some_and(|c| c.grid == grid);
-        let win = self.ui.scroll.get(&grid).and_then(|s| s.win);
+        let terminal_input = self.session.ui.mode == "terminal"
+            && self.session.ui.cursor.is_some_and(|c| c.grid == grid);
+        let win = self.session.ui.scroll.get(&grid).and_then(|s| s.win);
         let Some(win) = win.filter(|_| !terminal_input) else {
             // Not a window (or Neovim hasn't described it yet): plain wheel
             // events, in whole notches.
@@ -1334,7 +1349,7 @@ impl Editor {
         };
         let now = Instant::now();
         let requests = self.scrolling.input.scroll(
-            &mut self.ui,
+            &mut self.session.ui,
             now,
             (grid, win),
             (down, right),
@@ -1360,7 +1375,10 @@ impl Editor {
     }
 
     fn tick_scroller(&mut self, cx: &mut Context<Self>) {
-        let requests = self.scrolling.input.tick(&mut self.ui, Instant::now());
+        let requests = self
+            .scrolling
+            .input
+            .tick(&mut self.session.ui, Instant::now());
         if !requests.is_empty() {
             self.send_scroll_requests(requests, cx);
             self.schedule_scroll_tick(cx);
@@ -1387,7 +1405,7 @@ impl Editor {
         if request == 0 {
             return;
         }
-        let Some(nvim) = self.nvim.clone().filter(|_| self.attached) else {
+        let Some(nvim) = self.nvim.clone().filter(|_| self.session.attached) else {
             return;
         };
         // How far it went comes back as a notification, in order with the
@@ -1400,7 +1418,7 @@ impl Editor {
             if let Err(err) = result {
                 log::warn!("scrolling window {win:?} failed: {err}");
                 this.update(cx, |editor, cx| {
-                    if let Some(scroll) = editor.ui.scroll.get_mut(&grid) {
+                    if let Some(scroll) = editor.session.ui.scroll.get_mut(&grid) {
                         match axis {
                             Axis::Vertical => scroll.request_done(request, 0),
                             Axis::Horizontal => scroll.h.request_done(request, 0, scroll.h.textoff),
@@ -1417,8 +1435,8 @@ impl Editor {
     /// Start a timer for each new message that should go away on its own.
     fn schedule_message_dismissal(&mut self, cx: &mut Context<Self>) {
         self.messages
-            .schedule_dismissal(&self.ui.messages, cx, |editor, serial| {
-                editor.ui.dismiss_message(serial)
+            .schedule_dismissal(&self.session.ui.messages, cx, |editor, serial| {
+                editor.session.ui.dismiss_message(serial)
             });
     }
 
@@ -1430,7 +1448,7 @@ impl Editor {
         area: gpui::Size<Pixels>,
         window: &Window,
     ) -> Option<(GridId, Frame)> {
-        let grid = self.ui.external_grid(win)?;
+        let grid = self.session.ui.external_grid(win)?;
         let layout = Layout {
             tabline_height: px(0.),
             area,
@@ -1446,7 +1464,7 @@ impl Editor {
             cmdline_below: false,
             message_rows: Default::default(),
         };
-        let frame = build_grid_frame(&self.ui, &self.metrics, grid, &layout, window)?;
+        let frame = build_grid_frame(&self.session.ui, &self.metrics, grid, &layout, window)?;
         Some((grid, frame))
     }
 
@@ -1458,13 +1476,13 @@ impl Editor {
 
     /// The external window's grid, if Neovim has drawn it.
     pub fn external_grid(&self, win: Handle) -> Option<GridId> {
-        self.ui.external_grid(win)
+        self.session.ui.external_grid(win)
     }
 
     /// Ask Neovim to make an external window's grid fit `area`.
     pub fn fit_external(&mut self, grid: GridId, area: gpui::Size<Pixels>, cx: &mut Context<Self>) {
         let cells = self.metrics.grid_size(area);
-        let grids = &self.ui.grids;
+        let grids = &self.session.ui.grids;
         let Some(size) = self.sizing.external(grid, cells, |g| grids.contains_key(g)) else {
             return;
         };
@@ -1504,7 +1522,7 @@ impl Editor {
         let Some(button) = button_name(event.button) else {
             return;
         };
-        if !self.ui.mouse_enabled {
+        if !self.session.ui.mouse_enabled {
             return;
         }
         let (row, col) = (r.max(0) as u64, c.max(0) as u64);
@@ -1549,7 +1567,7 @@ impl Editor {
 
     /// Neovim has drawn a screen since attaching.
     fn has_screen(&self) -> bool {
-        self.ui.grids.contains_key(&GLOBAL_GRID)
+        self.session.ui.grids.contains_key(&GLOBAL_GRID)
     }
 
     /// Ask Neovim to match the window size, if it changed.
@@ -1558,7 +1576,7 @@ impl Editor {
         // Until Neovim has drawn its first screen (after the user's config)
         // it has no windows, so no strip bands, and resizing for that would
         // only be undone once they arrive.
-        let ready = self.attached && self.has_screen();
+        let ready = self.session.attached && self.has_screen();
         if let Some(resize) = self.sizing.want(size, ready) {
             self.send_resize(resize, cx);
         }
@@ -1578,7 +1596,7 @@ impl Editor {
                 log::warn!("resize to {}x{} failed: {err}", size.0, size.1);
             }
             this.update(cx, |editor, cx| {
-                if let Some(next) = editor.sizing.answered(resize, editor.attached) {
+                if let Some(next) = editor.sizing.answered(resize, editor.session.attached) {
                     editor.send_resize(next, cx);
                 }
             })
@@ -1655,7 +1673,7 @@ async fn run(
                         this.update(cx, |editor, cx| {
                             editor.config = config;
                             editor.nvim = None;
-                            editor.attached = false;
+                            editor.session.attached = false;
                             editor.error = Some(StartError::new(err.to_string()));
                             cx.notify();
                         })
@@ -1728,12 +1746,9 @@ async fn run(
         let next = Arc::new(next);
         let Ok(next_size) = this.update(cx, |editor, cx| {
             editor.nvim = Some(next.clone());
-            editor.attached = false;
             // The new Neovim attaches at the size last asked for; resizes
             // from here on go to it, whatever the last one left in flight.
-            editor.sizing.new_session();
-            editor.ui = UiState::new();
-            editor.messages.reset();
+            editor.new_session();
             cx.emit(EditorEvent::Reattaching);
             cx.notify();
             editor.sizing.requested()
@@ -1855,7 +1870,7 @@ async fn session(
                         info.channel_id
                     );
                     editor.attached();
-                    editor.ui.pending_layout = layout;
+                    editor.session.ui.pending_layout = layout;
                     // Neovim was sized before the window was laid out (and
                     // the user's 'guifont' changes the cell size): don't
                     // draw its first screen at the wrong size.
@@ -1947,7 +1962,7 @@ async fn session(
                     // Stop drawing it first: a plugin that asked for it with
                     // vim.ui_attach (noice.nvim) keeps Neovim sending it to us.
                     if this
-                        .update(cx, |editor, _| editor.ui.disable_extension(&name))
+                        .update(cx, |editor, _| editor.session.ui.disable_extension(&name))
                         .is_err()
                     {
                         return Ended::Stop;
@@ -1975,13 +1990,17 @@ impl Render for Editor {
         }
 
         self.update_metrics(window, cx);
-        if self.attached {
+        if self.session.attached {
             self.sync_title(window);
         }
         // With buffer tabs, Neovim's tab pages aren't another row of tabs
         // above them: the status bar lists them (see `Workspace`).
         self.tabline_height = if self.ui_settings.no_tabs {
-            tabline_height(&self.ui, self.metrics.cell_height, self.ui_metrics())
+            tabline_height(
+                &self.session.ui,
+                self.metrics.cell_height,
+                self.ui_metrics(),
+            )
         } else {
             px(0.)
         };
@@ -1989,7 +2008,7 @@ impl Render for Editor {
         area.height = (area.height - self.tabline_height).max(px(0.));
         // Each row that windows start on gets a band for the buffer tab
         // strips, taken from Neovim's grid.
-        let strip_height = if self.attached && !self.ui_settings.no_tabs {
+        let strip_height = if self.session.attached && !self.ui_settings.no_tabs {
             self.ui_metrics().tab_bar
         } else {
             px(0.)
@@ -1997,7 +2016,7 @@ impl Render for Editor {
         if self.sizing.first_screen(self.has_screen()) {
             self.hold_for_layout(cx);
         }
-        let strips = Strips::new(&self.ui, strip_height);
+        let strips = Strips::new(&self.session.ui, strip_height);
         if strips.count() != self.strips.count() {
             // Neovim laid the windows out with no room for the new band (or
             // with room for one that's gone).
@@ -2007,6 +2026,7 @@ impl Render for Editor {
         let grid_area = gpui::size(area.width, (area.height - strips.total()).max(px(0.)));
         self.sync_size(grid_area, cx);
         let neovim_size = self
+            .session
             .ui
             .grids
             .get(&GLOBAL_GRID)
@@ -2022,12 +2042,15 @@ impl Render for Editor {
         let animating = self
             .scrolling
             .input
-            .step_animation(&mut self.ui, Instant::now());
+            .step_animation(&mut self.session.ui, Instant::now());
         let Opacity {
             alpha: scrollbars,
             fading,
             fade_at,
-        } = self.scrolling.bars.opacity(&self.ui.scroll, Instant::now());
+        } = self
+            .scrolling
+            .bars
+            .opacity(&self.session.ui.scroll, Instant::now());
         self._animation_task = None;
         if animating || fading {
             match animation::next_frame(cx.power_mode()) {
@@ -2048,7 +2071,12 @@ impl Render for Editor {
         // While fully shown, nothing changes until the fade starts.
         self.scrolling.bars.wake_for_fade(fade_at, cx);
 
-        let blink = self.ui.cursor_style().blink.filter(|_| self.focused);
+        let blink = self
+            .session
+            .ui
+            .cursor_style()
+            .blink
+            .filter(|_| self.focused);
         let cursor_on = self.blink.phase(blink, cx);
         self.cursor_on = cursor_on;
         let layout = Layout {
@@ -2066,12 +2094,23 @@ impl Render for Editor {
             cmdline_below: self.cmdline_below,
             message_rows: self.message_rows.clone(),
         };
-        hover_metrics(&self.ui, &self.metrics, &mut self.hover_metrics, window);
+        hover_metrics(
+            &self.session.ui,
+            &self.metrics,
+            &mut self.hover_metrics,
+            window,
+        );
         let fonts = Fonts {
             main: &self.metrics,
             hover: &self.hover_metrics,
         };
-        let mut frame = build_frame(&self.ui, &fonts, &layout, self.preedit.as_deref(), window);
+        let mut frame = build_frame(
+            &self.session.ui,
+            &fonts,
+            &layout,
+            self.preedit.as_deref(),
+            window,
+        );
         self.ime_cursor = frame.ime_cursor;
         self.cmdline_below = frame.cmdline_below;
         self.sync_pum_bounds(frame.pum_bounds);
@@ -2126,7 +2165,7 @@ impl Editor {
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::key_down))
             .on_action(cx.listener(|editor, _: &menu::CloseWindow, window, _| {
-                if editor.attached {
+                if editor.session.attached {
                     editor.menu_command("<Cmd>confirm quit<CR>");
                 } else {
                     window.remove_window();
@@ -2287,7 +2326,7 @@ impl Editor {
     /// looked, how to fix it, and a way to try again.
     fn error_screen(&self, error: &StartError, cx: &mut Context<Self>) -> impl IntoElement {
         // No colorscheme without Neovim: the tokens for its default one.
-        let chrome = crate::theme::Chrome::from_ui(&self.ui);
+        let chrome = crate::theme::Chrome::from_ui(&self.session.ui);
         let mut body = div()
             .flex()
             .flex_col()
