@@ -1885,6 +1885,10 @@ async fn session(
                         info.channel_id
                     );
                     editor.attached();
+                    // Neovim was sized before the window was laid out (and
+                    // the user's 'guifont' changes the cell size): don't
+                    // draw its first screen at the wrong size.
+                    editor.hold_for_layout(cx);
                     cx.emit(EditorEvent::Attached);
                 }
                 Err(err) => {
@@ -2089,17 +2093,10 @@ impl Render for Editor {
             px(0.)
         };
         let strips = Strips::new(&self.ui, strip_height);
-        if strips.count() != self.strips.count() && self.last_frame.is_some() {
+        if strips.count() != self.strips.count() {
             // Neovim laid the windows out with no room for the new band (or
-            // with room for one that's gone); keep showing the last frame
-            // until it has done so again at the new size.
-            self.hold_until = Some(Instant::now() + HOLD_FOR_LAYOUT);
-            let deadline = HOLD_FOR_LAYOUT;
-            cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(deadline).await;
-                this.update(cx, |_, cx| cx.notify()).ok();
-            })
-            .detach();
+            // with room for one that's gone).
+            self.hold_for_layout(cx);
         }
         self.strips = strips;
         let grid_area = gpui::size(area.width, (area.height - strips.total()).max(px(0.)));
@@ -2168,11 +2165,26 @@ impl Render for Editor {
     }
 }
 
-/// How long to wait for Neovim to lay its windows out again when a strip
-/// band comes or goes, before drawing what it has.
+/// How long to wait for Neovim to lay its windows out again at the size
+/// asked for, before drawing what it has.
 const HOLD_FOR_LAYOUT: Duration = Duration::from_millis(150);
 
 impl Editor {
+    /// Keep showing the last frame until Neovim's grid is the size asked
+    /// for, for up to [`HOLD_FOR_LAYOUT`], rather than draw it laid out for
+    /// another size and then reflow it.
+    fn hold_for_layout(&mut self, cx: &mut Context<Self>) {
+        if self.last_frame.is_none() {
+            return;
+        }
+        self.hold_until = Some(Instant::now() + HOLD_FOR_LAYOUT);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(HOLD_FOR_LAYOUT).await;
+            this.update(cx, |_, cx| cx.notify()).ok();
+        })
+        .detach();
+    }
+
     /// The editor's element: input handling, and `frame` painted.
     fn frame_view(&mut self, frame: Rc<Frame>, cx: &mut Context<Self>) -> gpui::AnyElement {
         let entity = cx.entity();
