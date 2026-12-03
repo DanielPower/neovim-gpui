@@ -1,6 +1,6 @@
 [package]
 name = "neovim-gpui"
-version = "0.37.0"
+version = "0.38.0"
 description = "A Neovim GUI built on GPUI"
 edition.workspace = true
 repository.workspace = true
