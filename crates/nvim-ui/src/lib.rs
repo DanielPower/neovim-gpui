@@ -698,15 +698,8 @@ end
 -- The GUI turns off the ext_* options g:neovim_gpui does once the config
 -- reaches it, which is after VimEnter. Plugins check nvim_list_uis() as soon
 -- as VimEnter is over (noice.nvim on VeryLazy), so wait here, briefly, until
--- they're off. The rule for ext_cmdline is config_disabled_extensions'.
-local function wait_for_extensions(config)
-  local function off(name) return gui._ext_off(config, name) end
-  local want = {}
-  for _, name in ipairs({ "ext_cmdline", "ext_popupmenu", "ext_messages", "ext_tabline" }) do
-    if off(name) and (name ~= "ext_cmdline" or off("ext_messages")) then
-      want[#want + 1] = name
-    end
-  end
+-- they're off.
+local function wait_for_extensions(want)
   if #want == 0 then return end
   local done = vim.wait(2000, function()
     for _, ui in ipairs(vim.api.nvim_list_uis()) do
@@ -733,8 +726,14 @@ local function on_enter()
     default_mappings()
   end
   gui._shortcuts_changed()
-  vim.rpcnotify(chan, method, vim.tbl_isempty(config) and vim.empty_dict() or config)
-  wait_for_extensions(config)
+  local plan = gui._ext_plan(config)
+  if plan.warning then
+    vim.notify("neovim-gpui: " .. plan.warning
+      .. " For noice.nvim, set native_ui = false. See :help neovim-gpui-noice",
+      vim.log.levels.WARN)
+  end
+  vim.rpcnotify(chan, method, vim.tbl_isempty(config) and vim.empty_dict() or config, plan.off)
+  wait_for_extensions(plan.off)
 end
 if vim.v.vim_did_enter == 1 then
   -- A server that was already running (`:connect`): its startup is over.
@@ -745,62 +744,28 @@ else
 end
 "#;
 
-/// The `ext_*` options a `g:neovim_gpui` table turns off, e.g. all of
-/// `ext_cmdline`, `ext_popupmenu` and `ext_messages` for noice.nvim, which
-/// `native_ui = false` does in one go. Options can only be turned off:
-/// everything this frontend supports is on by default.
-///
-/// `ext_cmdline` stays on unless `ext_messages` is off too, since Neovim's
-/// `ext_messages` implies it: Neovim would go on sending the command line to
-/// us and draw none of its own (see [`config_extension_warning`]).
-pub fn config_disabled_extensions(config: &Value) -> Vec<String> {
-    let off = |name: &str| config_ext_off(config, name);
-    [
+/// The `ext_*` options to turn off, from a [`CONFIG_NOTIFICATION`]'s
+/// parameters: e.g. `ext_cmdline`, `ext_popupmenu` and `ext_messages` for
+/// noice.nvim (`native_ui = false`). The Lua decides which, by the rule in
+/// `_ext_plan` (`runtime/lua/neovim_gpui/init.lua`) that the startup wait and
+/// `:checkhealth` go by too; this only reads its answer. Options can only be
+/// turned off: everything this frontend supports is on by default.
+pub fn config_disabled_extensions(params: &[Value]) -> Vec<String> {
+    const KNOWN: [&str; 4] = [
         "ext_cmdline",
         "ext_popupmenu",
         "ext_messages",
         "ext_tabline",
-    ]
-    .into_iter()
-    .filter(|&name| off(name) && (name != "ext_cmdline" || off("ext_messages")))
-    .map(String::from)
-    .collect()
-}
-
-/// What to tell the user about the `ext_*` options in a `g:neovim_gpui`
-/// table that can't be done as asked.
-pub fn config_extension_warning(config: &Value) -> Option<&'static str> {
-    let off = |name: &str| config_ext_off(config, name);
-    (off("ext_cmdline") && !off("ext_messages")).then_some(
-        "neovim-gpui: the command line can't be turned off while ext_messages is on \
-         (Neovim's ext_messages needs it). For noice.nvim, set native_ui = false. \
-         See :help neovim-gpui-noice",
-    )
-}
-
-/// Whether a `g:neovim_gpui` table turns an `ext_*` option off: its own
-/// value when it has one, which wins over `native_ui`; otherwise
-/// `native_ui = false` turns off `ext_cmdline`, `ext_popupmenu` and
-/// `ext_messages` (not `ext_tabline`). The Lua copy is `_ext_off` in
-/// `runtime/lua/neovim_gpui/init.lua`.
-fn config_ext_off(config: &Value, name: &str) -> bool {
-    match config_bool(config, name) {
-        Some(on) => !on,
-        None => {
-            config_bool(config, "native_ui") == Some(false)
-                && matches!(name, "ext_cmdline" | "ext_popupmenu" | "ext_messages")
-        }
-    }
-}
-
-fn config_bool(config: &Value, name: &str) -> Option<bool> {
-    let Value::Map(entries) = config else {
-        return None;
+    ];
+    let Some(Value::Array(names)) = params.get(1) else {
+        return Vec::new();
     };
-    entries
+    names
         .iter()
-        .find(|(k, _)| k.as_str() == Some(name))
-        .and_then(|(_, v)| v.as_bool())
+        .filter_map(Value::as_str)
+        .filter(|name| KNOWN.contains(name))
+        .map(String::from)
+        .collect()
 }
 
 fn int_param(params: &[Value], i: usize) -> Option<i64> {
@@ -1413,55 +1378,15 @@ fn parse_api_info(info: &Value) -> Option<ApiInfo> {
 mod tests {
     use super::*;
 
-    fn config(pairs: &[(&str, bool)]) -> Value {
-        Value::Map(pairs.iter().map(|&(k, v)| (k.into(), v.into())).collect())
-    }
-
     #[test]
-    fn ext_cmdline_stays_on_without_ext_messages_off() {
-        // Neovim's ext_messages implies ext_cmdline.
-        let alone = config(&[("ext_cmdline", false)]);
-        assert!(config_disabled_extensions(&alone).is_empty());
-        assert!(config_extension_warning(&alone).is_some());
-
-        let noice = config(&[
-            ("ext_cmdline", false),
-            ("ext_popupmenu", false),
-            ("ext_messages", false),
-        ]);
-        assert_eq!(
-            config_disabled_extensions(&noice),
-            ["ext_cmdline", "ext_popupmenu", "ext_messages"]
-        );
-        assert!(config_extension_warning(&noice).is_none());
-    }
-
-    #[test]
-    fn native_ui_off_turns_off_the_three_unless_one_is_set() {
-        const THREE: [&str; 3] = ["ext_cmdline", "ext_popupmenu", "ext_messages"];
-        let off = config(&[("native_ui", false)]);
-        assert_eq!(config_disabled_extensions(&off), THREE);
-        assert!(config_extension_warning(&off).is_none());
-
-        let on = config(&[("native_ui", true)]);
-        assert!(config_disabled_extensions(&on).is_empty());
-
-        // An explicit ext_* wins over native_ui.
-        let keep_menu = config(&[("native_ui", false), ("ext_popupmenu", true)]);
-        assert_eq!(
-            config_disabled_extensions(&keep_menu),
-            ["ext_cmdline", "ext_messages"]
-        );
-        let more = config(&[("native_ui", true), ("ext_tabline", false)]);
-        assert_eq!(config_disabled_extensions(&more), ["ext_tabline"]);
-
-        // Keeping ext_messages keeps the command line too, with a warning.
-        let keep_messages = config(&[("native_ui", false), ("ext_messages", true)]);
-        assert_eq!(
-            config_disabled_extensions(&keep_messages),
-            ["ext_popupmenu"]
-        );
-        assert!(config_extension_warning(&keep_messages).is_some());
+    fn disabled_extensions_come_from_the_lua() {
+        let params = [
+            Value::Map(vec![]),
+            Value::Array(vec!["ext_messages".into(), "ext_bogus".into(), 1.into()]),
+        ];
+        assert_eq!(config_disabled_extensions(&params), ["ext_messages"]);
+        // An older runtime sent the config alone.
+        assert!(config_disabled_extensions(&params[..1]).is_empty());
     }
 
     #[test]

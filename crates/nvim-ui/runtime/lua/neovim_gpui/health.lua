@@ -24,22 +24,21 @@ local OPTIONS = {
   density = "string",
 }
 
--- Whether g:neovim_gpui turns an ext_* option off (native_ui included).
-local function ext_off(config, name)
-  return require("neovim_gpui")._ext_off(config, name)
-end
-
 -- noice.nvim draws the command line, messages and completion menu, and
 -- refuses to while the app draws any of them.
 local function check_noice(config)
   if not package.loaded["noice"] then return true end
+  local off = require("neovim_gpui")._ext_plan(config).off
   local on = vim.tbl_filter(function(name)
-    return not ext_off(config, name)
+    return not vim.tbl_contains(off, name)
   end, { "ext_cmdline", "ext_popupmenu", "ext_messages" })
   if #on == 0 then return true end
   local advice = "Set native_ui = false: :help neovim-gpui-noice"
-  if config.native_ui == false then
-    advice = "Take out " .. table.concat(on, " = true, ") .. " = true: they win over native_ui = false."
+  local explicit = vim.tbl_filter(function(name)
+    return config[name] == true
+  end, on)
+  if config.native_ui == false and #explicit > 0 then
+    advice = "Take out " .. table.concat(explicit, " = true, ") .. " = true: they win over native_ui = false."
   end
   health.warn("noice.nvim is loaded, but the app still draws " .. table.concat(on, ", ") .. ".", { advice })
   return false
@@ -83,9 +82,10 @@ local function check_config()
     fine = false
     health.warn(('density is %q; it takes "comfortable" or "compact".'):format(tostring(config.density)))
   end
-  if ext_off(config, "ext_cmdline") and not ext_off(config, "ext_messages") then
+  local warning = require("neovim_gpui")._ext_plan(config).warning
+  if warning then
     fine = false
-    health.warn("The command line can't be turned off while ext_messages is on (Neovim's ext_messages needs it).", {
+    health.warn(warning, {
       "For noice.nvim, set native_ui = false: :help neovim-gpui-noice. Otherwise turn off ext_messages too, or take ext_cmdline out.",
     })
   end
