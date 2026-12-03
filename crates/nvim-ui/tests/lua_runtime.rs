@@ -894,20 +894,17 @@ fn closing_a_busy_terminal_tab_asks_first() {
     assert_eq!(asked(), Value::Array(vec![]));
 
     // A background job at the prompt (`cmd &`, a prompt's gitstatusd)
-    // isn't running in it. Linux tells them apart by the terminal's
-    // foreground process group; elsewhere any child counts.
-    #[cfg(target_os = "linux")]
-    {
-        let bg = open("terminal");
-        run(
-            &bg,
-            "sleep 30 &\n",
-            "#vim.api.nvim_get_proc_children(pid) > 0",
-        );
-        close(&bg);
-        assert!(!valid(&bg), "shell with a background job closed");
-        assert_eq!(asked(), Value::Array(vec![]));
-    }
+    // isn't running in it: what counts is the terminal's foreground
+    // process group.
+    let bg = open("terminal");
+    run(
+        &bg,
+        "sleep 30 &\n",
+        "#vim.api.nvim_get_proc_children(pid) > 0",
+    );
+    close(&bg);
+    assert!(!valid(&bg), "shell with a background job closed");
+    assert_eq!(asked(), Value::Array(vec![]));
 
     // A shell running a program asks, naming it; Cancel keeps it running.
     let busy = open("terminal");
