@@ -6,7 +6,7 @@
 //! the first time a node is expanded. The GUI only draws the rows on screen,
 //! from [`TreeModel::rows`].
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use rmpv::Value;
 
@@ -422,22 +422,50 @@ impl TreeModel {
     /// Remove a node and everything under it, and take it out of its
     /// parent's children.
     fn remove_subtree(&mut self, key: &str) {
-        let Some(node) = self.nodes.get(key) else {
-            return;
-        };
-        match node.parent.clone() {
-            Some(parent) => {
-                if let Some(c) = self
-                    .nodes
-                    .get_mut(&parent)
-                    .and_then(|p| p.children.as_mut())
-                {
-                    c.retain(|k| k != key);
-                }
-            }
-            None => self.roots.retain(|k| k != key),
+        self.remove_subtrees([key]);
+    }
+
+    /// Remove nodes and everything under them, and take them out of their
+    /// parents' children: one pass over each parent's list, however many
+    /// of its children go, so removing half of a big list isn't quadratic.
+    fn remove_subtrees<'a>(&mut self, keys: impl IntoIterator<Item = &'a str>) {
+        let mut gone: HashMap<Option<String>, HashSet<String>> = HashMap::new();
+        for key in keys {
+            // A key already gone (or under one removed before it) is a no-op.
+            let Some(node) = self.nodes.get(key) else {
+                continue;
+            };
+            gone.entry(node.parent.clone())
+                .or_default()
+                .insert(key.to_string());
+            self.drop_nodes(key);
         }
-        self.drop_nodes(key);
+        for (parent, keys) in gone {
+            match parent {
+                Some(parent) => {
+                    if let Some(c) = self
+                        .nodes
+                        .get_mut(&parent)
+                        .and_then(|p| p.children.as_mut())
+                    {
+                        c.retain(|k| !keys.contains(k));
+                    }
+                }
+                None => self.roots.retain(|k| !keys.contains(k)),
+            }
+        }
+    }
+
+    /// Remove several keys at once, as that many [`Change::Remove`]s would.
+    pub fn remove_all(&mut self, keys: &[String]) -> Effects {
+        let mut effects = Effects::default();
+        self.version += 1;
+        self.remove_subtrees(keys.iter().map(String::as_str));
+        self.rows_dirty = true;
+        if self.pending_reveal.is_some() {
+            self.try_reveal(&mut effects);
+        }
+        effects
     }
 
     /// Move a node and everything under it out of the tree into `into`,
@@ -769,8 +797,21 @@ impl Models {
             self.drops += 1;
             return load;
         }
-        for change in op.changes {
+        let mut changes = op.changes.into_iter().peekable();
+        while let Some(change) = changes.next() {
             match change {
+                // A run of removals (a git status refresh, a folder
+                // collapsing) goes in one pass over each parent's children.
+                Change::Remove(key) if matches!(changes.peek(), Some(Change::Remove(_))) => {
+                    let mut keys = vec![key];
+                    while let Some(Change::Remove(_)) = changes.peek() {
+                        if let Some(Change::Remove(k)) = changes.next() {
+                            keys.push(k);
+                        }
+                    }
+                    let effects = self.trees.entry(op.model).or_default().remove_all(&keys);
+                    load.extend(effects);
+                }
                 Change::SetText(text) => {
                     let m = self.texts.entry(op.model).or_default();
                     m.text = text;
@@ -1291,6 +1332,160 @@ mod tests {
         m.apply(Change::Remove("d".into()));
         assert!(keys(&mut m).is_empty());
         assert_eq!(m.len(), 0, "children went with their parent");
+    }
+
+    #[test]
+    fn removals_in_one_op_leave_the_model_as_one_at_a_time_would() {
+        // Roots r0..r29; every third is a folder with children, some with
+        // grandchildren, opened.
+        let build = || {
+            let mut models = Models::default();
+            let roots = (0..30)
+                .map(|i| {
+                    let key = format!("r{i}");
+                    if i % 3 != 0 {
+                        return item(&key);
+                    }
+                    let kids = (0..6)
+                        .map(|j| {
+                            let kid = format!("{key}/{j}");
+                            if j % 2 == 0 {
+                                Item {
+                                    expanded: true,
+                                    children: Some(vec![
+                                        item(&format!("{kid}/a")),
+                                        item(&format!("{kid}/b")),
+                                    ]),
+                                    ..dir(&kid)
+                                }
+                            } else {
+                                item(&kid)
+                            }
+                        })
+                        .collect();
+                    Item {
+                        expanded: true,
+                        children: Some(kids),
+                        ..dir(&key)
+                    }
+                })
+                .collect();
+            models.apply(ModelOp {
+                model: 1,
+                changes: vec![Change::Set(roots)],
+                drop: false,
+            });
+            models
+        };
+        let remove = |k: &str| Change::Remove(k.into());
+        // Roots and children; a child before its folder and a folder before
+        // its child; the same key twice; a key that isn't there; and an
+        // update in the middle, which splits the run.
+        let mut changes: Vec<Change> = (0..30)
+            .step_by(2)
+            .map(|i| remove(&format!("r{i}")))
+            .collect();
+        changes.extend([
+            remove("r3/1"),
+            remove("r3/2/a"),
+            remove("r3/4"),
+            remove("r3/4/b"),
+            remove("r9/0/b"),
+            remove("r9/0"),
+            remove("r1"),
+            remove("r1"),
+            remove("nope"),
+            Change::Update(Box::new(item("r5"))),
+            remove("r15/3"),
+            remove("r15/5"),
+            remove("r21/2/a"),
+        ]);
+
+        let changes_keys: Vec<String> = changes
+            .iter()
+            .filter_map(|c| match c {
+                Change::Remove(k) => Some(k.clone()),
+                _ => None,
+            })
+            .collect();
+        let mut batched = build();
+        batched.apply(ModelOp {
+            model: 1,
+            changes: changes.clone(),
+            drop: false,
+        });
+        let mut one_by_one = build();
+        for change in changes {
+            one_by_one.apply(ModelOp {
+                model: 1,
+                changes: vec![change],
+                drop: false,
+            });
+        }
+
+        // What's left is the tree without the removed keys and what's
+        // under them (keys are paths).
+        let removed: Vec<&String> = changes_keys.iter().collect();
+        let expected: Vec<String> = keys(build().trees.get_mut(&1).unwrap())
+            .into_iter()
+            .filter(|row| {
+                let k = row.trim_start();
+                !removed
+                    .iter()
+                    .any(|r| k == r.as_str() || k.starts_with(&format!("{r}/")))
+            })
+            .collect();
+        let a = batched.trees.get_mut(&1).unwrap();
+        let b = one_by_one.trees.get_mut(&1).unwrap();
+        assert_eq!(keys(a), expected);
+        assert_eq!(keys(b), expected);
+        assert!(!expected.is_empty());
+        assert_eq!(a.roots, b.roots);
+        // No list still holds a key that's gone.
+        let listed = a
+            .roots
+            .iter()
+            .chain(a.nodes.values().flat_map(|n| n.children.iter().flatten()));
+        for key in listed {
+            assert!(a.nodes.contains_key(key), "{key} is listed but gone");
+        }
+        assert_eq!(a.len(), b.len());
+        for key in b.nodes.keys() {
+            assert_eq!(a.item(key), b.item(key), "{key}");
+            assert_eq!(a.parent(key), b.parent(key), "{key}");
+            assert_eq!(a.is_expanded(key), b.is_expanded(key), "{key}");
+            assert_eq!(a.nodes[key].children, b.nodes[key].children, "{key}");
+        }
+        assert_eq!(a.remembered, b.remembered);
+        assert_eq!(a.remembered_order, b.remembered_order);
+    }
+
+    #[test]
+    fn removing_half_of_a_big_list_is_not_quadratic() {
+        let n = 50_000;
+        let mut models = Models::default();
+        models.apply(ModelOp {
+            model: 1,
+            changes: vec![Change::Set(
+                (0..n).map(|i| item(&format!("file{i}"))).collect(),
+            )],
+            drop: false,
+        });
+        let start = std::time::Instant::now();
+        models.apply(ModelOp {
+            model: 1,
+            changes: (0..n)
+                .step_by(2)
+                .map(|i| Change::Remove(format!("file{i}")))
+                .collect(),
+            drop: false,
+        });
+        let took = start.elapsed();
+        let m = models.trees.get_mut(&1).unwrap();
+        assert_eq!(m.rows().len(), n / 2);
+        assert_eq!(m.rows()[0].key, "file1");
+        // One at a time this took over a second in a release build.
+        assert!(took.as_millis() < 1500, "took {took:?}");
     }
 
     #[test]
