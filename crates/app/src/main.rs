@@ -22,6 +22,7 @@ mod picker;
 mod recent;
 mod renderer;
 mod scrolling;
+mod session;
 mod sizing;
 mod status;
 mod textfield;
