@@ -779,6 +779,79 @@ impl Editor {
         on
     }
 
+    /// Handle one notification from Neovim. A `redraw`'s events are a
+    /// whole batch ending in `flush` ([`session`] holds the pieces until
+    /// then), and `mid_redraw` says a later batch has started arriving.
+    fn on_notification(
+        &mut self,
+        note: Notification,
+        mid_redraw: bool,
+        cx: &mut Context<Self>,
+    ) -> Flow {
+        match note.method.as_str() {
+            "redraw" => {
+                if self.apply(note.redraw) {
+                    // Only a cursor that moved or changed shape restarts
+                    // the blink, not every redraw (#39).
+                    self.cursor_activity.flushed(&self.ui, Instant::now());
+                    cx.notify();
+                }
+            }
+            UI_NOTIFICATION => {
+                if let Some(rmpv::Value::Array(ops)) = note.params.into_iter().next() {
+                    cx.emit(EditorEvent::Ui(ops));
+                }
+            }
+            CONFIG_NOTIFICATION => {
+                let Some(config) = note.params.first() else {
+                    return Flow::Continue;
+                };
+                self.ui_settings = crate::theme::UiSettings::from_config(config);
+                self.config_loaded = true;
+                cx.notify();
+                return Flow::TurnOff(config_disabled_extensions(&note.params));
+            }
+            STATE_NOTIFICATION => {
+                if let Some(state) = note.params.first().and_then(BufferState::from_value) {
+                    self.ui.modified_tabs = state.modified_tabs.clone();
+                    if state.cwd != self.buffer_state.cwd {
+                        crate::recent::used(&state.cwd, cx);
+                    }
+                    self.buffer_state = state;
+                    cx.notify();
+                }
+            }
+            SCROLLED_NOTIFICATION => {
+                if let Some(sc) = decode_scrolled(&note.params) {
+                    if mid_redraw {
+                        // Neovim finishes a redraw before running our
+                        // request, so this shouldn't happen.
+                        log::debug!("scroll reported mid-redraw");
+                    }
+                    self.ui.scrolled(sc);
+                    cx.notify();
+                }
+            }
+            HOVER_NOTIFICATION => {
+                if let Some((win, scale)) = decode_hover(&note.params) {
+                    self.ui.hover_wins.insert(win, scale);
+                    cx.notify();
+                }
+            }
+            VIEW_NOTIFICATION => {
+                if let Some((win, leftcol, max)) = decode_view(&note.params) {
+                    self.ui.window_view(win, leftcol, max);
+                }
+            }
+            ZOOM_NOTIFICATION => {
+                let step = note.params.first().and_then(|v| v.as_i64()).unwrap_or(0);
+                self.zoom(step, cx);
+            }
+            other => log::debug!("ignoring notification {other}"),
+        }
+        Flow::Continue
+    }
+
     /// Change the font size by `step` points, or back to normal for 0.
     fn zoom(&mut self, step: i64, cx: &mut Context<Self>) {
         self.zoom = if step == 0 {
@@ -2027,6 +2100,16 @@ async fn attach_ui(
     Ok((info, layout))
 }
 
+/// What [`session`] does after [`Editor::on_notification`].
+enum Flow {
+    /// Wait for the next notification.
+    Continue,
+    /// `g:neovim_gpui` turns off these UI extensions: stop drawing each,
+    /// then ask Neovim to stop sending it. Asking awaits, so the session
+    /// does it outside the update.
+    TurnOff(Vec<String>),
+}
+
 /// One Neovim, from attaching until it goes away.
 async fn session(
     nvim: &Arc<Neovim>,
@@ -2101,77 +2184,48 @@ async fn session(
     let mut restart_to: Option<String> = None;
 
     let mut pending: Vec<RedrawEvent> = Vec::new();
-    while let Ok(note) = notifications.recv().await {
-        match note.method.as_str() {
-            "redraw" => {
-                // Neovim splits a big redraw (a sideways scroll rewrites
-                // every line) over several notifications, with `flush` only
-                // in the last. Applying the pieces as they come would let a
-                // frame draw the grid half updated, so hold them until then.
-                // Decoded on the RPC reader thread.
-                let events = note.redraw;
-                for e in &events {
-                    match e {
-                        RedrawEvent::Restart { listen_addr } => {
-                            restart_to = Some(listen_addr.clone())
-                        }
-                        // Neovim has detached us: nothing more comes here,
-                        // not even a `flush`.
-                        RedrawEvent::Connect { server_addr } => {
-                            return Ended::Connect {
-                                addr: server_addr.clone(),
-                                back: back.lock().ok().and_then(|b| b.clone()),
-                            };
-                        }
-                        _ => {}
+    while let Ok(mut note) = notifications.recv().await {
+        if note.method == "redraw" {
+            // Neovim splits a big redraw (a sideways scroll rewrites every
+            // line) over several notifications, with `flush` only in the
+            // last. Applying the pieces as they come would let a frame draw
+            // the grid half updated, so hold them until then. Decoded on the
+            // RPC reader thread.
+            let events = std::mem::take(&mut note.redraw);
+            for e in &events {
+                match e {
+                    RedrawEvent::Restart { listen_addr } => restart_to = Some(listen_addr.clone()),
+                    // Neovim has detached us: nothing more comes here, not
+                    // even a `flush`.
+                    RedrawEvent::Connect { server_addr } => {
+                        return Ended::Connect {
+                            addr: server_addr.clone(),
+                            back: back.lock().ok().and_then(|b| b.clone()),
+                        };
                     }
-                }
-                pending.extend(events);
-                let Some(end) = pending
-                    .iter()
-                    .rposition(|e| matches!(e, RedrawEvent::Flush))
-                else {
-                    continue;
-                };
-                let rest = pending.split_off(end + 1);
-                let events = std::mem::replace(&mut pending, rest);
-                let applied = this.update(cx, |editor, cx| {
-                    if editor.apply(events) {
-                        // Only a cursor that moved or changed shape restarts
-                        // the blink, not every redraw (#39).
-                        editor.cursor_activity.flushed(&editor.ui, Instant::now());
-                        cx.notify();
-                    }
-                });
-                if applied.is_err() {
-                    return Ended::Stop; // The view is gone.
+                    _ => {}
                 }
             }
-            UI_NOTIFICATION => {
-                let ops = match note.params.into_iter().next() {
-                    Some(rmpv::Value::Array(ops)) => ops,
-                    _ => continue,
-                };
-                if this
-                    .update(cx, |_, cx| cx.emit(EditorEvent::Ui(ops)))
-                    .is_err()
-                {
-                    return Ended::Stop;
-                }
-            }
-            CONFIG_NOTIFICATION => {
-                let Some(config) = note.params.first() else {
-                    continue;
-                };
-                let alive = this.update(cx, |editor, cx| {
-                    editor.ui_settings = crate::theme::UiSettings::from_config(config);
-                    editor.config_loaded = true;
-                    cx.notify();
-                });
-                if alive.is_err() {
-                    return Ended::Stop;
-                }
-                for name in config_disabled_extensions(&note.params) {
+            pending.extend(events);
+            let Some(end) = pending
+                .iter()
+                .rposition(|e| matches!(e, RedrawEvent::Flush))
+            else {
+                continue;
+            };
+            let rest = pending.split_off(end + 1);
+            note.redraw = std::mem::replace(&mut pending, rest);
+        }
+        let mid_redraw = !pending.is_empty();
+        let Ok(flow) = this.update(cx, |editor, cx| {
+            editor.on_notification(note, mid_redraw, cx)
+        }) else {
+            return Ended::Stop; // The view is gone.
+        };
+        match flow {
+            Flow::Continue => {}
+            Flow::TurnOff(names) => {
+                for name in names {
                     log::info!("g:neovim_gpui turns off {name}");
                     // Stop drawing it first: a plugin that asked for it with
                     // vim.ui_attach (noice.nvim) keeps Neovim sending it to us.
@@ -2186,69 +2240,6 @@ async fn session(
                     }
                 }
             }
-            STATE_NOTIFICATION => {
-                let Some(state) = note.params.first().and_then(BufferState::from_value) else {
-                    continue;
-                };
-                let alive = this.update(cx, |editor, cx| {
-                    editor.ui.modified_tabs = state.modified_tabs.clone();
-                    if state.cwd != editor.buffer_state.cwd {
-                        crate::recent::used(&state.cwd, cx);
-                    }
-                    editor.buffer_state = state;
-                    cx.notify();
-                });
-                if alive.is_err() {
-                    return Ended::Stop;
-                }
-            }
-            SCROLLED_NOTIFICATION => {
-                let Some(sc) = decode_scrolled(&note.params) else {
-                    continue;
-                };
-                if !pending.is_empty() {
-                    // Neovim finishes a redraw before running our request, so
-                    // this shouldn't happen.
-                    log::debug!("scroll reported mid-redraw");
-                }
-                let alive = this.update(cx, |editor, cx| {
-                    editor.ui.scrolled(sc);
-                    cx.notify();
-                });
-                if alive.is_err() {
-                    return Ended::Stop;
-                }
-            }
-            HOVER_NOTIFICATION => {
-                let Some((win, scale)) = decode_hover(&note.params) else {
-                    continue;
-                };
-                let alive = this.update(cx, |editor, cx| {
-                    editor.ui.hover_wins.insert(win, scale);
-                    cx.notify();
-                });
-                if alive.is_err() {
-                    return Ended::Stop;
-                }
-            }
-            VIEW_NOTIFICATION => {
-                let Some((win, leftcol, max)) = decode_view(&note.params) else {
-                    continue;
-                };
-                let alive = this.update(cx, |editor, _| {
-                    editor.ui.window_view(win, leftcol, max);
-                });
-                if alive.is_err() {
-                    return Ended::Stop;
-                }
-            }
-            ZOOM_NOTIFICATION => {
-                let step = note.params.first().and_then(|v| v.as_i64()).unwrap_or(0);
-                if this.update(cx, |editor, cx| editor.zoom(step, cx)).is_err() {
-                    return Ended::Stop;
-                }
-            }
-            other => log::debug!("ignoring notification {other}"),
         }
     }
 
