@@ -281,6 +281,48 @@ impl CursorBlink {
     }
 }
 
+/// When a blinking cursor's blink last restarted. Like Neovim, the blink
+/// restarts when the cursor moves, changes grid or shape (a mode change or
+/// a new 'guicursor'), or a key is pressed, not on every redraw: a message
+/// that ticks while the cursor sits still keeps it blinking.
+#[derive(Debug, Clone)]
+pub struct BlinkClock {
+    since: std::time::Instant,
+    /// The cursor as it was at the last flush.
+    last: Option<(Option<CursorPos>, usize, CursorStyle)>,
+}
+
+impl BlinkClock {
+    pub fn new(now: std::time::Instant) -> Self {
+        BlinkClock {
+            since: now,
+            last: None,
+        }
+    }
+
+    /// When the blink last restarted, which `CursorBlink::phase` counts from.
+    pub fn since(&self) -> std::time::Instant {
+        self.since
+    }
+
+    /// Restart the blink, for a key press or the window taking focus.
+    pub fn restart(&mut self, now: std::time::Instant) {
+        self.since = now;
+    }
+
+    /// After a flush: restart the blink if the cursor moved or changed
+    /// shape since the last one. Returns whether it restarted.
+    pub fn flushed(&mut self, ui: &UiState, now: std::time::Instant) -> bool {
+        let current = Some((ui.cursor, ui.mode_idx, ui.cursor_style()));
+        if self.last == current {
+            return false;
+        }
+        self.last = current;
+        self.since = now;
+        true
+    }
+}
+
 /// One level of the external command line (`ext_cmdline`).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Cmdline {
@@ -1642,5 +1684,119 @@ mod tests {
         assert_eq!(style.shape, CursorShape::Vertical);
         assert_eq!(style.fraction, 0.25);
         assert_eq!(style.hl, 9);
+    }
+
+    fn blinking_modes() -> RedrawEvent {
+        let mode = |name: &str, shape| ModeInfo {
+            name: name.into(),
+            cursor_shape: Some(shape),
+            blinkwait: Some(700),
+            blinkon: Some(400),
+            blinkoff: Some(250),
+            ..Default::default()
+        };
+        RedrawEvent::ModeInfoSet {
+            cursor_style_enabled: true,
+            modes: vec![
+                mode("normal", CursorShape::Block),
+                mode("insert", CursorShape::Vertical),
+            ],
+        }
+    }
+
+    #[test]
+    fn blink_keeps_running_while_redraws_leave_the_cursor_alone() {
+        use std::time::{Duration, Instant};
+        let start = Instant::now();
+        let mut ui = UiState::new();
+        let mut clock = BlinkClock::new(start);
+        ui.apply(blinking_modes());
+        ui.apply(RedrawEvent::GridCursorGoto {
+            grid: 1,
+            row: 3,
+            col: 4,
+        });
+        ui.apply(RedrawEvent::Flush);
+        assert!(clock.flushed(&ui, start));
+        // A progress message ticking at 10 Hz: Neovim repeats the cursor's
+        // position in each flush, but it doesn't move.
+        for tick in 1..=30 {
+            ui.apply(line(1, 0, 0, &format!("{tick}%")));
+            ui.apply(RedrawEvent::GridCursorGoto {
+                grid: 1,
+                row: 3,
+                col: 4,
+            });
+            ui.apply(RedrawEvent::Flush);
+            assert!(!clock.flushed(&ui, start + Duration::from_millis(100 * tick)));
+        }
+        assert_eq!(clock.since(), start);
+        // So 800 ms in, past blinkwait, the cursor is in its off phase
+        // instead of held on by the ticks.
+        let blink = ui.cursor_style().blink.unwrap();
+        let (on, _) = blink.phase((start + Duration::from_millis(800)) - clock.since());
+        assert!(!on);
+    }
+
+    #[test]
+    fn blink_restarts_when_the_cursor_moves_changes_mode_or_on_input() {
+        use std::time::{Duration, Instant};
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut ui = UiState::new();
+        let mut clock = BlinkClock::new(start);
+        ui.apply(blinking_modes());
+        ui.apply(RedrawEvent::GridCursorGoto {
+            grid: 1,
+            row: 3,
+            col: 4,
+        });
+        ui.apply(RedrawEvent::Flush);
+        clock.flushed(&ui, start);
+
+        // Moves within the grid.
+        ui.apply(RedrawEvent::GridCursorGoto {
+            grid: 1,
+            row: 3,
+            col: 5,
+        });
+        ui.apply(RedrawEvent::Flush);
+        assert!(clock.flushed(&ui, at(100)));
+        assert_eq!(clock.since(), at(100));
+
+        // Moves to another grid at the same cell.
+        ui.apply(RedrawEvent::GridCursorGoto {
+            grid: 2,
+            row: 3,
+            col: 5,
+        });
+        ui.apply(RedrawEvent::Flush);
+        assert!(clock.flushed(&ui, at(200)));
+        assert_eq!(clock.since(), at(200));
+
+        // Changes mode, and so shape, without moving.
+        ui.apply(RedrawEvent::ModeChange {
+            mode: "insert".into(),
+            mode_idx: 1,
+        });
+        ui.apply(RedrawEvent::Flush);
+        assert!(clock.flushed(&ui, at(300)));
+        assert_eq!(clock.since(), at(300));
+
+        // A new 'guicursor' changes the shape in the same mode.
+        ui.apply(RedrawEvent::ModeInfoSet {
+            cursor_style_enabled: true,
+            modes: vec![ModeInfo::default(), ModeInfo::default()],
+        });
+        ui.apply(RedrawEvent::Flush);
+        assert!(clock.flushed(&ui, at(400)));
+        assert_eq!(clock.since(), at(400));
+
+        // A key press, with nothing redrawn yet.
+        clock.restart(at(500));
+        assert_eq!(clock.since(), at(500));
+        ui.apply(RedrawEvent::Flush);
+        assert!(!clock.flushed(&ui, at(600)));
+        assert_eq!(clock.since(), at(500));
     }
 }
