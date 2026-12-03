@@ -191,9 +191,16 @@ local ci_tasks = discover.discover(ci)
 vim.uv.fs_stat = real_stat
 eq(files_of(ci_tasks, "make"), { "Makefile" }, "Makefile spelled as it is in the folder")
 eq(files_of(ci_tasks, "just"), { "Justfile" }, "Justfile spelled as it is in the folder")
--- With several in one folder (possible on Linux), make's own order wins.
+-- With several in one folder, make's own order wins. Only a case-sensitive
+-- file system (Linux) can hold both makefile and Makefile.
 write(ci .. "/makefile", { "build:", "\t@true" })
-eq(files_of(discover.discover(ci), "make"), { "makefile" }, "makefile before Makefile")
+local makefiles = 0
+for name in vim.fs.dir(ci) do
+  makefiles = makefiles + (name:lower() == "makefile" and 1 or 0)
+end
+if makefiles == 2 then
+  eq(files_of(discover.discover(ci), "make"), { "makefile" }, "makefile before Makefile")
+end
 write(ci .. "/GNUmakefile", { "build:", "\t@true" })
 eq(files_of(discover.discover(ci), "make"), { "GNUmakefile" }, "GNUmakefile first")
 
