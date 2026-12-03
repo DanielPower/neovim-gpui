@@ -560,6 +560,9 @@ local function finish(r, code, signal)
   local e, w = counts(r)
   local tail = r.stopped and "Stopped" or status_word(r)
   append(r, "\n\27[2m" .. tail .. "\27[0m\n")
+  -- Show what the log's budget held back (and that line) now, as gui.run
+  -- does for its own logs, not at the next pause.
+  r.log:flush()
   publish_now()
   local task = state.by_id[r.id]
   local failed = not r.stopped and code ~= 0
