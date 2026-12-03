@@ -8,6 +8,7 @@ vim.opt.rtp:prepend(root)
 vim.o.swapfile = false
 
 local t = require("neovim_gpui.testing").start()
+local tree
 local ID = "file-tree"
 
 local dir = vim.fs.normalize(vim.fn.resolve(vim.fn.tempname()))
@@ -23,9 +24,44 @@ local function step(what)
   print("  " .. what)
 end
 
+-- File operations must update the tree themselves, so the watcher is muted
+-- (its events are dropped, as macOS sometimes does) until the last step, which
+-- needs it.
+local watcher_on = false
+local new_fs_event = vim.uv.new_fs_event
+vim.uv.new_fs_event = function()
+  local w = new_fs_event()
+  if not w then
+    return nil
+  end
+  return {
+    start = function(_, path, flags, cb)
+      return w:start(path, flags, function(...)
+        if watcher_on then
+          cb(...)
+        end
+      end)
+    end,
+    stop = function()
+      return w:stop()
+    end,
+    close = function()
+      return w:close()
+    end,
+  }
+end
+
+local function shown(key)
+  for _, r in ipairs(t:rows(tree)) do
+    if r.key == key then
+      return true
+    end
+  end
+  return false
+end
+
 require("gpui.file_tree").setup()
 t:show(ID)
-local tree
 t:wait(function()
   tree = t:models(ID)[1]
   return tree and #t:rows(tree) == 3
@@ -76,6 +112,33 @@ t:wait(function()
   return t:selected(tree) == dir .. "/new/n.txt"
 end)
 assert(vim.fn.filereadable(dir .. "/new/n.txt") == 1)
+assert(shown(dir .. "/new"), vim.inspect(t:outline(tree)))
+
+step("a new file in a new folder inside a loaded one")
+t:menu_click(tree, dir .. "/src/main.lua", "New file\u{2026}")
+t:answer("src/made/deeper/m.txt")
+t:wait(function()
+  return t:selected(tree) == dir .. "/src/made/deeper/m.txt"
+end)
+assert(shown(dir .. "/src/made"), vim.inspect(t:outline(tree)))
+
+step("a new folder in a new folder")
+t:menu_click(tree, dir .. "/b.txt", "New file\u{2026}")
+t:answer("made2/sub/")
+t:wait(function()
+  return t:selected(tree) == dir .. "/made2/sub"
+end)
+assert(shown(dir .. "/made2"), vim.inspect(t:outline(tree)))
+
+step("rename into a new folder in another loaded one")
+t:select(tree, dir .. "/c.txt")
+assert(t:key(ID, "r"))
+t:answer("src/moved/c.txt")
+t:wait(function()
+  return t:selected(tree) == dir .. "/src/moved/c.txt"
+end)
+assert(shown(dir .. "/src/moved"), vim.inspect(t:outline(tree)))
+assert(not shown(dir .. "/c.txt"), vim.inspect(t:outline(tree)))
 
 step("delete asks first")
 t:select(tree, dir .. "/b.txt")
@@ -85,23 +148,15 @@ assert(vim.fn.filereadable(dir .. "/b.txt") == 1, "cancel deleted it")
 assert(t:key(ID, "d"))
 t:answer(1)
 t:wait(function()
-  for _, r in ipairs(t:rows(tree)) do
-    if r.key == dir .. "/b.txt" then
-      return false
-    end
-  end
-  return true
+  return not shown(dir .. "/b.txt")
 end)
 assert(vim.fn.filereadable(dir .. "/b.txt") == 0)
 
-step("files made outside show up")
+step("files made outside show up (the watcher's on from here)")
+watcher_on = true
 vim.fn.writefile({}, dir .. "/outside.txt")
 t:wait(function()
-  for _, r in ipairs(t:rows(tree)) do
-    if r.key == dir .. "/outside.txt" then
-      return true
-    end
-  end
+  return shown(dir .. "/outside.txt")
 end)
 
 vim.fn.delete(dir, "rf")
