@@ -7,9 +7,14 @@
 //! completion words, message output) in the editor's font, laid out in cells
 //! and keeping its highlight colours.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
+use std::rc::Rc;
+
 use gpui::{Bounds, FontWeight, Hsla, Pixels, Point, SharedString, TextRun, point, px, size};
 use nvim_ui::redraw::{HlId, StyledChunk, styled_plain};
-use nvim_ui::ui::{Cell, GLOBAL_GRID, PopupmenuAnchor, UiState};
+use nvim_ui::ui::{Cell, GLOBAL_GRID, Message, PopupmenuAnchor, UiState};
 
 use super::{Builder, Item, TabHit, color, is_wide_char};
 use crate::theme::{RADIUS_PALETTE, RADIUS_POPOVER, RADIUS_ROW, RADIUS_SM, UiMetrics, alpha, mix};
@@ -393,7 +398,15 @@ fn count_rows(text: impl Iterator<Item = char>, width: usize) -> usize {
 /// The last `max_rows` rows of [`layout_words`], and how many rows it has
 /// in all, laying out only the lines those rows come from. A command's
 /// output can be one message of megabytes, drawn every frame.
-fn layout_tail(chunks: &[StyledChunk], width: usize, max_rows: usize) -> (Vec<Vec<Cell>>, usize) {
+///
+/// Counting all the rows scans the whole text, so it's done only with
+/// `count`; otherwise the total is `None`.
+fn layout_tail(
+    chunks: &[StyledChunk],
+    width: usize,
+    max_rows: usize,
+    count: bool,
+) -> (Vec<Vec<Cell>>, Option<usize>) {
     let width = width.max(2);
     // The text between two positions, as (chunk, byte) with `to` excluded.
     let text = |from: (usize, usize), to: (usize, usize)| {
@@ -444,9 +457,79 @@ fn layout_tail(chunks: &[StyledChunk], width: usize, max_rows: usize) -> (Vec<Ve
     let mut rows = layout_words(&tail, width);
     // The rows before `from`: those up to the newline before it, but for
     // the one that newline opens.
-    let total = rows.len() + count_rows(text((0, 0), from), width) - 1;
+    let total = count.then(|| rows.len() + count_rows(text((0, 0), from), width) - 1);
     rows.drain(..rows.len().saturating_sub(max_rows));
     (rows, total)
+}
+
+/// The toasts' last rows and row counts, kept between frames: counting a
+/// command's output of megabytes takes milliseconds, and it doesn't change
+/// while the toast shows. Holds the messages laid out in the last frame.
+#[derive(Clone, Default)]
+pub struct MessageRows(Rc<RefCell<Tails>>);
+
+/// Messages' last rows and row counts, by what they were laid out from.
+type Tails = HashMap<TailKey, (Vec<Vec<Cell>>, usize)>;
+
+/// What a toast's layout depends on. Output appended to a message keeps
+/// its serial, but adds to its length and changes its end.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+struct TailKey {
+    serial: u64,
+    bytes: usize,
+    end: u64,
+    width: usize,
+    max_rows: usize,
+}
+
+impl TailKey {
+    fn new(message: &Message, width: usize, max_rows: usize) -> Self {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        let mut left = 256;
+        for chunk in message.content.iter().rev() {
+            let text = chunk.text.as_bytes();
+            let take = text.len().min(left);
+            text[text.len() - take..].hash(&mut hasher);
+            chunk.hl.hash(&mut hasher);
+            left -= take;
+            if left == 0 {
+                break;
+            }
+        }
+        TailKey {
+            serial: message.serial,
+            bytes: message.content.iter().map(|c| c.text.len()).sum(),
+            end: hasher.finish(),
+            width,
+            max_rows,
+        }
+    }
+}
+
+impl MessageRows {
+    /// Start a frame: returns the last frame's layouts, to take the ones
+    /// still shown from.
+    fn begin(&self) -> Tails {
+        std::mem::take(&mut *self.0.borrow_mut())
+    }
+
+    /// [`layout_tail`] with the total, from `last` when it was laid out
+    /// then, and kept for the next frame.
+    fn layout(
+        &self,
+        last: &mut Tails,
+        message: &Message,
+        width: usize,
+        max_rows: usize,
+    ) -> (Vec<Vec<Cell>>, usize) {
+        let key = TailKey::new(message, width, max_rows);
+        let laid = last.remove(&key).unwrap_or_else(|| {
+            let (rows, total) = layout_tail(&message.content, width, max_rows, true);
+            (rows, total.unwrap_or(0))
+        });
+        self.0.borrow_mut().insert(key, laid.clone());
+        laid
+    }
 }
 
 impl Builder<'_> {
@@ -1405,6 +1488,8 @@ impl Builder<'_> {
     /// text in the editor's font, and a count when repeated.
     pub(super) fn messages(&mut self) {
         let ui = self.ui;
+        // Only what this frame lays out stays cached.
+        let mut last = self.message_rows.begin();
         if ui.messages.is_empty() {
             return;
         }
@@ -1432,7 +1517,9 @@ impl Builder<'_> {
             // Keep huge outputs (`:ls`, `:set all`) to their last lines, and
             // say how much was left out.
             let max_rows = (self.rows / 2).max(3);
-            let (mut rows, total) = layout_tail(&message.content, max_cols, max_rows);
+            let (mut rows, total) = self
+                .message_rows
+                .layout(&mut last, message, max_cols, max_rows);
             let mut hidden = 0;
             if total > max_rows {
                 hidden = total - max_rows + 1;
@@ -1532,7 +1619,7 @@ impl Builder<'_> {
             if rows.len() >= max_rows {
                 break;
             }
-            let (mut tail, _) = layout_tail(content, cols, max_rows - rows.len());
+            let (mut tail, _) = layout_tail(content, cols, max_rows - rows.len(), false);
             tail.append(&mut rows);
             rows = tail;
         }
@@ -1810,12 +1897,60 @@ mod tests {
             for width in [2, 3, 10, 80] {
                 let full = layout_words(chunks, width);
                 for max_rows in 1..=full.len() + 2 {
-                    let (tail, total) = layout_tail(chunks, width, max_rows);
+                    let (tail, total) = layout_tail(chunks, width, max_rows, true);
                     let want = &full[full.len().saturating_sub(max_rows)..];
-                    assert_eq!(total, full.len(), "{chunks:?} at {width}, {max_rows}");
+                    assert_eq!(total, Some(full.len()), "{chunks:?} at {width}, {max_rows}");
                     assert_eq!(tail, want, "{chunks:?} at {width}, {max_rows}");
+                    // The same rows without counting them all.
+                    let (uncounted, total) = layout_tail(chunks, width, max_rows, false);
+                    assert_eq!(total, None);
+                    assert_eq!(uncounted, want, "{chunks:?} at {width}, {max_rows}");
                 }
             }
         }
+    }
+
+    fn message(serial: u64, text: &str) -> Message {
+        Message {
+            kind: "shell_out".into(),
+            content: vec![chunk(text)],
+            id: None,
+            serial,
+            count: 1,
+            typed: true,
+        }
+    }
+
+    #[test]
+    fn message_rows_are_kept_while_shown() {
+        let cache = MessageRows::default();
+        let text = "line\n".repeat(100);
+        let mut msg = message(1, &text);
+        let mut last = cache.begin();
+        let (rows, total) = cache.layout(&mut last, &msg, 20, 5);
+        assert_eq!(total, 100);
+        assert_eq!(rows.len(), 5);
+        let key = TailKey::new(&msg, 20, 5);
+        // Laid out again from the cache: poison the entry to tell.
+        cache.0.borrow_mut().get_mut(&key).unwrap().1 = 7;
+        let mut last = cache.begin();
+        assert_eq!(cache.layout(&mut last, &msg, 20, 5).1, 7);
+        // Output appended under the same serial is laid out afresh.
+        msg.content.push(chunk("\nmore"));
+        let mut last = cache.begin();
+        let want = layout_words(&msg.content, 20).len();
+        assert_eq!(cache.layout(&mut last, &msg, 20, 5).1, want);
+        // So is another width.
+        let mut last = cache.begin();
+        let want = layout_words(&msg.content, 3).len();
+        assert_eq!(cache.layout(&mut last, &msg, 3, 5).1, want);
+        // And another message with the same serial and length.
+        let other = message(1, &"lone\n".repeat(100));
+        let mut last = cache.begin();
+        assert_eq!(cache.layout(&mut last, &other, 20, 5).1, 100);
+        // A frame keeps only what it laid out.
+        assert_eq!(cache.0.borrow().len(), 1);
+        drop(cache.begin());
+        assert!(cache.0.borrow().is_empty());
     }
 }

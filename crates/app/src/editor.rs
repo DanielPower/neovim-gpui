@@ -27,8 +27,8 @@ use nvim_ui::{
 use crate::input::{ALT_IS_META, escape_text, keystroke_to_nvim, mouse_modifiers};
 use crate::menu;
 use crate::renderer::{
-    FontSettings, Fonts, Frame, GridBox, Layout, Metrics, Strips, TabHit, box_at, build_frame,
-    build_grid_frame, hover_metrics, tabline_height,
+    FontSettings, Fonts, Frame, GridBox, Layout, MessageRows, Metrics, Strips, TabHit, box_at,
+    build_frame, build_grid_frame, hover_metrics, tabline_height,
 };
 
 /// The smallest font zooming out goes to, in points.
@@ -183,6 +183,8 @@ pub struct Editor {
     /// Room the plugins' notifications take at the bottom right (set by
     /// the workspace as it lays them out), above which messages stack.
     pub messages_inset: Rc<Cell<Pixels>>,
+    /// The toasts' layouts, kept from frame to frame.
+    message_rows: MessageRows,
     ui: UiState,
     config: SpawnConfig,
     /// The Neovim to start once this one has quit, instead of closing the
@@ -462,6 +464,7 @@ impl Editor {
             scroller: Scroller::default(),
             bounds: Rc::new(Cell::new(None)),
             messages_inset: Rc::new(Cell::new(px(0.))),
+            message_rows: MessageRows::default(),
             initial_area: viewport,
             _io_task: None,
             _subscriptions: subscriptions,
@@ -493,6 +496,7 @@ impl Editor {
         self.error = None;
         self.attached = false;
         self.nvim = None;
+        self.resizes.new_session();
         self.ui = UiState::new();
         self._io_task = Some(
             cx.spawn_in(window, async move |this, cx| match start.await {
@@ -1559,6 +1563,7 @@ impl Editor {
             strips: Strips::none(),
             messages_inset: px(0.),
             cmdline_below: false,
+            message_rows: Default::default(),
         };
         let frame = build_grid_frame(&self.ui, &self.metrics, grid, &layout, window)?;
         Some((grid, frame))
@@ -1674,26 +1679,27 @@ impl Editor {
             return;
         }
         self.requested_size = size;
-        if let Some(size) = self.resizes.send(size) {
-            self.send_resize(size, cx);
+        if let Some(resize) = self.resizes.send(size) {
+            self.send_resize(resize, cx);
         }
     }
 
     /// Ask Neovim for `size`, then for the size wanted by the time it
     /// answers if that has changed. Dragging a window edge changes the size
     /// every frame, and each resize makes Neovim redraw every grid.
-    fn send_resize(&mut self, size: (u64, u64), cx: &mut Context<Self>) {
+    fn send_resize(&mut self, resize: Resize, cx: &mut Context<Self>) {
         let Some(nvim) = self.nvim.clone() else {
-            self.resizes.done(None);
+            self.resizes.done(resize.session, None);
             return;
         };
+        let size = resize.size;
         cx.spawn(async move |this, cx| {
             if let Err(err) = nvim.ui_try_resize(size.0, size.1).await {
                 log::warn!("resize to {}x{} failed: {err}", size.0, size.1);
             }
             this.update(cx, |editor, cx| {
                 let wanted = editor.attached.then_some(editor.requested_size);
-                if let Some(next) = editor.resizes.done(wanted) {
+                if let Some(next) = editor.resizes.done(resize.session, wanted) {
                     editor.send_resize(next, cx);
                 }
             })
@@ -1710,25 +1716,50 @@ impl Editor {
 struct Resizes {
     /// The size asked for and not answered yet.
     in_flight: Option<(u64, u64)>,
+    /// Counts the Neovim sessions the window has had. A request belongs to
+    /// the session it was sent in, so one a Neovim we've left never answers
+    /// (it hangs after `:connect`) doesn't hold up the next one's.
+    session: u64,
+}
+
+/// A `nvim_ui_try_resize` to send, and the session it's for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Resize {
+    size: (u64, u64),
+    session: u64,
 }
 
 impl Resizes {
     /// The size to ask for now that `wanted` is wanted: none while another
     /// request is in flight.
-    fn send(&mut self, wanted: (u64, u64)) -> Option<(u64, u64)> {
+    fn send(&mut self, wanted: (u64, u64)) -> Option<Resize> {
         if self.in_flight.is_some() {
             return None;
         }
         self.in_flight = Some(wanted);
-        Some(wanted)
+        Some(Resize {
+            size: wanted,
+            session: self.session,
+        })
     }
 
-    /// The request in flight was answered: the size to ask for next, if the
-    /// size `wanted` now (none when detached) isn't the one just sent.
-    fn done(&mut self, wanted: Option<(u64, u64)>) -> Option<(u64, u64)> {
+    /// The request in flight in `session` was answered: the size to ask
+    /// for next, if the size `wanted` now (none when detached) isn't the
+    /// one just sent. An answer from an earlier session changes nothing.
+    fn done(&mut self, session: u64, wanted: Option<(u64, u64)>) -> Option<Resize> {
+        if session != self.session {
+            return None;
+        }
         let sent = self.in_flight.take();
         let wanted = wanted.filter(|w| sent != Some(*w))?;
         self.send(wanted)
+    }
+
+    /// The window moved to another Neovim: forget the request the last
+    /// one hasn't answered.
+    fn new_session(&mut self) {
+        self.session += 1;
+        self.in_flight = None;
     }
 }
 
@@ -1829,6 +1860,9 @@ async fn run(
         let Ok(next_size) = this.update(cx, |editor, cx| {
             editor.nvim = Some(next.clone());
             editor.attached = false;
+            // The new Neovim attaches at `requested_size`; resizes from
+            // here on go to it, whatever the last one left in flight.
+            editor.resizes.new_session();
             editor.ui = UiState::new();
             editor.timed_messages.clear();
             cx.emit(EditorEvent::Reattaching);
@@ -2156,6 +2190,7 @@ impl Render for Editor {
             strips,
             messages_inset: self.messages_inset.get(),
             cmdline_below: self.cmdline_below,
+            message_rows: self.message_rows.clone(),
         };
         hover_metrics(&self.ui, &self.metrics, &mut self.hover_metrics, window);
         let fonts = Fonts {
@@ -2533,22 +2568,55 @@ impl EntityInputHandler for Editor {
 
 #[cfg(test)]
 mod tests {
-    use super::Resizes;
+    use super::{Resize, Resizes};
+
+    fn sizes(r: Option<Resize>) -> Option<(u64, u64)> {
+        r.map(|r| r.size)
+    }
 
     #[test]
     fn resizes_keep_one_in_flight_and_send_the_last_size() {
         let mut r = Resizes::default();
-        assert_eq!(r.send((80, 24)), Some((80, 24)));
+        assert_eq!(sizes(r.send((80, 24))), Some((80, 24)));
         // A drag while the first is in flight sends nothing yet.
         assert_eq!(r.send((81, 24)), None);
         assert_eq!(r.send((82, 25)), None);
         // When it's answered, only the latest size goes.
-        assert_eq!(r.done(Some((82, 25))), Some((82, 25)));
+        assert_eq!(sizes(r.done(0, Some((82, 25)))), Some((82, 25)));
         // Nothing more once Neovim has the size wanted.
-        assert_eq!(r.done(Some((82, 25))), None);
-        assert_eq!(r.send((90, 30)), Some((90, 30)));
+        assert_eq!(r.done(0, Some((82, 25))), None);
+        assert_eq!(sizes(r.send((90, 30))), Some((90, 30)));
         // Detached meanwhile: nothing is sent, and the next size goes at once.
-        assert_eq!(r.done(None), None);
-        assert_eq!(r.send((91, 30)), Some((91, 30)));
+        assert_eq!(r.done(0, None), None);
+        assert_eq!(sizes(r.send((91, 30))), Some((91, 30)));
+    }
+
+    #[test]
+    fn resizes_after_connect_dont_wait_for_the_old_neovim() {
+        let mut r = Resizes::default();
+        // The old Neovim hangs and never answers this one.
+        let hung = r.send((80, 24)).unwrap();
+        assert_eq!(r.send((81, 24)), None);
+        // `:connect` moves the window to another Neovim.
+        r.new_session();
+        // Its first resize goes at once, tagged with the new session.
+        let first = r.send((100, 40)).unwrap();
+        assert_eq!(first.size, (100, 40));
+        assert_ne!(first.session, hung.session);
+        assert_eq!(r.send((101, 40)), None);
+        // Should the old one answer after all, it's dropped: nothing is
+        // sent, and the new session's request stays in flight.
+        assert_eq!(r.done(hung.session, Some((102, 40))), None);
+        assert_eq!(r.send((102, 40)), None);
+        // The new one's answer still sends the latest size.
+        let next = r.done(first.session, Some((102, 40))).unwrap();
+        assert_eq!(
+            next,
+            Resize {
+                size: (102, 40),
+                session: first.session
+            }
+        );
+        assert_eq!(r.done(next.session, Some((102, 40))), None);
     }
 }

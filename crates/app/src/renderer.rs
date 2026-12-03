@@ -31,7 +31,7 @@ mod chrome;
 mod floats;
 mod hover;
 mod strips;
-pub use chrome::{tab_names, tabline_height};
+pub use chrome::{MessageRows, tab_names, tabline_height};
 pub use hover::{Fonts, GridBox, box_at, grid_boxes, hover_metrics};
 pub use strips::Strips;
 
@@ -753,6 +753,8 @@ struct Builder<'a> {
     full_width: Pixels,
     /// See [`Layout::messages_inset`].
     messages_inset: Pixels,
+    /// See [`Layout::message_rows`].
+    message_rows: MessageRows,
 }
 
 /// How the editor is laid out this frame.
@@ -782,6 +784,8 @@ pub struct Layout {
     /// Whether the last frame put the command-line palette at the bottom of
     /// the editor, where it stays while it doesn't cover the cursor.
     pub cmdline_below: bool,
+    /// The toasts' layouts from the last frame (kept by the editor).
+    pub message_rows: MessageRows,
 }
 
 /// Build the frame for the current UI state.
@@ -832,6 +836,7 @@ pub fn build_frame(
         rows: rows as usize,
         full_width: layout.area.width,
         messages_inset: layout.messages_inset,
+        message_rows: layout.message_rows.clone(),
     };
     if layout.tabline_height > px(0.) {
         b.tabline(layout.tabline_height, layout.mouse);
@@ -949,6 +954,7 @@ pub fn build_grid_frame(
         rows: grid.height,
         full_width: layout.area.width,
         messages_inset: layout.messages_inset,
+        message_rows: layout.message_rows.clone(),
     };
     let origin = point(px(0.), px(0.));
     b.grid(grid_id, grid, origin);
