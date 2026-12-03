@@ -584,8 +584,14 @@ local function send_state()
     end
   end
   local buf = vim.api.nvim_get_current_buf()
+  -- What its tab calls it, for the window title of a buffer that isn't a file.
+  local tabs = require("neovim_gpui.tabs")
+  local ok, label = pcall(tabs.name, buf, vim.api.nvim_get_current_win())
+  local path_ok, path = pcall(tabs.path, buf)
   vim.rpcnotify(chan, state_method, {
     name = vim.api.nvim_buf_get_name(buf),
+    label = ok and type(label) == "string" and label or "",
+    path = path_ok and type(path) == "string" and path or "",
     buftype = vim.bo[buf].buftype,
     modified = vim.bo[buf].modified,
     cwd = vim.fn.getcwd(),
@@ -835,6 +841,13 @@ pub struct BufferState {
     /// Full path of the current buffer, or empty for an unnamed one.
     pub name: String,
     pub buftype: String,
+    /// What its buffer tab calls it (`sh`, `Git`, `menu.rs (index)`), from
+    /// the same rules as the tabs; empty if unknown.
+    pub label: String,
+    /// For a buffer that isn't a file, the file or folder on disk it stands
+    /// for (oil's folder, the work-tree file behind a revision, a
+    /// terminal's folder); empty if none. It may not exist.
+    pub path: String,
     pub modified: bool,
     pub cwd: String,
     /// Tab handles with a modified buffer in one of their windows.
@@ -858,6 +871,8 @@ impl BufferState {
         Some(BufferState {
             name: string("name"),
             buftype: string("buftype"),
+            label: string("label"),
+            path: string("path"),
             modified: get("modified").and_then(Value::as_bool).unwrap_or(false),
             cwd: string("cwd"),
             modified_tabs,
@@ -865,9 +880,47 @@ impl BufferState {
     }
 
     /// A window title: the file name, then its folder (with `~` for home).
+    /// A buffer that isn't a file (a terminal, a URL such as
+    /// `fugitive://...` or `oil://...`, or an unnamed special buffer such as
+    /// the quickfix list) gets its tab's name, then the folder its `path`
+    /// is in (a terminal's: that folder) if that's on disk, else the working
+    /// folder. Checking the disk is why callers should cache this.
     pub fn title(&self) -> String {
-        if self.buftype == "terminal" {
-            return "Terminal".into();
+        let home = std::env::var("HOME").unwrap_or_default();
+        let tilde = |dir: String| match dir.strip_prefix(&home) {
+            Some(rest) if !home.is_empty() && (rest.is_empty() || rest.starts_with('/')) => {
+                format!("~{rest}")
+            }
+            _ => dir,
+        };
+        let join = |file: String, dir: String| {
+            if dir.is_empty() {
+                file
+            } else {
+                format!("{file} \u{2014} {dir}")
+            }
+        };
+        let special = self.name.is_empty()
+            && !self.buftype.is_empty()
+            && !matches!(self.label.as_str(), "" | "[No Name]");
+        if self.buftype == "terminal" || is_url(&self.name) || special {
+            let label = match self.label.as_str() {
+                "" if self.buftype == "terminal" => "Terminal",
+                "" => &self.name,
+                label => label,
+            };
+            let on_disk = std::path::Path::new(&self.path);
+            let dir = if self.path.is_empty() || !on_disk.exists() {
+                self.cwd.clone()
+            } else if self.buftype == "terminal" {
+                self.path.clone()
+            } else {
+                on_disk
+                    .parent()
+                    .map(|d| d.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            };
+            return join(label.to_string(), tilde(dir));
         }
         if self.name.is_empty() {
             return "[No Name]".into();
@@ -881,17 +934,17 @@ impl BufferState {
             .parent()
             .map(|d| d.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let home = std::env::var("HOME").unwrap_or_default();
-        let dir = match dir.strip_prefix(&home) {
-            Some(rest) if !home.is_empty() => format!("~{rest}"),
-            _ => dir,
-        };
-        if dir.is_empty() {
-            file
-        } else {
-            format!("{file} \u{2014} {dir}")
-        }
+        join(file, tilde(dir))
     }
+}
+
+/// Whether a buffer name is a URL (`scheme://...`) rather than a path.
+fn is_url(name: &str) -> bool {
+    name.split_once("://").is_some_and(|(scheme, _)| {
+        let mut chars = scheme.chars();
+        chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+            && chars.all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c))
+    })
 }
 
 /// UI extensions to request in `nvim_ui_attach`. See `:help ui-option`.
@@ -1387,6 +1440,121 @@ mod tests {
         assert_eq!(config_disabled_extensions(&params), ["ext_messages"]);
         // An older runtime sent the config alone.
         assert!(config_disabled_extensions(&params[..1]).is_empty());
+    }
+
+    fn state(name: &str, buftype: &str, label: &str) -> BufferState {
+        let home = std::env::var("HOME").unwrap_or_default();
+        BufferState {
+            name: name.replace('~', &home),
+            buftype: buftype.into(),
+            label: label.into(),
+            cwd: format!("{home}/proj"),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn files_are_titled_by_name_and_folder() {
+        if std::env::var("HOME").map_or(true, |h| h.is_empty() || h == "/") {
+            return;
+        }
+        assert_eq!(
+            state("~/proj/src/lib.rs", "", "lib.rs").title(),
+            "lib.rs \u{2014} ~/proj/src"
+        );
+        assert_eq!(state("/etc/hosts", "", "").title(), "hosts \u{2014} /etc");
+        assert_eq!(state("", "", "[No Name]").title(), "[No Name]");
+    }
+
+    #[test]
+    fn urls_with_a_path_on_disk_are_titled_like_files() {
+        let tmp = std::env::temp_dir().join(format!("nvim-ui-title-{}", std::process::id()));
+        let app = tmp.join("proj/crates/app");
+        std::fs::create_dir_all(&app).unwrap();
+        let tmp_s = tmp.to_string_lossy().into_owned();
+        let t = |name: &str, buftype: &str, label: &str, path: &str| {
+            BufferState {
+                name: name.into(),
+                buftype: buftype.into(),
+                label: label.into(),
+                path: path.replace("$T", &tmp_s),
+                cwd: "/elsewhere".into(),
+                ..Default::default()
+            }
+            .title()
+        };
+        // oil's folder: the folder it's in.
+        assert_eq!(
+            t("oil:///x/", "acwrite", "app", "$T/proj/crates/app"),
+            format!("app \u{2014} {tmp_s}/proj/crates")
+        );
+        // A revision of a work-tree file that's gone: the working folder.
+        assert_eq!(
+            t(
+                "fugitive:///x/.git//0/gone.rs",
+                "",
+                "gone.rs (index)",
+                "$T/proj/gone.rs"
+            ),
+            "gone.rs (index) \u{2014} /elsewhere"
+        );
+        // A terminal: its own folder.
+        assert_eq!(
+            t("term://x//1:sh", "terminal", "sh", "$T/proj"),
+            format!("sh \u{2014} {tmp_s}/proj")
+        );
+        std::fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    #[test]
+    fn urls_and_terminals_are_titled_like_their_tabs() {
+        if std::env::var("HOME").map_or(true, |h| h.is_empty() || h == "/") {
+            return;
+        }
+        let t = |name, buftype, label| state(name, buftype, label).title();
+        assert_eq!(
+            t("fugitive:///w/proj/.git//", "nowrite", "Git"),
+            "Git \u{2014} ~/proj"
+        );
+        assert_eq!(
+            t(
+                "fugitive:///w/proj/.git//0/src/menu.rs",
+                "",
+                "menu.rs (index)"
+            ),
+            "menu.rs (index) \u{2014} ~/proj"
+        );
+        assert_eq!(
+            t(
+                "diffview:///panels/0/DiffviewFilePanel",
+                "nofile",
+                "Changed files"
+            ),
+            "Changed files \u{2014} ~/proj"
+        );
+        assert_eq!(
+            t("oil:///w/proj/src/", "acwrite", "src"),
+            "src \u{2014} ~/proj"
+        );
+        assert_eq!(
+            t("term://~/proj//42:sh", "terminal", "sh"),
+            "sh \u{2014} ~/proj"
+        );
+        // Before the runtime has named it.
+        assert_eq!(
+            t("term://~/proj//42:sh", "terminal", ""),
+            "Terminal \u{2014} ~/proj"
+        );
+        assert_eq!(
+            t("oil:///w/proj/", "acwrite", ""),
+            "oil:///w/proj/ \u{2014} ~/proj"
+        );
+        assert_eq!(
+            t("", "quickfix", "Quickfix list (References)"),
+            "Quickfix list (References) \u{2014} ~/proj"
+        );
+        assert_eq!(t("", "quickfix", ""), "[No Name]");
+        assert_eq!(t("", "nofile", "[No Name]"), "[No Name]");
     }
 
     #[test]

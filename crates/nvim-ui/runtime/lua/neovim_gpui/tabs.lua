@@ -388,6 +388,56 @@ local function window_title(win, buf)
   end
 end
 
+--- What `buf` is called on its tab, with the revision a tab always shows
+--- (`menu.rs (index)`). Shown in `win` without a tab (the quickfix list, a
+--- prompt, a side panel), it's the title its strip shows instead
+--- (`Quickfix list (References)`, `Changed files`). The window title uses
+--- it for buffers that aren't files (terminals, `fugitive://` and other
+--- URLs), so the two agree.
+function M.name(buf, win)
+  if win and api.nvim_win_is_valid(win) and api.nvim_buf_is_valid(buf) and not eligible(buf, win) then
+    local w = window_title(win, buf)
+    if w then
+      return w.desc and ("%s (%s)"):format(w.name, w.desc) or w.name
+    end
+  end
+  local t, hint, _, always = title(buf)
+  return (always and hint) and ("%s (%s)"):format(t, hint) or t
+end
+
+--- The file or folder on disk `buf` stands for, as its name says: a
+--- terminal's folder (`term://{cwd}//...`), the work-tree file behind a
+--- fugitive or diffview revision, the path of another `scheme:///path` URL
+--- (oil's folders). nil when the name says none. It may not exist. The
+--- window title puts its folder after the dash.
+function M.path(buf)
+  local name = api.nvim_buf_get_name(buf)
+  if vim.bo[buf].buftype == "terminal" then
+    local cwd = name:match("^term://(.-)//%d+:")
+    return cwd and cwd ~= "" and vim.fs.normalize(cwd) or nil
+  end
+  local scheme, rest = name:match("^(%a[%w+.-]*)://(.*)$")
+  local path, root
+  if not scheme or scheme == "git" then
+    return nil
+  elseif scheme == "fugitive" then
+    -- `fugitive://<root>/.git//<rev>/<path>`
+    local gitdir, tail = rest:match("^(.-)//(.*)$")
+    root = gitdir and gitdir:match("^(/.*)/%.git$")
+    path = tail and tail:match("^[^/]*/(.+)$")
+  elseif scheme == "diffview" then
+    -- `diffview://<root>/.git/<rev>/<path>`; a linked worktree's files
+    -- aren't under <root>.
+    local tail
+    root, tail = rest:match("^(/.-)/%.git/(.*)$")
+    path = tail and not vim.startswith(tail, "worktrees/") and tail:match("^[^/]+/(.+)$") or nil
+  elseif rest:sub(1, 1) == "/" then
+    local p = rest:gsub("/+$", "")
+    return p ~= "" and p or nil
+  end
+  return root and path and root .. "/" .. path or nil
+end
+
 -- Folders whose files get a label on their tabs when the tab page works in
 -- another one (git worktrees of one repo, say), longest first.
 local roots = {}

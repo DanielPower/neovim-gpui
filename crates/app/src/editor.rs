@@ -115,9 +115,9 @@ pub struct Editor {
     buffer_state: BufferState,
     /// What the window title, edited marker and document path were last set to.
     shown_title: Option<(String, bool, Option<std::path::PathBuf>)>,
-    /// What `shown_title` was worked out from: Neovim's title, the buffer's
-    /// name and type, and whether it's modified.
-    title_key: Option<(Option<String>, String, String, bool)>,
+    /// What `shown_title` was worked out from: Neovim's title and the
+    /// buffer state (name, type, tab label, path, folder, modified).
+    title_key: Option<(Option<String>, BufferState)>,
     /// The mouse pointer for where it is now.
     pointer: CursorStyle,
     /// Last cell a plain mouse move was reported in, for 'mousemoveevent'.
@@ -545,22 +545,15 @@ impl Editor {
     /// the current buffer. A user who sets 'title' gets Neovim's title.
     fn sync_title(&mut self, window: &mut Window) {
         let state = &self.buffer_state;
-        // Checking the path touches the disk, so only redo this when its
-        // inputs change.
-        if let Some((title, name, buftype, modified)) = &self.title_key
+        // Working out the title and the document path touches the disk, and
+        // this runs every frame, so only redo it when its inputs change.
+        if let Some((title, key)) = &self.title_key
             && *title == self.ui.title
-            && *name == state.name
-            && *buftype == state.buftype
-            && *modified == state.modified
+            && key == state
         {
             return;
         }
-        self.title_key = Some((
-            self.ui.title.clone(),
-            state.name.clone(),
-            state.buftype.clone(),
-            state.modified,
-        ));
+        self.title_key = Some((self.ui.title.clone(), state.clone()));
         // Neovim only sends a title when 'title' is set.
         let title = match &self.ui.title {
             Some(title) if !title.is_empty() => title.clone(),
