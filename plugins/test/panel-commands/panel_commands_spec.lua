@@ -56,7 +56,6 @@ local panels = {
   { cmd = "Problems", id = "problems", mod = "gpui.problems" },
   { cmd = "Registers", id = "registers", mod = "gpui.registers", opts = { system = false } },
   { cmd = "Tasks", id = "tasks", mod = "gpui.tasks" },
-  -- :Terminal close kills the selected terminal; :Terminal hide hides it.
   -- Its toggle (like VS Code's Ctrl+`) hides the panel when the terminal has
   -- the cursor, else focuses it.
   {
@@ -64,7 +63,6 @@ local panels = {
     id = "terminal",
     mod = "gpui.terminal",
     opts = { shell = { "sh" } },
-    close = "hide",
     in_view = function()
       t:wait(function()
         return widgets.terminal:view_win("term") ~= nil
@@ -113,12 +111,12 @@ for _, p in ipairs(panels) do
   is(run(p, "toggle"), { "hide" }, ":" .. p.cmd .. " toggle, showing")
 
   -- close hides it, and does nothing more.
-  is(run(p, p.close or "close"), { "hide" }, ":" .. p.cmd .. " " .. (p.close or "close"))
+  is(run(p, "close"), { "hide" }, ":" .. p.cmd .. " close")
   t:show(p.id, false)
 
   -- Completion offers the verbs with the panel's own subcommands.
   local subs = vim.fn.getcompletion(p.cmd .. " ", "cmdline")
-  for _, verb in ipairs({ "toggle", "close", p.close }) do
+  for _, verb in ipairs({ "toggle", "close" }) do
     assert(vim.tbl_contains(subs, verb), ":" .. p.cmd .. " completes " .. verb .. ": " .. vim.inspect(subs))
   end
   is(vim.fn.getcompletion(p.cmd .. " tog", "cmdline"), { "toggle" }, ":" .. p.cmd .. " completes a prefix")
@@ -143,15 +141,45 @@ is(run(panels[1], "close the file"), { "focus" }, ":AgentPanel close the file")
 is(sent, "close the file", "the prompt sent")
 agent.send = send
 
-step(":Terminal close still closes the selected terminal")
+step(":Terminal close hides the panel and leaves the terminal running")
 local term = require("gpui.terminal")
 t:wait(function()
   return #term.list() == 1
 end)
 vim.cmd("Terminal close")
+is(#term.list(), 1, "terminals after :Terminal close")
+
+step(":Terminal kill closes an idle terminal without asking")
+local asked = {}
+local confirm = vim.fn.confirm
+local answer = 2
+vim.fn.confirm = function(msg, choices)
+  asked[#asked + 1] = msg
+  return answer
+end
+vim.cmd("Terminal kill")
 t:wait(function()
   return #term.list() == 0
 end)
+is(asked, {}, "questions for an idle terminal")
+
+step(":Terminal kill asks first while a program runs, naming it")
+local busy = term.new({ cmd = { "sleep", "30" } })
+t:wait(function()
+  return require("neovim_gpui.process").terminal_busy(busy) ~= nil
+end)
+vim.cmd("Terminal kill")
+t:wait(function()
+  return #asked == 1
+end)
+is(asked, { "Stop sleep?" }, "the question")
+is(#term.list(), 1, "terminals after Cancel")
+answer = 1
+vim.cmd("Terminal kill")
+t:wait(function()
+  return #term.list() == 0
+end)
+vim.fn.confirm = confirm
 
 is(errors, {}, "no errors")
 print("panel_commands_spec: all passed")

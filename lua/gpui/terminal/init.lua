@@ -60,6 +60,27 @@ local function title(t)
   return t.name
 end
 
+-- Kill a terminal (the selected one by default) and close its tab, asking
+-- first while something other than the shell's prompt runs in it, as
+-- closing a busy terminal's editor tab does.
+local function kill(buf)
+  buf = buf or active
+  if not buf or not index_of(buf) then
+    return
+  end
+  local running = require("neovim_gpui.process").terminal_busy(buf)
+  if not running then
+    return M.close(buf)
+  end
+  -- Scheduled, so a click's RPC call doesn't wait on the answer.
+  vim.schedule(function()
+    local ok, answer = pcall(vim.fn.confirm, ("Stop %s?"):format(running), "&Stop\n&Cancel", 1)
+    if ok and answer == 1 and index_of(buf) then
+      M.close(buf)
+    end
+  end)
+end
+
 local function render()
   if not widget then
     return
@@ -122,14 +143,14 @@ local function render()
       M.select(tonumber(args.key))
     end,
     on_close = function(args)
-      M.close(tonumber(args.key))
+      kill(tonumber(args.key))
     end,
     actions = {
       gui.button({ icon = "plus", tooltip = "New terminal", on_click = function()
         M.new()
       end }),
       gui.button({ icon = "trash-2", tooltip = "Kill terminal", on_click = function()
-        M.close()
+        kill()
       end }),
     },
     body,
@@ -430,13 +451,10 @@ function M.setup(opts)
         M.new({ cmd = rest ~= "" and rest or nil })
       end,
       toggle = M.toggle,
-      -- Here close kills the selected terminal (the panel hides after the
-      -- last one), as it always has; hide hides the panel.
-      close = function()
-        M.close()
-      end,
-      hide = function()
-        widget:hide()
+      -- Kill the selected terminal (the panel hides after the last one),
+      -- asking first while something runs in it.
+      kill = function()
+        kill()
       end,
       next = function()
         M.step(1)
@@ -445,7 +463,7 @@ function M.setup(opts)
         M.step(-1)
       end,
     },
-    desc = "The terminal panel: focus it, or new [cmd], toggle, hide, close (the terminal), next, prev",
+    desc = "The terminal panel: focus it, or new [cmd], toggle, close, kill (the selected terminal), next, prev",
   })
 end
 

@@ -45,10 +45,9 @@ subcommands, keys and options (`:help :Problems`, `:help :Terminal`, ...).
 Every panel's command works the same way: `:FileTree` (bare) focuses the
 panel, showing its dock; `:FileTree toggle` shows it, or hides it when it's
 showing; and `:FileTree close` hides it. Tab completes these with the
-panel's own subcommands, listed below. Two differ: `:Terminal close`
-closes the selected terminal (`:Terminal hide` hides the panel, and
-`:Terminal toggle` focuses the terminal rather than only showing it), and
-`:Search` takes the text to search for, so `:Search toggle` searches for
+panel's own subcommands, listed below. `:Terminal toggle` focuses the
+terminal rather than only showing it, and `:Search` takes no verbs: its
+argument is the text to search for, so `:Search toggle` searches for
 "toggle".
 
 ## File tree
@@ -152,9 +151,10 @@ panel is wide and along the top when it's narrow.
 the terminal has focus (so does `:q`). Ctrl+W k (or h, l) leaves it for the
 editor or the dock that way, even while you type; Ctrl+W . sends Ctrl+W to
 the shell. `:Terminal` focuses it,
-`:Terminal new [cmd]` starts another, `:Terminal close` closes the
-selected one, `:Terminal next|prev` switches, `:Terminal toggle` does what
-`` Ctrl+` `` does, and `:Terminal hide` hides the panel. A
+`:Terminal new [cmd]` starts another, `:Terminal kill` kills the
+selected one (asking first while a program runs in it, as the tab's ×
+does), `:Terminal next|prev` switches, `:Terminal toggle` does what
+`` Ctrl+` `` does, and `:Terminal close` hides the panel. A
 terminal closes when its process exits, unless `close_on_exit = false`
 (also per terminal: `require("gpui.terminal").new({ cmd = ...,
 close_on_exit = false })`). A click keeps typing going to the shell;
