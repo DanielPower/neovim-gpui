@@ -9,12 +9,11 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
 use gpui::{Bounds, FontWeight, Hsla, Pixels, Point, SharedString, TextRun, point, px, size};
 use nvim_ui::redraw::{HlId, StyledChunk, styled_plain};
-use nvim_ui::ui::{Cell, GLOBAL_GRID, PopupmenuAnchor, UiState};
+use nvim_ui::ui::{Cell, GLOBAL_GRID, MessageText, PopupmenuAnchor, UiState};
 
 use super::{Builder, Item, TabHit, color, is_wide_char};
 use crate::theme::{RADIUS_PALETTE, RADIUS_POPOVER, RADIUS_ROW, RADIUS_SM, UiMetrics, alpha, mix};
@@ -490,34 +489,24 @@ enum RowsOf {
 }
 
 /// What a message's layout depends on. Output appended to a message keeps
-/// its serial, but adds to its length and changes its end.
+/// its serial but changes its text's version; a message that replaces
+/// another, or one from a Neovim started again (whose serials and
+/// `:messages` counts start over), has a version no text had before. So
+/// the same version is always the same text.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 struct TailKey {
     of: RowsOf,
-    bytes: usize,
-    end: u64,
+    /// [`MessageText::version`].
+    version: u64,
     width: usize,
     max_rows: usize,
 }
 
 impl TailKey {
-    fn new(of: RowsOf, content: &[StyledChunk], width: usize, max_rows: usize) -> Self {
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        let mut left = 256;
-        for chunk in content.iter().rev() {
-            let text = chunk.text.as_bytes();
-            let take = text.len().min(left);
-            text[text.len() - take..].hash(&mut hasher);
-            chunk.hl.hash(&mut hasher);
-            left -= take;
-            if left == 0 {
-                break;
-            }
-        }
+    fn new(of: RowsOf, content: &MessageText, width: usize, max_rows: usize) -> Self {
         TailKey {
             of,
-            bytes: content.iter().map(|c| c.text.len()).sum(),
-            end: hasher.finish(),
+            version: content.version(),
             width,
             max_rows,
         }
@@ -537,7 +526,7 @@ impl MessageRows {
     fn layout(
         &self,
         of: RowsOf,
-        content: &[StyledChunk],
+        content: &MessageText,
         width: usize,
         max_rows: usize,
         count: bool,
@@ -1984,6 +1973,9 @@ mod tests {
         cache.begin();
         let want = layout_words(&msg.content, 3).len();
         assert_eq!(toast(&cache, &msg, 3, 5).1, want);
+        // And another height.
+        cache.begin();
+        assert_eq!(toast(&cache, &msg, 3, 7).0, 7);
         // And another message with the same serial and length.
         let other = message(1, &"lone\n".repeat(100));
         cache.begin();
@@ -2001,9 +1993,9 @@ mod tests {
         let cache = MessageRows::default();
         // One long line, as `:messages` shows a minified file or a progress
         // line: the case that's slow to wrap.
-        let mut content = vec![chunk(&"word ".repeat(400))];
+        let mut content: MessageText = [chunk(&"word ".repeat(400))].into_iter().collect();
         let of = RowsOf::History { show: 1, entry: 0 };
-        let rows = |cache: &MessageRows, content: &[StyledChunk], width| {
+        let rows = |cache: &MessageRows, content: &MessageText, width| {
             text(&cache.layout(of, content, width, 10, false).0)
         };
         cache.begin();
@@ -2032,5 +2024,106 @@ mod tests {
         cache.begin();
         cache.layout(again, &content, 30, 10, false);
         assert!(cache.0.borrow().last.len() == 1 && cache.0.borrow().now.contains_key(&key));
+    }
+
+    /// Every way a message's text changes, or another message takes its
+    /// place, as `UiState` does it: the toast is laid out afresh, never
+    /// from what the cache kept for the text it had before.
+    #[test]
+    fn message_rows_follow_every_change_to_the_messages() {
+        use nvim_ui::redraw::RedrawEvent;
+        let show =
+            |kind: &str, t: &str, replace_last, append, id: Option<i64>| RedrawEvent::MsgShow {
+                kind: kind.into(),
+                content: vec![chunk(t)],
+                replace_last,
+                history: true,
+                append,
+                id: id.map(Into::into),
+                trigger: String::new(),
+            };
+        let cache = MessageRows::default();
+        // Lays out the newest message as `messages` does, checks it against
+        // laying it out from scratch, and says whether it came from the
+        // cache (whose entry is poisoned after each frame to tell).
+        let frame = |ui: &UiState| -> bool {
+            cache.begin();
+            let msg = ui.messages.last().unwrap();
+            let of = RowsOf::Toast(msg.serial);
+            let (rows, total) = cache.layout(of, &msg.content, 20, 5, true);
+            let key = TailKey::new(of, &msg.content, 20, 5);
+            let hit = total == Some(usize::MAX);
+            if !hit {
+                assert_eq!(
+                    (rows, total),
+                    layout_tail(&msg.content, 20, 5, true),
+                    "{msg:?}"
+                );
+            }
+            cache.0.borrow_mut().now.get_mut(&key).unwrap().1 = Some(usize::MAX);
+            hit
+        };
+        let mut ui = UiState::new();
+        ui.apply(show("shell_out", "line 0\n", false, false, None));
+        assert!(!frame(&ui));
+        // Nothing changed: from the cache.
+        assert!(frame(&ui));
+        assert!(frame(&ui));
+        // Output appended, a line at a time.
+        for i in 1..20 {
+            ui.apply(show("shell_out", &format!("line {i}\n"), false, true, None));
+            assert!(!frame(&ui));
+            assert!(frame(&ui));
+        }
+        ui.apply(RedrawEvent::Flush);
+        // Lines of one command merged into one message.
+        ui.apply(show("", "a", false, false, None));
+        assert!(!frame(&ui));
+        ui.apply(show("", "b", false, false, None));
+        assert!(!frame(&ui));
+        ui.apply(RedrawEvent::Flush);
+        // Replaced by the next one, and by one with the same id.
+        ui.apply(show("echo", "x", true, false, None));
+        assert!(!frame(&ui));
+        ui.apply(show("echo", "1/3", false, false, Some(7)));
+        assert!(!frame(&ui));
+        ui.apply(show("echo", "2/3", false, false, Some(7)));
+        assert!(!frame(&ui));
+        // Cleared, and the same text shown again.
+        ui.apply(RedrawEvent::MsgClear);
+        ui.apply(show("echo", "2/3", false, false, None));
+        assert!(!frame(&ui));
+        // Neovim started again: its serials start over, so its first
+        // message has a serial the cache may still hold, with the same
+        // length of text.
+        let mut ui = UiState::new();
+        ui.apply(show("echo", "first", false, false, None));
+        assert!(!frame(&ui));
+        let mut ui = UiState::new();
+        ui.apply(show("echo", "fir5t", false, false, None));
+        assert!(!frame(&ui));
+        // And `:messages` shown again in a new Neovim: the same entry and
+        // show count, another text.
+        let history = |ui: &UiState| {
+            cache.begin();
+            let (_, content) = &ui.message_history.as_ref().unwrap()[0];
+            let of = RowsOf::History {
+                show: ui.message_history_serial,
+                entry: 0,
+            };
+            text(&cache.layout(of, content, 20, 5, false).0)
+        };
+        let mut ui = UiState::new();
+        ui.apply(RedrawEvent::MsgHistoryShow {
+            entries: vec![("echo".into(), vec![chunk("old")])],
+            prev_cmd: false,
+        });
+        assert_eq!(history(&ui), ["old"]);
+        let mut ui = UiState::new();
+        ui.apply(RedrawEvent::MsgHistoryShow {
+            entries: vec![("echo".into(), vec![chunk("new")])],
+            prev_cmd: false,
+        });
+        assert_eq!(history(&ui), ["new"]);
     }
 }
