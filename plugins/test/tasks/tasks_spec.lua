@@ -678,6 +678,8 @@ panel.setup({
     -- Problems in batches of 200, a little apart: 2,000 and 20,000.
     { name = "many10", cmd = many_cmd(10) },
     { name = "many100", cmd = many_cmd(100) },
+    -- One line in four chunks.
+    { name = "pieces", cmd = "printf 'src/lib.rs:'; sleep 0.05; printf '2:1: '; sleep 0.05; printf 'error: slow'; sleep 0.05; echo" },
   },
   sources = {},
   kill_after = 300,
@@ -702,6 +704,13 @@ wait_done("user:interleave")
 local r = state.runs["user:interleave"]
 eq(#r.items, 1, "the stderr line was parsed on its own", r.items)
 eq(r.items[1].lnum, 1)
+
+vim.cmd("Tasks run user:pieces")
+wait_done("user:pieces")
+r = state.runs["user:pieces"]
+eq(#r.items, 1, "a line that came in pieces is parsed whole", r.items)
+eq(r.items[1].message, "slow")
+check(vim.tbl_contains(t:log(r.log), "src/lib.rs:2:1: error: slow"), "and shown once, whole", t:log(r.log))
 
 vim.cmd("Tasks run user:flood")
 wait_done("user:flood", 30000)

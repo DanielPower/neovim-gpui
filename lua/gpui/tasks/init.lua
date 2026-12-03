@@ -521,7 +521,21 @@ end
 -- whole, as it may be cargo's JSON, shown as its rendered text instead.
 local function on_output(r, data, stream)
   stream = stream or "stdout"
-  local text = (r.line[stream] or "") .. data
+  local held = r.line[stream] or ""
+  if held ~= "" and not data:find("\n", 1, true) then
+    -- More of a line that's begun: kept in pieces until it ends, so a long
+    -- one (a progress bar) isn't copied again with each chunk.
+    local more = r.more[stream] or {}
+    r.more[stream] = more
+    more[#more + 1] = data
+    if (r.shown[stream] or 0) > 0 then
+      r.shown[stream] = r.shown[stream] + #data
+      append(r, data)
+    end
+    return
+  end
+  local text = held .. table.concat(r.more[stream] or {}) .. data
+  r.more[stream] = nil
   local shown = r.shown[stream] or 0
   local out = {}
   local from = 1
@@ -643,7 +657,7 @@ start = function(task, args)
   r.log:clear()
   r.items, r.items_stale = {}, false
   r.parser = parse.new(task.cwd)
-  r.line, r.shown = {}, {}
+  r.line, r.more, r.shown = {}, {}, {}
   r.running, r.finished, r.stopped, r.error = true, false, false, nil
   r.in_terminal = nil
   r.code, r.signal, r.duration = nil, nil, nil

@@ -77,9 +77,10 @@ end,
 ## What it does for you
 
 **Output never holds Neovim up.** Output is read in the background and
-handed to your callbacks at most 256 KB per turn of Neovim's event loop,
-so a click (the user pressing Stop) is handled between two batches
-however much output is waiting. When more than 1 MB is waiting the
+handed to your callbacks in pieces of at most 16 KB, until 8 ms or
+256 KB per turn of Neovim's event loop, so typing and a click (the user
+pressing Stop) are handled between two batches however much output is
+waiting, and however slow your callbacks are. When more than 1 MB is waiting the
 program is made to wait for us, as a terminal would, rather than filling
 Neovim's memory. Every line still reaches `on_line`, about a microsecond
 each plus what your function does: a program that prints ten million lines

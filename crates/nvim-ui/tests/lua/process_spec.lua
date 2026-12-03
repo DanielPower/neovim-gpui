@@ -152,7 +152,7 @@ test("a command that can't start ends with an error", function()
 end)
 
 test("a flood is read in batches, keeps the loop free, and sends a bounded log", function()
-  local count = 0
+  local count, bytes = 0, 0
   local started = vim.uv.now()
   local log = gui.log_model()
   local shows, show = 0, log.flush
@@ -162,21 +162,30 @@ test("a flood is read in batches, keeps the loop free, and sends a bounded log",
   end
   local job = gui.run({ "sh", "-c", "head -c 30000000 /dev/zero | tr '\\0' 'x' | fold -w 100" }, {
     log = log,
-    on_line = function()
+    on_line = function(line)
       count = count + 1
+      bytes = bytes + #line + 1
     end,
   })
   -- How long each callback the flood puts on the main loop runs, entry to
-  -- exit (draining output, the log's ticks): a busy loop or a blocking wait
-  -- in one freezes the UI, but the machine stalling the process between
-  -- them (macOS CI does, for 100 ms and more) isn't ours. A stall that
-  -- lands inside a callback does count: CI hasn't shown one.
-  local maxcb, schedule = 0, vim.schedule
+  -- exit (draining output, the log's ticks), and how many bytes of lines
+  -- it handed over: a busy loop or a blocking wait in one freezes the UI,
+  -- but the machine stalling the process between them (macOS CI does, for
+  -- 100 ms and more) isn't ours. Each turn stops handing output over after
+  -- 8 ms, so one that took 250 ms either did too much (many bytes) or was
+  -- stalled itself (few): the numbers say which.
+  local slow = { ms = 0 }
+  local most, calls, schedule = 0, 0, vim.schedule
   vim.schedule = function(fn)
     return schedule(function()
-      local t0 = vim.uv.hrtime()
+      local t0, b0 = vim.uv.hrtime(), bytes
       fn()
-      maxcb = math.max(maxcb, (vim.uv.hrtime() - t0) / 1e6)
+      local ms, b = (vim.uv.hrtime() - t0) / 1e6, bytes - b0
+      calls = calls + 1
+      most = math.max(most, b)
+      if ms > slow.ms then
+        slow = { ms = ms, bytes = b }
+      end
     end)
   end
   local res = job:wait(60000)
@@ -184,7 +193,10 @@ test("a flood is read in batches, keeps the loop free, and sends a bounded log",
   local elapsed = vim.uv.now() - started
   eq(res and res.code, 0)
   eq(count, 300000, "every line")
-  check(maxcb < 250, "the loop stayed free", maxcb)
+  local cbs = { slowest = slow, most_bytes = most, callbacks = calls }
+  check(slow.ms < 250, "the loop stayed free", cbs)
+  -- 256 KB a turn at most, and the line it ends in.
+  check(most <= 256 * 1024 + 101, "each turn hands over a bounded share", cbs)
   t:flush()
   -- Its budget (1 MB), then at most the last 64 KB (and a "… not shown …"
   -- line) each time it shows what it held: once a second for as long as
@@ -245,6 +257,47 @@ test("the queue keeps every chunk, in order, through pause and resume", function
   eq(bytes, total, "every byte")
   eq(table.concat(got.stdout) == table.concat(sent.stdout), true, "stdout whole and in order")
   eq(table.concat(got.stderr) == table.concat(sent.stderr), true, "stderr whole and in order")
+end)
+
+test("a slow on_output gets small pieces, and the loop a turn every 8 ms", function()
+  -- Each call spins 5 ms: a turn makes a second call (5 ms in, under the
+  -- 8 ms slice) and no third (a stall can make it stop after one). Chunks bigger than a piece (16 KB) are cut.
+  local got, sizes = {}, {}
+  local per_turn, most = 0, 0
+  local job = gui.run({ "cat" }, {
+    stdin = true,
+    on_output = function(data)
+      got[#got + 1] = data
+      sizes[#sizes + 1] = #data
+      per_turn = per_turn + 1
+      local t0 = vim.uv.hrtime()
+      while vim.uv.hrtime() - t0 < 5e6 do
+      end
+    end,
+  })
+  local schedule = vim.schedule
+  vim.schedule = function(fn)
+    return schedule(function()
+      per_turn = 0
+      fn()
+      most = math.max(most, per_turn)
+    end)
+  end
+  local sent = {}
+  for n = 1, 8 do
+    local data = ("%03d:"):format(n) .. string.rep(string.char(97 + n), 50000) .. "\n"
+    sent[#sent + 1] = data
+    job.readers.stdout(nil, data)
+  end
+  vim.wait(5000, function()
+    return job.waiting == 0
+  end, 10)
+  vim.schedule = schedule
+  job:write(nil)
+  eq(job:wait(5000).code, 0, "it finished")
+  eq(table.concat(got) == table.concat(sent), true, "whole and in order")
+  check(math.max(unpack(sizes)) <= 16 * 1024, "pieces of 16 KB at most", sizes)
+  check(most > 0 and most <= 2, "two pieces a turn at most", most)
 end)
 
 test("a 20 MB flood arrives whole", function()
