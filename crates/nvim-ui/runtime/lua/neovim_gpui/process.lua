@@ -91,24 +91,28 @@ local function exists(pid)
   return ok == 0 or name == "EPERM"
 end
 
+-- /proc/<pid>/stat's fields after the name (Linux): [1] is the state
+-- (field 3 of the file), [3] the process group, [6] the terminal's
+-- foreground group, [20] the start time. nil when it's gone.
+local function stat(pid)
+  local f = io.open("/proc/" .. pid .. "/stat", "r")
+  if not f then
+    return nil
+  end
+  local line = f:read("*l") or ""
+  f:close()
+  local rest = line:match("^.*%)%s+(.*)$")
+  return rest and vim.split(rest, " ", { plain = true }) or nil
+end
+
 -- Who a pid is, so a number reused by a new process isn't mistaken for one
 -- we found: its start time on Linux, its name elsewhere. nil when it's
 -- gone (or a zombie).
 local function lookup(pid)
   if is_linux then
-    local f = io.open("/proc/" .. pid .. "/stat", "r")
-    if not f then
-      return nil
-    end
-    local stat = f:read("*l") or ""
-    f:close()
-    local rest = stat:match("^.*%)%s+(.*)$")
-    if not rest then
-      return nil
-    end
-    local fields = vim.split(rest, " ", { plain = true })
+    local fields = stat(pid)
     -- fields[1] is the state (field 3 of the file); the start time is 22.
-    if fields[1] == "Z" or fields[1] == "X" then
+    if not fields or fields[1] == "Z" or fields[1] == "X" then
       return nil
     end
     return fields[20]
@@ -140,6 +144,128 @@ end
 
 local function kill(pid, sig)
   pcall(uv.kill, pid, sig)
+end
+
+--- A process's name: from /proc on Linux; elsewhere from nvim_get_proc,
+--- which runs ps, unless `opts.ps` is false (then nil).
+function M.name(pid, opts)
+  if is_linux then
+    local f = io.open("/proc/" .. pid .. "/comm", "r")
+    if f then
+      local name = f:read("*l")
+      f:close()
+      return name ~= "" and name or nil
+    end
+    return nil
+  end
+  if opts and opts.ps == false then
+    return nil
+  end
+  local ok, p = pcall(api.nvim_get_proc, pid)
+  return ok and type(p) == "table" and p.name or nil
+end
+
+local function base(path)
+  return (vim.fs.basename(path:gsub("\\", "/")):gsub("%.[eE][xX][eE]$", ""))
+end
+
+--- The program a command line runs: its first word that isn't `env`, one
+--- of env's flags or a `NAME=value`, without its folder or `.exe`, nor a
+--- plugin's marker after it (toggleterm's `zsh;#toggleterm#1`). "env" when
+--- that's all there is, nil for none.
+function M.command_name(cmd)
+  local env
+  cmd = (cmd or ""):gsub(";#%w+#%d+%s*$", "")
+  for word in cmd:gmatch("%S+") do
+    if word:match("^[%a_][%w_]*=") or (env and word:match("^%-")) then
+      -- `FOO=1` or one of env's flags: not the command.
+    elseif base(word) == "env" and not env then
+      env = true
+    else
+      return base(word)
+    end
+  end
+  return env and "env" or nil
+end
+
+local SHELLS = {
+  sh = true,
+  bash = true,
+  zsh = true,
+  fish = true,
+  dash = true,
+  ksh = true,
+  mksh = true,
+  csh = true,
+  tcsh = true,
+  nu = true,
+  xonsh = true,
+  elvish = true,
+  ion = true,
+  pwsh = true,
+  powershell = true,
+  cmd = true,
+}
+
+-- The program a terminal's job runs, from its command line: `sh -c prog`
+-- runs prog (and `:term env FOO=1 python3` python3, as its tab says).
+local function terminal_program(argv)
+  if argv[1] and SHELLS[base(argv[1])] and #argv >= 3 and argv[#argv - 1]:match("^[-/]") then
+    return M.command_name(argv[#argv])
+  end
+  return M.command_name(table.concat(argv, " "))
+end
+
+-- What a shell at `pid` runs in the foreground, by name, or nil at its
+-- prompt. On Linux: the terminal's foreground process group, when it isn't
+-- the shell's own, so background children (`cmd &`, a prompt's gitstatusd)
+-- don't count. Elsewhere: any child that's alive (found without ps; ps
+-- names it). A shell started from it is looked into the same way.
+local function shell_foreground(pid, depth)
+  if is_linux then
+    local fields = stat(pid)
+    local pgrp, fg = fields and tonumber(fields[3]), fields and tonumber(fields[6])
+    if not fg or fg <= 0 or fg == pgrp then
+      return nil
+    end
+    local name = M.name(fg)
+    if name and SHELLS[base(name)] and (depth or 0) < 3 then
+      return shell_foreground(fg, (depth or 0) + 1)
+    end
+    return name or "the running program"
+  end
+  for _, c in ipairs(children(pid)) do
+    if exists(c) then
+      local name = M.name(c)
+      -- A shell the job's shell started (toggleterm's `zsh -c 'zsh;…'`):
+      -- what runs in it.
+      if name and SHELLS[base(name)] and (depth or 0) < 3 then
+        return shell_foreground(c, (depth or 0) + 1)
+      end
+      return name or "the running program"
+    end
+  end
+  return nil
+end
+
+--- What closing terminal buffer `buf` would stop, by name ("python3"), or
+--- nil when there's nothing: its job has exited, or it's a shell at its
+--- prompt. A program other than a shell (`:term python3`) counts until it
+--- exits. Cheap: /proc on Linux, and no ps unless there's something to
+--- name.
+function M.terminal_busy(buf)
+  local chan = vim.bo[buf].channel
+  if not chan or chan <= 0 or vim.fn.jobwait({ chan }, 0)[1] ~= -1 then
+    return nil
+  end
+  local ok, info = pcall(api.nvim_get_chan_info, chan)
+  local argv = ok and info.argv or {}
+  local pid = vim.b[buf].terminal_job_pid
+  local prog = terminal_program(argv)
+  if prog and not SHELLS[prog] then
+    return prog
+  end
+  return pid and shell_foreground(pid) or nil
 end
 
 -- Whether a pid is still running as the process we noted. The job's own

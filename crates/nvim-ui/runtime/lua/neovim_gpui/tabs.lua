@@ -314,18 +314,7 @@ local function terminal_title(buf, name)
     return t, dir
   end
   local num = name:match(";#toggleterm#(%d+)$")
-  local label, env
-  for word in ((cmd or ""):gsub(";#%w+#%d+$", "")):gmatch("%S+") do
-    if word:match("^[%a_][%w_]*=") or (env and word:match("^%-")) then
-      -- `FOO=1` or one of env's flags: not the command.
-    elseif vim.fs.basename(word) == "env" and not env then
-      env = true
-    else
-      label = vim.fs.basename(word)
-      break
-    end
-  end
-  label = label or (env and "env") or "Terminal"
+  local label = require("neovim_gpui.process").command_name(cmd) or "Terminal"
   return num and ("%s #%s"):format(label, num) or label, dir
 end
 
@@ -695,7 +684,8 @@ end
 
 --- Close the tab of `buf` (default: the current buffer) in `win` (default:
 --- the current window). Unsaved changes to a buffer no other tab shows ask
---- whether to save first.
+--- whether to save first, and so does a terminal running something: a
+--- shell with a program running in it, or a program that hasn't exited.
 function M.close(buf, win)
   win = win or api.nvim_get_current_win()
   buf = buf or api.nvim_win_get_buf(win)
@@ -740,8 +730,22 @@ function M.close(buf, win)
         finish(true)
       end
     end)
+  elseif bt == "terminal" then
+    -- Only when closing the tab deletes the buffer.
+    local running = config().tabs_close ~= "hide" and not listed_elsewhere(buf, win) and require("neovim_gpui.process").terminal_busy(buf)
+    if not running then
+      return finish(true)
+    end
+    -- Like Neovim's E89, but asked rather than refused. Scheduled like the
+    -- unsaved-file question above.
+    vim.schedule(function()
+      local ok, answer = pcall(vim.fn.confirm, ("Stop %s?"):format(running), "&Stop\n&Cancel", 1)
+      if ok and answer == 1 and api.nvim_buf_is_valid(buf) then
+        finish(true)
+      end
+    end)
   else
-    finish(bt == "terminal")
+    finish(false)
   end
 end
 

@@ -845,6 +845,153 @@ fn buffer_tabs_follow_edits_moves_splits_and_closes() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Closing a terminal's tab asks first while something runs in it (#84):
+/// not for a shell at its prompt, nor once its job has exited.
+#[cfg(unix)]
+#[test]
+fn closing_a_busy_terminal_tab_asks_first() {
+    let Some(gui) = start() else { return };
+    gui.lua(
+        "vim.o.shell = 'sh'
+         _G.asked = {}
+         _G.answer = 2
+         vim.fn.confirm = function(msg) table.insert(asked, msg) return answer end",
+    );
+    let win = gui.lua("return vim.api.nvim_get_current_win()");
+    let open = |cmd: &str| {
+        gui.lua(&format!(
+            "vim.cmd({cmd:?}) return vim.api.nvim_get_current_buf()"
+        ))
+    };
+    let close = |buf: &Value| {
+        gui.call("_tab", vec!["close".into(), buf.clone(), win.clone()]);
+        gui.lua("vim.wait(50)");
+    };
+    let valid = |buf: &Value| {
+        gui.call_lua("return vim.api.nvim_buf_is_valid(...)", vec![buf.clone()])
+            == Value::from(true)
+    };
+    let asked = || gui.lua("return asked");
+    // Send a line to a terminal's shell, and wait until `cond` holds.
+    let run = |buf: &Value, line: &str, cond: &str| {
+        gui.call_lua(
+            &format!(
+                "local buf = ...
+                 local process = require('neovim_gpui.process')
+                 local pid = vim.b[buf].terminal_job_pid
+                 vim.api.nvim_chan_send(vim.bo[buf].channel, {line:?})
+                 return vim.wait(5000, function() return {cond} end, 20)"
+            ),
+            vec![buf.clone()],
+        )
+    };
+
+    // A shell at its prompt closes without a word.
+    let idle = open("terminal");
+    gui.lua("vim.wait(300)");
+    close(&idle);
+    assert!(!valid(&idle), "idle shell closed");
+    assert_eq!(asked(), Value::Array(vec![]));
+
+    // A background job at the prompt (`cmd &`, a prompt's gitstatusd)
+    // isn't running in it. Linux tells them apart by the terminal's
+    // foreground process group; elsewhere any child counts.
+    #[cfg(target_os = "linux")]
+    {
+        let bg = open("terminal");
+        run(
+            &bg,
+            "sleep 30 &\n",
+            "#vim.api.nvim_get_proc_children(pid) > 0",
+        );
+        close(&bg);
+        assert!(!valid(&bg), "shell with a background job closed");
+        assert_eq!(asked(), Value::Array(vec![]));
+    }
+
+    // A shell running a program asks, naming it; Cancel keeps it running.
+    let busy = open("terminal");
+    run(&busy, "sleep 30\n", "process.terminal_busy(buf) ~= nil");
+    close(&busy);
+    assert_eq!(asked(), Value::Array(vec!["Stop sleep?".into()]));
+    assert!(valid(&busy), "Cancel keeps the terminal");
+    assert_eq!(
+        gui.call_lua(
+            "return vim.fn.jobwait({ vim.bo[...].channel }, 0)[1]",
+            vec![busy.clone()]
+        ),
+        Value::from(-1),
+        "and its job"
+    );
+    // Stop closes it, and the job with it.
+    let chan = gui.call_lua("return vim.bo[...].channel", vec![busy.clone()]);
+    gui.lua("answer = 1");
+    close(&busy);
+    assert!(!valid(&busy), "Stop closes the terminal");
+    assert_ne!(
+        gui.call_lua("return vim.fn.jobwait({ ... }, 2000)[1]", vec![chan]),
+        Value::from(-1),
+        "and stops its job"
+    );
+
+    // toggleterm starts `shell;#toggleterm#1`: the marker isn't a program,
+    // and the shell it starts is looked into.
+    gui.lua("asked = {} answer = 2");
+    let tt = gui.lua(
+        "vim.cmd.enew()
+         vim.fn.jobstart('sh;#toggleterm#1', { term = true })
+         return vim.api.nvim_get_current_buf()",
+    );
+    gui.lua("vim.wait(300)");
+    assert_eq!(
+        gui.call_lua(
+            "return require('neovim_gpui.process').terminal_busy(...)",
+            vec![tt.clone()]
+        ),
+        Value::Nil,
+        "idle toggleterm"
+    );
+    run(&tt, "sleep 30\n", "process.terminal_busy(buf) ~= nil");
+    close(&tt);
+    assert_eq!(asked(), Value::Array(vec!["Stop sleep?".into()]));
+    gui.lua("answer = 1");
+    close(&tt);
+    assert!(!valid(&tt), "Stop closes toggleterm's terminal");
+    // Idle, it closes without asking.
+    gui.lua("asked = {}");
+    let tt = gui.lua(
+        "vim.cmd.enew()
+         vim.fn.jobstart('sh;#toggleterm#1', { term = true })
+         return vim.api.nvim_get_current_buf()",
+    );
+    gui.lua("vim.wait(300)");
+    close(&tt);
+    assert!(!valid(&tt), "idle toggleterm closed");
+    assert_eq!(asked(), Value::Array(vec![]));
+
+    // A program that isn't a shell asks until it exits, then doesn't.
+    gui.lua("asked = {} answer = 2");
+    let prog = open("terminal sleep 30");
+    // Once sh runs it (exec'd, or as its child).
+    gui.lua(
+        "local buf = vim.api.nvim_get_current_buf()
+         vim.wait(2000, function()
+           return require('neovim_gpui.process').terminal_busy(buf) ~= nil
+         end, 10)",
+    );
+    close(&prog);
+    assert_eq!(asked(), Value::Array(vec!["Stop sleep?".into()]));
+    assert!(valid(&prog));
+    gui.call_lua("vim.fn.jobstop(vim.bo[...].channel)", vec![prog.clone()]);
+    gui.call_lua(
+        "vim.fn.jobwait({ vim.bo[...].channel }, 2000)",
+        vec![prog.clone()],
+    );
+    close(&prog);
+    assert!(!valid(&prog), "an exited job closes");
+    assert_eq!(asked(), Value::Array(vec!["Stop sleep?".into()]));
+}
+
 /// What a buffer tab's right-click menu runs.
 #[test]
 fn the_tab_menu_closes_splits_and_copies() {
