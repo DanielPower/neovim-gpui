@@ -1972,7 +1972,9 @@ fn progress(
                 .bg(fill)
                 .with_animation(
                     SharedString::from(format!("{}:{path}:progress", ctx.widget)),
-                    Animation::new(Duration::from_millis(1400)).repeat(),
+                    Animation::new(Duration::from_millis(1400))
+                        .repeat()
+                        .with_max_fps(crate::editor::CAPPED_ANIMATION_FPS),
                     |d, t| d.left(gpui::relative(-0.3 + 1.3 * t)),
                 ),
         ),
