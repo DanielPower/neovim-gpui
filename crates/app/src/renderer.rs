@@ -784,7 +784,8 @@ pub struct Layout {
     /// Whether the last frame put the command-line palette at the bottom of
     /// the editor, where it stays while it doesn't cover the cursor.
     pub cmdline_below: bool,
-    /// The toasts' layouts from the last frame (kept by the editor).
+    /// The toasts' and `:messages` layouts from the last frame (kept by the
+    /// editor).
     pub message_rows: MessageRows,
 }
 
@@ -885,6 +886,8 @@ pub fn build_frame(
         b.m = metrics;
     }
     b.frame.above = above.unwrap_or(b.frame.items.len());
+    // Only what this frame lays out stays cached.
+    b.message_rows.begin();
     b.messages();
     let cmdline_anchor = b.cmdline(layout.cmdline_below);
     b.popupmenu(cmdline_anchor);

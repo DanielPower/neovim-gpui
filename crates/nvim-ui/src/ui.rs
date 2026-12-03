@@ -484,6 +484,9 @@ pub struct UiState {
     pub ruler: StyledText,
     /// `:messages` output, while shown.
     pub message_history: Option<Vec<(String, StyledText)>>,
+    /// Different for each `:messages` shown, so a frontend can keep what it
+    /// laid out from `message_history` until it changes.
+    pub message_history_serial: u64,
     pub tabline: Option<Tabline>,
     /// Tabs with unsaved changes, by handle; kept up to date by the GUI from
     /// its own notification, since `tabline_update` doesn't say.
@@ -812,7 +815,10 @@ impl UiState {
             E::MsgShowmode { content } => self.showmode = content,
             E::MsgShowcmd { content } => self.showcmd = content,
             E::MsgRuler { content } => self.ruler = content,
-            E::MsgHistoryShow { entries, .. } => self.message_history = Some(entries),
+            E::MsgHistoryShow { entries, .. } => {
+                self.message_history_serial += 1;
+                self.message_history = Some(entries);
+            }
 
             E::TablineUpdate {
                 current_tab,
