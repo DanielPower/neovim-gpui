@@ -1274,7 +1274,7 @@ function M.setup(opts)
   })
   api.nvim_create_autocmd("BufWritePost", {
     group = group,
-    pattern = { "Cargo.toml", "package.json", "Makefile", "makefile", "GNUmakefile", "justfile", "Justfile", ".justfile", "tasks.json" },
+    pattern = discover.file_patterns(),
     callback = function()
       state.stale = true
       if widget.visible then
