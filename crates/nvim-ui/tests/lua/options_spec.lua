@@ -144,6 +144,31 @@ local plugins = vim.tbl_values(modules)
 table.sort(plugins)
 eq(#plugins, #vim.fn.glob(root .. "/lua/gpui/*/init.lua", false, true), "every plugin is in the README's table")
 
+step("the known widget ids and options match the docs")
+-- The Panels column of the README's table.
+local panels = {}
+for cell in readme:gmatch("\n| %[[^%]]+%]%([^)]*%) | `gpui%.[%w_]+` | ([^|]*) |") do
+  for id in cell:gmatch("`([^`]+)`") do
+    panels[#panels + 1] = id
+  end
+end
+table.sort(panels)
+local bundled = vim.deepcopy(options.BUNDLED_WIDGETS)
+table.sort(bundled)
+eq(bundled, panels, "BUNDLED_WIDGETS is the README's panels")
+-- The options table in docs/configuration.md.
+local documented = {}
+local in_options = false
+for line in io.lines(root .. "/docs/configuration.md") do
+  if line:match("^## ") then in_options = line == "## Options" end
+  local key = in_options and line:match("^| `([%w_]+)` |")
+  if key then documented[#documented + 1] = key end
+end
+table.sort(documented)
+local known = vim.tbl_keys(options.OPTIONS)
+table.sort(known)
+eq(known, documented, "OPTIONS is docs/configuration.md's options")
+
 step("every plugin warns about a typo in setup(), and still sets up")
 for _, module in ipairs(plugins) do
   local ok, err = pcall(function()
