@@ -307,6 +307,9 @@ pub enum Element {
         /// A key (Neovim notation) that clicks it while the widget has
         /// focus, shown in its tooltip.
         key: Option<String>,
+        /// Also show `key` after the label, as a muted hint: for a key
+        /// that works while the keyboard is somewhere else (a prompt).
+        show_key: bool,
     },
     /// A choice of one value: a dropdown, or a segmented control.
     Select {
@@ -600,6 +603,7 @@ impl Element {
                 hl: get_str(v, "hl"),
                 pressed: get_bool(v, "pressed"),
                 key: get_str(v, "key"),
+                show_key: get_bool(v, "show_key"),
             },
             "select" => Element::Select {
                 items: match get(v, "items") {
@@ -1413,6 +1417,7 @@ mod tests {
                         ("t", "button".into()),
                         ("pressed", true.into()),
                         ("key", "t".into()),
+                        ("show_key", true.into()),
                     ]),
                     map(vec![("t", "log".into()), ("model", 4.into())]),
                 ]),
@@ -1438,7 +1443,7 @@ mod tests {
         assert_eq!(spans_text(&items[1].label), "2");
         assert!(matches!(
             &row.children[1],
-            Element::Button { pressed: true, key: Some(k), .. } if k == "t"
+            Element::Button { pressed: true, key: Some(k), show_key: true, .. } if k == "t"
         ));
         assert!(matches!(
             row.children[2],

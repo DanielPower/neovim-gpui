@@ -149,6 +149,7 @@ gui.col({ gap = 8, pad = 12,
 | `pressed` | a toggle that's on |
 | `disabled` | |
 | `key` | a key that presses it while the widget has focus; shown in the tooltip |
+| `show_key` | also show `key` after the label, muted (`Allow ⌥A`), for a key that works while the user types in a prompt, where the tooltip and `?` are out of reach |
 
 A button that opens a file can give the editor the keyboard
 (`gui.focus_editor()`) only when `args.via == "key"`.
