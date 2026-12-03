@@ -21,11 +21,21 @@ pub fn path(name: &str) -> SharedString {
     format!("icons/{name}.svg").into()
 }
 
+/// A filled circle, for dots that animate (an SVG can pulse in the
+/// scene without its view being drawn again; a div can't). Not a Lucide
+/// icon, so plugins can't name it.
+pub const DOT: &str = "app/dot.svg";
+const DOT_SVG: &[u8] =
+    br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><circle cx="4" cy="4" r="4"/></svg>"#;
+
 /// Serves the icons to GPUI.
 pub struct Assets;
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> anyhow::Result<Option<Cow<'static, [u8]>>> {
+        if path == DOT {
+            return Ok(Some(Cow::Borrowed(DOT_SVG)));
+        }
         Ok(path
             .strip_prefix("icons/")
             .and_then(|p| p.strip_suffix(".svg"))
@@ -52,6 +62,7 @@ mod tests {
         assert!(get("chevron-down").is_some());
         assert!(get("\u{f07b}").is_none());
         assert!(Assets.load("icons/x.svg").unwrap().is_some());
+        assert!(Assets.load(DOT).unwrap().is_some());
     }
 
     /// Plugins find the icons in docs/api/colours-and-icons.md: keep its list whole.

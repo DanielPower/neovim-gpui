@@ -947,7 +947,7 @@ pub fn element(el: &Element, ctx: &Ctx, path: &str) -> AnyElement {
                 .w_full()
                 .bg(chrome.border)
                 .into_any_element(),
-            Element::Spinner => spinner(format!("{}:{path}", ctx.widget), chrome.muted),
+            Element::Spinner => spinner(ctx.host.ui.icon, chrome.muted),
             Element::List { .. } => list(el, ctx, path),
             Element::Progress { value, label, hl } => progress(ctx, path, *value, label, hl),
             Element::Checkbox {
@@ -2094,20 +2094,45 @@ fn checkbox(ctx: &Ctx, path: &str, c: Checkbox) -> AnyElement {
     row.into_any_element()
 }
 
-pub fn spinner(id: String, color: Hsla) -> AnyElement {
-    div()
+/// The busy spinner: Lucide's `loader-circle`, turning. It turns in the
+/// scene GPUI already has, so a spinner doesn't draw its view (or the
+/// window: the editor's frame, the status bar) again on every frame.
+pub fn spinner(size: gpui::Pixels, color: Hsla) -> AnyElement {
+    gpui::svg()
+        .path(crate::icons::path("loader-circle"))
         .flex_none()
+        .size(size)
         .text_color(color)
-        .child("\u{25cf}")
-        .with_animation(
-            SharedString::from(id),
-            Animation::new(Duration::from_millis(900)).repeat(),
-            |d, t| {
-                let pulse = (t * std::f32::consts::TAU).sin() * 0.5 + 0.5;
-                d.opacity(0.25 + 0.75 * pulse)
-            },
+        .with_timed_transformation(
+            gpui::TimedTransformation::rotation(
+                Duration::from_millis(900),
+                gpui::Transformation::default(),
+            )
+            .with_max_fps(SCENE_ANIMATION_FPS),
         )
         .into_any_element()
+}
+
+/// The most frames a second the window draws while only spinners and
+/// pulsing dots move.
+pub const SCENE_ANIMATION_FPS: f32 = 30.;
+
+/// A `size` dot that pulses, for something busy (a buffer tab), animated
+/// in the scene like [`spinner`].
+pub fn pulsing_dot(size: gpui::Pixels, color: Hsla) -> gpui::Svg {
+    gpui::svg()
+        .path(crate::icons::DOT)
+        .flex_none()
+        .size(size)
+        .text_color(color)
+        .with_timed_transformation(
+            gpui::TimedTransformation::new(Duration::from_millis(900))
+                .from(gpui::Transformation::alpha(1.))
+                .to(gpui::Transformation::alpha(0.25))
+                .alternate()
+                .with_easing(gpui::Easing::EaseInOut)
+                .with_max_fps(SCENE_ANIMATION_FPS),
+        )
 }
 
 /// What follows the pointer while something is dragged: a label, shown only

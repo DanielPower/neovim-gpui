@@ -1172,10 +1172,7 @@ fn row(
                 .flex_none()
                 .flex()
                 .justify_center()
-                .child(crate::elements::spinner(
-                    format!("row-busy-{model}-{key}"),
-                    chrome.accent,
-                ))
+                .child(crate::elements::spinner(host.ui.icon, chrome.accent))
                 .into_any_element(),
         )
     } else {

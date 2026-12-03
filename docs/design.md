@@ -212,6 +212,11 @@ The keyboard's location must always be visible.
 - **Hover:** `hover_bg`, never a change of text colour alone.
 - **Disabled:** `muted` text, no hover.
 - **Busy:** a spinner and a muted "Working…", not a blocking overlay.
+  Spinners and pulsing dots (`elements::spinner`, `elements::pulsing_dot`)
+  are SVGs animated in the scene (`with_timed_transformation`, capped at
+  `SCENE_ANIMATION_FPS`), so they don't draw their view, or with it the
+  editor, again every frame. Don't loop a `with_animation` for something
+  that can stay on screen for minutes (a language server indexing).
 - **Empty:** a muted icon and one sentence that says what to do next
   ("No changes", "Open a folder to see its files"), centred, wrapped lines
   included (a column with `align = "center"` centres its text).

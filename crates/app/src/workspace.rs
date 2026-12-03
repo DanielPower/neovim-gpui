@@ -1019,10 +1019,7 @@ impl Workspace {
                         .flex_none()
                         .flex()
                         .justify_center()
-                        .child(crate::elements::spinner(
-                            format!("status-busy-{id}"),
-                            chrome.accent,
-                        )),
+                        .child(crate::elements::spinner(metrics.icon, chrome.accent)),
                 );
             } else if let Some(icon) = icon {
                 row = row.child(crate::elements::icon(

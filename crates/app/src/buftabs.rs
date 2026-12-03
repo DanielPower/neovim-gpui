@@ -5,13 +5,12 @@
 //! sends what the user does back as `_tab` calls.
 
 use gpui::{
-    Animation, AnimationExt, AnyElement, App, Bounds, Entity, Hsla, MouseButton, Pixels, Point,
-    SharedString, div, point, prelude::*, px, size,
+    AnyElement, App, Bounds, Entity, Hsla, MouseButton, Pixels, Point, SharedString, div, point,
+    prelude::*, px, size,
 };
 use gui_model::protocol::{BufTab, WinTabs, WinTitle};
 use nvim_ui::ui::{Placement, UiState};
 use rmpv::Value;
-use std::time::Duration;
 
 use crate::elements::{DragGhost, color, tooltip};
 use crate::host::Host;
@@ -645,23 +644,17 @@ fn tab_element(
         });
     // Unsaved or busy: a dot that turns into × on hover.
     let close = if tab.modified || tab.busy {
-        let dot = div()
-            .size(px(8.))
-            .rounded_full()
-            .bg(fg)
-            .group_hover(group.clone(), |s| s.bg(translucent(fg, 0.)));
         let dot = if tab.busy {
-            dot.with_animation(
-                SharedString::from(format!("buftab-busy-{win}-{buf}")),
-                Animation::new(Duration::from_millis(900)).repeat(),
-                |d, t| {
-                    let pulse = (t * std::f32::consts::TAU).sin() * 0.5 + 0.5;
-                    d.opacity(0.25 + 0.75 * pulse)
-                },
-            )
-            .into_any_element()
+            crate::elements::pulsing_dot(px(8.), fg)
+                .group_hover(group.clone(), |s| s.text_color(translucent(fg, 0.)))
+                .into_any_element()
         } else {
-            dot.into_any_element()
+            div()
+                .size(px(8.))
+                .rounded_full()
+                .bg(fg)
+                .group_hover(group.clone(), |s| s.bg(translucent(fg, 0.)))
+                .into_any_element()
         };
         close
             .child(dot)
