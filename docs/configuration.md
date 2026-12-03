@@ -23,9 +23,9 @@ end
 
 | Option | Default | |
 | --- | --- | --- |
-| `ext_cmdline` | `true` | the command line as a panel at the top of the window |
+| `ext_cmdline` | `true` | the command line as a panel at the top of the window. Only turns off with `ext_messages` (see [below](#noicenvim-and-other-command-line-plugins)) |
 | `ext_popupmenu` | `true` | the native completion menu |
-| `ext_messages` | `true` | messages in the bottom right. Turn it off for noice.nvim; Neovim's message line (`cmdheight` 1) comes back |
+| `ext_messages` | `true` | messages in the bottom right. `false` brings back Neovim's message line (`cmdheight` 1) |
 | `ext_tabline` | `true` | the native tabline, for when buffer tabs are off. Turn it off for bufferline.nvim or your own `'tabline'` |
 | `tabs` | `true` | a strip of buffer tabs above each split. `false` brings back the tabline for tab pages. Side panels in splits (file trees, outlines, diffview's file list) get a title instead; set `vim.b.neovim_gpui_tabs` to `true` or `false` in a buffer to decide for it |
 | `tabs_close` | | a buffer whose last tab closes is deleted; `"hide"` keeps it loaded instead |
@@ -39,6 +39,27 @@ end
 | `density` | `"comfortable"` | `"compact"` for shorter rows and bars |
 
 `hover` is read each time a hover opens, so it can change at any time.
+
+## noice.nvim and other command line plugins
+
+[noice.nvim](https://github.com/folke/noice.nvim) draws the command line,
+messages and completion menu itself, and won't start while a GUI draws any
+of them. Turn all three off:
+
+```lua
+if vim.g.neovim_gpui_running then
+  vim.g.neovim_gpui = { ext_cmdline = false, ext_popupmenu = false, ext_messages = false }
+end
+```
+
+Set it before your plugins load, and load noice on `VeryLazy` (as its README
+does with lazy.nvim): the app turns the options off when startup ends, and
+holds plugins back until it has.
+
+`ext_cmdline = false` on its own does nothing but warn: Neovim's
+`ext_messages` needs the command line to be external too, so the app keeps
+drawing it until `ext_messages` is off as well. Once an option is off, the
+app draws none of it, even when a plugin asks Neovim for it.
 
 ## Fonts
 

@@ -358,6 +358,68 @@ fn config_hook_reports_disabled_extensions() {
 }
 
 #[test]
+fn extensions_are_off_before_plugins_check_them() {
+    // noice.nvim (on lazy.nvim's VeryLazy, scheduled from UIEnter) refuses to
+    // work when nvim_list_uis() shows a GUI with ext_cmdline, ext_popupmenu or
+    // ext_messages. Record what a plugin there would see.
+    let config = SpawnConfig {
+        args: [
+            "--clean",
+            "-n",
+            "--cmd",
+            "let g:neovim_gpui = {'ext_cmdline': v:false, 'ext_popupmenu': v:false, 'ext_messages': v:false}",
+            "--cmd",
+            "autocmd UIEnter * ++once lua vim.schedule(function() vim.g.seen = vim.api.nvim_list_uis() end)",
+        ]
+        .map(Into::into)
+        .to_vec(),
+        ..Default::default()
+    };
+    let Ok((nvim, rx)) = Neovim::spawn(&config) else {
+        eprintln!("skipping: no nvim");
+        return;
+    };
+    let info = block_on(nvim.get_api_info()).expect("api info");
+    block_on(nvim.install_config_hook(info.channel_id)).expect("hook");
+    block_on(nvim.ui_attach(40, 10, &UiOptions::default())).expect("ui_attach");
+
+    // Do what the app does with the config, while Neovim waits for it.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let config = loop {
+        assert!(Instant::now() < deadline, "no config notification");
+        match rx.try_recv() {
+            Ok(note) if note.method == nvim_ui::CONFIG_NOTIFICATION => {
+                break note.params[0].clone();
+            }
+            Ok(_) => {}
+            Err(_) => std::thread::sleep(Duration::from_millis(10)),
+        }
+    };
+    std::thread::sleep(Duration::from_millis(50)); // As the app might take.
+    for name in nvim_ui::config_disabled_extensions(&config) {
+        block_on(nvim.set_ui_option(&name, false)).expect("set option");
+    }
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let seen = loop {
+        assert!(Instant::now() < deadline, "UIEnter never ran");
+        let seen = block_on(nvim.exec_lua("return vim.g.seen", vec![])).unwrap();
+        if !seen.is_nil() {
+            break seen;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let ui = &seen.as_array().expect("a list of UIs")[0];
+    for name in ["ext_cmdline", "ext_popupmenu", "ext_messages"] {
+        let value = ui
+            .as_map()
+            .and_then(|m| m.iter().find(|(k, _)| k.as_str() == Some(name)))
+            .map(|(_, v)| v.clone());
+        assert_eq!(value, Some(rmpv::Value::from(false)), "{name} at VeryLazy");
+    }
+}
+
+#[test]
 fn scrolling_a_window_starts_a_smooth_scroll() {
     let Some((nvim, rx)) = spawn() else { return };
     block_on(nvim.ui_attach(40, 10, &UiOptions::default())).expect("ui_attach");

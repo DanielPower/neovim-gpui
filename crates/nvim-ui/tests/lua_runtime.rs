@@ -894,6 +894,24 @@ fn help_and_health_are_on_the_runtimepath() {
     assert!(text.contains("No layout is set"), "{text}");
     assert!(text.contains("Unknown option \"densty\""), "{text}");
     assert!(!text.contains("Not running inside"), "{text}");
+
+    // noice.nvim needs all three ext options off, and ext_cmdline alone
+    // can't be.
+    gui.lua(
+        "vim.cmd('bwipeout') package.loaded.noice = {} \
+         vim.g.neovim_gpui = { ext_cmdline = false }",
+    );
+    gui.lua("vim.cmd('checkhealth neovim_gpui')");
+    let text = gui.lua("return table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), '\\n')");
+    let text = text.as_str().unwrap();
+    assert!(
+        text.contains("does nothing while ext_messages is on"),
+        "{text}"
+    );
+    assert!(
+        text.contains("still draws ext_popupmenu, ext_messages"),
+        "{text}"
+    );
 }
 
 /// A tab with unsaved changes moves to another Neovim (another window of

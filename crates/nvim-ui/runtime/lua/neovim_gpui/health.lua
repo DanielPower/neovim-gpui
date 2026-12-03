@@ -23,10 +23,25 @@ local OPTIONS = {
   density = "string",
 }
 
+-- noice.nvim draws the command line, messages and completion menu, and
+-- refuses to while the app draws any of them.
+local function check_noice(config)
+  if not package.loaded["noice"] then return true end
+  local on = vim.tbl_filter(function(name)
+    return config[name] ~= false
+  end, { "ext_cmdline", "ext_popupmenu", "ext_messages" })
+  if #on == 0 then return true end
+  health.warn("noice.nvim is loaded, but the app still draws " .. table.concat(on, ", ") .. ".", {
+    "Set ext_cmdline, ext_popupmenu and ext_messages to false: :help neovim-gpui-noice",
+  })
+  return false
+end
+
 local function check_config()
   health.start("Configuration (g:neovim_gpui)")
   local config = vim.g.neovim_gpui
   if config == nil then
+    if not check_noice({}) then return end
     health.ok("Not set: every option has its default.")
     return
   end
@@ -59,6 +74,15 @@ local function check_config()
   if config.density ~= nil and config.density ~= "compact" and config.density ~= "comfortable" then
     fine = false
     health.warn(('density is %q; it takes "comfortable" or "compact".'):format(tostring(config.density)))
+  end
+  if config.ext_cmdline == false and config.ext_messages ~= false then
+    fine = false
+    health.warn("ext_cmdline = false does nothing while ext_messages is on: Neovim's ext_messages needs it.", {
+      "Turn off ext_messages too, or take ext_cmdline out.",
+    })
+  end
+  if not check_noice(config) then
+    fine = false
   end
   if fine then
     health.ok("Every option is known and of the right type.")
