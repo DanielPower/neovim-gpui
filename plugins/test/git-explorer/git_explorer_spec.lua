@@ -127,5 +127,23 @@ end)
 assert(#vim.api.nvim_list_tabpages() == tabs + 1, "a tab per diff")
 assert(vim.wo.diff and #vim.api.nvim_tabpage_list_wins(0) == 2, "b.txt isn't in a diff")
 
+-- Unstaging before the first commit (restore --staged can't: no HEAD).
+local fresh = vim.fn.tempname()
+vim.fn.mkdir(fresh, "p")
+vim.system({ "git", "init", "-q", "-b", "main" }, { cwd = fresh }):wait()
+vim.fn.writefile({ "x" }, fresh .. "/x.txt")
+vim.system({ "git", "add", "x.txt" }, { cwd = fresh }):wait()
+vim.cmd.tabonly()
+vim.cmd.cd(fresh)
+require("gpui.git_explorer").refresh()
+t:wait(function()
+  return section("Staged Changes") ~= nil and #t:rows(t:models("git-explorer")[1]) == 1
+end)
+t:menu_click(t:models("git-explorer")[1], "staged:x.txt", "Unstage")
+t:wait(function()
+  return section("Staged Changes") == nil
+end)
+vim.fn.delete(fresh, "rf")
+
 vim.fn.delete(dir, "rf")
 print("ok")

@@ -461,7 +461,9 @@ function actions.stage(key)
 end
 
 function actions.unstage(key)
-  run(vim.list_extend({ "restore", "--staged", "--" }, paths_of({ key })), "git restore")
+  -- reset rather than restore --staged, which fails before the first
+  -- commit ("could not resolve HEAD").
+  run(vim.list_extend({ "reset", "-q", "--" }, paths_of({ key })), "git reset")
 end
 
 function actions.stage_all()
