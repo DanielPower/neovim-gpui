@@ -25,13 +25,16 @@ local config = {
   -- Wait this long (ms) after a change before sending the text again.
   debounce = 150,
   -- Scroll the preview with the editor (the toggle's starting state).
-  follow = true,
+  scroll_with_editor = true,
   -- What the preview follows: "top" (the window's top visible line) or
   -- "cursor" (the cursor's line).
   sync = "top",
   -- Show the panel when you enter a Markdown buffer (once per buffer).
   auto_show = false,
 }
+
+-- Options' old names, which still work with a warning (gui.check_opts).
+local RENAMED = { follow = "scroll_with_editor" }
 
 local gui
 local widget
@@ -630,7 +633,8 @@ function M.setup(opts)
   -- Warn about unknown options and wrong types (once; never throws).
   local has_gui, gpui = pcall(require, "neovim_gpui")
   if has_gui and gpui.check_opts then
-    gpui.check_opts("gpui.markdown_preview.setup", config, opts, { sync = { "string", values = { "top", "cursor" } } })
+    local _, moved = gpui.check_opts("gpui.markdown_preview.setup", config, opts, { sync = { "string", values = { "top", "cursor" } } }, RENAMED)
+    opts = moved
   end
   config = vim.tbl_extend("force", config, opts or {})
   local ok, mod = pcall(require, "neovim_gpui")
@@ -638,7 +642,7 @@ function M.setup(opts)
     return
   end
   gui = mod
-  state.follow = config.follow
+  state.follow = config.scroll_with_editor
   doc = gui.text_model()
   M.doc = doc
   widget = gui.widget({

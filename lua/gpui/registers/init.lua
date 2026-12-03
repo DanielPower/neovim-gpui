@@ -21,8 +21,11 @@ local config = {
   row_chars = 60,
   -- Registers longer than this (in characters) show only their start in the
   -- editor, which is then read-only so a save can't cut them short.
-  edit_chars = 20000,
+  max_edit_chars = 20000,
 }
+
+-- Options' old names, which still work with a warning (gui.check_opts).
+local RENAMED = { edit_chars = "max_edit_chars" }
 
 local gui
 local widget
@@ -441,12 +444,12 @@ local function editor()
   local r = reg.name
   local mode = editor_mode(reg)
   local read_only = READ_ONLY[r]
-  local too_big = #reg.raw > config.edit_chars
+  local too_big = #reg.raw > config.max_edit_chars
   local recording = state.recording == r
   local original = shown(reg, mode)
   local value = original
   if too_big then
-    value = shown({ raw = reg.raw:sub(1, config.edit_chars), lines = vim.split(reg.raw:sub(1, config.edit_chars), "\n", { plain = true }) }, mode)
+    value = shown({ raw = reg.raw:sub(1, config.max_edit_chars), lines = vim.split(reg.raw:sub(1, config.max_edit_chars), "\n", { plain = true }) }, mode)
   end
   local dirty = state.draft ~= nil and state.draft ~= value
   -- The field's value only changes with a new field (state.gen), so
@@ -466,7 +469,7 @@ local function editor()
   elseif too_big then
     note = {
       {
-        ("Showing the first %d of %d characters, so it can't be saved here."):format(config.edit_chars, #reg.raw),
+        ("Showing the first %d of %d characters, so it can't be saved here."):format(config.max_edit_chars, #reg.raw),
         "gui.muted",
       },
     }
@@ -688,7 +691,8 @@ function M.setup(opts)
   -- Warn about unknown options and wrong types (once; never throws).
   local has_gui, gpui = pcall(require, "neovim_gpui")
   if has_gui and gpui.check_opts then
-    gpui.check_opts("gpui.registers.setup", config, opts)
+    local _, moved = gpui.check_opts("gpui.registers.setup", config, opts, nil, RENAMED)
+    opts = moved
   end
   config = vim.tbl_extend("force", config, opts or {})
   local ok, mod = pcall(require, "neovim_gpui")

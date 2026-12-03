@@ -34,7 +34,8 @@ layout (|neovim-gpui-layout|): >lua
 Each section gives the panel's title (its tab), its id for the layout, its
 module, its command, the keys it takes while it has the keyboard, and its
 setup() options with their defaults. An unknown option, or one of the wrong
-type, warns when setup() runs.
+type, warns when setup() runs. Options that several panels share are in
+|neovim-gpui-shared-options|.
 
                                                   *neovim-gpui-panel-commands*
 Every panel's command takes the same verbs, besides its own subcommands
@@ -53,6 +54,24 @@ takes (j, k, <CR>, <Esc>, CTRL-W, /, n, q, ...) are in
 |neovim-gpui-dock-keys|. A button's tooltip shows its key too.
 Right-click a row, or press Shift-F10, for its menu.
 
+                                                *neovim-gpui-shared-options*
+An option that means the same in several panels has the same name in each:
+
+  jump_on_select    Moving through the list moves the editor to the
+                    selected item, keeping the keyboard in the panel.
+  follow_cursor     Mark the item around the editor's cursor as it moves.
+  cursor_debounce   Wait this long (ms) after the cursor stops before
+                    marking that item.
+  debounce          Wait this long (ms) after a change before updating.
+  status            The panel's status item, or false for none.
+  max_{thing}       A limit: at most this many of {thing}. The unit is in
+                    the name where it isn't obvious (max_line_bytes).
+
+Each panel keeps its own default. Options renamed to these still work
+under their old names (Search's `preview_on_select`, Outline's `follow`,
+...), with a warning that gives the new name: >
+    gpui.search.setup: "preview_on_select" is now "jump_on_select"
+<
 The pictures, and how each plugin works, are in plugins/README.md:
 https://github.com/DanielPower/neovim-gpui/tree/main/plugins
 
@@ -336,12 +355,12 @@ Options ~
   split_ratio   0.4     The servers' share of the panel.
   log_path      nil     The log file, by default
                         vim.lsp.log.get_filename().
-  log_lines     500     Lines of the log kept in the panel.
-  log_bytes     131072  How much of the log's end is read when the panel
+  max_log_lines 500     Lines of the log kept in the panel.
+  max_log_bytes 131072  How much of the log's end is read when the panel
                         opens.
   poll          1000    How often (ms) the log and the servers are checked
                         while the panel shows.
-  log_line_max  2000    Longer lines are cut in the panel.
+  max_log_line  2000    Longer lines are cut in the panel (bytes).
 
 ==============================================================================
 9. Outline                                               *neovim-gpui-outline*
@@ -370,13 +389,13 @@ Keys ~
   R             Ask for the symbols again
 
 Options ~
-  follow            true        Mark the symbol around the cursor.
+  follow_cursor     true        Mark the symbol around the cursor.
   sort              "position"  Or "name".
   expand            true        Which symbols start open: true, false, or
                                 a depth.
   debounce          400         Wait this long (ms) after the text changes
                                 before asking again,
-  follow_debounce   80          and after the cursor moves before marking
+  cursor_debounce   80          and after the cursor moves before marking
                                 its symbol.
   filter_debounce   40          After a key in the filter field.
   jump_on_select    false       Moving through the list shows each symbol
@@ -430,12 +449,12 @@ Options ~
   max_results       10000   Stop after this many matches.
   page              1000    Matches added at a time; more as you scroll.
   context           16      Characters shown before a long line's match,
-  max_line          240     and bytes in all.
+  max_line_bytes    240     and bytes in all.
   refresh_on_write  true    Search again when a file is saved.
   typing_pause      0       Redraw the controls only after typing pauses
                             this long (ms).
   sort              true    Sort the files by path.
-  preview_on_select true    Moving through the results shows each in the
+  jump_on_select    true    Moving through the results shows each in the
                             editor.
   match_case        false   The toggles at startup.
   whole_word        false
@@ -467,7 +486,8 @@ Keys ~
 Options ~
   system        true    Show the clipboard registers (+ and *).
   row_chars     60      Characters of a register shown on its row.
-  edit_chars    20000   Longer registers show only their start in the
+  max_edit_chars
+                20000   Longer registers show only their start in the
                         editor, read-only.
 
 ==============================================================================
@@ -537,7 +557,8 @@ Options ~
   watch             false   Run on save, at startup.
   attach            true    Find neotest's client when the panel isn't in
                             neotest's `consumers`.
-  expand_files_max  20      Expand test files when their adapter has at
+  max_files_to_expand
+                    20      Expand the test files when the adapter has at
                             most this many.
   max_output        2097152 Largest output read into the panel (bytes).
 
@@ -662,7 +683,8 @@ Keys ~
 
 Options ~
   debounce      150     Wait this long (ms) after a change.
-  follow        true    Scroll with the editor.
+  scroll_with_editor
+                true    Scroll with the editor.
   sync          "top"   Follow the window's top line, or "cursor".
   auto_show     false   Show the panel when you enter a Markdown buffer.
 

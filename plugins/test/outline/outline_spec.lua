@@ -73,7 +73,7 @@ local c_file = write("prog.c", {
 })
 
 local outline = require("gpui.outline")
-outline.setup({ debounce = 30, follow_debounce = 10, filter_debounce = 0, locals = true })
+outline.setup({ debounce = 30, cursor_debounce = 10, filter_debounce = 0, locals = true })
 local state, tree = outline._state()
 
 ----------------------------------------------------------------------------

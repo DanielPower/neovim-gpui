@@ -39,10 +39,13 @@ local config = {
   attach = true,
   -- Expand a test file when it has at most this many files in its
   -- adapter (bigger suites start folded).
-  expand_files_max = 20,
+  max_files_to_expand = 20,
   -- Largest output file read into the panel (bytes; the end is kept).
   max_output = 2 * 1024 * 1024,
 }
+
+-- Options' old names, which still work with a warning (gui.check_opts).
+local RENAMED = { expand_files_max = "max_files_to_expand" }
 
 local gui
 local widget
@@ -443,7 +446,7 @@ local function build_items()
     if root then
       local name, path = adapter_parts(a)
       local c = count(a, root)
-      local small = (root.file_count or 0) <= config.expand_files_max
+      local small = (root.file_count or 0) <= config.max_files_to_expand
       local children = {}
       for _, child in ipairs(root.children) do
         children[#children + 1] = node_item(a, child, small)
@@ -1421,7 +1424,8 @@ function M.setup(opts)
   -- Warn about unknown options and wrong types (once; never throws).
   local has_gui, gpui = pcall(require, "neovim_gpui")
   if has_gui and gpui.check_opts then
-    gpui.check_opts("gpui.tests.setup", config, opts, { diagnostics = { "string", "boolean" } })
+    local _, moved = gpui.check_opts("gpui.tests.setup", config, opts, { diagnostics = { "string", "boolean" } }, RENAMED)
+    opts = moved
   end
   config = vim.tbl_deep_extend("force", config, opts or {})
   local ok, mod = pcall(require, "neovim_gpui")

@@ -25,15 +25,18 @@ local config = {
   log_path = nil,
   -- Lines of the log kept in the panel, and how much of the file's end is
   -- read when the panel opens (bytes): the log can be huge.
-  log_lines = 500,
-  log_bytes = 128 * 1024,
+  max_log_lines = 500,
+  max_log_bytes = 128 * 1024,
   -- How often (ms) the log file and the list of servers are checked while
   -- the panel shows.
   poll = 1000,
   -- Lines longer than this are cut in the panel (a debug log can hold
   -- whole documents on one line).
-  log_line_max = 2000,
+  max_log_line = 2000,
 }
+
+-- Options' old names, which still work with a warning (gui.check_opts).
+local RENAMED = { log_bytes = "max_log_bytes", log_line_max = "max_log_line", log_lines = "max_log_lines" }
 
 local gui -- require("neovim_gpui")
 local widget
@@ -468,8 +471,8 @@ local level_colour = {
 local function colour(text)
   local lines = vim.split(text, "\n", { plain = true })
   for i, line in ipairs(lines) do
-    if #line > config.log_line_max then
-      line = line:sub(1, config.log_line_max) .. " \u{2026}"
+    if #line > config.max_log_line then
+      line = line:sub(1, config.max_log_line) .. " \u{2026}"
     end
     local tag = line:match("^%[(%u+)%]")
     if tag and level_colour[tag] then
@@ -501,7 +504,7 @@ local function read_range(path, from, to, on_done)
   end)
 end
 
--- Catch up with the log file: the last log_bytes when we start (or after
+-- Catch up with the log file: the last max_log_bytes when we start (or after
 -- it was truncated), then whatever was added.
 local function poll_log()
   if tail.reading or view ~= "log" then
@@ -522,9 +525,9 @@ local function poll_log()
     end
     local size = st.size
     local from = tail.offset
-    local fresh = tail.path ~= path or size < from or size - from > config.log_bytes * 4
+    local fresh = tail.path ~= path or size < from or size - from > config.max_log_bytes * 4
     if fresh then
-      from = math.max(0, size - config.log_bytes)
+      from = math.max(0, size - config.max_log_bytes)
     end
     if not fresh and size == from then
       tail.reading = false
@@ -542,7 +545,7 @@ local function poll_log()
           -- Start at a whole line.
           data = data:gsub("^[^\n]*\n", "", 1)
         end
-        -- Only the last log_lines lines (the model would drop the rest).
+        -- Only the last max_log_lines lines (the model would drop the rest).
         local starts, at = {}, 1
         while at do
           starts[#starts + 1] = at
@@ -552,8 +555,8 @@ local function poll_log()
             break
           end
         end
-        if #starts > config.log_lines then
-          data = data:sub(starts[#starts - config.log_lines + 1])
+        if #starts > config.max_log_lines then
+          data = data:sub(starts[#starts - config.max_log_lines + 1])
         end
         tail.path = path
       end
@@ -939,7 +942,8 @@ function M.setup(opts)
   -- Warn about unknown options and wrong types (once; never throws).
   local has_gui, gpui = pcall(require, "neovim_gpui")
   if has_gui and gpui.check_opts then
-    gpui.check_opts("gpui.lsp_status.setup", config, opts, { log_path = "string" })
+    local _, moved = gpui.check_opts("gpui.lsp_status.setup", config, opts, { log_path = "string" }, RENAMED)
+    opts = moved
   end
   config = vim.tbl_extend("force", config, opts or {})
   local ok, mod = pcall(require, "neovim_gpui")
@@ -949,7 +953,7 @@ function M.setup(opts)
   gui = mod
   tree = gui.tree_model()
   log = gui.log_model({
-    max_lines = config.log_lines,
+    max_lines = config.max_log_lines,
     -- The log names Neovim's own files by shortened paths ("...m/lsp/
     -- client.lua:579"): open only locations that exist.
     on_link = function(args)
