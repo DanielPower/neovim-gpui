@@ -10,7 +10,7 @@ use rmpv::Value;
 
 use crate::redraw::{
     BufferInfo, CursorShape, GridId, Handle, HlAttrs, HlId, ModeInfo, PopupmenuItem, RedrawEvent,
-    StyledText, TabInfo,
+    StyledChunk, StyledText, TabInfo,
 };
 use crate::scroll::{Viewport, WindowScroll};
 use smol_str::SmolStr;
@@ -377,11 +377,132 @@ pub struct MouseMenu {
     pub serial: u64,
 }
 
+/// A message's text: its highlighted chunks, which only ever grow, and
+/// what consumers need to know about them (size, line count, the last
+/// line), kept up to date as chunks are added instead of recomputed from
+/// the whole text each time. Reads go through `Deref` to the chunks;
+/// changes only through [`push`](Self::push) and [`extend`](Self::extend),
+/// so the counts can't go stale.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MessageText {
+    chunks: Vec<StyledChunk>,
+    /// Length of the plain text in bytes.
+    bytes: usize,
+    /// `'\n'`s in the plain text.
+    newlines: usize,
+    /// The plain text after the last `'\n'` (all of it without one).
+    last_line: String,
+}
+
+impl MessageText {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn push(&mut self, chunk: StyledChunk) {
+        let text = chunk.text.as_str();
+        self.bytes += text.len();
+        match text.rfind('\n') {
+            Some(i) => {
+                self.newlines += text.matches('\n').count();
+                self.last_line.clear();
+                self.last_line.push_str(&text[i + 1..]);
+            }
+            None => self.last_line.push_str(text),
+        }
+        self.chunks.push(chunk);
+    }
+
+    pub fn chunks(&self) -> &[StyledChunk] {
+        &self.chunks
+    }
+
+    /// Length of the plain text in bytes.
+    pub fn bytes(&self) -> usize {
+        self.bytes
+    }
+
+    /// How many lines the plain text has, as `str::lines` counts them: a
+    /// trailing newline ends the last line rather than starting another,
+    /// and an empty text has none.
+    pub fn lines(&self) -> usize {
+        self.newlines + usize::from(!self.last_line.is_empty())
+    }
+
+    /// The plain text of the last line: everything after the last newline.
+    pub fn last_line(&self) -> &str {
+        &self.last_line
+    }
+
+    /// The plain text, all chunks joined.
+    pub fn plain(&self) -> String {
+        crate::redraw::styled_plain(&self.chunks)
+    }
+
+    /// Whether the plain text is `text`, without joining the chunks: a
+    /// different length answers at once, so it costs nothing on a long
+    /// output that keeps growing.
+    pub fn plain_eq(&self, text: &str) -> bool {
+        if self.bytes != text.len() || !text.ends_with(self.last_line.as_str()) {
+            return false;
+        }
+        let mut rest = text;
+        self.chunks
+            .iter()
+            .all(|c| match rest.strip_prefix(c.text.as_str()) {
+                Some(r) => {
+                    rest = r;
+                    true
+                }
+                None => false,
+            })
+    }
+}
+
+impl std::ops::Deref for MessageText {
+    type Target = [StyledChunk];
+
+    fn deref(&self) -> &[StyledChunk] {
+        &self.chunks
+    }
+}
+
+impl Extend<StyledChunk> for MessageText {
+    fn extend<I: IntoIterator<Item = StyledChunk>>(&mut self, chunks: I) {
+        for chunk in chunks {
+            self.push(chunk);
+        }
+    }
+}
+
+impl FromIterator<StyledChunk> for MessageText {
+    fn from_iter<I: IntoIterator<Item = StyledChunk>>(chunks: I) -> Self {
+        let mut text = Self::new();
+        text.extend(chunks);
+        text
+    }
+}
+
+impl From<StyledText> for MessageText {
+    fn from(chunks: StyledText) -> Self {
+        chunks.into_iter().collect()
+    }
+}
+
+impl<'a> IntoIterator for &'a MessageText {
+    type Item = &'a StyledChunk;
+    type IntoIter = std::slice::Iter<'a, StyledChunk>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.chunks.iter()
+    }
+}
+
 /// A message shown with `ext_messages`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Message {
     pub kind: String,
-    pub content: StyledText,
+    pub content: MessageText,
     pub id: Option<Value>,
     /// Increases with every message, so a frontend can tell new ones apart
     /// (e.g. to time them out). A repeat of the last message gets a new one.
@@ -885,7 +1006,7 @@ impl UiState {
             // Lines of one command's output arrive as separate messages in
             // the same batch: show them together.
             if fresh && is_output(&kind) {
-                last.content.push(crate::redraw::StyledChunk {
+                last.content.push(StyledChunk {
                     hl: 0,
                     text: "\n".into(),
                 });
@@ -894,7 +1015,7 @@ impl UiState {
             }
             // The same message again (an error repeated by `n`, say): count
             // it, and give it a new serial so it stays up longer.
-            if !fresh && crate::redraw::styled_plain(&last.content) == plain {
+            if !fresh && last.content.plain_eq(&plain) {
                 self.message_serial += 1;
                 last.serial = self.message_serial;
                 last.count += 1;
@@ -904,7 +1025,7 @@ impl UiState {
         self.message_serial += 1;
         let message = Message {
             kind,
-            content,
+            content: content.into(),
             id,
             serial: self.message_serial,
             count: 1,
@@ -1536,6 +1657,144 @@ mod tests {
         assert_eq!(plain(&ui), ["one", "three"]);
         ui.apply(RedrawEvent::MsgClear);
         assert!(ui.messages.is_empty());
+    }
+
+    fn chunk(hl: HlId, text: &str) -> StyledChunk {
+        StyledChunk {
+            hl,
+            text: text.into(),
+        }
+    }
+
+    /// What `MessageText` keeps track of, worked out from the whole text.
+    fn check_counts(text: &MessageText) {
+        let plain = crate::redraw::styled_plain(text);
+        assert_eq!(text.bytes(), plain.len(), "{plain:?}");
+        assert_eq!(text.lines(), plain.lines().count(), "{plain:?}");
+        let last = plain.rsplit('\n').next().unwrap();
+        assert_eq!(text.last_line(), last, "{plain:?}");
+        assert_eq!(text.plain(), plain);
+        assert!(text.plain_eq(&plain));
+    }
+
+    #[test]
+    fn message_text_counts_as_it_grows() {
+        let mut text = MessageText::new();
+        check_counts(&text);
+        assert_eq!((text.bytes(), text.lines(), text.last_line()), (0, 0, ""));
+        // Lines that span chunks, newlines at the start, end and middle of
+        // chunks, empty chunks, and chunks in different highlights.
+        let steps = [
+            (1, "Error "),
+            (2, "detected"),
+            (0, ""),
+            (1, " while\nprocess"),
+            (3, "ing"),
+            (0, "\n"),
+            (0, "\n"),
+            (2, "a\nb\nc"),
+            (2, "é"),
+            (0, "\nlast line, no newline"),
+        ];
+        for (hl, t) in steps {
+            text.push(chunk(hl, t));
+            check_counts(&text);
+        }
+        assert_eq!(text.lines(), 7);
+        assert_eq!(text.last_line(), "last line, no newline");
+        text.push(chunk(0, "\n"));
+        check_counts(&text);
+        assert_eq!(text.lines(), 7);
+        assert_eq!(text.last_line(), "");
+        // Highlights stay with their chunks.
+        let hls: Vec<_> = text.iter().map(|c| c.hl).collect();
+        assert_eq!(hls, [1, 2, 0, 1, 3, 0, 0, 2, 2, 0, 0]);
+        // Built at once or a chunk at a time, it's the same.
+        let chunks = text.chunks().to_vec();
+        assert_eq!(MessageText::from(chunks.clone()), text);
+        let mut extended = MessageText::from(chunks[..4].to_vec());
+        extended.extend(chunks[4..].iter().cloned());
+        assert_eq!(extended, text);
+    }
+
+    #[test]
+    fn message_text_plain_eq_matches_joining_the_chunks() {
+        let text: MessageText = [chunk(1, "ab\n"), chunk(2, "c"), chunk(0, "\nd")]
+            .into_iter()
+            .collect();
+        for candidate in [
+            "ab\nc\nd",
+            "ab\nc\ne",
+            "ab\nc\n",
+            "xb\nc\nd",
+            "ab\nc\ndd",
+            "",
+            "abc\n\nd",
+        ] {
+            assert_eq!(
+                text.plain_eq(candidate),
+                crate::redraw::styled_plain(&text) == candidate,
+                "{candidate:?}"
+            );
+        }
+        assert!(MessageText::new().plain_eq(""));
+        assert!(!MessageText::new().plain_eq("x"));
+    }
+
+    /// The repeat check no longer joins the whole of the last message, but
+    /// a long streamed output must still be counted, and not counted, as
+    /// it was.
+    #[test]
+    fn repeats_of_a_long_streamed_message_are_counted_as_before() {
+        let show = |kind: &str, t: &str, append| RedrawEvent::MsgShow {
+            kind: kind.into(),
+            content: vec![chunk(0, t)],
+            replace_last: false,
+            history: true,
+            append,
+            id: None,
+            trigger: String::new(),
+        };
+        let mut ui = UiState::new();
+        let mut expected = String::new();
+        // `:!cmd` output streamed in, a batch at a time, appended to one
+        // message.
+        ui.apply(show("shell_out", "line 0\n", false));
+        expected.push_str("line 0\n");
+        for i in 1..2000 {
+            let line = format!("line {i}\n");
+            ui.apply(show("shell_out", &line, true));
+            ui.apply(RedrawEvent::Flush);
+            expected.push_str(&line);
+        }
+        assert_eq!(ui.messages.len(), 1);
+        assert_eq!(ui.messages[0].content.lines(), 2000);
+        assert!(ui.messages[0].content.plain_eq(&expected));
+        // Same kind, different text, in a later batch: a new message (its
+        // last line matches, but not the rest).
+        ui.apply(show("shell_out", "line 1999\n", false));
+        ui.apply(RedrawEvent::Flush);
+        assert_eq!(ui.messages.len(), 2);
+        assert_eq!(ui.messages[1].count, 1);
+        ui.apply(RedrawEvent::MsgClear);
+        // The whole long text again: a repeat, counted.
+        let mut ui = UiState::new();
+        ui.apply(show("shell_out", &expected, false));
+        ui.apply(RedrawEvent::Flush);
+        let serial = ui.messages[0].serial;
+        ui.apply(show("shell_out", &expected, false));
+        ui.apply(RedrawEvent::Flush);
+        assert_eq!(ui.messages.len(), 1);
+        assert_eq!(ui.messages[0].count, 2);
+        assert!(ui.messages[0].serial > serial);
+        // Same length, one byte different: not a repeat.
+        let mut other = expected.clone();
+        other.replace_range(3..4, "X");
+        ui.apply(show("shell_out", &other, false));
+        ui.apply(RedrawEvent::Flush);
+        assert_eq!(ui.messages.len(), 2);
+        assert_eq!(ui.messages[0].count, 2);
+        assert_eq!(ui.messages[1].count, 1);
     }
 
     #[test]
