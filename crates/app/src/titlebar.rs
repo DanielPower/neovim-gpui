@@ -16,6 +16,9 @@ use gpui::{
 /// The width of the shadow (and resize grab area) around a window with
 /// client-side decorations.
 pub const SHADOW: Pixels = px(10.);
+/// The hairline border of a window with client-side decorations (the
+/// `border_*_1` in [`frame`]).
+const BORDER: Pixels = px(1.);
 /// The corner radius of a floating window with client-side decorations.
 pub const ROUNDING: Pixels = px(10.);
 /// Room for the macOS traffic lights.
@@ -31,6 +34,26 @@ pub fn draws_controls(window: &Window) -> bool {
     }
     cfg!(any(target_os = "linux", target_os = "freebsd"))
         && matches!(window.window_decorations(), Decorations::Client { .. })
+}
+
+/// The room [`frame`] takes from the window's content area: the shadow
+/// margin and the border on each side that isn't tiled. `decorations` is
+/// `None` before the window opens, when it isn't known yet: on Linux that
+/// guesses a floating window with the client-side decorations we ask for
+/// (GNOME, X11 with a compositor).
+pub fn frame_inset(decorations: Option<Decorations>) -> gpui::Size<Pixels> {
+    let floating = Tiling::default();
+    let tiling = match decorations {
+        Some(Decorations::Client { tiling }) => tiling,
+        Some(Decorations::Server) => return gpui::size(px(0.), px(0.)),
+        None if cfg!(any(target_os = "linux", target_os = "freebsd")) => floating,
+        None => return gpui::size(px(0.), px(0.)),
+    };
+    let side = |tiled: bool| if tiled { px(0.) } else { SHADOW + BORDER };
+    gpui::size(
+        side(tiling.left) + side(tiling.right),
+        side(tiling.top) + side(tiling.bottom),
+    )
 }
 
 fn tiling(window: &Window) -> Option<Tiling> {

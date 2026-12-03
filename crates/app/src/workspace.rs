@@ -30,6 +30,11 @@ use crate::windows;
 
 /// The status bar's height: the design's, or taller if the editor's font
 /// needs it (the ruler and search count are in it).
+/// The title bar's height.
+fn title_height(metrics: &crate::theme::UiMetrics) -> Pixels {
+    metrics.tab_bar - px(4.)
+}
+
 fn status_height(editor: &Editor) -> Pixels {
     editor
         .ui_metrics()
@@ -142,12 +147,16 @@ const TAB_MENU: &[Option<(&str, &str)>] = &[
 ];
 
 impl Workspace {
-    /// Before layout runs, a guess at how much room the window's frame
-    /// takes, so the first grid is about the right size: the status bar and
-    /// the tab bar. Docks show only once widgets register, after startup.
-    pub fn reserved() -> gpui::Size<Pixels> {
+    /// Before layout runs, how much room the window's frame takes from
+    /// the grid, so the first grid is the right size: the client-side
+    /// decorations, the title bar and the band of buffer tabs above
+    /// Neovim's window. The status bar and docks are opt-in, and only show
+    /// once the user's config has set the layout. `decorations` is `None`
+    /// before the window opens (see [`crate::titlebar::frame_inset`]).
+    pub fn reserved(decorations: Option<gpui::Decorations>) -> gpui::Size<Pixels> {
         let ui = crate::theme::UiMetrics::default();
-        gpui::size(px(0.), ui.status + ui.tab_bar)
+        let frame = crate::titlebar::frame_inset(decorations);
+        gpui::size(frame.width, frame.height + title_height(&ui) + ui.tab_bar)
     }
 
     /// `prestart` is the window's Neovim if it was started before the
@@ -159,7 +168,15 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let editor = cx.new(|cx| Editor::new(config, Self::reserved(), prestart, window, cx));
+        let editor = cx.new(|cx| {
+            Editor::new(
+                config,
+                Self::reserved(Some(window.window_decorations())),
+                prestart,
+                window,
+                cx,
+            )
+        });
         let chrome = Chrome::from_ui(editor.read(cx).ui());
         let host = cx.new(|_| Host::new(editor.downgrade(), chrome));
         let docks =
@@ -847,7 +864,7 @@ impl Workspace {
     /// The title bar's height (it always shows: it has the window's
     /// controls).
     fn title_height(&self, cx: &App) -> Pixels {
-        self.editor.read(cx).ui_metrics().tab_bar - px(4.)
+        title_height(&self.editor.read(cx).ui_metrics())
     }
 
     /// The smallest the editor gets beside the docks.

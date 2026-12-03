@@ -85,7 +85,6 @@ impl StartError {
 
 impl From<nvim_ui::SpawnError> for StartError {
     fn from(err: nvim_ui::SpawnError) -> Self {
-        log::error!("{err}");
         match err {
             nvim_ui::SpawnError::NotFound { program, searched } => StartError {
                 message: format!("Couldn't find {program}."),
@@ -110,7 +109,10 @@ struct Started {
 /// embedded Neovim runs the user's config). None of it needs the window.
 async fn start_neovim(config: SpawnConfig, size: (u64, u64)) -> Result<Started, StartError> {
     // Reading the login shell's environment can take a moment.
-    let (nvim, notifications) = Neovim::spawn(&config.resolve()?)?;
+    let (nvim, notifications) = config
+        .resolve()
+        .and_then(|config| Neovim::spawn(&config))
+        .inspect_err(|err| log::error!("{err}"))?;
     let nvim = Arc::new(nvim);
     let attach = attach_ui(&nvim, size).await;
     Ok(Started {
@@ -245,6 +247,9 @@ pub struct Editor {
     /// bands (a split above or below another), the last frame is shown
     /// instead of one with no room for the new strip, until this deadline.
     hold_until: Option<Instant>,
+    /// Neovim was attached before the window was laid out (a [`Prestart`]):
+    /// hold its first screen until it's the size the window asks for.
+    hold_first_screen: bool,
     last_frame: Option<Rc<Frame>>,
     focus_handle: FocusHandle,
     /// Uncommitted IME composition text.
@@ -338,12 +343,6 @@ impl Editor {
         };
         let viewport = grid_area(window.viewport_size(), reserved);
         let initial_size = metrics.grid_size(viewport);
-        if let Some((size, _)) = &started
-            && *size != initial_size
-        {
-            // `sync_size` corrects it once the editor is laid out.
-            log::debug!("Neovim started at {size:?}, the window has room for {initial_size:?}");
-        }
 
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
@@ -440,6 +439,7 @@ impl Editor {
             strips: Strips::none(),
             skipped_prompt: None,
             hold_until: None,
+            hold_first_screen: false,
             last_frame: None,
             focus_handle,
             preedit: None,
@@ -1657,10 +1657,18 @@ impl Editor {
         }
     }
 
+    /// Neovim has drawn a screen since attaching.
+    fn has_screen(&self) -> bool {
+        self.ui.grids.contains_key(&GLOBAL_GRID)
+    }
+
     /// Ask Neovim to match the window size, if it changed.
     fn sync_size(&mut self, area: gpui::Size<Pixels>, cx: &mut Context<Self>) {
         let size = self.metrics.grid_size(area);
-        if !self.attached || size == self.requested_size {
+        // Until Neovim has drawn its first screen (after the user's config)
+        // it has no windows, so no strip bands, and resizing for that would
+        // only be undone once they arrive.
+        if !self.attached || !self.has_screen() || size == self.requested_size {
             return;
         }
         self.requested_size = size;
@@ -1871,6 +1879,7 @@ async fn session(
     this: &WeakEntity<Editor>,
     cx: &mut AsyncWindowContext,
 ) -> Ended {
+    let early = matches!(attach, Attach::Done(_));
     let result = match attach {
         Attach::Size(size) => attach_ui(nvim, size).await,
         Attach::Done(result) => result,
@@ -1888,7 +1897,7 @@ async fn session(
                     // Neovim was sized before the window was laid out (and
                     // the user's 'guifont' changes the cell size): don't
                     // draw its first screen at the wrong size.
-                    editor.hold_for_layout(cx);
+                    editor.hold_first_screen = early;
                     cx.emit(EditorEvent::Attached);
                 }
                 Err(err) => {
@@ -2092,6 +2101,10 @@ impl Render for Editor {
         } else {
             px(0.)
         };
+        if self.hold_first_screen && self.has_screen() {
+            self.hold_first_screen = false;
+            self.hold_for_layout(cx);
+        }
         let strips = Strips::new(&self.ui, strip_height);
         if strips.count() != self.strips.count() {
             // Neovim laid the windows out with no room for the new band (or

@@ -144,8 +144,8 @@ pub fn open_first(
     cx: &mut App,
 ) -> Option<WindowHandle<Workspace>> {
     // The window's content area is the size it's opened at: our own title
-    // bar is drawn inside it.
-    let prestart = Prestart::start(config.clone(), bounds.size, Workspace::reserved(), cx);
+    // bar and frame are drawn inside it.
+    let prestart = Prestart::start(config.clone(), bounds.size, Workspace::reserved(None), cx);
     open_with(config, bounds, None, Some(prestart), cx)
 }
 
