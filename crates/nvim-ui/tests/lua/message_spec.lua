@@ -55,6 +55,14 @@ eq(take(), { {
   opts = { title = "Terminal" },
 } })
 
+step("an unknown argument names the command, from the panel")
+require("gpui.tasks").setup()
+vim.cmd("Tasks bogus")
+local got = take()
+eq(#got, 1, vim.inspect(got))
+assert(got[1].msg:find("^Tasks: unknown argument bogus for :Tasks %("), got[1].msg)
+eq(got[1].opts, { title = "Tasks" })
+
 step("outside the app, a plugin says the same")
 package.loaded["gpui.message"] = nil
 package.loaded["neovim_gpui.message"] = nil

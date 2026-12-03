@@ -1998,7 +1998,7 @@ local function command(o)
   elseif sub == "start" then
     M.start()
   else
-    notify("unknown argument " .. sub .. " (toggle, repl, watch, start)", vim.log.levels.ERROR)
+    notify("unknown argument " .. sub .. " for :DebugPanel (toggle, repl, watch, start)", vim.log.levels.ERROR)
   end
 end
 

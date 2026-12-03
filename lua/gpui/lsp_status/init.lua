@@ -1035,7 +1035,7 @@ function M.setup(opts)
         say("Language servers", "No language server " .. (name and ("named " .. name) or "for this buffer") .. " to " .. arg, vim.log.levels.WARN)
       end
     elseif arg then
-      say("Language servers", "unknown argument " .. arg .. " (toggle, log, details, restart, stop)", vim.log.levels.ERROR)
+      say("Language servers", "unknown argument " .. arg .. " for :LspStatus (toggle, log, details, restart, stop)", vim.log.levels.ERROR)
     else
       widget:focus()
     end

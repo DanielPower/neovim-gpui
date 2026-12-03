@@ -795,7 +795,7 @@ function M.setup(opts)
       set_filter(arg)
       widget:focus()
     elseif arg then
-      say("Problems", "unknown argument " .. arg .. " (toggle, current, all, error, warn, info)", vim.log.levels.ERROR)
+      say("Problems", "unknown argument " .. arg .. " for :Problems (toggle, current, all, error, warn, info)", vim.log.levels.ERROR)
     else
       widget:focus()
     end

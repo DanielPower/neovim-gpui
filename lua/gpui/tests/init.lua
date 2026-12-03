@@ -1509,7 +1509,7 @@ function M.setup(opts)
     elseif subs[sub] then
       subs[sub]()
     else
-      say("Tests", "unknown argument " .. sub, vim.log.levels.ERROR)
+      say("Tests", "unknown argument " .. sub .. " for :Tests", vim.log.levels.ERROR)
     end
   end, {
     nargs = "?",

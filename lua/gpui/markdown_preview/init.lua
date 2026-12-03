@@ -747,7 +747,7 @@ function M.setup(opts)
   api.nvim_create_user_command("MarkdownPreview", function(cmd)
     local fn = subs[cmd.args ~= "" and cmd.args or "toggle"]
     if not fn then
-      say("Markdown preview", "unknown command " .. cmd.args, vim.log.levels.ERROR)
+      say("Markdown preview", "unknown command " .. cmd.args .. " for :MarkdownPreview", vim.log.levels.ERROR)
       return
     end
     fn()

@@ -1361,7 +1361,7 @@ function M.setup(opts)
     elseif sub == "show" then
       M.show(rest ~= "" and rest or nil)
     else
-      say("Tasks", "unknown argument " .. sub .. " (" .. table.concat(subs, ", ") .. ")", vim.log.levels.ERROR)
+      say("Tasks", "unknown argument " .. sub .. " for :Tasks (" .. table.concat(subs, ", ") .. ")", vim.log.levels.ERROR)
     end
   end, {
     nargs = "*",
