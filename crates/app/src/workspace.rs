@@ -107,6 +107,8 @@ pub struct Workspace {
     /// keyboard can work it.
     tab_menu: Option<TabMenu>,
     tab_menu_focus: gpui::FocusHandle,
+    /// The tab menu's scroll, for a list of more tabs than fit the window.
+    tab_menu_scroll: gpui::ScrollHandle,
     _subscriptions: Vec<gpui::Subscription>,
 }
 
@@ -245,6 +247,7 @@ impl Workspace {
             picker: None,
             tab_menu: None,
             tab_menu_focus: cx.focus_handle(),
+            tab_menu_scroll: gpui::ScrollHandle::new(),
             _subscriptions: subscriptions,
         }
     }
@@ -308,6 +311,11 @@ impl Workspace {
     }
 
     fn show_tab_menu(&mut self, menu: TabMenu, window: &mut Window, cx: &mut Context<Self>) {
+        // From the top, with the keyboard's entry (the active tab) in view.
+        self.tab_menu_scroll = gpui::ScrollHandle::new();
+        if let Some(ix) = menu.selected {
+            self.tab_menu_scroll.scroll_to_item(ix);
+        }
         self.tab_menu = Some(menu);
         self.tab_menu_focus.focus(window, cx);
         cx.notify();
@@ -418,16 +426,26 @@ impl Workspace {
             "escape" => return self.close_tab_menu(window, cx),
             _ => {}
         }
+        if let Some(ix) = menu.selected {
+            self.tab_menu_scroll.scroll_to_item(ix);
+        }
         cx.notify();
     }
 
-    fn tab_menu_element(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn tab_menu_element(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let menu = self.tab_menu.as_ref()?;
         let entries = self.tab_menu_entries(cx);
         let host = self.host.read(cx);
         let (chrome, ui) = (host.chrome, host.ui);
         let any_check = entries.iter().flatten().any(|e| e.checked);
+        let max_h =
+            crate::elements::menu_max_height(window.viewport_size().height, menu.position.y);
         let mut panel = crate::elements::menu_panel("tab-menu", chrome)
+            // A list of more tabs than fit scrolls (its children are the
+            // entries, so the keyboard's entry is scrolled to by index).
+            .max_h(max_h)
+            .overflow_y_scroll()
+            .track_scroll(&self.tab_menu_scroll)
             .track_focus(&self.tab_menu_focus)
             .on_key_down(cx.listener(Self::tab_menu_key))
             .on_mouse_down_out(cx.listener(|this, _, window, cx| {
@@ -453,6 +471,8 @@ impl Workspace {
                 menu.selected == Some(i),
                 false,
             );
+            // Rows keep their height in a menu that scrolls.
+            row = row.flex_none();
             if any_check {
                 row = row.child(div().w(ui.icon).flex_none().when(entry.checked, |d| {
                     d.child(crate::elements::icon_view(host, "check", chrome.accent))
@@ -1548,7 +1568,7 @@ impl Render for Workspace {
             (editor.ui_font(), editor.ui_metrics().text)
         };
         crate::elements::set_tooltip_font(window, font.clone(), font_size, cx);
-        let tab_menu = self.tab_menu_element(cx);
+        let tab_menu = self.tab_menu_element(window, cx);
         let editor = self.editor.read(cx);
         let tabs = buftabs::overlay(
             &self.host,

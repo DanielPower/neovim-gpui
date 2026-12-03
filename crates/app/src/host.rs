@@ -6,7 +6,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
-use gpui::{Context, Font, Pixels, ScrollHandle, WeakEntity, px};
+use gpui::{Context, Font, Pixels, WeakEntity, px};
 use gui_model::layout::{Layout, Saved, Side, layout_file};
 use gui_model::model::Models;
 use gui_model::protocol::{Element, HandlerId, Op, StatusSpec, Style, WidgetSpec, WinTabs};
@@ -87,7 +87,7 @@ pub struct Host {
     pub current_win: u64,
     /// Scroll state of each window's strip, so that its active tab can be
     /// brought into view when it changes.
-    pub tab_scroll: HashMap<u64, ScrollHandle>,
+    pub tab_scroll: HashMap<u64, crate::buftabs::TabScroll>,
     /// Names tab pages were given (`t:neovim_gpui_label`), by handle.
     pub tab_labels: HashMap<i64, String>,
     /// What the buffer tabs call each tab page otherwise, by handle.
@@ -292,7 +292,7 @@ impl Host {
                         if before != Some(w.active)
                             && let Some(ix) = w.tabs.iter().position(|t| t.buf == w.active)
                         {
-                            handle.scroll_to_item(ix);
+                            handle.reveal(ix);
                         }
                         scroll.insert(w.win, handle);
                     }

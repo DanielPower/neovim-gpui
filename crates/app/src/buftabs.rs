@@ -4,6 +4,9 @@
 //! The tab lists live in Lua (`neovim_gpui/tabs.lua`); this draws them and
 //! sends what the user does back as `_tab` calls.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use gpui::{
     AnyElement, App, Bounds, Entity, Hsla, MouseButton, Pixels, Point, SharedString, div, point,
     prelude::*, px, size,
@@ -240,7 +243,7 @@ fn strip(
     let count = tabs.tabs.len();
     let scroll = host.tab_scroll.get(&win);
     let overflow = scroll
-        .map(|h| measure_overflow(h, count))
+        .map(|s| measure_overflow(&s.handle, count))
         .unwrap_or_default();
     let mut row = div()
         .id(SharedString::from(format!("buftabs-{win}")))
@@ -248,7 +251,7 @@ fn strip(
         .flex()
         .flex_row()
         .overflow_x_scroll()
-        .when_some(scroll, |d, h| d.track_scroll(h))
+        .when_some(scroll, |d, s| d.track_scroll(&s.handle))
         .bg(chrome.tabbar_bg)
         .text_color(chrome.tab_fg)
         .text_size(host.ui.small)
@@ -303,8 +306,9 @@ fn strip(
         .w(area.width)
         .h(geo.strip);
     if overflow.any() {
-        // Room past the last tab, so it can scroll clear of the button.
-        row = row.child(div().flex_none().w(OVERFLOW_BUTTON).h_full());
+        // Room past the last tab, so it can scroll clear of the button
+        // and its fade.
+        row = row.child(div().flex_none().w(OVERFLOW_BUTTON + FADE).h_full());
     }
     outer = outer.child(row);
     if overflow.left {
@@ -321,13 +325,28 @@ fn strip(
         ));
     }
     // What the strip draws comes from the scroll's last frame: if that
-    // turns out stale (a resize, a new tab), draw again.
-    if let Some(handle) = scroll.cloned() {
+    // turns out stale (a resize, a new tab), draw again. A tab being
+    // brought into view is moved clear of the fades and the button once
+    // it's laid out (and the strip's overflow is settled).
+    if let Some(scroll) = scroll.cloned() {
         let workspace = workspace.clone();
         outer = outer.child(
             gpui::canvas(
                 move |_, window, _| {
-                    if measure_overflow(&handle, count) != overflow {
+                    let handle = &scroll.handle;
+                    let mut redraw = measure_overflow(handle, count) != overflow;
+                    if !redraw
+                        && let Some(ix) = scroll.reveal.take()
+                        && let Some(item) = handle.bounds_for_item(ix)
+                    {
+                        let x = handle.offset().x;
+                        let to = reveal_x(handle.bounds(), item, x, handle.max_offset().x);
+                        if (to - x).abs() > px(0.5) {
+                            handle.set_offset(point(to, handle.offset().y));
+                            redraw = true;
+                        }
+                    }
+                    if redraw {
                         let workspace = workspace.clone();
                         window.on_next_frame(move |_, cx| {
                             workspace.update(cx, |_, cx| cx.notify()).ok();
@@ -345,6 +364,56 @@ fn strip(
 
 /// The width of a strip's overflow button.
 const OVERFLOW_BUTTON: Pixels = px(36.);
+
+/// How wide the fade is where tabs run under an edge of a strip.
+const FADE: Pixels = px(24.);
+
+/// A strip's scroll, and the tab it's bringing into view.
+#[derive(Clone, Default)]
+pub struct TabScroll {
+    pub handle: gpui::ScrollHandle,
+    reveal: Rc<Cell<Option<usize>>>,
+}
+
+impl TabScroll {
+    /// Bring tab `ix` into view, clear of the fades and the overflow
+    /// button. Where the tabs were last drawn it moves there now (no frame
+    /// with the tab under the button); the strip checks it against the
+    /// next frame's layout, as tabs may have come or gone since.
+    pub fn reveal(&self, ix: usize) {
+        let h = &self.handle;
+        if let Some(item) = h.bounds_for_item(ix) {
+            let to = reveal_x(h.bounds(), item, h.offset().x, h.max_offset().x);
+            h.set_offset(point(to, h.offset().y));
+        } else {
+            // Not drawn yet (a new tab): gpui brings it to the strip's
+            // edge, and the strip then moves it clear of the button.
+            h.scroll_to_item(ix);
+        }
+        self.reveal.set(Some(ix));
+    }
+}
+
+/// The scroll offset that brings a tab into a strip's `view`, moving it as
+/// little as it can from `x`: clear of the fade on the left and of the
+/// fade and overflow button on the right (its left edge wins when it's too
+/// wide for both). `item` is where the tab is laid out unscrolled, `max`
+/// how far the strip scrolls; one that doesn't scroll has no button.
+fn reveal_x(view: Bounds<Pixels>, item: Bounds<Pixels>, x: Pixels, max: Pixels) -> Pixels {
+    if max <= px(1.) {
+        return px(0.);
+    }
+    let left = view.left() + FADE;
+    let right = view.right() - OVERFLOW_BUTTON - FADE;
+    let mut to = x;
+    if item.right() + to > right {
+        to = right - item.right();
+    }
+    if item.left() + to < left {
+        to = left - item.left();
+    }
+    to.max(-max).min(px(0.))
+}
 
 /// Whether a strip's tabs run past its edges, from its scroll's last
 /// frame.
@@ -390,7 +459,7 @@ fn fade(chrome: Chrome, right: bool) -> gpui::Div {
         .absolute()
         .top_0()
         .bottom(px(1.))
-        .w(px(24.))
+        .w(FADE)
         .bg(gpui::linear_gradient(
             90.,
             gpui::linear_color_stop(from, 0.),
@@ -803,4 +872,53 @@ fn drop_zones(
         );
     }
     layer.into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{Bounds, point, px, size};
+
+    use super::{FADE, OVERFLOW_BUTTON, reveal_x};
+
+    /// A strip 500 wide, and tab `i` of 20 tabs 100 wide (with the room
+    /// for the button and fade past the last).
+    fn tab(i: usize) -> Bounds<gpui::Pixels> {
+        Bounds::new(point(px(100. * i as f32), px(0.)), size(px(100.), px(30.)))
+    }
+    const VIEW: Bounds<gpui::Pixels> = Bounds {
+        origin: gpui::Point {
+            x: px(0.),
+            y: px(0.),
+        },
+        size: gpui::Size {
+            width: px(500.),
+            height: px(30.),
+        },
+    };
+
+    #[test]
+    fn the_last_tab_scrolls_clear_of_the_button() {
+        let max = px(2000.) + OVERFLOW_BUTTON + FADE - px(500.);
+        let x = reveal_x(VIEW, tab(19), px(0.), max);
+        assert_eq!(tab(19).right() + x, VIEW.right() - OVERFLOW_BUTTON - FADE);
+        assert!(x >= -max);
+    }
+
+    #[test]
+    fn tabs_move_as_little_as_they_can() {
+        let max = px(1560.);
+        // In view already: stays.
+        assert_eq!(reveal_x(VIEW, tab(2), px(0.), max), px(0.));
+        // Off the right: its right edge to the button's fade.
+        assert_eq!(reveal_x(VIEW, tab(7), px(0.), max), px(-360.));
+        // Off the left: its left edge clear of the left fade.
+        assert_eq!(reveal_x(VIEW, tab(5), px(-900.), max), px(-500.) + FADE);
+        // The first tab: the strip's start, with no fade.
+        assert_eq!(reveal_x(VIEW, tab(0), px(-900.), max), px(0.));
+    }
+
+    #[test]
+    fn a_strip_that_fits_does_not_scroll() {
+        assert_eq!(reveal_x(VIEW, tab(3), px(0.), px(0.)), px(0.));
+    }
 }
