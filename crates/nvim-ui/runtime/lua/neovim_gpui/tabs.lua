@@ -314,18 +314,7 @@ local function terminal_title(buf, name)
     return t, dir
   end
   local num = name:match(";#toggleterm#(%d+)$")
-  local label, env
-  for word in ((cmd or ""):gsub(";#%w+#%d+$", "")):gmatch("%S+") do
-    if word:match("^[%a_][%w_]*=") or (env and word:match("^%-")) then
-      -- `FOO=1` or one of env's flags: not the command.
-    elseif vim.fs.basename(word) == "env" and not env then
-      env = true
-    else
-      label = vim.fs.basename(word)
-      break
-    end
-  end
-  label = label or (env and "env") or "Terminal"
+  local label = require("neovim_gpui.process").command_name((cmd or ""):gsub(";#%w+#%d+$", "")) or "Terminal"
   return num and ("%s #%s"):format(label, num) or label, dir
 end
 
@@ -693,59 +682,6 @@ local function drop_if_unused(buf, force)
   pcall(vim.cmd, ("silent %dbdelete%s"):format(buf, force and "!" or ""))
 end
 
-local SHELLS = {
-  sh = true, bash = true, zsh = true, fish = true, dash = true, ksh = true, mksh = true,
-  csh = true, tcsh = true, nu = true, xonsh = true, elvish = true, ion = true,
-  pwsh = true, powershell = true, cmd = true,
-}
-
-local function base(path)
-  return (path:gsub("\\", "/"):match("([^/]+)$") or path):gsub("%.exe$", "")
-end
-
--- The program a terminal's job runs: the job's process itself on Linux
--- (a shell's `-c prog` may have exec'd it); elsewhere read from its command
--- line, to keep ps out of it.
-local function terminal_program(pid, argv)
-  local process = require("neovim_gpui.process")
-  local name = pid and process.name(pid, true)
-  if name then
-    return base(name)
-  end
-  local prog = argv[1] and base(argv[1])
-  if prog and SHELLS[prog] and #argv >= 3 and argv[#argv - 1]:match("^[-/]") then
-    local first = vim.trim(argv[#argv]):match("^(%S+)")
-    prog = first and base(first) or prog
-  end
-  return prog
-end
-
--- What a terminal is running that closing it would stop, by name, or nil
--- when there's nothing: its job has exited, or it's a shell at its prompt.
--- A shell is busy when it has a child process (read from the process
--- table, no ps); any other program (`:term python3`) is busy until it exits.
-local function terminal_running(buf)
-  local chan = vim.bo[buf].channel
-  if not chan or chan <= 0 or vim.fn.jobwait({ chan }, 0)[1] ~= -1 then
-    return nil
-  end
-  local ok, info = pcall(api.nvim_get_chan_info, chan)
-  local argv = ok and info.argv or {}
-  local pid = vim.b[buf].terminal_job_pid
-  local prog = terminal_program(pid, argv)
-  if prog and not SHELLS[prog] then
-    return prog
-  end
-  if not pid then
-    return nil
-  end
-  local kids = require("neovim_gpui.process").running_children(pid)
-  if #kids == 0 then
-    return nil
-  end
-  return kids[1].name or "the running program"
-end
-
 --- Close the tab of `buf` (default: the current buffer) in `win` (default:
 --- the current window). Unsaved changes to a buffer no other tab shows ask
 --- whether to save first, and so does a terminal running something: a
@@ -796,7 +732,7 @@ function M.close(buf, win)
     end)
   elseif bt == "terminal" then
     -- Only when closing the tab deletes the buffer.
-    local running = config().tabs_close ~= "hide" and not listed_elsewhere(buf, win) and terminal_running(buf)
+    local running = config().tabs_close ~= "hide" and not listed_elsewhere(buf, win) and require("neovim_gpui.process").terminal_busy(buf)
     if not running then
       return finish(true)
     end

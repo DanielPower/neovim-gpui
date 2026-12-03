@@ -846,6 +846,19 @@ fn closing_a_busy_terminal_tab_asks_first() {
             == Value::from(true)
     };
     let asked = || gui.lua("return asked");
+    // Send a line to a terminal's shell, and wait until `cond` holds.
+    let run = |buf: &Value, line: &str, cond: &str| {
+        gui.call_lua(
+            &format!(
+                "local buf = ...
+                 local process = require('neovim_gpui.process')
+                 local pid = vim.b[buf].terminal_job_pid
+                 vim.api.nvim_chan_send(vim.bo[buf].channel, {line:?})
+                 return vim.wait(5000, function() return {cond} end, 20)"
+            ),
+            vec![buf.clone()],
+        )
+    };
 
     // A shell at its prompt closes without a word.
     let idle = open("terminal");
@@ -854,16 +867,25 @@ fn closing_a_busy_terminal_tab_asks_first() {
     assert!(!valid(&idle), "idle shell closed");
     assert_eq!(asked(), Value::Array(vec![]));
 
+    // A background job at the prompt (`cmd &`, a prompt's gitstatusd)
+    // isn't running in it. Linux tells them apart by the terminal's
+    // foreground process group; elsewhere any child counts.
+    #[cfg(target_os = "linux")]
+    {
+        let bg = open("terminal");
+        run(
+            &bg,
+            "sleep 30 &\n",
+            "#vim.api.nvim_get_proc_children(pid) > 0",
+        );
+        close(&bg);
+        assert!(!valid(&bg), "shell with a background job closed");
+        assert_eq!(asked(), Value::Array(vec![]));
+    }
+
     // A shell running a program asks, naming it; Cancel keeps it running.
     let busy = open("terminal");
-    gui.call_lua(
-        "local buf = ...
-         vim.api.nvim_chan_send(vim.bo[buf].channel, 'sleep 30\\n')
-         return vim.wait(5000, function()
-           return #require('neovim_gpui.process').running_children(vim.b[buf].terminal_job_pid) > 0
-         end, 20)",
-        vec![busy.clone()],
-    );
+    run(&busy, "sleep 30\n", "process.terminal_busy(buf) ~= nil");
     close(&busy);
     assert_eq!(asked(), Value::Array(vec!["Stop sleep?".into()]));
     assert!(valid(&busy), "Cancel keeps the terminal");
@@ -889,13 +911,11 @@ fn closing_a_busy_terminal_tab_asks_first() {
     // A program that isn't a shell asks until it exits, then doesn't.
     gui.lua("asked = {} answer = 2");
     let prog = open("terminal sleep 30");
-    // Once sh runs it (exec'd, or as its child). Off Linux, where the
-    // name isn't read, the command line says.
+    // Once sh runs it (exec'd, or as its child).
     gui.lua(
-        "local p = require('neovim_gpui.process')
-         local pid = vim.b.terminal_job_pid
+        "local buf = vim.api.nvim_get_current_buf()
          vim.wait(2000, function()
-           return p.name(pid, true) == 'sleep' or #p.running_children(pid) > 0
+           return require('neovim_gpui.process').terminal_busy(buf) ~= nil
          end, 10)",
     );
     close(&prog);
