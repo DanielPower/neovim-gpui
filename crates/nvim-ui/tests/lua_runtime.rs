@@ -2316,6 +2316,51 @@ fn the_window_title_names_non_files_like_their_tabs() {
         ),
         "Quickfix list (References)"
     );
+    // The file or folder on disk each stands for, if any.
+    let path = |name: &str, buftype: &str| {
+        gui.call_lua(
+            "local bt, name = ... \
+             local b \
+             for _, x in ipairs(vim.api.nvim_list_bufs()) do \
+               if vim.api.nvim_buf_get_name(x) == name then b = x end \
+             end \
+             if not b then \
+               b = vim.api.nvim_create_buf(false, true) \
+               vim.bo[b].buftype = bt \
+               vim.api.nvim_buf_set_name(b, name) \
+             end \
+             return require('neovim_gpui.tabs').path(b)",
+            vec![buftype.into(), name.into()],
+        )
+        .as_str()
+        .map(str::to_string)
+    };
+    let some = |p: &str| Some(p.to_string());
+    assert_eq!(
+        path("oil:///repo/crates/app/", "acwrite"),
+        some("/repo/crates/app")
+    );
+    assert_eq!(
+        path("fugitive:///repo/.git//0/src/menu.rs", "nowrite"),
+        some("/repo/src/menu.rs")
+    );
+    assert_eq!(path("fugitive:///repo/.git//", "nowrite"), None);
+    assert_eq!(
+        path("diffview:///repo/.git/409d5243624/src/lib.rs", "nowrite"),
+        some("/repo/src/lib.rs")
+    );
+    assert_eq!(
+        path(
+            "diffview:///repo/.git/worktrees/wt2/409d5243624/src/lib.rs",
+            "nowrite"
+        ),
+        None
+    );
+    assert_eq!(
+        path("diffview:///panels/0/DiffviewFilePanel", "nofile"),
+        None
+    );
+    assert_eq!(path("git://index/src/lib.rs", "nowrite"), None);
 }
 
 #[test]
