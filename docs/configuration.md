@@ -23,6 +23,7 @@ end
 
 | Option | Default | |
 | --- | --- | --- |
+| `native_ui` | `true` | the app's own command line, messages and completion menu. `false` turns off `ext_cmdline`, `ext_popupmenu` and `ext_messages` together, for noice.nvim (see [below](#noicenvim-and-other-command-line-plugins)); any of the three you set yourself wins over it |
 | `ext_cmdline` | `true` | the command line as a panel at the top of the window. Only turns off with `ext_messages` (see [below](#noicenvim-and-other-command-line-plugins)) |
 | `ext_popupmenu` | `true` | the native completion menu |
 | `ext_messages` | `true` | messages in the bottom right. `false` brings back Neovim's message line (`cmdheight` 1) |
@@ -44,11 +45,11 @@ end
 
 [noice.nvim](https://github.com/folke/noice.nvim) draws the command line,
 messages and completion menu itself, and won't start while a GUI draws any
-of them. Turn all three off:
+of them. Turn the app's own off with `native_ui`:
 
 ```lua
 if vim.g.neovim_gpui_running then
-  vim.g.neovim_gpui = { ext_cmdline = false, ext_popupmenu = false, ext_messages = false }
+  vim.g.neovim_gpui = { native_ui = false }
 end
 ```
 
@@ -56,7 +57,13 @@ Set it before your plugins load, and load noice on `VeryLazy` (as its README
 does with lazy.nvim): the app turns the options off when startup ends, and
 holds plugins back until it has.
 
-`ext_cmdline = false` on its own does nothing but warn: Neovim's
+`native_ui = false` is the same as `ext_cmdline`, `ext_popupmenu` and
+`ext_messages` all `false`. For finer control set those instead, or as
+well: one you set yourself wins over `native_ui`, so
+`{ native_ui = false, ext_popupmenu = true }` keeps the app's completion
+menu (for a plugin that doesn't draw one).
+
+`ext_cmdline` off with `ext_messages` on does nothing but warn: Neovim's
 `ext_messages` needs the command line to be external too, so the app keeps
 drawing it until `ext_messages` is off as well. Once an option is off, the
 app draws none of it, even when a plugin asks Neovim for it.

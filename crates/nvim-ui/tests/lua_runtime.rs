@@ -912,6 +912,24 @@ fn help_and_health_are_on_the_runtimepath() {
         text.contains("still draws ext_popupmenu, ext_messages"),
         "{text}"
     );
+    assert!(text.contains("Set native_ui = false"), "{text}");
+
+    // native_ui = false turns off all three; an explicit ext_* wins over it.
+    gui.lua("vim.cmd('bwipeout') vim.g.neovim_gpui = { native_ui = false }");
+    gui.lua("vim.cmd('checkhealth neovim_gpui')");
+    let text = gui.lua("return table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), '\\n')");
+    let text = text.as_str().unwrap();
+    assert!(!text.contains("still draws"), "{text}");
+    assert!(!text.contains("Unknown option"), "{text}");
+    gui.lua(
+        "vim.cmd('bwipeout') \
+         vim.g.neovim_gpui = { native_ui = false, ext_popupmenu = true }",
+    );
+    gui.lua("vim.cmd('checkhealth neovim_gpui')");
+    let text = gui.lua("return table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), '\\n')");
+    let text = text.as_str().unwrap();
+    assert!(text.contains("still draws ext_popupmenu."), "{text}");
+    assert!(text.contains("Take out ext_popupmenu = true"), "{text}");
 }
 
 /// A tab with unsaved changes moves to another Neovim (another window of

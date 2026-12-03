@@ -7,6 +7,7 @@ local health = vim.health
 
 -- The options g:neovim_gpui takes (docs/configuration.md).
 local OPTIONS = {
+  native_ui = "boolean",
   ext_cmdline = "boolean",
   ext_popupmenu = "boolean",
   ext_messages = "boolean",
@@ -23,17 +24,27 @@ local OPTIONS = {
   density = "string",
 }
 
+-- Whether g:neovim_gpui turns an ext_* option off: its own value wins over
+-- native_ui = false, which turns off the three noice.nvim needs
+-- (config_ext_off in crates/nvim-ui/src/lib.rs).
+local function ext_off(config, name)
+  if type(config[name]) == "boolean" then return not config[name] end
+  return config.native_ui == false and name ~= "ext_tabline"
+end
+
 -- noice.nvim draws the command line, messages and completion menu, and
 -- refuses to while the app draws any of them.
 local function check_noice(config)
   if not package.loaded["noice"] then return true end
   local on = vim.tbl_filter(function(name)
-    return config[name] ~= false
+    return not ext_off(config, name)
   end, { "ext_cmdline", "ext_popupmenu", "ext_messages" })
   if #on == 0 then return true end
-  health.warn("noice.nvim is loaded, but the app still draws " .. table.concat(on, ", ") .. ".", {
-    "Set ext_cmdline, ext_popupmenu and ext_messages to false: :help neovim-gpui-noice",
-  })
+  local advice = "Set native_ui = false: :help neovim-gpui-noice"
+  if config.native_ui == false then
+    advice = "Take out " .. table.concat(on, " = true, ") .. " = true: they win over native_ui = false."
+  end
+  health.warn("noice.nvim is loaded, but the app still draws " .. table.concat(on, ", ") .. ".", { advice })
   return false
 end
 
@@ -75,10 +86,10 @@ local function check_config()
     fine = false
     health.warn(('density is %q; it takes "comfortable" or "compact".'):format(tostring(config.density)))
   end
-  if config.ext_cmdline == false and config.ext_messages ~= false then
+  if ext_off(config, "ext_cmdline") and not ext_off(config, "ext_messages") then
     fine = false
-    health.warn("ext_cmdline = false does nothing while ext_messages is on: Neovim's ext_messages needs it.", {
-      "Turn off ext_messages too, or take ext_cmdline out.",
+    health.warn("ext_cmdline is off, but does nothing while ext_messages is on: Neovim's ext_messages needs it.", {
+      "Turn off ext_messages too (or set native_ui = false for all three), or take ext_cmdline out.",
     })
   end
   if not check_noice(config) then
