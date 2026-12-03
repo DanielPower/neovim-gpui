@@ -220,6 +220,25 @@ local function from_transcript(list)
   return out
 end
 
+-- A save that fails mustn't stop what saved the thread (such as the prompt
+-- that waits for a new session), but say so once per thread: it won't be
+-- there after a restart.
+local function save_failed(T, err)
+  if T.save_warned then
+    return
+  end
+  T.save_warned = true
+  local which = T.title and ("agent thread %q"):format(T.title) or "the agent thread"
+  vim.notify(
+    ("Couldn't save %s in %s, so it won't be there after a restart: %s"):format(
+      which,
+      store.dir(),
+      tostring(err or "unknown error")
+    ),
+    vim.log.levels.WARN
+  )
+end
+
 -- Record the thread, so other windows and later runs know it.
 local function persist(T)
   if not T.session and not T.saved_session and not T.worktree then
@@ -228,7 +247,7 @@ local function persist(T)
   local a = agents[T.agent]
   local caps = a and a.caps or {}
   local sc = caps.sessionCapabilities or {}
-  store.put(T.id, {
+  local ok, rec, err = pcall(store.put, T.id, {
     agent = T.agent or vim.NIL,
     session = T.session or T.saved_session or vim.NIL,
     cwd = T.cwd,
@@ -239,13 +258,21 @@ local function persist(T)
     owner = vim.fn.getpid(),
     reload = a and (caps.loadSession and "load" or (sc.resume and "resume") or "none") or nil,
   })
+  if not ok or err then
+    save_failed(T, ok and err or rec)
+  end
 end
 
 local function save(T)
   if T.session or T.saved_session or T.worktree then
     persist(T)
     if not T.readonly then
-      store.save_transcript(T.id, transcript(T))
+      local ok, saved, err = pcall(function()
+        return store.save_transcript(T.id, transcript(T))
+      end)
+      if not ok or not saved then
+        save_failed(T, ok and err or saved)
+      end
     end
   end
 end
