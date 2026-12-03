@@ -14,6 +14,10 @@ local S = vim.diagnostic.severity
 local uv = vim.uv
 
 local function strip_ansi(s)
+  -- Most lines have no escapes: then only a trailing "\r" can go.
+  if not s:find("\27", 1, true) then
+    return s:byte(-1) == 13 and s:sub(1, -2) or s
+  end
   return (s:gsub("\27%[[%d;?]*[%a@`]", ""):gsub("\27%][^\7\27]*\7", ""):gsub("\27%][^\7\27]*\27\\", ""):gsub("\r$", ""))
 end
 M.strip_ansi = strip_ansi
@@ -134,6 +138,15 @@ function Parser:feed(raw)
     if shown ~= nil then
       return shown
     end
+  end
+
+  -- Every pattern below needs a ":", so a line without one can't match:
+  -- it only ends a pending rustc message, as any other line would.
+  if not line:find(":", 1, true) then
+    if line:match("^%S") then
+      self.pending = nil
+    end
+    return raw
   end
 
   -- rustc's human format: "warning: unused variable: `x`" then, a line
