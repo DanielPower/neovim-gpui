@@ -23,7 +23,7 @@ end
 
 | Option | Default | |
 | --- | --- | --- |
-| `native_ui` | `true` | the app's own command line, messages and completion menu. `false` turns off `ext_cmdline`, `ext_popupmenu` and `ext_messages` together, for noice.nvim (see [below](#noicenvim-and-other-command-line-plugins)); any of the three you set yourself wins over it |
+| `native_ui` | `true` | the app's own command line, messages and completion menu. `false` turns off the three `ext_*` below together, for noice.nvim (see [below](#noicenvim-and-other-command-line-plugins)) |
 | `ext_cmdline` | `true` | the command line as a panel at the top of the window. Only turns off with `ext_messages` (see [below](#noicenvim-and-other-command-line-plugins)) |
 | `ext_popupmenu` | `true` | the native completion menu |
 | `ext_messages` | `true` | messages in the bottom right. `false` brings back Neovim's message line (`cmdheight` 1) |
@@ -157,18 +157,15 @@ out of your layout, or set `laststatus=0` (or `3` for one global line).
 
 Started without a terminal (from the Dock, Finder or a desktop launcher,
 or detached with `nohup`, `setsid`, tmux `run-shell` or a script), the app
-asks your login shell (`$SHELL -l -i`) for its environment and fills in
-what its own lacks, so Neovim finds the same `PATH` and language servers
-as your terminal. What the app was started with is kept: its variables
-keep their values, and every `PATH` entry it had stays, in its order. The
-login shell starts from the system's default `PATH` (`getconf PATH`), so
-its `PATH` holds what your profile and rc files add. Each entry only it
-has goes where it puts it: just before the next entry the two share, or at
-the end. So a launcher's bare `/usr/bin:/bin` gets your `~/.local/bin` or
-Homebrew in front of it, and an activated virtualenv, `nix develop` or
-direnv still comes first. Where the two order the same entries
-differently, the order the app was started with wins. Set
-`NVIM_GPUI_NO_LOGIN_SHELL=1` to skip the login shell altogether.
+asks your login shell (`$SHELL -l -i`) for its environment and adds what
+its own lacks, so Neovim finds the same `PATH` and language servers as
+your terminal. Nothing the app was started with is replaced: its
+variables keep their values and its `PATH` keeps every entry, in order.
+The login shell starts from the system's default `PATH` (`getconf PATH`),
+and the entries your profile and rc files add go in where they put them:
+a launcher's bare `/usr/bin:/bin` gets `~/.local/bin` or Homebrew in
+front, while an activated virtualenv, `nix develop` or direnv still comes
+first.
 
 If mise, direnv or asdf works in your terminal but not in the app, your rc
 file probably runs it by name (`eval "$(mise activate zsh)"`) while its
