@@ -1154,6 +1154,28 @@ impl UiState {
         horizontal.then_some(Border::Horizontal)
     }
 
+    /// Place the grids of windows Neovim hasn't sent `win_pos` for, from
+    /// [`crate::Neovim::window_layout`]: Neovim sends it only for windows
+    /// that moved since it last did, so after attaching to a server another
+    /// UI drew, the windows are drawn and resized but never placed. A grid
+    /// that has a placement, or whose window isn't listed (it's in another
+    /// tab page), is left alone. Returns whether any grid was placed.
+    pub fn place_windows(&mut self, layout: &[(Handle, u64, u64)]) -> bool {
+        let mut placed = false;
+        for (grid, scroll) in &self.scroll {
+            let Some(win) = scroll.win else { continue };
+            if self.placements.contains_key(grid) || !self.grids.contains_key(grid) {
+                continue;
+            }
+            if let Some(&(_, row, col)) = layout.iter().find(|(w, ..)| *w == win) {
+                self.placements
+                    .insert(*grid, Placement::Window { win, row, col });
+                placed = true;
+            }
+        }
+        placed
+    }
+
     /// The grid of an external window, shown in a dock.
     pub fn external_grid(&self, win: Handle) -> Option<GridId> {
         self.placements
