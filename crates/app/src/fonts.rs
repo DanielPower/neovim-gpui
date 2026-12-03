@@ -30,6 +30,12 @@ impl InstalledFonts {
         self.started
     }
 
+    /// Number a background listing, unless one is still running: windows
+    /// opened in quick succession then share one listing.
+    fn start_background(&mut self) -> Option<u64> {
+        (self.started <= self.stored).then(|| self.start())
+    }
+
     /// Keep a finished listing unless one started after it was kept first.
     fn store(&mut self, generation: u64, names: Arc<[String]>) {
         if self.names.is_none() || generation > self.stored {
@@ -76,7 +82,9 @@ pub fn refresh(cx: &mut App) -> Arc<[String]> {
 }
 
 fn refresh_in_background(cx: &mut App) {
-    let generation = cx.default_global::<InstalledFonts>().start();
+    let Some(generation) = cx.default_global::<InstalledFonts>().start_background() else {
+        return;
+    };
     let text_system = cx.text_system().clone();
     cx.spawn(async move |cx| {
         let names = cx
@@ -93,7 +101,8 @@ fn refresh_in_background(cx: &mut App) {
 
 /// When a window lists the fonts again because its `guifont` names one the
 /// list lacks: once for each `guifont` value (zoom and `linespace` don't
-/// count), and not for the first one when the window has just listed them.
+/// count), and not for the first one when the window has just listed them,
+/// as long as that one comes with the user's config.
 #[derive(Debug, Default)]
 pub struct RefreshOnMiss {
     checked: Option<String>,
@@ -107,6 +116,12 @@ impl RefreshOnMiss {
             checked: None,
             fresh,
         }
+    }
+
+    /// The user's config has run: a `guifont` set after this may name a font
+    /// installed since the window listed them.
+    pub fn config_loaded(&mut self) {
+        self.fresh = false;
     }
 
     /// Whether to list again for `guifont`, which `missing` says names a
@@ -145,6 +160,20 @@ mod tests {
     }
 
     #[test]
+    fn one_background_listing_at_a_time() {
+        let mut fonts = InstalledFonts::default();
+        let first = fonts.start();
+        fonts.store(first, list(&["A"]));
+        let running = fonts.start_background();
+        assert!(running.is_some());
+        // More windows open while it runs.
+        assert_eq!(fonts.start_background(), None);
+        assert_eq!(fonts.start_background(), None);
+        fonts.store(running.unwrap(), list(&["A", "B"]));
+        assert!(fonts.start_background().is_some());
+    }
+
+    #[test]
     fn refreshes_once_per_guifont() {
         let mut refresh = RefreshOnMiss::new(false);
         assert!(refresh.should_refresh("Foo:h12", true));
@@ -161,5 +190,13 @@ mod tests {
         assert!(!refresh.should_refresh("Foo:h12", true));
         assert!(!refresh.should_refresh("Foo:h12", true));
         assert!(refresh.should_refresh("Bar:h12", true));
+    }
+
+    #[test]
+    fn the_skip_ends_with_the_config_even_without_a_guifont() {
+        let mut refresh = RefreshOnMiss::new(true);
+        // The config set no guifont; later a font is installed and set.
+        refresh.config_loaded();
+        assert!(refresh.should_refresh("NewFont:h13", true));
     }
 }

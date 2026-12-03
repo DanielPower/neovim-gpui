@@ -103,6 +103,9 @@ pub struct Editor {
     warned_guifont: Option<String>,
     /// When to list the installed fonts again for a `guifont` they lack.
     font_refresh: crate::fonts::RefreshOnMiss,
+    /// `g:neovim_gpui` has arrived, which Neovim sends once the user's
+    /// config has run (on `VimEnter`).
+    config_loaded: bool,
     /// `guifont`, zoom and `linespace` that `metrics` was made for.
     metrics_key: Option<(String, i32, i64)>,
     /// Font size change from zooming, in points.
@@ -303,6 +306,7 @@ impl Editor {
             ui_settings: Default::default(),
             warned_guifont: None,
             font_refresh: crate::fonts::RefreshOnMiss::new(fonts_fresh),
+            config_loaded: false,
             metrics_key: None,
             focused: true,
             cursor_on: true,
@@ -470,6 +474,15 @@ impl Editor {
 
     /// Recompute cell metrics if `guifont` or `linespace` changed.
     fn update_metrics(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.resolve_metrics(window, cx);
+        // The user's config has had its say: a guifont that comes after this
+        // may name a font installed since the window opened.
+        if self.config_loaded {
+            self.font_refresh.config_loaded();
+        }
+    }
+
+    fn resolve_metrics(&mut self, window: &Window, cx: &mut Context<Self>) {
         let guifont = self.ui.option_str("guifont").unwrap_or("");
         let linespace = self.ui.option_i64("linespace").unwrap_or(0);
         // Resolving fonts walks the installed list, so skip it on frames
@@ -1819,6 +1832,7 @@ async fn session(
                 };
                 let alive = this.update(cx, |editor, cx| {
                     editor.ui_settings = crate::theme::UiSettings::from_config(config);
+                    editor.config_loaded = true;
                     cx.notify();
                 });
                 if alive.is_err() {
