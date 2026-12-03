@@ -71,18 +71,85 @@ for _, line in ipairs({
 end
 local got = vim.tbl_map(function(d)
   return { vim.fs.basename(d.path), d.lnum, d.col, d.severity, d.message, d.code }
-end, p.items)
+end, p:list())
+-- Errors, then warnings, each by file, line and column.
 eq(got, {
-  { "main.rs", 1, 8, S.WARN, "unused variable: `x`" },
-  { "main.rs", 4, 17, S.ERROR, "mismatched types", "E0308" },
-  { "a.c", 2, 4, S.WARN, "unused variable 'y' [-Wunused-variable]" },
   { "a.c", 3, 0, S.ERROR, "expected ';' before '}' token" },
+  { "main.go", 4, 1, S.ERROR, "undefined: y" },
   { "a.ts", 0, 4, S.ERROR, "Type 'string' is not assignable to type 'number'.", "TS2322" },
   { "a.ts", 0, 8, S.ERROR, "Cannot assign to 'x'.", "TS2588" },
+  { "main.rs", 4, 17, S.ERROR, "mismatched types", "E0308" },
+  { "a.c", 2, 4, S.WARN, "unused variable 'y' [-Wunused-variable]" },
   { "lib.js", 0, 4, S.WARN, "'x' is defined but never used.", "no-unused-vars" },
-  { "main.go", 4, 1, S.ERROR, "undefined: y" },
+  { "main.rs", 1, 8, S.WARN, "unused variable: `x`" },
   { "main.rs", 6, 0, S.WARN, "short format" },
-}, "parsed problems")
+}, "parsed problems, sorted")
+
+-- The same output, its two streams interleaved every way: the same list.
+-- gcc's notes stay after their problem, wherever it sorts to, and two
+-- problems at one place keep the order their stream printed them in.
+write(pdir .. "/b.c", { "int f(int);", "int f(long);", "int g;", "int h;" })
+local streams = {
+  stderr = {
+    "b.c:1:1: note: a note with no problem before it in its stream",
+    "b.c:2:5: error: conflicting types for 'f'",
+    "    2 | int f(long);",
+    "      |     ^",
+    "b.c:1:5: note: previous declaration of 'f'",
+    "b.c:1:5: note: previous declaration of 'f'", -- printed twice: shown once
+    "b.c:3:5: warning: second at 3:5",
+    "b.c:3:5: warning: first at 3:5",
+  },
+  stdout = {
+    "warning: unused variable: `z`",
+    "  --> src/main.rs:3:9",
+    "b.c:4:5: help: a help line under the stream's last warning",
+    "b.c:3:1: error: an error from stdout",
+    "b.c:1:5: note: previous declaration of 'f'", -- under this error too
+  },
+}
+local function shape(list)
+  return vim.tbl_map(function(d)
+    return { vim.fs.basename(d.path), d.lnum, d.col, d.severity, d.message }
+  end, list)
+end
+local want = {
+  { "b.c", 1, 4, S.ERROR, "conflicting types for 'f'" },
+  { "b.c", 0, 4, S.INFO, "previous declaration of 'f'" },
+  { "b.c", 2, 0, S.ERROR, "an error from stdout" },
+  { "b.c", 0, 4, S.INFO, "previous declaration of 'f'" },
+  { "b.c", 2, 4, S.WARN, "second at 3:5" },
+  { "b.c", 2, 4, S.WARN, "first at 3:5" },
+  { "main.rs", 2, 8, S.WARN, "unused variable: `z`" },
+  { "b.c", 3, 4, S.HINT, "a help line under the stream's last warning" },
+  { "b.c", 0, 0, S.INFO, "a note with no problem before it in its stream" },
+}
+-- Every interleaving of two short streams, picked by the bits of k.
+local runs = 0
+local ne, no = #streams.stderr, #streams.stdout
+for k = 0, 2 ^ (ne + no) - 1 do
+  local bits, ones = {}, 0
+  for b = 1, ne + no do
+    bits[b] = math.floor(k / 2 ^ (b - 1)) % 2
+    ones = ones + bits[b]
+  end
+  if ones == no then
+    local pp = parse.new(pdir)
+    local ie, io = 0, 0
+    for b = 1, ne + no do
+      if bits[b] == 1 then
+        io = io + 1
+        pp:feed(streams.stdout[io], "stdout")
+      else
+        ie = ie + 1
+        pp:feed(streams.stderr[ie], "stderr")
+      end
+    end
+    eq(shape(pp:list()), want, "the same list however the streams interleave (k = " .. k .. ")")
+    runs = runs + 1
+  end
+end
+check(runs == 1287, "every interleaving was tried", runs)
 
 -- cargo's JSON messages: a problem from the primary span, shown as the
 -- rendered text; other JSON lines show nothing.
@@ -102,8 +169,9 @@ local msg = vim.json.encode({
 })
 eq(p2:feed(msg), "warning: unused variable: `x`\n --> src/main.rs:1:5\n", "JSON shows as rendered")
 eq(p2:feed('{"reason":"build-finished","success":true}'), false, "other JSON is hidden")
-eq(#p2.items, 1, "one problem from JSON (the rendered text isn't parsed again)")
-eq({ p2.items[1].lnum, p2.items[1].col, p2.items[1].end_col, p2.items[1].code }, { 0, 4, 5, "unused_variables" })
+local p2items = p2:list()
+eq(#p2items, 1, "one problem from JSON (the rendered text isn't parsed again)")
+eq({ p2items[1].lnum, p2items[1].col, p2items[1].end_col, p2items[1].code }, { 0, 4, 5, "unused_variables" })
 eq(p2:feed('{"not":"cargo"}'), '{"not":"cargo"}', "other JSON lines show as they are")
 
 ----------------------------------------------------------------------------
@@ -368,12 +436,16 @@ check(main_rs > 0, "a buffer for the file with problems")
 local diags = vim.diagnostic.get(main_rs, { namespace = vim.api.nvim_create_namespace("tasks") })
 eq(#diags, 2, "two diagnostics in the tasks namespace", diags)
 -- make writes the error to stderr and the warning to stdout, and the two
--- pipes are read apart, so the problems can arrive in either order.
+-- pipes are read apart, so they can arrive in either order: the error
+-- still comes first.
+local rows = t:rows(errors)
+eq(vim.tbl_map(function(row)
+  return row.item.text
+end, rows), { "made-up problem", "made-up warning" }, "the problems under the output, the error first")
 local problem = {}
-for _, row in ipairs(t:rows(errors)) do
+for _, row in ipairs(rows) do
   problem[row.item.text] = row.key
 end
-check(problem["made-up problem"] and problem["made-up warning"], "the problems under the output", problem)
 check(t:find(ID, { t = "list", max_rows = 4 }), "the problems list is fitted")
 check(t:find(ID, function(el)
   return el.t == "text" and plain(el.text):match("^Failed in .* %(exit code 2%)")
@@ -590,6 +662,10 @@ local function running(pid)
   return vim.v.shell_error == 0 and not stat:find("Z")
 end
 write(dir .. "/src/lib.rs", { "fn a() {}", "fn b() {}" })
+local function many_cmd(n)
+  return ("i=0; while [ $i -lt %d ]; do seq $((i*200+1)) $((i*200+200)) "
+    .. "| sed 's/.*/src\\/lib.rs:&:1: warning: number &/'; i=$((i+1)); sleep 0.01; done"):format(n)
+end
 vim.cmd.cd(dir)
 panel.setup({
   tasks = {
@@ -599,6 +675,9 @@ panel.setup({
     -- A stdout line printed in two halves, a stderr error between them.
     { name = "interleave", cmd = "printf 'progress '; echo 'src/lib.rs:2:1: error: from stderr' >&2; sleep 0.1; echo 'done'" },
     { name = "flood", cmd = "yes 'a line of output, again and again' | head -c 20000000" },
+    -- Problems in batches of 200, a little apart: 2,000 and 20,000.
+    { name = "many10", cmd = many_cmd(10) },
+    { name = "many100", cmd = many_cmd(100) },
   },
   sources = {},
   kill_after = 300,
@@ -631,6 +710,71 @@ check(sent < 1.5 * 1024 * 1024, "20 MB of output sends a bounded log", sent)
 check(vim.iter(t:log(state.runs["user:flood"].log)):any(function(l)
   return l:find("not shown", 1, true) ~= nil
 end), "and says what it skipped")
+
+-- Many problems: output only marks them changed, and they're sorted at
+-- most five times a second, so a batch costs the same with 20,000
+-- problems listed as with 2,000 (before, the sort made it 6 ms and
+-- 72 ms).
+do
+  local gui = require("neovim_gpui")
+  local Parser = getmetatable(parse.new(pdir)).__index
+  local run, sorted = gui.run, Parser.list
+  local batches, sorts = {}, 0
+  gui.run = function(cmd, opts)
+    local on_output = opts.on_output
+    opts.on_output = function(data, ...)
+      local t0 = vim.uv.hrtime()
+      on_output(data, ...)
+      local _, lines = data:gsub("\n", "")
+      batches[#batches + 1] = { ms = (vim.uv.hrtime() - t0) / 1e6, lines = lines }
+    end
+    return run(cmd, opts)
+  end
+  Parser.list = function(...)
+    sorts = sorts + 1
+    return sorted(...)
+  end
+  -- With the panel open on the task, its problems list is redrawn too.
+  local set, sets = errors.set, 0
+  errors.set = function(...)
+    sets = sets + 1
+    return set(...)
+  end
+  -- What a batch costs while the list is at its longest: the median over
+  -- the second half of the run. It's printed, not checked, as a busy
+  -- machine makes batches bigger and preempts some; the sort count above
+  -- is the check (the per-batch sort fails it at either size).
+  local function many(n)
+    t:show(ID)
+    t:select(list, "user:many" .. n)
+    batches, sorts, sets = {}, 0, 0
+    local t0 = vim.uv.hrtime()
+    vim.cmd("Tasks run user:many" .. n)
+    wait_done("user:many" .. n, 60000)
+    local secs = (vim.uv.hrtime() - t0) / 1e9
+    eq(#state.runs["user:many" .. n].items, n * 200, "every problem listed")
+    check(sorts <= secs / 0.2 + 3, "sorted at most five times a second, not per batch", { sorts, #batches, secs })
+    check(sets > 1 and sets <= secs / 0.2 + 4, "the open panel's list updated while it ran, not per batch", { sets, secs })
+    eq(#t:rows(errors), n * 200, "the open panel lists them all")
+    local late = vim.list_slice(batches, math.floor(#batches / 2) + 1)
+    local function median(key)
+      local v = vim.tbl_map(function(b)
+        return b[key]
+      end, late)
+      table.sort(v)
+      return v[math.ceil(#v / 2)] or 0
+    end
+    return ("%.2f ms a batch of %d lines (%d batches, %d sorts, %d list updates)"):format(
+      median("ms"),
+      median("lines"),
+      #batches,
+      sorts,
+      sets
+    )
+  end
+  print("many problems: at 2,000, " .. many(10) .. "; at 20,000, " .. many(100))
+  gui.run, Parser.list, errors.set = run, sorted, set
+end
 
 -- No tasks at all.
 vim.cmd.cd(empty)

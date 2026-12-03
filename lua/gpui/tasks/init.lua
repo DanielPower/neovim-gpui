@@ -186,12 +186,6 @@ local function publish_now()
   state.diag_bufs = now_bufs
 end
 
-local function publish()
-  diag_timer = diag_timer or uv.new_timer()
-  diag_timer:stop()
-  diag_timer:start(200, 0, vim.schedule_wrap(publish_now))
-end
-
 local function counts(r)
   local e, w = 0, 0
   for _, d in ipairs(r.items or {}) do
@@ -326,13 +320,14 @@ end
 
 local function error_items(r)
   local items = {}
-  for i, d in ipairs(r and r.items or {}) do
+  for _, d in ipairs(r and r.items or {}) do
     local rel = vim.fn.fnamemodify(d.path, ":.")
     local look = d.severity == S.ERROR and { "circle-x", "gui.error" }
       or d.severity == S.WARN and { "triangle-alert", "gui.warn" }
       or { "info", "gui.info" }
     items[#items + 1] = {
-      key = tostring(i),
+      -- By arrival, not row: a problem sorted in above keeps the selection.
+      key = tostring(d.n),
       text = d.message:match("^[^\n]*"),
       icon = look[1],
       icon_hl = look[2],
@@ -350,6 +345,30 @@ end
 ---------------------------------------------------------------------------
 
 local render
+
+-- Output only marks a run's problems stale: sorting them (and the list
+-- and diagnostics after) happens here, at most five times a second
+-- however fast a build prints, and once more when it finishes.
+local function refresh_items()
+  for _, r in pairs(state.runs) do
+    if r.items_stale then
+      r.items_stale = false
+      r.items = r.parser:list()
+      if state.selected == r.id and widget and widget.visible then
+        errors_model:set(error_items(r))
+        render()
+      end
+    end
+  end
+  publish_now()
+end
+
+local function publish()
+  diag_timer = diag_timer or uv.new_timer()
+  if not diag_timer:is_active() then
+    diag_timer:start(200, 0, vim.schedule_wrap(refresh_items))
+  end
+end
 
 local function selected_task()
   return state.selected and state.by_id[state.selected]
@@ -514,9 +533,9 @@ local function on_output(r, data, stream)
     local line = text:sub(from, nl - 1)
     if shown > 0 then
       out[#out + 1] = line:sub(shown + 1) .. "\n"
-      r.parser:feed(line)
+      r.parser:feed(line, stream)
     else
-      local display = r.parser:feed(line)
+      local display = r.parser:feed(line, stream)
       if display ~= false then
         out[#out + 1] = display:sub(-1) == "\n" and display or (display .. "\n")
       end
@@ -533,12 +552,8 @@ local function on_output(r, data, stream)
   append(r, table.concat(out))
   if r.parser.changed then
     r.parser.changed = false
-    r.items = r.parser.items
+    r.items_stale = true
     publish()
-    if state.selected == r.id and widget and widget.visible then
-      errors_model:set(error_items(r))
-      render()
-    end
   end
 end
 
@@ -554,7 +569,7 @@ local function finish(r, code, signal)
   r.code = code
   r.signal = signal
   r.duration = now() - r.started
-  r.items = r.parser.items
+  r.items, r.items_stale = r.parser:list(), false
   -- The job ended its progress item.
   r.progress = nil
   local e, w = counts(r)
@@ -626,7 +641,7 @@ start = function(task, args)
   r.args = args
   r.log.cwd = task.cwd
   r.log:clear()
-  r.items = {}
+  r.items, r.items_stale = {}, false
   r.parser = parse.new(task.cwd)
   r.line, r.shown = {}, {}
   r.running, r.finished, r.stopped, r.error = true, false, false, nil
@@ -1164,10 +1179,10 @@ function M.clear()
     return
   end
   r.log:clear()
-  r.items = {}
+  r.items, r.items_stale = {}, false
   r.finished, r.code, r.duration, r.error = false, nil, nil, nil
   if r.parser then
-    r.parser.items = {}
+    r.parser:clear()
   end
   publish_now()
   errors_model:set({})
