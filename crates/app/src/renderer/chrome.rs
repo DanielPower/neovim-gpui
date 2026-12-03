@@ -14,7 +14,7 @@ use std::rc::Rc;
 
 use gpui::{Bounds, FontWeight, Hsla, Pixels, Point, SharedString, TextRun, point, px, size};
 use nvim_ui::redraw::{HlId, StyledChunk, styled_plain};
-use nvim_ui::ui::{Cell, GLOBAL_GRID, Message, PopupmenuAnchor, UiState};
+use nvim_ui::ui::{Cell, GLOBAL_GRID, PopupmenuAnchor, UiState};
 
 use super::{Builder, Item, TabHit, color, is_wide_char};
 use crate::theme::{RADIUS_PALETTE, RADIUS_POPOVER, RADIUS_ROW, RADIUS_SM, UiMetrics, alpha, mix};
@@ -462,20 +462,38 @@ fn layout_tail(
     (rows, total)
 }
 
-/// The toasts' last rows and row counts, kept between frames: counting a
-/// command's output of megabytes takes milliseconds, and it doesn't change
-/// while the toast shows. Holds the messages laid out in the last frame.
+/// Messages' last rows and row counts, kept between frames: counting a
+/// command's output of megabytes, or wrapping one line of a megabyte, takes
+/// milliseconds, and it doesn't change while the toast or `:messages`
+/// shows. Holds the messages laid out in the last frame.
 #[derive(Clone, Default)]
-pub struct MessageRows(Rc<RefCell<Tails>>);
+pub struct MessageRows(Rc<RefCell<Frames>>);
+
+#[derive(Default)]
+struct Frames {
+    /// Laid out in the last frame, to take this frame's from.
+    last: Tails,
+    /// Laid out in this frame.
+    now: Tails,
+}
 
 /// Messages' last rows and row counts, by what they were laid out from.
-type Tails = HashMap<TailKey, (Vec<Vec<Cell>>, usize)>;
+type Tails = HashMap<TailKey, (Vec<Vec<Cell>>, Option<usize>)>;
 
-/// What a toast's layout depends on. Output appended to a message keeps
+/// Which message is laid out.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum RowsOf {
+    /// A toast, by its serial.
+    Toast(u64),
+    /// An entry of `:messages`, by the history's serial and its index.
+    History { show: u64, entry: usize },
+}
+
+/// What a message's layout depends on. Output appended to a message keeps
 /// its serial, but adds to its length and changes its end.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 struct TailKey {
-    serial: u64,
+    of: RowsOf,
     bytes: usize,
     end: u64,
     width: usize,
@@ -483,10 +501,10 @@ struct TailKey {
 }
 
 impl TailKey {
-    fn new(message: &Message, width: usize, max_rows: usize) -> Self {
+    fn new(of: RowsOf, content: &[StyledChunk], width: usize, max_rows: usize) -> Self {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         let mut left = 256;
-        for chunk in message.content.iter().rev() {
+        for chunk in content.iter().rev() {
             let text = chunk.text.as_bytes();
             let take = text.len().min(left);
             text[text.len() - take..].hash(&mut hasher);
@@ -497,8 +515,8 @@ impl TailKey {
             }
         }
         TailKey {
-            serial: message.serial,
-            bytes: message.content.iter().map(|c| c.text.len()).sum(),
+            of,
+            bytes: content.iter().map(|c| c.text.len()).sum(),
             end: hasher.finish(),
             width,
             max_rows,
@@ -507,27 +525,30 @@ impl TailKey {
 }
 
 impl MessageRows {
-    /// Start a frame: returns the last frame's layouts, to take the ones
-    /// still shown from.
-    fn begin(&self) -> Tails {
-        std::mem::take(&mut *self.0.borrow_mut())
+    /// Start a frame: what the last frame laid out is kept only while this
+    /// one lays it out again.
+    pub(super) fn begin(&self) {
+        let mut frames = self.0.borrow_mut();
+        frames.last = std::mem::take(&mut frames.now);
     }
 
-    /// [`layout_tail`] with the total, from `last` when it was laid out
-    /// then, and kept for the next frame.
+    /// [`layout_tail`], from the last frame when it was laid out then, and
+    /// kept for the next frame.
     fn layout(
         &self,
-        last: &mut Tails,
-        message: &Message,
+        of: RowsOf,
+        content: &[StyledChunk],
         width: usize,
         max_rows: usize,
-    ) -> (Vec<Vec<Cell>>, usize) {
-        let key = TailKey::new(message, width, max_rows);
-        let laid = last.remove(&key).unwrap_or_else(|| {
-            let (rows, total) = layout_tail(&message.content, width, max_rows, true);
-            (rows, total.unwrap_or(0))
-        });
-        self.0.borrow_mut().insert(key, laid.clone());
+        count: bool,
+    ) -> (Vec<Vec<Cell>>, Option<usize>) {
+        let key = TailKey::new(of, content, width, max_rows);
+        let mut frames = self.0.borrow_mut();
+        let laid = frames
+            .last
+            .remove(&key)
+            .unwrap_or_else(|| layout_tail(content, width, max_rows, count));
+        frames.now.insert(key, laid.clone());
         laid
     }
 }
@@ -1488,8 +1509,6 @@ impl Builder<'_> {
     /// text in the editor's font, and a count when repeated.
     pub(super) fn messages(&mut self) {
         let ui = self.ui;
-        // Only what this frame lays out stays cached.
-        let mut last = self.message_rows.begin();
         if ui.messages.is_empty() {
             return;
         }
@@ -1517,9 +1536,14 @@ impl Builder<'_> {
             // Keep huge outputs (`:ls`, `:set all`) to their last lines, and
             // say how much was left out.
             let max_rows = (self.rows / 2).max(3);
-            let (mut rows, total) = self
-                .message_rows
-                .layout(&mut last, message, max_cols, max_rows);
+            let (mut rows, total) = self.message_rows.layout(
+                RowsOf::Toast(message.serial),
+                &message.content,
+                max_cols,
+                max_rows,
+                true,
+            );
+            let total = total.unwrap_or(0);
             let mut hidden = 0;
             if total > max_rows {
                 hidden = total - max_rows + 1;
@@ -1613,13 +1637,18 @@ impl Builder<'_> {
         let c = self.chrome;
         let cols = self.cols.saturating_sub(8).clamp(10, 120);
         let max_rows = (self.rows * 7 / 10).max(3);
-        // Only the newest rows show: lay out just those.
+        // Only the newest rows show: lay out just those. Each entry is laid
+        // out for the whole panel rather than the rows the newer ones leave,
+        // so what's kept for it doesn't depend on them.
+        let show = self.ui.message_history_serial;
         let mut rows: Vec<Vec<Cell>> = Vec::new();
-        for (_, content) in entries.iter().rev() {
+        for (entry, (_, content)) in entries.iter().enumerate().rev() {
             if rows.len() >= max_rows {
                 break;
             }
-            let (mut tail, _) = layout_tail(content, cols, max_rows - rows.len(), false);
+            let of = RowsOf::History { show, entry };
+            let (mut tail, _) = self.message_rows.layout(of, content, cols, max_rows, false);
+            tail.drain(..tail.len().saturating_sub(max_rows - rows.len()));
             tail.append(&mut rows);
             rows = tail;
         }
@@ -1681,6 +1710,7 @@ fn insert_special(content: &mut Vec<StyledChunk>, pos: usize, c: &str, shift: bo
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nvim_ui::ui::Message;
 
     fn keys(choices: &[Choice]) -> Vec<(&str, &str, bool)> {
         choices
@@ -1921,36 +1951,86 @@ mod tests {
         }
     }
 
+    /// [`MessageRows::layout`] for a toast, as `messages` calls it.
+    fn toast(cache: &MessageRows, msg: &Message, width: usize, max_rows: usize) -> (usize, usize) {
+        let (rows, total) = cache.layout(
+            RowsOf::Toast(msg.serial),
+            &msg.content,
+            width,
+            max_rows,
+            true,
+        );
+        (rows.len(), total.unwrap())
+    }
+
     #[test]
     fn message_rows_are_kept_while_shown() {
         let cache = MessageRows::default();
         let text = "line\n".repeat(100);
         let mut msg = message(1, &text);
-        let mut last = cache.begin();
-        let (rows, total) = cache.layout(&mut last, &msg, 20, 5);
-        assert_eq!(total, 100);
-        assert_eq!(rows.len(), 5);
-        let key = TailKey::new(&msg, 20, 5);
+        cache.begin();
+        assert_eq!(toast(&cache, &msg, 20, 5), (5, 100));
+        let key = TailKey::new(RowsOf::Toast(1), &msg.content, 20, 5);
         // Laid out again from the cache: poison the entry to tell.
-        cache.0.borrow_mut().get_mut(&key).unwrap().1 = 7;
-        let mut last = cache.begin();
-        assert_eq!(cache.layout(&mut last, &msg, 20, 5).1, 7);
+        cache.0.borrow_mut().now.get_mut(&key).unwrap().1 = Some(7);
+        cache.begin();
+        assert_eq!(toast(&cache, &msg, 20, 5).1, 7);
         // Output appended under the same serial is laid out afresh.
         msg.content.push(chunk("\nmore"));
-        let mut last = cache.begin();
+        cache.begin();
         let want = layout_words(&msg.content, 20).len();
-        assert_eq!(cache.layout(&mut last, &msg, 20, 5).1, want);
+        assert_eq!(toast(&cache, &msg, 20, 5).1, want);
         // So is another width.
-        let mut last = cache.begin();
+        cache.begin();
         let want = layout_words(&msg.content, 3).len();
-        assert_eq!(cache.layout(&mut last, &msg, 3, 5).1, want);
+        assert_eq!(toast(&cache, &msg, 3, 5).1, want);
         // And another message with the same serial and length.
         let other = message(1, &"lone\n".repeat(100));
-        let mut last = cache.begin();
-        assert_eq!(cache.layout(&mut last, &other, 20, 5).1, 100);
+        cache.begin();
+        assert_eq!(toast(&cache, &other, 20, 5).1, 100);
         // A frame keeps only what it laid out.
-        assert_eq!(cache.0.borrow().len(), 1);
-        drop(cache.begin());
-        assert!(cache.0.borrow().is_empty());
+        assert_eq!(cache.0.borrow().now.len(), 1);
+        cache.begin();
+        cache.begin();
+        let frames = cache.0.borrow();
+        assert!(frames.now.is_empty() && frames.last.is_empty());
+    }
+
+    #[test]
+    fn history_rows_are_kept_while_unchanged() {
+        let cache = MessageRows::default();
+        // One long line, as `:messages` shows a minified file or a progress
+        // line: the case that's slow to wrap.
+        let mut content = vec![chunk(&"word ".repeat(400))];
+        let of = RowsOf::History { show: 1, entry: 0 };
+        let rows = |cache: &MessageRows, content: &[StyledChunk], width| {
+            text(&cache.layout(of, content, width, 10, false).0)
+        };
+        cache.begin();
+        let first = rows(&cache, &content, 40);
+        assert_eq!(first, text(&layout_tail(&content, 40, 10, false).0));
+        // Unchanged, it's laid out from the cache: poison the entry to tell.
+        let key = TailKey::new(of, &content, 40, 10);
+        cache.0.borrow_mut().now.get_mut(&key).unwrap().0 = vec![Vec::new()];
+        cache.begin();
+        assert_eq!(rows(&cache, &content, 40), [""]);
+        // A message that grows is laid out afresh.
+        content.push(chunk("end"));
+        cache.begin();
+        let grown = rows(&cache, &content, 40);
+        assert_eq!(grown, text(&layout_tail(&content, 40, 10, false).0));
+        assert!(grown.last().unwrap().ends_with("end"));
+        // So is another width.
+        cache.begin();
+        assert_eq!(
+            rows(&cache, &content, 30),
+            text(&layout_tail(&content, 30, 10, false).0)
+        );
+        // And another `:messages` with the same entry.
+        let again = RowsOf::History { show: 2, entry: 0 };
+        let key = TailKey::new(again, &content, 30, 10);
+        cache.begin();
+        cache.layout(again, &content, 30, 10, false);
+        assert!(cache.0.borrow().last.len() == 1 && cache.0.borrow().now.contains_key(&key));
     }
 }
