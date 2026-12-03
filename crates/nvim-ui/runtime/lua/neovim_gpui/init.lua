@@ -1532,6 +1532,36 @@ function M._listed(id)
   return current.widgets[id] == true
 end
 
+--- What a g:neovim_gpui table does to the ext_* options: the one rule the
+--- app, the startup wait and :checkhealth all go by. `off` lists the options
+--- the app turns off (it sends them on with the config); `warning` says what
+--- it can't do as asked.
+---
+--- An ext_* option's own value wins; without one, native_ui = false turns
+--- off ext_cmdline, ext_popupmenu and ext_messages (not ext_tabline).
+--- ext_cmdline stays on while ext_messages is on, since Neovim's
+--- ext_messages implies it: Neovim would go on sending the command line to
+--- the app and draw none of its own.
+---@param config table
+---@return { off: string[], warning: string? }
+function M._ext_plan(config)
+  local function off(name)
+    if type(config[name]) == "boolean" then return not config[name] end
+    return config.native_ui == false and name ~= "ext_tabline"
+  end
+  local plan = { off = {} }
+  for _, name in ipairs({ "ext_cmdline", "ext_popupmenu", "ext_messages", "ext_tabline" }) do
+    if off(name) and (name ~= "ext_cmdline" or off("ext_messages")) then
+      plan.off[#plan.off + 1] = name
+    end
+  end
+  if off("ext_cmdline") and not off("ext_messages") then
+    plan.warning = "The command line can't be turned off while ext_messages is on"
+      .. " (Neovim's ext_messages needs it)."
+  end
+  return plan
+end
+
 --- For :checkhealth: whether a layout is set (and its module), the widget
 --- ids it lists, and which of those no plugin has made.
 function M._layout_health()

@@ -871,6 +871,46 @@ fn the_tab_menu_closes_splits_and_copies() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// How `g:neovim_gpui` turns the ext options off: the one rule the app, the
+/// startup wait and `:checkhealth` share.
+#[test]
+fn the_ext_options_resolve_in_one_place() {
+    let Some(gui) = start() else { return };
+    let plan = |config: &str| {
+        let got = gui.lua(&format!(
+            "local p = require('neovim_gpui')._ext_plan({config}) \
+             return table.concat(p.off, ',') .. '|' .. (p.warning and 'warn' or '')"
+        ));
+        got.as_str().unwrap().to_string()
+    };
+    assert_eq!(plan("{}"), "|");
+    assert_eq!(plan("{ native_ui = true }"), "|");
+    assert_eq!(
+        plan("{ native_ui = false }"),
+        "ext_cmdline,ext_popupmenu,ext_messages|"
+    );
+    assert_eq!(
+        plan("{ ext_cmdline = false, ext_popupmenu = false, ext_messages = false }"),
+        "ext_cmdline,ext_popupmenu,ext_messages|"
+    );
+    // An explicit ext_* wins over native_ui, and native_ui leaves the
+    // tabline alone.
+    assert_eq!(
+        plan("{ native_ui = false, ext_popupmenu = true }"),
+        "ext_cmdline,ext_messages|"
+    );
+    assert_eq!(
+        plan("{ native_ui = true, ext_tabline = false }"),
+        "ext_tabline|"
+    );
+    // Neovim's ext_messages implies ext_cmdline, however it was asked for.
+    assert_eq!(plan("{ ext_cmdline = false }"), "|warn");
+    assert_eq!(
+        plan("{ native_ui = false, ext_messages = true }"),
+        "ext_popupmenu|warn"
+    );
+}
+
 /// `:help neovim-gpui` and `:checkhealth neovim_gpui` work in the app.
 #[test]
 fn help_and_health_are_on_the_runtimepath() {
@@ -905,13 +945,31 @@ fn help_and_health_are_on_the_runtimepath() {
     let text = gui.lua("return table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), '\\n')");
     let text = text.as_str().unwrap();
     assert!(
-        text.contains("does nothing while ext_messages is on"),
+        text.contains("can't be turned off while ext_messages is on"),
         "{text}"
     );
     assert!(
-        text.contains("still draws ext_popupmenu, ext_messages"),
+        text.contains("still draws ext_cmdline, ext_popupmenu, ext_messages"),
         "{text}"
     );
+    assert!(text.contains("Set native_ui = false"), "{text}");
+
+    // native_ui = false turns off all three; an explicit ext_* wins over it.
+    gui.lua("vim.cmd('bwipeout') vim.g.neovim_gpui = { native_ui = false }");
+    gui.lua("vim.cmd('checkhealth neovim_gpui')");
+    let text = gui.lua("return table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), '\\n')");
+    let text = text.as_str().unwrap();
+    assert!(!text.contains("still draws"), "{text}");
+    assert!(!text.contains("Unknown option"), "{text}");
+    gui.lua(
+        "vim.cmd('bwipeout') \
+         vim.g.neovim_gpui = { native_ui = false, ext_popupmenu = true }",
+    );
+    gui.lua("vim.cmd('checkhealth neovim_gpui')");
+    let text = gui.lua("return table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), '\\n')");
+    let text = text.as_str().unwrap();
+    assert!(text.contains("still draws ext_popupmenu."), "{text}");
+    assert!(text.contains("Take out ext_popupmenu = true"), "{text}");
 }
 
 /// A tab with unsaved changes moves to another Neovim (another window of

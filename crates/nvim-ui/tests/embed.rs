@@ -326,17 +326,17 @@ fn config_hook_reports_disabled_extensions() {
     block_on(nvim.ui_attach(40, 10, &UiOptions::default())).expect("ui_attach");
 
     let deadline = Instant::now() + Duration::from_secs(10);
-    let config = loop {
+    let params = loop {
         assert!(Instant::now() < deadline, "no config notification");
         match rx.try_recv() {
             Ok(note) if note.method == nvim_ui::CONFIG_NOTIFICATION => {
-                break note.params[0].clone();
+                break note.params;
             }
             Ok(_) => {}
             Err(_) => std::thread::sleep(Duration::from_millis(10)),
         }
     };
-    let mut disabled = nvim_ui::config_disabled_extensions(&config);
+    let mut disabled = nvim_ui::config_disabled_extensions(&params);
     disabled.sort();
     assert_eq!(disabled, ["ext_messages", "ext_tabline"]);
     assert_eq!(
@@ -385,18 +385,18 @@ fn extensions_are_off_before_plugins_check_them() {
 
     // Do what the app does with the config, while Neovim waits for it.
     let deadline = Instant::now() + Duration::from_secs(10);
-    let config = loop {
+    let params = loop {
         assert!(Instant::now() < deadline, "no config notification");
         match rx.try_recv() {
             Ok(note) if note.method == nvim_ui::CONFIG_NOTIFICATION => {
-                break note.params[0].clone();
+                break note.params;
             }
             Ok(_) => {}
             Err(_) => std::thread::sleep(Duration::from_millis(10)),
         }
     };
     std::thread::sleep(Duration::from_millis(50)); // As the app might take.
-    for name in nvim_ui::config_disabled_extensions(&config) {
+    for name in nvim_ui::config_disabled_extensions(&params) {
         block_on(nvim.set_ui_option(&name, false)).expect("set option");
     }
 
