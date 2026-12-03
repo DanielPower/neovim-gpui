@@ -13,6 +13,7 @@ use gpui::{
 use nvim_ui::SpawnConfig;
 use rmpv::Value;
 
+use crate::editor::Prestart;
 use crate::workspace::Workspace;
 
 /// How new windows start Neovim.
@@ -132,6 +133,29 @@ pub fn open(
     import: Option<Value>,
     cx: &mut App,
 ) -> Option<WindowHandle<Workspace>> {
+    open_with(config, bounds, import, None, cx)
+}
+
+/// Open the app's first window, starting its Neovim first so that it runs
+/// while the window opens (see [`Prestart`]).
+pub fn open_first(
+    config: SpawnConfig,
+    bounds: Bounds<Pixels>,
+    cx: &mut App,
+) -> Option<WindowHandle<Workspace>> {
+    // The window's content area is the size it's opened at: our own title
+    // bar is drawn inside it.
+    let prestart = Prestart::start(config.clone(), bounds.size, Workspace::reserved(), cx);
+    open_with(config, bounds, None, Some(prestart), cx)
+}
+
+fn open_with(
+    config: SpawnConfig,
+    bounds: Bounds<Pixels>,
+    import: Option<Value>,
+    prestart: Option<Prestart>,
+    cx: &mut App,
+) -> Option<WindowHandle<Workspace>> {
     let result = cx.open_window(
         WindowOptions {
             window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
@@ -148,7 +172,7 @@ pub fn open(
             window_decorations: Some(gpui::WindowDecorations::Client),
             ..Default::default()
         },
-        |window, cx| cx.new(|cx| Workspace::new(config, import, window, cx)),
+        |window, cx| cx.new(|cx| Workspace::new(config, import, prestart, window, cx)),
     );
     match result {
         Ok(handle) => Some(handle),

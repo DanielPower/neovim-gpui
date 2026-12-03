@@ -86,7 +86,7 @@ fn main() {
             }
             windows::set_base_config(&config, cx);
             let bounds = windows::cascade(None, cx);
-            windows::open(config, bounds, None, cx);
+            windows::open_first(config, bounds, cx);
             cx.activate(true);
         });
 }

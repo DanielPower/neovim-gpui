@@ -15,7 +15,7 @@
 use gpui::{
     App, BorderStyle, Bounds, ContentMask, Corners, Edges, Font, FontFallbacks, FontStyle,
     FontWeight, Hsla, PathBuilder, Pixels, Point, ShapedLine, SharedString, StrikethroughStyle,
-    TextAlign, TextRun, UnderlineStyle, Window, fill, font, point, px, quad, rgb, size,
+    TextAlign, TextRun, TextSystem, UnderlineStyle, Window, fill, font, point, px, quad, rgb, size,
 };
 use nvim_ui::redraw::{CursorShape, HlAttrs, HlId};
 use std::collections::HashMap;
@@ -281,8 +281,7 @@ pub const BUNDLED_ICON_FONT: &[u8] =
 /// that the platform can load as a primary font, so icons match a Nerd Font the
 /// user chose; otherwise the bundled one. (GPUI refuses fonts without an `m`,
 /// which rules out an installed symbols-only Nerd Font.)
-fn pick_icon_font(settings: &FontSettings, window: &Window) -> Option<Font> {
-    let text_system = window.text_system();
+fn pick_icon_font(settings: &FontSettings, text_system: &TextSystem) -> Option<Font> {
     settings
         .families
         .iter()
@@ -341,10 +340,10 @@ pub struct Metrics {
 }
 
 impl Metrics {
-    /// `linespace` is Neovim's extra pixels between rows.
-    pub fn new(settings: FontSettings, linespace: i64, window: &Window) -> Self {
+    /// `linespace` is Neovim's extra pixels between rows. The text system
+    /// is a window's or, before the window opens, the app's.
+    pub fn new(settings: FontSettings, linespace: i64, text_system: &TextSystem) -> Self {
         let font = settings.font();
-        let text_system = window.text_system();
         let font_id = text_system.resolve_font(&font);
         let size = settings.size;
         let cell_width = text_system
@@ -353,7 +352,7 @@ impl Metrics {
             .unwrap_or(size * 0.6);
         let natural = text_system.ascent(font_id, size) + text_system.descent(font_id, size).abs();
         let cell_height = (natural + px(linespace as f32)).max(px(1.0));
-        let icon_font = pick_icon_font(&settings, window);
+        let icon_font = pick_icon_font(&settings, text_system);
         match &icon_font {
             Some(f) => log::info!("icon font: {}", f.family),
             None => {

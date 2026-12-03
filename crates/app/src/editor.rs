@@ -83,6 +83,100 @@ impl StartError {
     }
 }
 
+impl From<nvim_ui::SpawnError> for StartError {
+    fn from(err: nvim_ui::SpawnError) -> Self {
+        log::error!("{err}");
+        match err {
+            nvim_ui::SpawnError::NotFound { program, searched } => StartError {
+                message: format!("Couldn't find {program}."),
+                searched,
+            },
+            other => StartError::new(other.to_string()),
+        }
+    }
+}
+
+/// A Neovim started and attached by [`start_neovim`], for the editor to
+/// take over.
+struct Started {
+    nvim: Arc<Neovim>,
+    notifications: async_channel::Receiver<Notification>,
+    /// How attaching went: the error screen shows a failure.
+    attach: anyhow::Result<nvim_ui::ApiInfo>,
+}
+
+/// Find, start and attach to Neovim, off the UI thread: the login shell's
+/// environment, `nvim --embed`, and `nvim_ui_attach` (which is when an
+/// embedded Neovim runs the user's config). None of it needs the window.
+async fn start_neovim(config: SpawnConfig, size: (u64, u64)) -> Result<Started, StartError> {
+    // Reading the login shell's environment can take a moment.
+    let (nvim, notifications) = Neovim::spawn(&config.resolve()?)?;
+    let nvim = Arc::new(nvim);
+    let attach = attach_ui(&nvim, size).await;
+    Ok(Started {
+        nvim,
+        notifications,
+        attach,
+    })
+}
+
+/// The first window's Neovim, started before the window opens so that it
+/// and the user's config run while the window and its GPU device are set
+/// up, instead of after the first frame. [`Editor::new`] takes it over.
+pub struct Prestart {
+    default_font: FontSettings,
+    metrics: Metrics,
+    fonts_fresh: bool,
+    /// The grid size Neovim was attached with.
+    size: (u64, u64),
+    task: gpui::Task<Result<Started, StartError>>,
+}
+
+impl Prestart {
+    /// Start Neovim for a window that will open with a content area of
+    /// `viewport`, of which `reserved` goes to the window's other parts
+    /// (as [`Editor::new`] is told). The grid is sized as `Editor::new`
+    /// sizes it; the editor resizes it once laid out if that was off.
+    pub fn start(
+        config: SpawnConfig,
+        viewport: gpui::Size<Pixels>,
+        reserved: gpui::Size<Pixels>,
+        cx: &mut gpui::App,
+    ) -> Self {
+        let (installed_fonts, fonts_fresh) = crate::fonts::for_new_window(cx);
+        let (default_font, metrics) = default_metrics(&installed_fonts, cx.text_system());
+        let size = metrics.grid_size(grid_area(viewport, reserved));
+        let task = cx.background_executor().spawn(start_neovim(config, size));
+        Prestart {
+            default_font,
+            metrics,
+            fonts_fresh,
+            size,
+            task,
+        }
+    }
+}
+
+/// The editor font before Neovim sets 'guifont', and its metrics.
+fn default_metrics(
+    installed: &[String],
+    text_system: &gpui::TextSystem,
+) -> (FontSettings, Metrics) {
+    let default_font = FontSettings::platform_default(installed).with_symbol_fallbacks(installed);
+    let metrics = Metrics::new(default_font.clone(), 0, text_system);
+    (default_font, metrics)
+}
+
+/// The room the grid has in a window's content area before the first
+/// layout: all but what the window's other parts take. The tabline only
+/// shows once there are tabs, so it takes no room yet.
+fn grid_area(viewport: gpui::Size<Pixels>, reserved: gpui::Size<Pixels>) -> gpui::Size<Pixels> {
+    gpui::size(
+        (viewport.width - reserved.width).max(px(0.)),
+        (viewport.height - reserved.height).max(px(0.)),
+    )
+}
+
 pub struct Editor {
     /// Room the plugins' notifications take at the bottom right (set by
     /// the workspace as it lays them out), above which messages stack.
@@ -219,21 +313,37 @@ impl gpui::EventEmitter<EditorEvent> for Editor {}
 impl Editor {
     /// `reserved` is the room the window's other parts (docks, status bar)
     /// take from the viewport, for sizing the first grid before layout runs.
+    /// `prestart` is a Neovim already started for this window; without one,
+    /// the editor starts its own.
     pub fn new(
         config: SpawnConfig,
         reserved: gpui::Size<Pixels>,
+        prestart: Option<Prestart>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (installed_fonts, fonts_fresh) = crate::fonts::for_new_window(cx);
-        let default_font = FontSettings::platform_default(&installed_fonts)
-            .with_symbol_fallbacks(&installed_fonts);
-        let metrics = Metrics::new(default_font.clone(), 0, window);
-        // The tabline only shows once there are tabs, so it takes no room yet.
-        let mut viewport = window.viewport_size();
-        viewport.width = (viewport.width - reserved.width).max(px(0.));
-        viewport.height = (viewport.height - reserved.height).max(px(0.));
+        let (default_font, metrics, fonts_fresh, started) = match prestart {
+            Some(p) => (
+                p.default_font,
+                p.metrics,
+                p.fonts_fresh,
+                Some((p.size, p.task)),
+            ),
+            None => {
+                let (installed_fonts, fonts_fresh) = crate::fonts::for_new_window(cx);
+                let (default_font, metrics) =
+                    default_metrics(&installed_fonts, window.text_system());
+                (default_font, metrics, fonts_fresh, None)
+            }
+        };
+        let viewport = grid_area(window.viewport_size(), reserved);
         let initial_size = metrics.grid_size(viewport);
+        if let Some((size, _)) = &started
+            && *size != initial_size
+        {
+            // `sync_size` corrects it once the editor is laid out.
+            log::debug!("Neovim started at {size:?}, the window has room for {initial_size:?}");
+        }
 
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
@@ -325,7 +435,7 @@ impl Editor {
             metrics,
             hover_metrics: Vec::new(),
             grid_boxes: Vec::new(),
-            requested_size: initial_size,
+            requested_size: started.as_ref().map_or(initial_size, |(size, _)| *size),
             resizes: Resizes::default(),
             strips: Strips::none(),
             skipped_prompt: None,
@@ -356,52 +466,56 @@ impl Editor {
             _subscriptions: subscriptions,
         };
 
-        editor.start(window, cx);
+        match started {
+            Some((_, task)) => editor.take_over(task, window, cx),
+            None => editor.start(window, cx),
+        }
         editor
     }
 
     /// Find and start Neovim, then attach to it. Also used by the error
     /// screen's Retry button.
     fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let task = cx
+            .background_executor()
+            .spawn(start_neovim(self.config.clone(), self.requested_size));
+        self.take_over(task, window, cx);
+    }
+
+    /// Run the Neovim that `start` is starting, once it has.
+    fn take_over(
+        &mut self,
+        start: gpui::Task<Result<Started, StartError>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.error = None;
         self.attached = false;
         self.nvim = None;
         self.ui = UiState::new();
-        let config = self.config.clone();
-        let size = self.requested_size;
-        self._io_task = Some(cx.spawn_in(window, async move |this, cx| {
-            // Reading the login shell's environment can take a moment.
-            let resolved = cx
-                .background_executor()
-                .spawn(async move { config.resolve() })
-                .await;
-            match resolved.and_then(|config| Neovim::spawn(&config)) {
-                Ok((nvim, notifications)) => {
-                    let nvim = Arc::new(nvim);
+        self._io_task = Some(
+            cx.spawn_in(window, async move |this, cx| match start.await {
+                Ok(Started {
+                    nvim,
+                    notifications,
+                    attach,
+                }) => {
                     let alive = this
                         .update(cx, |editor, _| editor.nvim = Some(nvim.clone()))
                         .is_ok();
                     if alive {
-                        run(nvim, notifications, size, this, cx).await;
+                        run(nvim, notifications, Attach::Done(attach), this, cx).await;
                     }
                 }
-                Err(err) => {
-                    log::error!("{err}");
-                    let error = match err {
-                        nvim_ui::SpawnError::NotFound { program, searched } => StartError {
-                            message: format!("Couldn't find {program}."),
-                            searched,
-                        },
-                        other => StartError::new(other.to_string()),
-                    };
+                Err(error) => {
                     this.update(cx, |editor, cx| {
                         editor.error = Some(error);
                         cx.notify();
                     })
                     .ok();
                 }
-            }
-        }));
+            }),
+        );
         cx.notify();
     }
 
@@ -538,7 +652,7 @@ impl Editor {
                 settings.families.join(", "),
                 settings.size
             );
-            self.metrics = Metrics::new(settings, linespace, window);
+            self.metrics = Metrics::new(settings, linespace, window.text_system());
         }
     }
 
@@ -1608,6 +1722,13 @@ impl Resizes {
     }
 }
 
+/// How a session starts: attach at this grid size, or Neovim was attached
+/// already (by [`start_neovim`]) and this is how that went.
+enum Attach {
+    Size((u64, u64)),
+    Done(anyhow::Result<nvim_ui::ApiInfo>),
+}
+
 /// How a connection to Neovim ended.
 enum Ended {
     /// Neovim exited (`:qa`): close the window.
@@ -1624,15 +1745,15 @@ enum Ended {
 async fn run(
     nvim: Arc<Neovim>,
     notifications: async_channel::Receiver<Notification>,
-    size: (u64, u64),
+    attach: Attach,
     this: WeakEntity<Editor>,
     cx: &mut AsyncWindowContext,
 ) {
-    let (mut nvim, mut notifications, mut size) = (nvim, notifications, size);
+    let (mut nvim, mut notifications, mut attach) = (nvim, notifications, attach);
     // An embedded Neovim stops when we let go of it; the server `:restart`
     // starts in its place should too. One we `:connect` to is the user's.
     loop {
-        let (next, rx) = match session(&nvim, notifications, size, &this, cx).await {
+        let (next, rx) = match session(&nvim, notifications, attach, &this, cx).await {
             Ended::Stop => return,
             Ended::Exited => {
                 // Quit to move to another folder: start Neovim there.
@@ -1706,7 +1827,7 @@ async fn run(
         }) else {
             return;
         };
-        (nvim, notifications, size) = (next, rx, next_size);
+        (nvim, notifications, attach) = (next, rx, Attach::Size(next_size));
     }
 
     // The notification stream ends when Neovim exits (e.g. after `:qa`).
@@ -1724,30 +1845,36 @@ fn connect(_addr: &str) -> std::io::Result<(Neovim, async_channel::Receiver<Noti
     Err(std::io::Error::other("not supported on this platform yet"))
 }
 
+/// Check Neovim's version, then attach to it as its UI, at a grid size of
+/// `(cols, rows)`.
+async fn attach_ui(nvim: &Neovim, (cols, rows): (u64, u64)) -> anyhow::Result<nvim_ui::ApiInfo> {
+    let info = nvim.get_api_info().await?;
+    if info.version < MIN_VERSION {
+        anyhow::bail!(
+            "Neovim {} is too old; {MIN_VERSION} or newer is required",
+            info.version
+        );
+    }
+    // Before attaching, so it's in place before the user's config runs.
+    if let Err(err) = nvim.install_config_hook(info.channel_id).await {
+        log::warn!("could not install the config hook: {err}");
+    }
+    nvim.ui_attach(cols, rows, &UiOptions::default()).await?;
+    Ok(info)
+}
+
 /// One Neovim, from attaching until it goes away.
 async fn session(
     nvim: &Arc<Neovim>,
     notifications: async_channel::Receiver<Notification>,
-    (cols, rows): (u64, u64),
+    attach: Attach,
     this: &WeakEntity<Editor>,
     cx: &mut AsyncWindowContext,
 ) -> Ended {
-    let attach = async {
-        let info = nvim.get_api_info().await?;
-        if info.version < MIN_VERSION {
-            anyhow::bail!(
-                "Neovim {} is too old; {MIN_VERSION} or newer is required",
-                info.version
-            );
-        }
-        // Before attaching, so it's in place before the user's config runs.
-        if let Err(err) = nvim.install_config_hook(info.channel_id).await {
-            log::warn!("could not install the config hook: {err}");
-        }
-        nvim.ui_attach(cols, rows, &UiOptions::default()).await?;
-        anyhow::Ok(info)
+    let result = match attach {
+        Attach::Size(size) => attach_ui(nvim, size).await,
+        Attach::Done(result) => result,
     };
-    let result = attach.await;
     let ok = this
         .update(cx, |editor, cx| {
             match &result {

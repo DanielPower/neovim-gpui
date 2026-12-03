@@ -19,7 +19,7 @@ use rmpv::Value;
 
 use crate::buftabs::{self, DraggedBufTab, DropAction, DropTarget};
 use crate::dock::{DockEvent, DockView};
-use crate::editor::{Editor, EditorEvent};
+use crate::editor::{Editor, EditorEvent, Prestart};
 use crate::elements::color;
 use crate::host::{Host, HostEvent};
 use crate::menu;
@@ -142,20 +142,24 @@ const TAB_MENU: &[Option<(&str, &str)>] = &[
 ];
 
 impl Workspace {
+    /// Before layout runs, a guess at how much room the window's frame
+    /// takes, so the first grid is about the right size: the status bar and
+    /// the tab bar. Docks show only once widgets register, after startup.
+    pub fn reserved() -> gpui::Size<Pixels> {
+        let ui = crate::theme::UiMetrics::default();
+        gpui::size(px(0.), ui.status + ui.tab_bar)
+    }
+
+    /// `prestart` is the window's Neovim if it was started before the
+    /// window opened (see [`Prestart`]).
     pub fn new(
         config: SpawnConfig,
         import: Option<Value>,
+        prestart: Option<Prestart>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        // Before layout runs, guess how much room the frame takes so the
-        // first grid is about the right size: the status bar. Docks show only
-        // once widgets register, after startup.
-        let reserved = gpui::size(
-            px(0.),
-            crate::theme::UiMetrics::default().status + crate::theme::UiMetrics::default().tab_bar,
-        );
-        let editor = cx.new(|cx| Editor::new(config, reserved, window, cx));
+        let editor = cx.new(|cx| Editor::new(config, Self::reserved(), prestart, window, cx));
         let chrome = Chrome::from_ui(editor.read(cx).ui());
         let host = cx.new(|_| Host::new(editor.downgrade(), chrome));
         let docks =

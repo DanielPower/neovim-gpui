@@ -52,7 +52,11 @@ pub fn hover_metrics(
         if !cache.iter().any(|(s, _)| *s == scale) {
             let mut settings = main.settings.clone();
             settings.size = scaled_size(main, scale);
-            let m = Metrics::new(settings, scaled_linespace(main, scale), window);
+            let m = Metrics::new(
+                settings,
+                scaled_linespace(main, scale),
+                window.text_system(),
+            );
             log::debug!(
                 "hover font at {} ({}x{} cells)",
                 m.settings.size,
