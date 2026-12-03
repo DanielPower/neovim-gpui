@@ -244,13 +244,13 @@ test("the queue keeps every chunk, in order, through pause and resume", function
     vim.wait(2000, function()
       return not job.paused
     end, 1)
-    check(not job.paused, "reading started again", job.waiting)
+    check(not job.paused, "reading started again", job.out:waiting())
   end
   check(job:wait(1) == nil, "still running")
   vim.wait(5000, function()
-    return not job.paused and job.waiting == 0
+    return not job.paused and job.out:waiting() == 0
   end, 10)
-  eq(job.waiting, 0, "nothing left waiting")
+  eq(job.out:waiting(), 0, "nothing left waiting")
   job:write(nil)
   local res = job:wait(5000)
   eq(res and res.code, 0, "it finished")
@@ -291,7 +291,7 @@ test("a slow on_output gets small pieces, and the loop a turn every 8 ms", funct
     job.readers.stdout(nil, data)
   end
   vim.wait(5000, function()
-    return job.waiting == 0
+    return job.out:waiting() == 0
   end, 10)
   vim.schedule = schedule
   job:write(nil)
@@ -351,7 +351,7 @@ test("a piece never ends inside a character or an escape", function()
   eq(data:sub(32767, 32768), "\27[", "the escape straddles 32 KB")
   job.readers.stdout(nil, data)
   vim.wait(2000, function()
-    return job.waiting == 0
+    return job.out:waiting() == 0
   end, 10)
   job:write(nil)
   eq(job:wait(5000).code, 0, "it finished")

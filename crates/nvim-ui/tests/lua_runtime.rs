@@ -3613,6 +3613,11 @@ fn progress_messages_show_in_the_status_bar() {
 }
 
 #[test]
+fn the_output_queue_cuts_and_takes_pieces() {
+    run_spec("crates/nvim-ui/tests/lua/outq_spec.lua");
+}
+
+#[test]
 fn plugins_run_commands_safely() {
     run_spec("crates/nvim-ui/tests/lua/process_spec.lua");
 }
