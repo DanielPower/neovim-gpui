@@ -171,6 +171,9 @@ pub struct Editor {
     /// Each window's last seen scroll serial, and when it changed, for
     /// showing scrollbars after a scroll.
     scroll_seen: HashMap<GridId, (u64, Option<Instant>)>,
+    /// Wakes the view when a shown scrollbar starts to fade, and when.
+    _scrollbar_task: Option<gpui::Task<()>>,
+    scrollbar_due: Option<Instant>,
     /// Turns scroll input into smooth scrolling.
     scroller: Scroller,
     /// Where the editor was laid out in the last frame, in window
@@ -335,6 +338,8 @@ impl Editor {
             timed_messages: Default::default(),
             last_scroll_frame: None,
             scroll_seen: HashMap::new(),
+            _scrollbar_task: None,
+            scrollbar_due: None,
             scroller: Scroller::default(),
             bounds: Rc::new(Cell::new(None)),
             messages_inset: Rc::new(Cell::new(px(0.))),
@@ -1297,16 +1302,18 @@ impl Editor {
     }
 
     /// How visible each window's scrollbar is: fully for a moment after the
-    /// window scrolls, then fading out. Also returns whether any is showing,
-    /// so frames keep coming until it's gone.
-    fn scrollbar_opacity(&mut self) -> (HashMap<GridId, f32>, bool) {
+    /// window scrolls, then fading out. Also returns whether any is fading,
+    /// so frames keep coming until it's gone, and otherwise when the next
+    /// fade starts (fully shown needs no frames until then).
+    fn scrollbar_opacity(&mut self) -> (HashMap<GridId, f32>, bool, Option<Instant>) {
         const SHOW: f32 = 0.8;
         const FADE: f32 = 0.3;
         let now = Instant::now();
         self.scroll_seen
             .retain(|grid, _| self.ui.scroll.contains_key(grid));
         let mut out = HashMap::new();
-        let mut changing = false;
+        let mut fading = false;
+        let mut fade_at: Option<Instant> = None;
         for (&grid, scroll) in &self.ui.scroll {
             let seen = self
                 .scroll_seen
@@ -1316,21 +1323,44 @@ impl Editor {
                 *seen = (scroll.serial, Some(now));
             }
             let Some(at) = seen.1 else { continue };
+            // Compared as instants, so the timer for `start` always lands
+            // in the fade.
+            let start = at + Duration::from_secs_f32(SHOW);
+            if now < start {
+                out.insert(grid, 1.0);
+                fade_at = Some(fade_at.map_or(start, |s| s.min(start)));
+                continue;
+            }
             let t = (now - at).as_secs_f32();
-            let alpha = if t < SHOW {
-                1.0
-            } else {
-                1.0 - (t - SHOW) / FADE
-            };
+            let alpha = (1.0 - (t - SHOW) / FADE).min(1.0);
             if alpha > 0.0 {
                 out.insert(grid, alpha);
                 // Keep drawing until it has faded out.
-                changing = true;
+                fading = true;
             } else {
                 seen.1 = None;
             }
         }
-        (out, changing)
+        (out, fading, fade_at)
+    }
+
+    /// Wake the view when a scrollbar starts to fade, keeping the timer
+    /// already set for that moment.
+    fn wake_for_fade(&mut self, at: Option<Instant>, cx: &mut Context<Self>) {
+        if self.scrollbar_due == at {
+            return;
+        }
+        self.scrollbar_due = at;
+        let Some(at) = at else {
+            self._scrollbar_task = None;
+            return;
+        };
+        self._scrollbar_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(at.saturating_duration_since(Instant::now()))
+                .await;
+            this.update(cx, |_, cx| cx.notify()).ok();
+        }));
     }
 
     /// Start a timer for each new message that should go away on its own.
@@ -1880,10 +1910,12 @@ impl Render for Editor {
         self.schedule_message_dismissal(cx);
 
         let animating = self.step_scroll_animation();
-        let (scrollbars, fading) = self.scrollbar_opacity();
+        let (scrollbars, fading, fade_at) = self.scrollbar_opacity();
         if animating || fading {
             window.request_animation_frame();
         }
+        // While fully shown, nothing changes until the fade starts.
+        self.wake_for_fade(fade_at, cx);
 
         let cursor_on = self.blink_phase(cx);
         self.cursor_on = cursor_on;
