@@ -169,28 +169,6 @@ fn default_metrics(
     (default_font, metrics)
 }
 
-/// What `resolve_metrics` made of 'guifont', for Lua
-/// (`require("neovim_gpui")._font`, read by `:checkhealth neovim_gpui`):
-/// the families found installed, those that weren't (`missing`, as in the
-/// "font not installed" warning), the family used instead, and whether
-/// 'guifont' is Neovim's own default.
-fn font_report(
-    guifont: &str,
-    resolved: &[String],
-    missing: &[String],
-    using: &str,
-    default: bool,
-) -> rmpv::Value {
-    let strings = |v: &[String]| rmpv::Value::Array(v.iter().map(|s| s.as_str().into()).collect());
-    rmpv::Value::Map(vec![
-        ("guifont".into(), guifont.into()),
-        ("resolved".into(), strings(resolved)),
-        ("missing".into(), strings(missing)),
-        ("using".into(), using.into()),
-        ("default".into(), default.into()),
-    ])
-}
-
 /// The room the grid has in a window's content area before the first
 /// layout: all but what the window's other parts take. The tabline only
 /// shows once there are tabs, so it takes no room yet.
@@ -667,14 +645,14 @@ impl Editor {
         // For `:checkhealth neovim_gpui`, which can't see the installed
         // fonts. Sent on every resolve (a new guifont, zoom or linespace,
         // or a new Neovim), so it's never stale.
-        let report = font_report(
-            &guifont,
-            &resolved,
-            &missing,
-            &settings.families[0],
+        let report = nvim_ui::FontReport {
+            guifont: guifont.clone(),
+            resolved,
+            missing: missing.clone(),
+            using: settings.families[0].clone(),
             default,
-        );
-        self.send(|nvim| nvim.notify_lua("require('neovim_gpui')._font = ...", vec![report]));
+        };
+        self.send(|nvim| nvim.set_font_report(&report));
         if self.warned_guifont.as_deref() != Some(&guifont) {
             self.warned_guifont = Some(guifont);
             if !missing.is_empty() && !default {

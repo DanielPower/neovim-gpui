@@ -178,7 +178,7 @@ local function check_environment()
   health.info("PATH, in the order Neovim searches it:\n" .. table.concat(path, "\n"))
 end
 
--- What the app made of 'guifont' (crates/app/src/editor.rs sends it each
+-- What the app made of 'guifont' (Neovim::set_font_report sends it each
 -- time it resolves the font): the families it found, those it didn't, and
 -- the one it uses instead.
 local function check_font()
@@ -196,10 +196,12 @@ local function check_font()
   end
   health.info(("'guifont' is %q."):format(font.guifont))
   if #missing > 0 and not font.default then
-    health.warn(("Not installed: %s. Using %s instead."):format(table.concat(missing, ", "), tostring(font.using)), {
-      "Install the font, or set 'guifont' to one you have.",
-      "List fallbacks after a comma, e.g. vim.o.guifont = \"JetBrains Mono,DejaVu Sans Mono:h14\".",
-    })
+    local advice = { "Install the font, or set 'guifont' to one you have." }
+    if #resolved == 0 then
+      -- Their own list has no fallback that's installed.
+      table.insert(advice, "List fallbacks after a comma, e.g. vim.o.guifont = \"JetBrains Mono,DejaVu Sans Mono:h14\".")
+    end
+    health.warn(("Not installed: %s. Using %s instead."):format(table.concat(missing, ", "), tostring(font.using)), advice)
   elseif #missing > 0 then
     health.ok(("Neovim's default 'guifont': using %s, the first of its fonts installed here."):format(tostring(font.using)))
   elseif #resolved > 0 then
