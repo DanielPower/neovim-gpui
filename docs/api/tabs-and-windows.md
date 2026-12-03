@@ -84,7 +84,8 @@ relative)` and `tabs.reveal(buf, win)`. A buffer whose last tab closes is delete
 With buffer tabs on, there's no tab bar above them for Neovim's tab pages.
 Tab pages still work (`:tabnew`, `gt`, `:tabclose`, and plugins such as
 diffview that open their own), and when there are two or more the
-`tabpages` item lists them, wherever your [layout](../layout.md) puts it:
+`tabpages` item lists them, wherever your [layout](../layout.md) puts it
+(with no layout, at the left of the title bar):
 click one to switch to it, middle-click to close
 it, or drop a buffer tab on one to move the tab there
 (`tabs.to_tabpage(buf, from_win, tabnr)` does the same). A tab page is

@@ -256,6 +256,15 @@ pub struct Composition {
 }
 
 impl Composition {
+    /// What shows when the user has no layout: only Neovim's tab pages (the
+    /// `tabpages` item, at the left of the title bar), so a second tab page
+    /// is never hidden. Any layout of the user's replaces it entirely.
+    pub fn builtin() -> Self {
+        let mut out = Composition::default();
+        out.status[Align::TopLeft.index()] = vec!["tabpages".to_string()];
+        out
+    }
+
     /// Read a `layout` op, e.g. `{ name = "me.layout", left = { "files" },
     /// status = { right = { "ruler" } }, titlebar = { left = { "project" } } }`.
     pub fn from_value(value: &rmpv::Value) -> Self {
@@ -329,6 +338,7 @@ impl Layout {
     pub fn new(saved: Saved) -> Self {
         let mut l = Layout {
             saved,
+            composition: Composition::builtin(),
             ..Default::default()
         };
         l.saved.layouts.entry(String::new()).or_default();
@@ -657,14 +667,39 @@ mod tests {
     }
 
     #[test]
-    fn without_a_layout_nothing_shows() {
+    fn without_a_layout_only_the_tab_pages_show() {
         let mut l = Layout::new(Saved::default());
         l.register_widget("files");
-        l.register_status("mode");
+        for id in ["mode", "tabpages", "title", "docks"] {
+            l.register_status(id);
+        }
         for side in Side::ALL {
             assert!(l.widgets(side).is_empty());
             assert!(!l.visible(side));
         }
+        assert!(!l.has_status_bar());
+        for align in Align::ALL {
+            let want: &[&str] = if align == Align::TopLeft {
+                &["tabpages"]
+            } else {
+                &[]
+            };
+            assert_eq!(l.status(align), want, "{align:?}");
+        }
+    }
+
+    #[test]
+    fn a_layout_replaces_the_default_entirely() {
+        let mut l = Layout::new(Saved::default());
+        l.register_status("tabpages");
+        l.register_status("title");
+        let mut c = Composition::default();
+        c.status[Align::TopCenter.index()] = ids(&["title"]);
+        l.set_composition(c);
+        assert!(l.status(Align::TopLeft).is_empty());
+        assert_eq!(l.status(Align::TopCenter), ["title"]);
+        // Even an empty layout: nothing of the default carries over.
+        l.set_composition(Composition::default());
         for align in Align::ALL {
             assert!(l.status(align).is_empty());
         }
