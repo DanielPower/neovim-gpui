@@ -3852,3 +3852,31 @@ fn health_suggests_the_widget_id_a_layout_meant() {
     let layout = layout.split("Font ~").next().unwrap();
     assert!(!layout.contains("WARNING"), "{text}");
 }
+
+/// A dock's own message (`n` with no match) says which panel it's from,
+/// or the app when the panel has no title.
+#[test]
+fn app_messages_name_the_panel() {
+    let Some(gui) = start() else { return };
+    let got = gui.lua(
+        r#"
+        local gui = require("neovim_gpui")
+        local got = {}
+        vim.notify = function(msg, level, opts)
+          table.insert(got, { msg, level, opts.title })
+        end
+        gui._message("Problems", "No match: foo")
+        gui._message(nil, "No match: bar")
+        return got
+        "#,
+    );
+    let warn = 3; // vim.log.levels.WARN
+    let row = |msg: &str, title: &str| Value::Array(vec![msg.into(), warn.into(), title.into()]);
+    assert_eq!(
+        got,
+        Value::Array(vec![
+            row("Problems: No match: foo", "Problems"),
+            row("neovim-gpui: No match: bar", "neovim-gpui"),
+        ])
+    );
+}

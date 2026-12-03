@@ -167,6 +167,22 @@ impl Host {
         }
     }
 
+    /// Show a short warning from the app in Neovim's messages, as
+    /// "<source>: <text>" (`require("neovim_gpui").message`). `source` is
+    /// the panel's title, or `None` for the app itself ("neovim-gpui").
+    pub fn message(&self, source: Option<&str>, text: &str, cx: &mut Context<Self>) {
+        let source = source.map_or(Value::Nil, Value::from);
+        self.call("_message", vec![source, text.into()], cx);
+    }
+
+    /// A widget's title as its tab shows it, for messages from its panel;
+    /// `None` when it has none.
+    pub fn widget_title(&self, widget: &str) -> Option<String> {
+        let w = self.widgets.get(widget)?;
+        let title = gui_model::protocol::spans_text(&w.spec.title);
+        (!title.trim().is_empty()).then_some(title)
+    }
+
     /// Tell Lua a handler fired.
     pub fn fire(&self, handler: HandlerId, args: Value, cx: &mut Context<Self>) {
         self.call("_event", vec![handler.into(), args], cx);

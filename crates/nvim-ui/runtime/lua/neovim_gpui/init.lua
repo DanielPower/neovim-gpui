@@ -2785,6 +2785,16 @@ function M._link(model_id, link)
   end
 end
 
+--- A short warning from the app (a dock's "No match: foo"), from the panel
+--- whose title is `source`, or the app itself when it's nil:
+--- "Problems: No match: foo".
+function M._message(source, text)
+  if type(source) ~= "string" or source == "" then
+    source = "neovim-gpui"
+  end
+  say(source, text, vim.log.levels.WARN)
+end
+
 --- A notification closed (its button, its close button, or it timed out).
 function M._unnotify(id)
   local owner = notices[id]
