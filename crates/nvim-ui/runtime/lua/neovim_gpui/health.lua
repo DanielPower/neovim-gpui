@@ -7,6 +7,7 @@ local health = vim.health
 
 -- The options g:neovim_gpui takes (docs/configuration.md).
 local OPTIONS = {
+  native_ui = "boolean",
   ext_cmdline = "boolean",
   ext_popupmenu = "boolean",
   ext_messages = "boolean",
@@ -23,10 +24,31 @@ local OPTIONS = {
   density = "string",
 }
 
+-- noice.nvim draws the command line, messages and completion menu, and
+-- refuses to while the app draws any of them.
+local function check_noice(config)
+  if not package.loaded["noice"] then return true end
+  local off = require("neovim_gpui")._ext_plan(config).off
+  local on = vim.tbl_filter(function(name)
+    return not vim.tbl_contains(off, name)
+  end, { "ext_cmdline", "ext_popupmenu", "ext_messages" })
+  if #on == 0 then return true end
+  local advice = "Set native_ui = false: :help neovim-gpui-noice"
+  local explicit = vim.tbl_filter(function(name)
+    return config[name] == true
+  end, on)
+  if config.native_ui == false and #explicit > 0 then
+    advice = "Take out " .. table.concat(explicit, " = true, ") .. " = true: they win over native_ui = false."
+  end
+  health.warn("noice.nvim is loaded, but the app still draws " .. table.concat(on, ", ") .. ".", { advice })
+  return false
+end
+
 local function check_config()
   health.start("Configuration (g:neovim_gpui)")
   local config = vim.g.neovim_gpui
   if config == nil then
+    if not check_noice({}) then return end
     health.ok("Not set: every option has its default.")
     return
   end
@@ -59,6 +81,16 @@ local function check_config()
   if config.density ~= nil and config.density ~= "compact" and config.density ~= "comfortable" then
     fine = false
     health.warn(('density is %q; it takes "comfortable" or "compact".'):format(tostring(config.density)))
+  end
+  local warning = require("neovim_gpui")._ext_plan(config).warning
+  if warning then
+    fine = false
+    health.warn(warning, {
+      "For noice.nvim, set native_ui = false: :help neovim-gpui-noice. Otherwise turn off ext_messages too, or take ext_cmdline out.",
+    })
+  end
+  if not check_noice(config) then
+    fine = false
   end
   if fine then
     health.ok("Every option is known and of the right type.")

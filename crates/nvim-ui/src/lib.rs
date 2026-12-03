@@ -1,8 +1,8 @@
 //! Embedding Neovim as a UI client.
 //!
 //! [`Neovim::spawn`] starts `nvim --embed`, and [`Neovim::ui_attach`] registers us
-//! as a UI. Neovim then streams `redraw` notifications, which [`redraw::decode_redraw`]
-//! turns into typed [`redraw::RedrawEvent`]s.
+//! as a UI. Neovim then streams `redraw` notifications, which the RPC reader
+//! thread turns into typed [`redraw::RedrawEvent`]s with [`redraw::decode_redraw`].
 
 pub mod env;
 pub mod gesture;
@@ -695,6 +695,29 @@ local function add_runtime()
   end
 end
 
+-- The GUI turns off the ext_* options g:neovim_gpui does once the config
+-- reaches it, which is after VimEnter. Plugins check nvim_list_uis() as soon
+-- as VimEnter is over (noice.nvim on VeryLazy), so wait here, briefly, until
+-- they're off.
+local function wait_for_extensions(want)
+  if #want == 0 then return end
+  local done = vim.wait(2000, function()
+    for _, ui in ipairs(vim.api.nvim_list_uis()) do
+      if ui.chan == chan then
+        for _, name in ipairs(want) do
+          if ui[name] then return false end
+        end
+      end
+    end
+    return true
+  end, 5)
+  if not done then
+    vim.notify("neovim-gpui: waited 2 s at startup for the app to turn off "
+      .. table.concat(want, ", ") .. "; it hasn't yet. See :help neovim-gpui-noice",
+      vim.log.levels.WARN)
+  end
+end
+
 local function on_enter()
   add_runtime()
   local config = vim.g.neovim_gpui
@@ -703,7 +726,14 @@ local function on_enter()
     default_mappings()
   end
   gui._shortcuts_changed()
-  vim.rpcnotify(chan, method, vim.tbl_isempty(config) and vim.empty_dict() or config)
+  local plan = gui._ext_plan(config)
+  if plan.warning then
+    vim.notify("neovim-gpui: " .. plan.warning
+      .. " For noice.nvim, set native_ui = false. See :help neovim-gpui-noice",
+      vim.log.levels.WARN)
+  end
+  vim.rpcnotify(chan, method, vim.tbl_isempty(config) and vim.empty_dict() or config, plan.off)
+  wait_for_extensions(plan.off)
 end
 if vim.v.vim_did_enter == 1 then
   -- A server that was already running (`:connect`): its startup is over.
@@ -714,25 +744,27 @@ else
 end
 "#;
 
-/// The `ext_*` options a `g:neovim_gpui` table turns off, e.g.
-/// `{ ext_messages = false }` for noice.nvim users. Options can only be turned
-/// off: everything this frontend supports is on by default.
-pub fn config_disabled_extensions(config: &Value) -> Vec<String> {
-    let Value::Map(entries) = config else {
-        return Vec::new();
-    };
-    const KNOWN: &[&str] = &[
+/// The `ext_*` options to turn off, from a [`CONFIG_NOTIFICATION`]'s
+/// parameters: e.g. `ext_cmdline`, `ext_popupmenu` and `ext_messages` for
+/// noice.nvim (`native_ui = false`). The Lua decides which, by the rule in
+/// `_ext_plan` (`runtime/lua/neovim_gpui/init.lua`) that the startup wait and
+/// `:checkhealth` go by too; this only reads its answer. Options can only be
+/// turned off: everything this frontend supports is on by default.
+pub fn config_disabled_extensions(params: &[Value]) -> Vec<String> {
+    const KNOWN: [&str; 4] = [
         "ext_cmdline",
         "ext_popupmenu",
         "ext_messages",
         "ext_tabline",
     ];
-    entries
+    let Some(Value::Array(names)) = params.get(1) else {
+        return Vec::new();
+    };
+    names
         .iter()
-        .filter_map(|(k, v)| {
-            let name = k.as_str()?;
-            (KNOWN.contains(&name) && v.as_bool() == Some(false)).then(|| name.to_string())
-        })
+        .filter_map(Value::as_str)
+        .filter(|name| KNOWN.contains(name))
+        .map(String::from)
         .collect()
 }
 
@@ -1344,6 +1376,19 @@ fn parse_api_info(info: &Value) -> Option<ApiInfo> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn disabled_extensions_come_from_the_lua() {
+        let params = [
+            Value::Map(vec![]),
+            Value::Array(vec!["ext_messages".into(), "ext_bogus".into(), 1.into()]),
+        ];
+        assert_eq!(config_disabled_extensions(&params), ["ext_messages"]);
+        // An older runtime sent the config alone.
+        assert!(config_disabled_extensions(&params[..1]).is_empty());
+    }
+
     #[test]
     fn bundled_plugins_unpack_once_and_replace_older_builds() {
         let base = std::env::temp_dir().join(format!("nvim-ui-plugins-{}", std::process::id()));

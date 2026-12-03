@@ -16,7 +16,11 @@ read the same. Buffers of `scheme://` URLs are named after the last part of
 their path (or their filetype), never the raw URL, which stays in the
 tooltip: fugitive's and diffview's views of a file in git show the file's
 name and the revision (`menu.rs  index`, `menu.rs  37fa250`), and
-fugitive's status is `Git`. The quickfix list, prompts, side panels and
+fugitive's status is `Git`. A terminal's tab shows the title its program
+set, or else its command (`sh`, `lazygit`; `env` and `NAME=value` before
+it are skipped), with toggleterm's number after it (`sh #1`). Two that
+read the same get their folder, or their pid when that's the same too.
+The quickfix list, prompts, side panels and
 plugins' placeholder buffers (an empty, unnamed, unlisted scratch buffer, or
 `diffview://null`) get no tab. Their split keeps its strip, so it lines up
 with its neighbours: the quickfix and location lists show a title there

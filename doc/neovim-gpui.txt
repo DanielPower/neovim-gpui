@@ -35,9 +35,12 @@ https://github.com/DanielPower/neovim-gpui/tree/main/docs
 
 Set `vim.g.neovim_gpui` to a table; it's read after startup.
 
-  ext_cmdline       true   the command line as a palette at the top
+  native_ui         true   false turns off the three below together (for
+                           noice); an ext_* you set yourself wins over it
+  ext_cmdline       true   the command line as a palette at the top; off
+                           only with ext_messages off too
   ext_popupmenu     true   the native completion menu
-  ext_messages      true   messages in the bottom right (false for noice)
+  ext_messages      true   messages in the bottom right
   ext_tabline       true   the native tabline, when buffer tabs are off
   tabs              true   a strip of buffer tabs above each split
   tabs_close        nil    "hide" keeps a buffer loaded when its last tab
@@ -54,6 +57,17 @@ Set `vim.g.neovim_gpui` to a table; it's read after startup.
   density           "comfortable"  or "compact"
 
 The editor's font is 'guifont'.
+
+                                                      *neovim-gpui-noice*
+For noice.nvim, turn off the app's command line, messages and completion
+menu: >lua
+    vim.g.neovim_gpui = { native_ui = false }
+<
+Load noice on VeryLazy; the options are off by then. native_ui = false is
+ext_cmdline, ext_popupmenu and ext_messages all false; one of those you set
+yourself wins over it, e.g. { native_ui = false, ext_popupmenu = true }
+keeps the app's completion menu. ext_cmdline off with ext_messages on only
+warns, as Neovim's ext_messages needs it.
 
 ==============================================================================
 3. Layout                                                *neovim-gpui-layout*

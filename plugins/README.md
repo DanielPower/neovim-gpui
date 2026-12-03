@@ -196,7 +196,10 @@ Down in a field bring back earlier searches. Enter opens a match and
 `j`/`k` preview each. With a replacement, rows show the
 old text struck through beside the new (`$1`, `${name}` for groups); `r`
 replaces a line or file, `R` everything, `x` dismisses a row. Replacing
-goes through buffers, so `u` undoes it in an open file.
+goes through buffers, so `u` undoes it in an open file. A line that
+changed since the search is skipped, and so is an open file whose copy
+on disk changed after it was read (saving the buffer would undo that
+change): a bar above the results names it, and reloads it and searches again.
 
 `:Search [text]` (or `:'<,'>Search`) focuses it;
 `require("gpui.search").open_cursor()` searches the word under the cursor.
@@ -248,7 +251,8 @@ the selected task's output beside them. Compiler errors become
 diagnostics in Problems. The panel's tab counts the tasks running, or
 shows a red dot when one failed while you weren't looking. Stopping a
 task stops everything it started, and tasks still running when Neovim
-quits are stopped with it.
+quits are stopped with it. Saving a file the tasks come from
+(`Cargo.toml`, a Makefile or justfile, ...) refreshes the list.
 
 Keys: `r` run, `x` stop, `.` run the last task again, `t` run it in the
 terminal panel, `C` clear the output, `R` refresh. `:Tasks` focuses it.

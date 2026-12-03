@@ -17,7 +17,8 @@ buffer tabs, a status bar and panels that plugins build from Lua.
 ## Features
 
 - **Your Neovim.** Your `init.lua`, plugins, keymaps and colorscheme, drawn
-  with smooth scrolling (trackpads move by the pixel), proper box-drawing
+  with smooth scrolling (by the pixel on a trackpad, and sideways with
+  `nowrap`), proper box-drawing
   and Powerline glyphs, and Nerd Font icons without installing a font.
 - **Native UI** for the command line (a palette at the top of the window),
   completion menu, messages (stacked in the bottom right), hover docs, and
@@ -102,7 +103,13 @@ To get it in your launcher with its icon:
 ## Using it
 
 It's Neovim: your config, keymaps and plugins work as they do in a
-terminal. On top of that:
+terminal, and you don't need any config for the app. Without one you get
+smooth scrolling, floating windows on cards and the native command line,
+completion menu and messages. Docks, the status bar and the bundled plugins
+are opt-in (below). If noice.nvim or another plugin draws your command line, see
+[noice.nvim](docs/configuration.md#noicenvim-and-other-command-line-plugins).
+
+On top of Neovim's keys:
 
 | | macOS | Linux and Windows |
 | --- | --- | --- |
@@ -165,25 +172,7 @@ more; [plugins/README.md](plugins/README.md) lists them.
 
 ### Writing your own
 
-A panel is a few lines of Lua:
-
-```lua
-local gui = require("neovim_gpui")
-gui.widget({
-  id = "hello",
-  title = "Hello",
-  icon = "info",
-  render = function()
-    return gui.col({ pad = 12, gap = 8,
-      gui.text("Hello from Lua"),
-      gui.button({ label = "Say hi", on_click = function() vim.notify("hi") end }),
-    })
-  end,
-})
-```
-
-Add `"hello"` to a dock in your layout and it's there. See
-[Writing plugins](docs/plugins.md).
+A panel is a few lines of Lua: see [Writing plugins](docs/plugins.md).
 
 ## Documentation
 

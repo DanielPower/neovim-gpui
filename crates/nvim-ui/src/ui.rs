@@ -452,6 +452,9 @@ pub struct UiState {
     /// Set once the user turns `ext_popupmenu` off; Neovim then draws the
     /// completion menu in a grid of its own too, like the mouse menu.
     pub ext_popupmenu_disabled: bool,
+    /// Set once the user turns `ext_cmdline` or `ext_tabline` off.
+    ext_cmdline_disabled: bool,
+    ext_tabline_disabled: bool,
     /// Counts the mouse menus Neovim has shown (see [`UiState::mouse_menu`]).
     mouse_menu_serial: u64,
     /// Viewport and smooth-scroll state for each window grid.
@@ -473,6 +476,9 @@ impl UiState {
     /// should be drawn.
     pub fn apply(&mut self, event: RedrawEvent) -> bool {
         use RedrawEvent as E;
+        if self.ignores(&event) {
+            return false;
+        }
         match event {
             E::GridResize {
                 grid,
@@ -626,7 +632,7 @@ impl UiState {
             E::SetTitle { title } => self.title = Some(title),
             E::OptionSet { name, value } => {
                 if value.as_bool() == Some(false) {
-                    self.extension_disabled(&name);
+                    self.disable_extension(&name);
                 }
                 self.options.insert(name, value);
             }
@@ -965,11 +971,16 @@ impl UiState {
         })
     }
 
-    /// Forget what an `ext_*` extension was showing once it's turned off;
-    /// Neovim draws that part in the grid from then on.
-    fn extension_disabled(&mut self, name: &str) {
+    /// Forget what an `ext_*` extension was showing once it's turned off,
+    /// and ignore its events from then on: Neovim draws that part in the grid
+    /// or, when a plugin asked for the extension with `vim.ui_attach` (as
+    /// noice.nvim does), the plugin draws it, while Neovim still sends us
+    /// the events. Call it when turning the option off, as the `option_set`
+    /// that confirms it doesn't come while such a plugin keeps it on.
+    pub fn disable_extension(&mut self, name: &str) {
         match name {
             "ext_cmdline" => {
+                self.ext_cmdline_disabled = true;
                 self.cmdlines.clear();
                 self.cmdline_block.clear();
             }
@@ -985,8 +996,37 @@ impl UiState {
                 self.ruler.clear();
                 self.message_history = None;
             }
-            "ext_tabline" => self.tabline = None,
+            "ext_tabline" => {
+                self.ext_tabline_disabled = true;
+                self.tabline = None;
+            }
             _ => {}
+        }
+    }
+
+    /// Whether an event belongs to an extension that's been turned off (see
+    /// [`UiState::disable_extension`]).
+    fn ignores(&self, event: &RedrawEvent) -> bool {
+        use RedrawEvent as E;
+        match event {
+            E::CmdlineShow { .. }
+            | E::CmdlinePos { .. }
+            | E::CmdlineSpecialChar { .. }
+            | E::CmdlineHide { .. }
+            | E::CmdlineBlockShow { .. }
+            | E::CmdlineBlockAppend { .. }
+            | E::CmdlineBlockHide => self.ext_cmdline_disabled,
+            E::PopupmenuShow { .. } | E::PopupmenuSelect { .. } | E::PopupmenuHide => {
+                self.ext_popupmenu_disabled
+            }
+            E::MsgShow { .. }
+            | E::MsgClear
+            | E::MsgShowmode { .. }
+            | E::MsgShowcmd { .. }
+            | E::MsgRuler { .. }
+            | E::MsgHistoryShow { .. } => self.ext_messages_disabled,
+            E::TablineUpdate { .. } => self.ext_tabline_disabled,
+            _ => false,
         }
     }
 
@@ -1489,6 +1529,58 @@ mod tests {
             abort: true,
         });
         assert!(ui.active_cmdline().is_none());
+    }
+
+    #[test]
+    fn a_turned_off_extension_draws_nothing() {
+        // A plugin's vim.ui_attach (noice.nvim) keeps Neovim sending these
+        // after we turn the extensions off, with no option_set to say so.
+        let mut ui = UiState::new();
+        for name in [
+            "ext_cmdline",
+            "ext_popupmenu",
+            "ext_messages",
+            "ext_tabline",
+        ] {
+            ui.disable_extension(name);
+        }
+        ui.apply(RedrawEvent::CmdlineShow {
+            content: vec![],
+            pos: 0,
+            firstc: ":".into(),
+            prompt: String::new(),
+            indent: 0,
+            level: 1,
+        });
+        ui.apply(RedrawEvent::PopupmenuShow {
+            items: vec![],
+            selected: -1,
+            row: 0,
+            col: 0,
+            grid: -1,
+        });
+        ui.apply(RedrawEvent::MsgShow {
+            kind: String::new(),
+            content: vec![crate::redraw::StyledChunk {
+                hl: 0,
+                text: "hello".into(),
+            }],
+            replace_last: false,
+            history: true,
+            append: false,
+            id: None,
+            trigger: String::new(),
+        });
+        ui.apply(RedrawEvent::TablineUpdate {
+            current_tab: Handle(1),
+            tabs: vec![],
+            current_buffer: None,
+            buffers: vec![],
+        });
+        assert!(ui.active_cmdline().is_none());
+        assert!(ui.popupmenu.is_none());
+        assert!(ui.messages.is_empty());
+        assert!(ui.tabline.is_none());
     }
 
     #[test]

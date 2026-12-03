@@ -23,9 +23,10 @@ end
 
 | Option | Default | |
 | --- | --- | --- |
-| `ext_cmdline` | `true` | the command line as a panel at the top of the window |
+| `native_ui` | `true` | the app's own command line, messages and completion menu. `false` turns off `ext_cmdline`, `ext_popupmenu` and `ext_messages` together, for noice.nvim (see [below](#noicenvim-and-other-command-line-plugins)); any of the three you set yourself wins over it |
+| `ext_cmdline` | `true` | the command line as a panel at the top of the window. Only turns off with `ext_messages` (see [below](#noicenvim-and-other-command-line-plugins)) |
 | `ext_popupmenu` | `true` | the native completion menu |
-| `ext_messages` | `true` | messages in the bottom right. Turn it off for noice.nvim; Neovim's message line (`cmdheight` 1) comes back |
+| `ext_messages` | `true` | messages in the bottom right. `false` brings back Neovim's message line (`cmdheight` 1) |
 | `ext_tabline` | `true` | the native tabline, for when buffer tabs are off. Turn it off for bufferline.nvim or your own `'tabline'` |
 | `tabs` | `true` | a strip of buffer tabs above each split. `false` brings back the tabline for tab pages. Side panels in splits (file trees, outlines, diffview's file list) get a title instead; set `vim.b.neovim_gpui_tabs` to `true` or `false` in a buffer to decide for it |
 | `tabs_close` | | a buffer whose last tab closes is deleted; `"hide"` keeps it loaded instead |
@@ -39,6 +40,33 @@ end
 | `density` | `"comfortable"` | `"compact"` for shorter rows and bars |
 
 `hover` is read each time a hover opens, so it can change at any time.
+
+## noice.nvim and other command line plugins
+
+[noice.nvim](https://github.com/folke/noice.nvim) draws the command line,
+messages and completion menu itself, and won't start while a GUI draws any
+of them. Turn the app's own off with `native_ui`:
+
+```lua
+if vim.g.neovim_gpui_running then
+  vim.g.neovim_gpui = { native_ui = false }
+end
+```
+
+Set it before your plugins load, and load noice on `VeryLazy` (as its README
+does with lazy.nvim): the app turns the options off when startup ends, and
+holds plugins back until it has.
+
+`native_ui = false` is the same as `ext_cmdline`, `ext_popupmenu` and
+`ext_messages` all `false`. For finer control set those instead, or as
+well: one you set yourself wins over `native_ui`, so
+`{ native_ui = false, ext_popupmenu = true }` keeps the app's completion
+menu (for a plugin that doesn't draw one).
+
+`ext_cmdline` off with `ext_messages` on does nothing but warn: Neovim's
+`ext_messages` needs the command line to be external too, so the app keeps
+drawing it until `ext_messages` is off as well. Once an option is off, the
+app draws none of it, even when a plugin asks Neovim for it.
 
 ## Fonts
 
@@ -57,8 +85,9 @@ as shapes, so borders and statuslines join up even with `'linespace'`.
 - Cmd sends `<D-…>`. Unless you've mapped them yourself, the usual Mac
   shortcuts work: Cmd+S save, Cmd+C/X/V copy, cut and paste (system
   clipboard), Cmd+Z and Cmd+Shift+Z undo and redo, Cmd+A select all, Cmd+W
-  close the window, Cmd+Q quit. On Linux, Ctrl+Shift+C and Ctrl+Shift+V copy
-  and paste. `:map <D-s>` shows what they run.
+  `:confirm quit` (closes the split, or the app's window if it's the last),
+  Cmd+Q quit. On Linux and Windows, Ctrl+Shift+C and Ctrl+Shift+V copy and
+  paste. `:map <D-s>` shows what they run.
 - Alt sends `<M-…>` on Linux. On macOS, Option types characters (é, ß),
   except on special keys like arrows, where it's `<M-…>`. Option counts as
   Meta whenever Cmd or Ctrl is held, so Cmd+Option+B is `<D-M-b>`.
@@ -83,9 +112,9 @@ as shapes, so borders and statuslines join up even with `'linespace'`.
   ```lua
   vim.keymap.set("n", "<leader>e", "<Plug>(gpui-focus-file-tree)")
   ```
-- Cmd+= / Cmd+- / Cmd+0 zoom (Ctrl on Linux).
-- Cmd+N opens another window (Ctrl+Shift+N on Linux), Cmd+O opens a folder
-  in a new window (Ctrl+Shift+O).
+- Cmd+= / Cmd+- / Cmd+0 zoom (Ctrl on Linux and Windows).
+- Cmd+N opens another window, Cmd+O opens a folder in a new window
+  (Ctrl+Shift+N and Ctrl+Shift+O on Linux and Windows).
 - Shortcuts work wherever the keyboard is: a Cmd chord pressed in a panel
   runs Neovim's mapping for it, unless the panel takes the key itself.
 
@@ -102,7 +131,7 @@ The clipboard uses Neovim's own providers (`pbcopy` on macOS, `wl-copy` or
 | `:Gpui layout [{module}]` | open the layout module in use, or switch to another |
 | `:Gpui window` | open another window, with its own Neovim, in the same folder |
 | `:Gpui folder [{dir}]` | open a window in another folder; with no `{dir}`, pick one |
-| `:Gpui recent` | pick a recently used folder to move this window to (the title bar's `project` item does this): Ctrl+Enter (Cmd+Enter on macOS) opens it in a new window, Shift+Delete or a row's × takes it off the list |
+| `:Gpui recent` | move this window to a recent folder (as the title bar's `project` item does); its Neovim restarts there, asking about unsaved changes first. Ctrl+Enter (Cmd+Enter on macOS) opens a new window instead; Shift+Delete or × forgets a folder |
 
 Neovim's own `:restart` (and `ZR`) keeps the window: the new Neovim reopens
 your session, your config runs again, and your layout and plugins' panels
@@ -139,5 +168,6 @@ and `/` aren't remembered, since that's where the app lands when nothing
 chose a folder.
 
 Dock sizes, which docks are open and their selected tabs are saved for
-each layout in `~/.local/state/neovim-gpui/layout.json`, and the last 20
-folders you used in `recent-folders` beside it.
+each layout in `layout.json` in `~/.local/state/neovim-gpui` (or
+`$XDG_STATE_HOME/neovim-gpui`), and the last 20 folders you used in
+`recent-folders` beside it.

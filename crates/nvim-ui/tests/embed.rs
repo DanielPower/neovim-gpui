@@ -6,7 +6,7 @@
 use std::time::{Duration, Instant};
 
 use futures::executor::block_on;
-use nvim_ui::redraw::{RedrawEvent, decode_redraw};
+use nvim_ui::redraw::RedrawEvent;
 use nvim_ui::{MIN_VERSION, Neovim, Notification, SpawnConfig, UiOptions};
 
 fn spawn() -> Option<(Neovim, async_channel::Receiver<Notification>)> {
@@ -41,7 +41,7 @@ fn redraw_until(
             Err(async_channel::TryRecvError::Closed) => panic!("neovim exited early"),
         };
         if note.method == "redraw" {
-            events.extend(decode_redraw(&note.params));
+            events.extend(note.redraw);
             if done(&events) {
                 return events;
             }
@@ -64,7 +64,7 @@ fn drain(
     while Instant::now() < deadline {
         match rx.try_recv() {
             Ok(n) if n.method == "redraw" => {
-                pending.extend(decode_redraw(&n.params));
+                pending.extend(n.redraw);
                 if let Some(end) = pending.iter().rposition(|e| *e == RedrawEvent::Flush) {
                     let rest = pending.split_off(end + 1);
                     for e in std::mem::replace(pending, rest) {
@@ -244,7 +244,7 @@ fn ext_ui_events_arrive_and_fold_into_state() {
         while Instant::now() < deadline {
             match rx.try_recv() {
                 Ok(note) if note.method == "redraw" => {
-                    for e in decode_redraw(&note.params) {
+                    for e in note.redraw {
                         ui.apply(e);
                     }
                     if done(&ui) {
@@ -326,17 +326,17 @@ fn config_hook_reports_disabled_extensions() {
     block_on(nvim.ui_attach(40, 10, &UiOptions::default())).expect("ui_attach");
 
     let deadline = Instant::now() + Duration::from_secs(10);
-    let config = loop {
+    let params = loop {
         assert!(Instant::now() < deadline, "no config notification");
         match rx.try_recv() {
             Ok(note) if note.method == nvim_ui::CONFIG_NOTIFICATION => {
-                break note.params[0].clone();
+                break note.params;
             }
             Ok(_) => {}
             Err(_) => std::thread::sleep(Duration::from_millis(10)),
         }
     };
-    let mut disabled = nvim_ui::config_disabled_extensions(&config);
+    let mut disabled = nvim_ui::config_disabled_extensions(&params);
     disabled.sort();
     assert_eq!(disabled, ["ext_messages", "ext_tabline"]);
     assert_eq!(
@@ -355,6 +355,68 @@ fn config_hook_reports_disabled_extensions() {
     });
     let cmdheight = block_on(nvim.exec_lua("return vim.o.cmdheight", vec![])).unwrap();
     assert_eq!(cmdheight, rmpv::Value::from(1));
+}
+
+#[test]
+fn extensions_are_off_before_plugins_check_them() {
+    // noice.nvim (on lazy.nvim's VeryLazy, scheduled from UIEnter) refuses to
+    // work when nvim_list_uis() shows a GUI with ext_cmdline, ext_popupmenu or
+    // ext_messages. Record what a plugin there would see.
+    let config = SpawnConfig {
+        args: [
+            "--clean",
+            "-n",
+            "--cmd",
+            "let g:neovim_gpui = {'ext_cmdline': v:false, 'ext_popupmenu': v:false, 'ext_messages': v:false}",
+            "--cmd",
+            "autocmd UIEnter * ++once lua vim.schedule(function() vim.g.seen = vim.api.nvim_list_uis() end)",
+        ]
+        .map(Into::into)
+        .to_vec(),
+        ..Default::default()
+    };
+    let Ok((nvim, rx)) = Neovim::spawn(&config) else {
+        eprintln!("skipping: no nvim");
+        return;
+    };
+    let info = block_on(nvim.get_api_info()).expect("api info");
+    block_on(nvim.install_config_hook(info.channel_id)).expect("hook");
+    block_on(nvim.ui_attach(40, 10, &UiOptions::default())).expect("ui_attach");
+
+    // Do what the app does with the config, while Neovim waits for it.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let params = loop {
+        assert!(Instant::now() < deadline, "no config notification");
+        match rx.try_recv() {
+            Ok(note) if note.method == nvim_ui::CONFIG_NOTIFICATION => {
+                break note.params;
+            }
+            Ok(_) => {}
+            Err(_) => std::thread::sleep(Duration::from_millis(10)),
+        }
+    };
+    std::thread::sleep(Duration::from_millis(50)); // As the app might take.
+    for name in nvim_ui::config_disabled_extensions(&params) {
+        block_on(nvim.set_ui_option(&name, false)).expect("set option");
+    }
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let seen = loop {
+        assert!(Instant::now() < deadline, "UIEnter never ran");
+        let seen = block_on(nvim.exec_lua("return vim.g.seen", vec![])).unwrap();
+        if !seen.is_nil() {
+            break seen;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let ui = &seen.as_array().expect("a list of UIs")[0];
+    for name in ["ext_cmdline", "ext_popupmenu", "ext_messages"] {
+        let value = ui
+            .as_map()
+            .and_then(|m| m.iter().find(|(k, _)| k.as_str() == Some(name)))
+            .map(|(_, v)| v.clone());
+        assert_eq!(value, Some(rmpv::Value::from(false)), "{name} at VeryLazy");
+    }
 }
 
 #[test]
@@ -644,7 +706,7 @@ fn drain_hovers(
     while Instant::now() < deadline {
         match rx.try_recv() {
             Ok(n) if n.method == "redraw" => {
-                pending.extend(decode_redraw(&n.params));
+                pending.extend(n.redraw);
                 if let Some(end) = pending.iter().rposition(|e| *e == RedrawEvent::Flush) {
                     let rest = pending.split_off(end + 1);
                     for e in std::mem::replace(&mut pending, rest) {

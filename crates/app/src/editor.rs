@@ -15,7 +15,7 @@ use gpui::{
     TouchPhase, UTF16Selection, WeakEntity, Window, canvas, div, prelude::*, px,
 };
 use nvim_ui::gesture::{Axis, Phase, ScrollRequest, Scroller};
-use nvim_ui::redraw::{GridId, Handle, RedrawEvent, decode_redraw};
+use nvim_ui::redraw::{GridId, Handle, RedrawEvent};
 use nvim_ui::ui::{Border, GLOBAL_GRID, UiState};
 use nvim_ui::{
     BufferState, CONFIG_NOTIFICATION, HOVER_NOTIFICATION, MIN_VERSION, Neovim, Notification,
@@ -136,6 +136,8 @@ pub struct Editor {
     grid_boxes: Vec<GridBox>,
     /// The grid size we last asked Neovim for, so we only send changes.
     requested_size: (u64, u64),
+    /// Keeps to one resize request in flight (see `sync_size`).
+    resizes: Resizes,
     /// The room made for buffer tab strips in the last frame.
     strips: Strips,
     /// The newest message when an error-only "Press any key" prompt was
@@ -171,6 +173,9 @@ pub struct Editor {
     /// Each window's last seen scroll serial, and when it changed, for
     /// showing scrollbars after a scroll.
     scroll_seen: HashMap<GridId, (u64, Option<Instant>)>,
+    /// Wakes the view when a shown scrollbar starts to fade, and when.
+    _scrollbar_task: Option<gpui::Task<()>>,
+    scrollbar_due: Option<Instant>,
     /// Turns scroll input into smooth scrolling.
     scroller: Scroller,
     /// Where the editor was laid out in the last frame, in window
@@ -316,6 +321,7 @@ impl Editor {
             hover_metrics: Vec::new(),
             grid_boxes: Vec::new(),
             requested_size: initial_size,
+            resizes: Resizes::default(),
             strips: Strips::none(),
             skipped_prompt: None,
             hold_until: None,
@@ -335,6 +341,8 @@ impl Editor {
             timed_messages: Default::default(),
             last_scroll_frame: None,
             scroll_seen: HashMap::new(),
+            _scrollbar_task: None,
+            scrollbar_due: None,
             scroller: Scroller::default(),
             bounds: Rc::new(Cell::new(None)),
             messages_inset: Rc::new(Cell::new(px(0.))),
@@ -1297,16 +1305,18 @@ impl Editor {
     }
 
     /// How visible each window's scrollbar is: fully for a moment after the
-    /// window scrolls, then fading out. Also returns whether any is showing,
-    /// so frames keep coming until it's gone.
-    fn scrollbar_opacity(&mut self) -> (HashMap<GridId, f32>, bool) {
+    /// window scrolls, then fading out. Also returns whether any is fading,
+    /// so frames keep coming until it's gone, and otherwise when the next
+    /// fade starts (fully shown needs no frames until then).
+    fn scrollbar_opacity(&mut self) -> (HashMap<GridId, f32>, bool, Option<Instant>) {
         const SHOW: f32 = 0.8;
         const FADE: f32 = 0.3;
         let now = Instant::now();
         self.scroll_seen
             .retain(|grid, _| self.ui.scroll.contains_key(grid));
         let mut out = HashMap::new();
-        let mut changing = false;
+        let mut fading = false;
+        let mut fade_at: Option<Instant> = None;
         for (&grid, scroll) in &self.ui.scroll {
             let seen = self
                 .scroll_seen
@@ -1316,21 +1326,44 @@ impl Editor {
                 *seen = (scroll.serial, Some(now));
             }
             let Some(at) = seen.1 else { continue };
+            // Compared as instants, so the timer for `start` always lands
+            // in the fade.
+            let start = at + Duration::from_secs_f32(SHOW);
+            if now < start {
+                out.insert(grid, 1.0);
+                fade_at = Some(fade_at.map_or(start, |s| s.min(start)));
+                continue;
+            }
             let t = (now - at).as_secs_f32();
-            let alpha = if t < SHOW {
-                1.0
-            } else {
-                1.0 - (t - SHOW) / FADE
-            };
+            let alpha = (1.0 - (t - SHOW) / FADE).min(1.0);
             if alpha > 0.0 {
                 out.insert(grid, alpha);
                 // Keep drawing until it has faded out.
-                changing = true;
+                fading = true;
             } else {
                 seen.1 = None;
             }
         }
-        (out, changing)
+        (out, fading, fade_at)
+    }
+
+    /// Wake the view when a scrollbar starts to fade, keeping the timer
+    /// already set for that moment.
+    fn wake_for_fade(&mut self, at: Option<Instant>, cx: &mut Context<Self>) {
+        if self.scrollbar_due == at {
+            return;
+        }
+        self.scrollbar_due = at;
+        let Some(at) = at else {
+            self._scrollbar_task = None;
+            return;
+        };
+        self._scrollbar_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(at.saturating_duration_since(Instant::now()))
+                .await;
+            this.update(cx, |_, cx| cx.notify()).ok();
+        }));
     }
 
     /// Start a timer for each new message that should go away on its own.
@@ -1495,14 +1528,61 @@ impl Editor {
             return;
         }
         self.requested_size = size;
-        if let Some(nvim) = self.nvim.clone() {
-            cx.background_spawn(async move {
-                if let Err(err) = nvim.ui_try_resize(size.0, size.1).await {
-                    log::warn!("resize to {}x{} failed: {err}", size.0, size.1);
+        if let Some(size) = self.resizes.send(size) {
+            self.send_resize(size, cx);
+        }
+    }
+
+    /// Ask Neovim for `size`, then for the size wanted by the time it
+    /// answers if that has changed. Dragging a window edge changes the size
+    /// every frame, and each resize makes Neovim redraw every grid.
+    fn send_resize(&mut self, size: (u64, u64), cx: &mut Context<Self>) {
+        let Some(nvim) = self.nvim.clone() else {
+            self.resizes.done(None);
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            if let Err(err) = nvim.ui_try_resize(size.0, size.1).await {
+                log::warn!("resize to {}x{} failed: {err}", size.0, size.1);
+            }
+            this.update(cx, |editor, cx| {
+                let wanted = editor.attached.then_some(editor.requested_size);
+                if let Some(next) = editor.resizes.done(wanted) {
+                    editor.send_resize(next, cx);
                 }
             })
-            .detach();
+            .ok();
+        })
+        .detach();
+    }
+}
+
+/// Keeps to one `nvim_ui_try_resize` in flight, sending the latest wanted
+/// size when it's answered if that has changed since, so the final size
+/// always gets there.
+#[derive(Debug, Default)]
+struct Resizes {
+    /// The size asked for and not answered yet.
+    in_flight: Option<(u64, u64)>,
+}
+
+impl Resizes {
+    /// The size to ask for now that `wanted` is wanted: none while another
+    /// request is in flight.
+    fn send(&mut self, wanted: (u64, u64)) -> Option<(u64, u64)> {
+        if self.in_flight.is_some() {
+            return None;
         }
+        self.in_flight = Some(wanted);
+        Some(wanted)
+    }
+
+    /// The request in flight was answered: the size to ask for next, if the
+    /// size `wanted` now (none when detached) isn't the one just sent.
+    fn done(&mut self, wanted: Option<(u64, u64)>) -> Option<(u64, u64)> {
+        let sent = self.in_flight.take();
+        let wanted = wanted.filter(|w| sent != Some(*w))?;
+        self.send(wanted)
     }
 }
 
@@ -1675,7 +1755,8 @@ async fn session(
                 // every line) over several notifications, with `flush` only
                 // in the last. Applying the pieces as they come would let a
                 // frame draw the grid half updated, so hold them until then.
-                let events = decode_redraw(&note.params);
+                // Decoded on the RPC reader thread.
+                let events = note.redraw;
                 for e in &events {
                     match e {
                         RedrawEvent::Restart { listen_addr } => {
@@ -1724,23 +1805,26 @@ async fn session(
                 }
             }
             CONFIG_NOTIFICATION => {
-                if let Some(config) = note.params.first().cloned()
-                    && this
-                        .update(cx, |editor, cx| {
-                            editor.ui_settings = crate::theme::UiSettings::from_config(&config);
-                            cx.notify();
-                        })
-                        .is_err()
-                {
+                let Some(config) = note.params.first() else {
+                    continue;
+                };
+                let alive = this.update(cx, |editor, cx| {
+                    editor.ui_settings = crate::theme::UiSettings::from_config(config);
+                    cx.notify();
+                });
+                if alive.is_err() {
                     return Ended::Stop;
                 }
-                let names = note
-                    .params
-                    .first()
-                    .map(config_disabled_extensions)
-                    .unwrap_or_default();
-                for name in names {
+                for name in config_disabled_extensions(&note.params) {
                     log::info!("g:neovim_gpui turns off {name}");
+                    // Stop drawing it first: a plugin that asked for it with
+                    // vim.ui_attach (noice.nvim) keeps Neovim sending it to us.
+                    if this
+                        .update(cx, |editor, _| editor.ui.disable_extension(&name))
+                        .is_err()
+                    {
+                        return Ended::Stop;
+                    }
                     if let Err(err) = nvim.set_ui_option(&name, false).await {
                         log::warn!("could not turn off {name}: {err}");
                     }
@@ -1880,10 +1964,12 @@ impl Render for Editor {
         self.schedule_message_dismissal(cx);
 
         let animating = self.step_scroll_animation();
-        let (scrollbars, fading) = self.scrollbar_opacity();
+        let (scrollbars, fading, fade_at) = self.scrollbar_opacity();
         if animating || fading {
             window.request_animation_frame();
         }
+        // While fully shown, nothing changes until the fade starts.
+        self.wake_for_fade(fade_at, cx);
 
         let cursor_on = self.blink_phase(cx);
         self.cursor_on = cursor_on;
@@ -2258,5 +2344,27 @@ impl EntityInputHandler for Editor {
         _: &mut Context<Self>,
     ) -> Option<usize> {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Resizes;
+
+    #[test]
+    fn resizes_keep_one_in_flight_and_send_the_last_size() {
+        let mut r = Resizes::default();
+        assert_eq!(r.send((80, 24)), Some((80, 24)));
+        // A drag while the first is in flight sends nothing yet.
+        assert_eq!(r.send((81, 24)), None);
+        assert_eq!(r.send((82, 25)), None);
+        // When it's answered, only the latest size goes.
+        assert_eq!(r.done(Some((82, 25))), Some((82, 25)));
+        // Nothing more once Neovim has the size wanted.
+        assert_eq!(r.done(Some((82, 25))), None);
+        assert_eq!(r.send((90, 30)), Some((90, 30)));
+        // Detached meanwhile: nothing is sent, and the next size goes at once.
+        assert_eq!(r.done(None), None);
+        assert_eq!(r.send((91, 30)), Some((91, 30)));
     }
 }

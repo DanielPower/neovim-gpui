@@ -337,6 +337,118 @@ fn layout_cells_in(
     (rows, marked)
 }
 
+/// How many rows [`layout_words`] starts for this text, without laying it
+/// out: the same steps, keeping only the row's length and where its spaces
+/// are. Unlike it, counts the empty row a final newline opens.
+fn count_rows(text: impl Iterator<Item = char>, width: usize) -> usize {
+    let mut rows = 1;
+    let mut len = 0;
+    // The cells of the row that hold just a space.
+    let mut spaces: Vec<usize> = Vec::new();
+    for c in text {
+        match c {
+            '\n' => {
+                rows += 1;
+                len = 0;
+                spaces.clear();
+            }
+            '\r' => {}
+            '\t' => {
+                let to = ((len / 8 + 1) * 8).min(width);
+                spaces.extend(len..to.max(len));
+                len = len.max(to);
+            }
+            c if is_zero_width(c) && len > 0 => {
+                // It joins the last cell, which isn't just a space any more.
+                if spaces.last() == Some(&(len - 1)) {
+                    spaces.pop();
+                }
+            }
+            ' ' if len >= width => {
+                rows += 1;
+                len = 0;
+                spaces.clear();
+            }
+            c => {
+                let cells = if is_wide_char(c) { 2 } else { 1 };
+                if len + cells > width {
+                    rows += 1;
+                    // What follows the last space moves down with the word.
+                    len = match spaces.last() {
+                        Some(&space) if space + 1 >= width / 2 => len - (space + 1),
+                        _ => 0,
+                    };
+                    spaces.clear();
+                }
+                if c == ' ' {
+                    spaces.push(len);
+                }
+                len += cells;
+            }
+        }
+    }
+    rows
+}
+
+/// The last `max_rows` rows of [`layout_words`], and how many rows it has
+/// in all, laying out only the lines those rows come from. A command's
+/// output can be one message of megabytes, drawn every frame.
+fn layout_tail(chunks: &[StyledChunk], width: usize, max_rows: usize) -> (Vec<Vec<Cell>>, usize) {
+    let width = width.max(2);
+    // The text between two positions, as (chunk, byte) with `to` excluded.
+    let text = |from: (usize, usize), to: (usize, usize)| {
+        chunks[from.0..]
+            .iter()
+            .enumerate()
+            .take_while(move |(i, _)| from.0 + i <= to.0)
+            .flat_map(move |(i, chunk)| {
+                let i = from.0 + i;
+                let start = if i == from.0 { from.1 } else { 0 };
+                let end = if i == to.0 { to.1 } else { chunk.text.len() };
+                chunk.text[start..end].chars()
+            })
+    };
+    let end = (chunks.len(), 0);
+    // A newline always starts a fresh row, so what follows one lays out the
+    // same on its own. Go back a line at a time, counting the rows after
+    // `from`, until they're enough.
+    let mut from = (0, 0);
+    let mut after = end;
+    let mut counted = 1;
+    let newlines = chunks
+        .iter()
+        .enumerate()
+        .rev()
+        .flat_map(|(i, c)| c.text.rmatch_indices('\n').map(move |(b, _)| (i, b + 1)));
+    for start in newlines {
+        // From here up to and including the newline that began `after`.
+        counted += count_rows(text(start, after), width) - 1;
+        after = start;
+        if counted > max_rows {
+            from = start;
+            break;
+        }
+    }
+    let tail: Vec<StyledChunk> = chunks[from.0..]
+        .iter()
+        .enumerate()
+        .map(|(i, c)| StyledChunk {
+            hl: c.hl,
+            text: if i == 0 {
+                c.text[from.1..].to_owned()
+            } else {
+                c.text.clone()
+            },
+        })
+        .collect();
+    let mut rows = layout_words(&tail, width);
+    // The rows before `from`: those up to the newline before it, but for
+    // the one that newline opens.
+    let total = rows.len() + count_rows(text((0, 0), from), width) - 1;
+    rows.drain(..rows.len().saturating_sub(max_rows));
+    (rows, total)
+}
+
 impl Builder<'_> {
     fn hl(&self, group: &str) -> HlId {
         self.ui.group_hl(group)
@@ -1317,14 +1429,15 @@ impl Builder<'_> {
             return;
         }
         for message in shown {
-            let mut rows = layout_words(&message.content, max_cols);
             // Keep huge outputs (`:ls`, `:set all`) to their last lines, and
             // say how much was left out.
             let max_rows = (self.rows / 2).max(3);
+            let (mut rows, total) = layout_tail(&message.content, max_cols, max_rows);
             let mut hidden = 0;
-            if rows.len() > max_rows {
-                hidden = rows.len() - max_rows + 1;
-                rows.drain(..hidden);
+            if total > max_rows {
+                hidden = total - max_rows + 1;
+                // A row less, for the note.
+                rows.drain(..rows.len() + 1 - max_rows);
             }
             let (icon, icon_color) = if message.is_error() {
                 (Some(ICON_ERROR), c.error)
@@ -1412,16 +1525,19 @@ impl Builder<'_> {
         };
         let c = self.chrome;
         let cols = self.cols.saturating_sub(8).clamp(10, 120);
-        let mut rows: Vec<Vec<Cell>> = entries
-            .iter()
-            .flat_map(|(_, content)| layout_words(content, cols))
-            .collect();
+        let max_rows = (self.rows * 7 / 10).max(3);
+        // Only the newest rows show: lay out just those.
+        let mut rows: Vec<Vec<Cell>> = Vec::new();
+        for (_, content) in entries.iter().rev() {
+            if rows.len() >= max_rows {
+                break;
+            }
+            let (mut tail, _) = layout_tail(content, cols, max_rows - rows.len());
+            tail.append(&mut rows);
+            rows = tail;
+        }
         if rows.is_empty() {
             rows.push(Vec::new());
-        }
-        let max_rows = (self.rows * 7 / 10).max(3);
-        if rows.len() > max_rows {
-            rows.drain(..rows.len() - max_rows);
         }
         let title_h = self.uim.popup_row + px(8.);
         let width = self.m.cell_width * cols as f32 + PAD_X * 2.;
@@ -1648,5 +1764,58 @@ mod tests {
         let mut c = vec![chunk("abc")];
         insert_special(&mut c, 1, "^", true);
         assert_eq!(styled_plain(&c), "a^bc");
+    }
+
+    #[test]
+    fn message_tail_matches_the_full_layout() {
+        let long = "x".repeat(25);
+        let texts: Vec<Vec<StyledChunk>> = vec![
+            vec![],
+            vec![chunk("")],
+            vec![chunk("one line")],
+            vec![chunk("a\nb\nc\n")],
+            vec![chunk("\n\n\n\n\n\n")],
+            // Lines exactly the width.
+            vec![chunk(
+                "0123456789\n0123456789\n0123456789\n0123456789\n0123456789",
+            )],
+            // Words that wrap, spaces at the edge, a long path, a mark on a space.
+            vec![chunk(
+                "a few words that wrap between them\nsee /a/very/long/path/to/it here",
+            )],
+            vec![chunk(
+                "abcd efgh ij   klm \u{301}nop  \n  q r s t u v w x y z\n",
+            )],
+            vec![chunk(&format!("{long}\n{long}\n{long}\nend"))],
+            vec![
+                chunk("tab\there\n\t\t\tx\nwide 漢字漢字漢字漢字\n"),
+                chunk("e\u{301}\n\u{301}x\nlast\n"),
+            ],
+            // Newlines at the edges of chunks, in several highlights.
+            vec![
+                chunk("first\n"),
+                StyledChunk {
+                    hl: 3,
+                    text: "\nsecond".into(),
+                },
+                chunk("third\nfour"),
+                StyledChunk {
+                    hl: 5,
+                    text: "th\nfif\nth\n".into(),
+                },
+                chunk("sixth"),
+            ],
+        ];
+        for chunks in &texts {
+            for width in [2, 3, 10, 80] {
+                let full = layout_words(chunks, width);
+                for max_rows in 1..=full.len() + 2 {
+                    let (tail, total) = layout_tail(chunks, width, max_rows);
+                    let want = &full[full.len().saturating_sub(max_rows)..];
+                    assert_eq!(total, full.len(), "{chunks:?} at {width}, {max_rows}");
+                    assert_eq!(tail, want, "{chunks:?} at {width}, {max_rows}");
+                }
+            }
+        }
     }
 }

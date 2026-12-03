@@ -363,8 +363,15 @@ api.nvim_buf_call(c_buf, function()
   vim.cmd("silent undo")
 end)
 eq(api.nvim_buf_get_lines(c_buf, 0, -1, false), { "foo.bar (foo)", "an unsaved change" }, "u undoes it in c.md")
+local before_save = state.run
 t:notice_click("Save it")
 vim.cmd("silent! %bwipeout!")
+-- Saving searches again 300 ms later (refresh_on_write): let that search
+-- run now, or it lands in the middle of the next check.
+t:wait(function()
+  return state.run ~= before_save
+end)
+settle()
 
 ----------------------------------------------------------------------------
 -- A line that changed since the search is skipped
@@ -376,6 +383,82 @@ write("d.txt", { "changed stale foo", "" })
 t:action(tree, "m\31d.txt\0311", "replace")
 settle()
 eq(read("d.txt"), { "changed stale foo", "" }, "a changed line isn't touched")
+
+----------------------------------------------------------------------------
+-- An open file that changed on disk isn't written over, even when its
+-- time didn't change (a write in the same tick, a file system with coarse
+-- times, cp -p): writing the buffer would put back what was there before
+----------------------------------------------------------------------------
+local function the_stale_bar()
+  return t:find(ID, function(e)
+    return e.t == "text" and plain(e.text or {}):match(" changed on disk since ")
+  end)
+end
+local stamp = vim.fn.tempname()
+write("o.txt", { "keep foo", "other line", "" })
+vim.fn.writefile({}, stamp)
+vim.fn.system({ "touch", "-r", dir .. "/o.txt", stamp })
+vim.cmd.edit(dir .. "/o.txt")
+local o_buf = api.nvim_get_current_buf()
+vim.cmd.enew()
+typ("Search", "keep foo")
+typ("Replace", "fresh")
+-- Another program changes the line, and the file keeps its time.
+write("o.txt", { "changed keep foo", "other line", "" })
+vim.fn.system({ "touch", "-r", stamp, dir .. "/o.txt" })
+eq(vim.uv.fs_stat(dir .. "/o.txt").mtime, vim.uv.fs_stat(stamp).mtime, "the same time")
+t:action(tree, "m\31o.txt\0311", "replace")
+settle()
+eq(read("o.txt"), { "changed keep foo", "other line", "" }, "the change on disk survives")
+eq(api.nvim_buf_get_lines(o_buf, 0, -1, false), { "keep foo", "other line" }, "the buffer is left as it was")
+check(not vim.bo[o_buf].modified, "and unmodified")
+local bar = the_stale_bar()
+check(bar, "the panel says which file was skipped", t:tree(ID))
+check(plain(bar.text):match("^o%.txt changed on disk since it was opened, so it was skipped"), "and why", plain(bar.text))
+-- A change on another line counts too: the whole buffer would be written.
+write("o.txt", { "keep foo", "EXTERNAL EDIT", "" })
+vim.fn.system({ "touch", "-r", stamp, dir .. "/o.txt" })
+press("Search again")
+t:action(tree, "m\31o.txt\0311", "replace")
+settle()
+eq(read("o.txt"), { "keep foo", "EXTERNAL EDIT", "" }, "a change on another line survives")
+-- Reload it, and the replace goes through.
+t:click(ID, { label = "Reload and search again" })
+settle()
+check(not the_stale_bar(), "reloading closes the bar")
+eq(api.nvim_buf_get_lines(o_buf, 0, -1, false), { "keep foo", "EXTERNAL EDIT" }, "the buffer has the change")
+t:action(tree, "m\31o.txt\0311", "replace")
+settle()
+eq(read("o.txt"), { "fresh", "EXTERNAL EDIT", "" }, "replaced after reloading")
+check(not the_stale_bar(), "no bar when nothing was skipped")
+-- An open file that matches its disk copy is replaced and saved, CRLF too.
+write("n.txt", { "keep foo\r", "two\r", "" })
+vim.cmd.edit(dir .. "/n.txt")
+local n_buf = api.nvim_get_current_buf()
+eq(vim.bo[n_buf].fileformat, "dos")
+vim.cmd.enew()
+press("Search again")
+t:action(tree, "m\31n.txt\0311", "replace")
+settle()
+eq(read("n.txt"), { "fresh\r", "two\r", "" }, "an open CRLF file is replaced")
+-- The bar goes when it's closed, and with a new search.
+write("o.txt", { "keep foo", "", "" })
+vim.fn.system({ "touch", "-r", stamp, dir .. "/o.txt" })
+press("Search again")
+t:action(tree, "m\31o.txt\0311", "replace")
+settle()
+check(the_stale_bar(), "skipped again")
+t:click(ID, { tooltip = "Close" })
+check(not the_stale_bar(), "closed")
+t:action(tree, "m\31o.txt\0311", "replace")
+settle()
+check(the_stale_bar(), "skipped again")
+typ("Search", "other")
+check(not the_stale_bar(), "a new search clears it")
+vim.cmd("silent! %bwipeout!")
+os.remove(stamp)
+os.remove(dir .. "/o.txt")
+os.remove(dir .. "/n.txt")
 
 ----------------------------------------------------------------------------
 -- Regex replacements with captures, following rg's syntax

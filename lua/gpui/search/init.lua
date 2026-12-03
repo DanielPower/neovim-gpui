@@ -6,7 +6,9 @@
 -- to include and exclude. With a replacement, each row previews the
 -- change; replacing goes through buffers (nvim_buf_set_text), so `u`
 -- undoes it in a file you have open, and a file with unsaved changes is
--- changed but not saved.
+-- changed but not saved. A line that changed since the search is left
+-- alone, and so is an open, unchanged buffer whose file changed on disk
+-- after it was read (compared by content, not time).
 --
 -- Works in neovim-gpui only; elsewhere setup() does nothing.
 
@@ -71,6 +73,10 @@ local state = {
   limit = 0, -- matches the tree may show (grows on scroll)
   shown_files = 0, -- run.files[1..shown_files] are in the tree
   dismissed = {}, -- "path" or "path\31lnum" -> true, until the query changes
+  -- Files a replace left alone because they changed on disk after they
+  -- were opened (absolute paths), shown above the results until the
+  -- query changes or the bar is closed.
+  stale = nil,
   reps = nil, -- regex replacements: { key, files = { path -> true }, at = { path -> { lnum -> { col -> text } } } }
   reveal_first = false, -- select the first match when it arrives
   reveal_key = nil, -- or this row, if it comes back (after a replace)
@@ -655,6 +661,7 @@ local function start(force)
   end
   if not old or old.sig ~= sig then
     state.dismissed = {}
+    state.stale = nil
   end
   cancel()
   state.reps = nil
@@ -877,9 +884,62 @@ local function find_buf(abs)
   end
 end
 
+-- Whether an open buffer holds what's in its file on disk, as it would
+-- be read now. Compares the text, not the times: a file changed in the
+-- same tick it was read in, on a file system with coarse times, or by a
+-- tool that keeps the time (cp -p, rsync -t) has the time it had.
+local function same_as_disk(buf, abs)
+  local ok, disk = pcall(vim.fn.readfile, abs, "b")
+  if not ok then
+    return false
+  end
+  local bo = vim.bo[buf]
+  if bo.fileformat == "mac" then
+    disk = vim.split(table.concat(disk, "\n"), "\r", { plain = true })
+  end
+  local eol = disk[#disk] == ""
+  if eol then
+    disk[#disk] = nil
+  end
+  if #disk == 0 then
+    disk[1] = ""
+    eol = bo.eol
+  end
+  local lines = api.nvim_buf_get_lines(buf, 0, -1, false)
+  if #lines ~= #disk or eol ~= bo.eol then
+    return false
+  end
+  local fenc = bo.fileencoding
+  local convert = fenc ~= "" and fenc ~= "utf-8" and fenc ~= vim.o.encoding
+  for i, line in ipairs(disk) do
+    if bo.fileformat == "dos" and (i < #disk or eol) then
+      line = line:gsub("\r$", "")
+    end
+    if i == 1 and bo.bomb then
+      line = line:gsub("^\239\187\191", "")
+    end
+    if convert then
+      line = vim.iconv(line, fenc, vim.o.encoding) or line
+    end
+    if line ~= lines[i] then
+      return false
+    end
+  end
+  return true
+end
+
+local function count_subs(matches)
+  local n = 0
+  for _, m in ipairs(matches) do
+    n = n + #m.subs
+  end
+  return n
+end
+
 -- Replace in one file. `matches` are the file's matches to replace.
 -- Returns replaced, skipped, and how the file was left ("saved",
--- "unsaved" or an error message).
+-- "unsaved", "stale" when it changed on disk after it was opened, or an
+-- error message).
 local function replace_in_file(run, f, matches)
   local abs = vim.fs.joinpath(run.root, f.path)
   local buf = find_buf(abs)
@@ -906,6 +966,12 @@ local function replace_in_file(run, f, matches)
   end
   if not vim.bo[buf].modifiable then
     return 0, 0, "the buffer can't be changed ('modifiable' is off)"
+  end
+  if was_loaded and not was_modified and not same_as_disk(buf, abs) then
+    -- Open, unchanged, but the file changed since it was read: writing
+    -- the buffer would put back what was there before. Leave it; the
+    -- user reloads it and replaces again.
+    return 0, count_subs(matches), "stale"
   end
   local done, skipped = 0, 0
   local sorted = vim.list_slice(matches)
@@ -975,18 +1041,25 @@ local function apply(run, targets)
   end
   state.replacing = true
   local done, skipped, files = 0, 0, 0
-  local unsaved, errors = {}, {}
+  local unsaved, errors, stale = {}, {}, {}
   for _, t in ipairs(targets) do
     local ok, d, s, how = pcall(replace_in_file, run, t.file, t.matches)
     if not ok then
       -- Just the message, without the traceback and the file it came from.
       d, s, how = 0, 0, (tostring(d):match("^[^\n]*"):gsub("^.-:%d+: ", ""))
     end
-    done, skipped = done + d, skipped + s
+    if how == "stale" then
+      stale[#stale + 1] = t.file.path
+    else
+      skipped = skipped + s
+    end
+    done = done + d
     if d > 0 then
       files = files + 1
     end
-    if how == "unsaved" then
+    if how == "stale" then
+      -- Told below, and in the panel.
+    elseif how == "unsaved" then
       unsaved[#unsaved + 1] = vim.fs.joinpath(run.root, t.file.path)
     elseif how and how ~= "saved" then
       errors[#errors + 1] = t.file.path .. ": " .. how
@@ -1001,7 +1074,14 @@ local function apply(run, targets)
     )
     msg = done == 0 and ("Nothing replaced: " .. why) or (msg .. ". " .. why:gsub("^%l", string.upper))
   end
-  if done == 0 and skipped == 0 then
+  if #stale > 0 then
+    local why = ("Skipped %s: changed on disk after %s opened"):format(
+      table.concat(stale, ", "),
+      #stale == 1 and "it was" or "they were"
+    )
+    msg = (done == 0 and skipped == 0) and ("Nothing replaced. " .. why) or (msg .. ". " .. why)
+    state.stale = { root = run.root, paths = stale }
+  elseif done == 0 and skipped == 0 then
     msg = "Nothing replaced"
   end
   if #errors > 0 then
@@ -1032,7 +1112,7 @@ local function apply(run, targets)
         },
       }
     )
-  elseif skipped > 0 then
+  elseif skipped > 0 or #stale > 0 then
     vim.notify(msg, vim.log.levels.WARN)
   else
     vim.notify(msg, vim.log.levels.INFO)
@@ -1499,6 +1579,62 @@ render = function()
   draw()
 end
 
+-- Files the last replace left alone because they changed on disk after
+-- they were opened: what happened, and a way to pick up the change.
+local function stale_bar()
+  local stale = state.stale
+  if not stale then
+    return nil
+  end
+  local n = #stale.paths
+  local names = vim.list_slice(stale.paths, 1, 3)
+  local list = table.concat(names, ", ")
+  if n > 3 then
+    list = ("%s and %d more"):format(list, n - 3)
+  end
+  local text = n == 1 and ("%s changed on disk since it was opened, so it was skipped. Reload it, then replace again"):format(list)
+    or ("%s changed on disk since they were opened, so they were skipped. Reload them, then replace again"):format(list)
+  return gui.col({
+    pad = 4,
+    gui.col({
+      gap = 6,
+      pad = 8,
+      surface = "outline",
+      gui.row({
+        gap = 6,
+        gui.icon("triangle-alert", "gui.warn"),
+        gui.text(text, nil, { grow = true, tooltip = n > 3 and table.concat(stale.paths, "\n") or nil }),
+        gui.button({ icon = "x", tooltip = "Close", on_click = function()
+          state.stale = nil
+          render()
+        end }),
+      }),
+      gui.row({
+        gap = 4,
+        gui.button({
+          label = "Reload and search again",
+          icon = "refresh-cw",
+          hl = "gui.primary",
+          tooltip = "Saving the old buffer would undo the change on disk",
+          on_click = function()
+            for _, p in ipairs(stale.paths) do
+              local b = find_buf(vim.fs.joinpath(stale.root, p))
+              if b and api.nvim_buf_is_loaded(b) and not vim.bo[b].modified then
+                -- :edit, not :checktime: the time may not have changed.
+                pcall(api.nvim_buf_call, b, function()
+                  vim.cmd("silent edit")
+                end)
+              end
+            end
+            state.stale = nil
+            start(true)
+          end,
+        }),
+      }),
+    }),
+  })
+end
+
 draw = function()
   local run = state.run
   local has_results = run and run.shown and totals(run) > 0
@@ -1549,6 +1685,7 @@ draw = function()
         M.clear()
       end }),
     }) or nil,
+    stale_bar(),
     body(),
   }))
 end

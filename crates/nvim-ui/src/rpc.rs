@@ -21,6 +21,8 @@ use std::thread;
 use futures::channel::oneshot;
 use rmpv::Value;
 
+use crate::redraw::{RedrawEvent, decode_redraw};
+
 /// Errors produced by the RPC layer.
 #[derive(Debug, thiserror::Error)]
 pub enum RpcError {
@@ -42,7 +44,11 @@ pub enum RpcError {
 #[derive(Debug, Clone)]
 pub struct Notification {
     pub method: String,
+    /// The params, except for `redraw`, whose are decoded into `redraw`.
     pub params: Vec<Value>,
+    /// A `redraw`'s events, decoded on the reader thread so the UI thread
+    /// doesn't have to (a full redraw is tens of thousands of cells).
+    pub redraw: Vec<RedrawEvent>,
 }
 
 type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, RpcError>>>>>;
@@ -193,13 +199,22 @@ fn dispatch(
         }
         // Notification.
         (Some(2), 3) => {
-            let params = match parts.pop().unwrap() {
+            let mut params = match parts.pop().unwrap() {
                 Value::Array(params) => params,
                 other => vec![other],
             };
             let method = parts[1].as_str().unwrap_or_default().to_owned();
+            let redraw = if method == "redraw" {
+                decode_redraw(&std::mem::take(&mut params))
+            } else {
+                Vec::new()
+            };
             // An unbounded channel only fails once the receiver is gone; nothing to do then.
-            let _ = notify_tx.try_send(Notification { method, params });
+            let _ = notify_tx.try_send(Notification {
+                method,
+                params,
+                redraw,
+            });
         }
         // Request from Neovim (e.g. `rpcrequest()` from a plugin). We don't serve any
         // methods yet, but must always answer or the caller blocks forever.
