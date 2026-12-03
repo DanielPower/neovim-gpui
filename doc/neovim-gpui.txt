@@ -129,16 +129,44 @@ with the Neovim it had, and shows why as an error message.
   New window             Cmd+N                 Ctrl+Shift+N
   Open a folder          Cmd+O                 Ctrl+Shift+O
   Copy, paste            Cmd+C, Cmd+V          Ctrl+Shift+C, Ctrl+Shift+V
+  Cut                    Cmd+X                 -
+  Save                   Cmd+S                 -
+  Undo, redo             Cmd+Z, Cmd+Shift+Z    -
+  Select all             Cmd+A                 -
+  Close                  Cmd+W                 -
+  Quit                   Cmd+Q                 -
   Zoom                   Cmd+= Cmd+- Cmd+0     Ctrl+= Ctrl+- Ctrl+0
 
-These are added only where you haven't mapped the key; `:map <D-b>` shows
-what one runs. In a dock, `?` lists its keys.
+Cmd+W is `:confirm quit`: it closes the split, or the window if it's the
+last. Cmd+Q quits, or after |:connect| detaches and leaves the server
+running. Linux and Windows have no defaults for those rows: Neovim's own
+keys do them (|:w|, |u|, |CTRL-R|, |:quit|).
 
+These are added only where you haven't mapped the key; `:map <D-b>` shows
+what one runs, and |:checkhealth| neovim_gpui lists any that were skipped
+because the key was taken. In a dock, `?` lists its keys.
+
+                                                      *neovim-gpui-CTRL-W*
 CTRL-W h, j or l at the edge of your windows moves into the dock that way
 (the bottom dock is below), from Visual mode too, keeping the selection;
 CTRL-W h, k or l, CTRL-W p or <Esc> moves back, and CTRL-W c closes the
 dock. In the terminal panel this works while you type too: CTRL-W . sends
 CTRL-W to the shell.
+
+In a dock                                             *neovim-gpui-dock-keys*
+
+  <Esc>                  Back to the editor.
+  CTRL-W h, k or l       Back to the editor, or from the bottom dock to the
+                         side dock that way.
+  CTRL-W p               Back to the editor.
+  CTRL-W c               Close the dock.
+  CTRL-Tab, CTRL-Shift-Tab
+                         The dock's next or previous tab.
+  CTRL-PageDown, CTRL-PageUp
+                         The same.
+  gt, gT                 The same.
+  Shift-F10              The selected row's menu.
+  ?                      The keys the dock takes now, the panel's first.
 
 ==============================================================================
 6. Buffer tabs                                             *neovim-gpui-tabs*
@@ -172,8 +200,10 @@ docs/plugins.md.
 `:checkhealth neovim_gpui` checks the Neovim version, the clipboard,
 |g:neovim_gpui|, your layout (and widgets it lists that no plugin made),
 the fonts 'guifont' names that aren't installed (and the one used instead),
-and that the bundled plugins load. It also says which environment Neovim
-runs in, and why (|neovim-gpui-environment|).
+the app's shortcuts that something else maps (skipped because the key was
+taken, or mapped over later), with what's mapped there now, and that the
+bundled plugins load. It also says which environment Neovim runs in, and
+why (|neovim-gpui-environment|).
 
 ==============================================================================
 9. Environment                                      *neovim-gpui-environment*

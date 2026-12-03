@@ -211,6 +211,99 @@ local function check_font()
   end
 end
 
+-- The app's default shortcuts (the config hook's default_mappings in
+-- config_hook.lua): those it added that are still its own, and
+-- each it skipped because the key was already mapped, or that was mapped
+-- over after it added it (a lazy-loaded plugin, an on_attach). Either
+-- leaves the key doing something other than :help neovim-gpui-keys says.
+local function check_shortcuts()
+  health.start("Shortcuts")
+  local config = vim.g.neovim_gpui
+  if type(config) == "table" and config.default_mappings == false then
+    health.info("default_mappings = false: the app adds none of its shortcuts (:help neovim-gpui-keys).")
+    return
+  end
+  local gui = require("neovim_gpui")
+  local added, skipped = gui._added_mappings, gui._skipped_mappings
+  if type(added) ~= "table" or type(skipped) ~= "table" then
+    health.info("Not known yet: the app hasn't added its shortcuts to this Neovim.")
+    return
+  end
+  -- What the key is mapped to now, and where that was set.
+  local function now(s)
+    local m = vim.fn.maparg(s.lhs, s.mode, false, true)
+    if vim.tbl_isempty(m) then
+      return { ours = false }
+    end
+    local source
+    if (m.sid or 0) > 0 then
+      local ok, info = pcall(vim.fn.getscriptinfo, { sid = m.sid })
+      if ok and info[1] then
+        source = info[1].name .. ((m.lnum or 0) > 0 and (":" .. m.lnum) or "")
+      end
+    end
+    local desc = m.desc ~= "" and m.desc or nil
+    return {
+      ours = (desc or ""):find("^neovim%-gpui: ") ~= nil,
+      desc = desc,
+      rhs = m.rhs ~= "" and m.rhs or nil,
+      lua = m.callback ~= nil,
+      source = source,
+    }
+  end
+  local ours, lost = {}, {}
+  for _, s in ipairs(added) do
+    local e = now(s)
+    if e.ours then
+      ours[s.lhs] = true
+    else
+      table.insert(lost, { s = s, e = e, over = true })
+    end
+  end
+  for _, s in ipairs(skipped) do
+    table.insert(lost, { s = s, e = now(s) })
+  end
+  health.ok(("%d of the app's shortcuts are mapped (:help neovim-gpui-keys)."):format(vim.tbl_count(ours)))
+  -- One warning per key and mapping that's in the way, with its modes.
+  local groups, order = {}, {}
+  for _, l in ipairs(lost) do
+    local s, e = l.s, l.e
+    local id = table.concat({ s.lhs, tostring(l.over), tostring(s.how), tostring(e.desc), tostring(e.rhs),
+      tostring(e.source) }, "\0")
+    if not groups[id] then
+      groups[id] = { l = l, modes = {} }
+      table.insert(order, id)
+    end
+    table.insert(groups[id].modes, s.mode)
+  end
+  for _, id in ipairs(order) do
+    local l, modes = groups[id].l, groups[id].modes
+    local s, e = l.s, l.e
+    local what = e.desc and ('"' .. e.desc .. '"') or e.rhs or (e.lua and "a Lua function")
+    if e.desc and e.rhs then
+      what = what .. " (" .. e.rhs .. ")"
+    end
+    local from = e.source and (" (set in " .. e.source .. ")") or ""
+    local head = ('%s in %s mode isn\'t the app\'s "%s"'):format(s.lhs, table.concat(modes, ", "), s.desc)
+    local msg
+    if not what then
+      msg = head .. ": the key was mapped when the app started, and isn't mapped now."
+    elseif l.over then
+      msg = ("%s any more: it was mapped again after the app added it, to %s."):format(head, what)
+    else
+      msg = ("%s: the key is already mapped to %s."):format(head, what)
+    end
+    local advice
+    if not what then
+      advice = s.how and ("Map a key to %s."):format(s.how) or "Restart Neovim to get the app's."
+    else
+      advice = s.how and ("Remove that mapping%s, or map another key to %s."):format(from, s.how)
+        or ("Remove that mapping%s to get the app's."):format(from)
+    end
+    health.warn(msg, { advice })
+  end
+end
+
 local function check_plugins()
   health.start("Bundled plugins")
   local ok = pcall(require, "gpui.file_tree")
@@ -229,6 +322,7 @@ function M.check()
   check_config()
   check_layout()
   check_font()
+  check_shortcuts()
   check_plugins()
 end
 

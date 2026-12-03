@@ -372,6 +372,11 @@ the frame (`renderer/floats.rs`):
   keep their case, since `s` and `S` differ, and sequences read `gt`,
   `Ctrl+W l`). Keys are drawn with `theme::key_features()`, the UI font's
   `l` with a tail, so `l` doesn't read as `I`.
+  A text button with `show_key` also shows its key after the label, in
+  `ui.small` and `muted` (on a primary button, the label's colour faded
+  toward the accent), like a menu row's key. Use it only for keys that
+  work while the keyboard is in a prompt (the agent's Allow and Reject),
+  where hover and `?` are out of reach.
 - **Selects:** a dropdown is a text button (raised, `border_strong`
   hairline) with the current choice and a `muted` chevron; its menu is a
   context menu with the current choice checked in the accent. A segmented

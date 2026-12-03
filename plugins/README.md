@@ -99,7 +99,8 @@ so it sees unsaved changes and its edits land in open buffers as one undo
 step. A write is refused if the buffer changed since the agent read it,
 so it can't overwrite what you typed. Its shell commands run in the panel
 (`terminal = false` leaves them to the agent), and it asks before running
-tools.
+tools. Answer from the prompt without reaching for the mouse: Alt+A
+(⌥A on macOS) allows and Alt+R (⌥R) rejects, as the buttons show.
 
 **Threads.** **+** (Ctrl+N, `:AgentPanel new`) starts a conversation, the title
 switches between them (`:AgentPanel switch`), and the clock button

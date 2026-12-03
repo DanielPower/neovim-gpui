@@ -779,6 +779,7 @@ pub fn element(el: &Element, ctx: &Ctx, path: &str) -> AnyElement {
                 hl,
                 pressed,
                 key,
+                show_key,
             } => {
                 let id = SharedString::from(format!("{}:{path}", ctx.widget));
                 let icon_only = label.is_empty();
@@ -855,6 +856,22 @@ pub fn element(el: &Element, ctx: &Ctx, path: &str) -> AnyElement {
                 }
                 if !icon_only {
                     b = b.child(styled(ctx.host, label));
+                    // The key as a quiet hint after the label, like a
+                    // menu's: on the accent, the label's colour faded.
+                    if let Some(key) = key.as_deref().filter(|_| *show_key) {
+                        let hint = if primary {
+                            crate::theme::mix(fg, chrome.accent, 0.35)
+                        } else {
+                            chrome.muted
+                        };
+                        b = b.child(
+                            div()
+                                .text_size(ui.small)
+                                .text_color(hint)
+                                .font_features(crate::theme::key_features())
+                                .child(key_label(key)),
+                        );
+                    }
                 }
                 if tip.is_some() || key.is_some() {
                     let text = tip
