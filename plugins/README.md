@@ -248,7 +248,9 @@ The tasks a project defines (cargo, package.json scripts, Makefile
 targets, justfile recipes, `.vscode/tasks.json`) and your own
 (`setup({ tasks = { name = "cmd" } })`), each with its last result, and
 the selected task's output beside them. Compiler errors become
-diagnostics in Problems. The panel's tab counts the tasks running, or
+diagnostics in Problems, and are listed above the output: errors first,
+then warnings, by file and line, each with the notes the compiler printed
+after it. The panel's tab counts the tasks running, or
 shows a red dot when one failed while you weren't looking. Stopping a
 task stops everything it started, and tasks still running when Neovim
 quits are stopped with it. Saving a file the tasks come from

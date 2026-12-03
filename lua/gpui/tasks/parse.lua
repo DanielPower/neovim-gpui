@@ -3,10 +3,20 @@
 -- file:line:col: message. Plain Lua, no GUI.
 --
 -- local p = parse.new(cwd)
--- p:feed(line)       -- one line, colours and all; returns the line to show
---                    -- (cargo's JSON messages show as their rendered text)
--- p.items            -- { { path (absolute), lnum, col, end_lnum, end_col,
---                    --     severity, message, code, source } }
+-- p:feed(line, stream) -- one line, colours and all, from "stdout" (the
+--                      -- default) or "stderr"; returns the line to show
+--                      -- (cargo's JSON messages show as their rendered text)
+-- p:list()             -- { { path (absolute), lnum, col, end_lnum, end_col,
+--                      --     severity, message, code, source, n } }, sorted;
+--                      -- n counts them as they arrived, so it names one
+--                      -- however the list's order moves
+--
+-- The list is in an order that doesn't depend on how the two streams'
+-- lines interleave: errors, then warnings, then the rest, each by file,
+-- line and column, and problems at the same place in the order their
+-- stream printed them. A note or help line a compiler prints after a
+-- problem (gcc's "a.c:2:5: note: previous declaration") stays right
+-- after it.
 
 local M = {}
 
@@ -39,7 +49,61 @@ local Parser = {}
 Parser.__index = Parser
 
 function M.new(cwd)
-  return setmetatable({ cwd = cwd or vim.fn.getcwd(), items = {}, seen = {}, pending = nil, exists = {} }, Parser)
+  return setmetatable({
+    cwd = cwd or vim.fn.getcwd(),
+    -- Problems as they arrived, each { item, stream, seq, notes = {} }.
+    problems = {},
+    sorted = nil, -- the cached list(), until the next problem
+    seen = {},
+    streams = {}, -- per stream: { seq, pending (rustc), last (problem) }
+    exists = {},
+  }, Parser)
+end
+
+-- Severity, then file, line and column; at the same place, the stream's
+-- own order (and the streams in a fixed order).
+local function before(a, b)
+  local x, y = a.item, b.item
+  if x.severity ~= y.severity then
+    return x.severity < y.severity
+  end
+  if x.path ~= y.path then
+    return x.path < y.path
+  end
+  if x.lnum ~= y.lnum then
+    return x.lnum < y.lnum
+  end
+  if x.col ~= y.col then
+    return x.col < y.col
+  end
+  if a.stream ~= b.stream then
+    return a.stream < b.stream
+  end
+  return a.seq < b.seq
+end
+
+--- The problems, sorted, each one's notes right after it.
+function Parser:list()
+  if not self.sorted then
+    local top = {}
+    for i, p in ipairs(self.problems) do
+      top[i] = p
+    end
+    table.sort(top, before)
+    local out = {}
+    for _, p in ipairs(top) do
+      out[#out + 1] = p.item
+      for _, n in ipairs(p.notes) do
+        out[#out + 1] = n
+      end
+    end
+    self.sorted = out
+  end
+  return self.sorted
+end
+
+function Parser:clear()
+  self.problems, self.sorted, self.seen, self.streams, self.n = {}, nil, {}, {}, 0
 end
 
 -- An absolute path for a file the output names, or nil if there's no
@@ -64,27 +128,52 @@ function Parser:resolve(path)
   return known and abs or nil
 end
 
-function Parser:add(path, lnum, col, severity, message, extra)
+-- Add a problem. A note (gcc's "note:" or "help:") goes with the last
+-- error or warning its stream printed, if any.
+function Parser:add(path, lnum, col, severity, message, extra, note)
   local abs = self:resolve(path)
   message = message and vim.trim(message) or ""
   if not abs or message == "" then
     return false
   end
+  severity = severity or S.ERROR
   lnum = math.max(0, (tonumber(lnum) or 1) - 1)
   col = math.max(0, (tonumber(col) or 1) - 1)
+  local st = self.stream
+  local parent = note and st.last or nil
   local id = table.concat({ abs, lnum, col, severity, message }, "\31")
+  if parent then
+    -- The same note under two problems is two notes.
+    id = parent.id .. "\30" .. id
+  end
   if self.seen[id] then
+    if not parent and severity <= S.WARN then
+      st.last = self.seen[id]
+    end
     return true
   end
-  self.seen[id] = true
   local d = vim.tbl_extend("force", {
     path = abs,
     lnum = lnum,
     col = col,
-    severity = severity or S.ERROR,
+    severity = severity,
     message = message,
   }, extra or {})
-  self.items[#self.items + 1] = d
+  self.n = (self.n or 0) + 1
+  d.n = self.n
+  if parent then
+    parent.notes[#parent.notes + 1] = d
+    self.seen[id] = parent
+  else
+    st.seq = st.seq + 1
+    local p = { id = id, item = d, stream = st.name, seq = st.seq, notes = {} }
+    self.problems[#self.problems + 1] = p
+    self.seen[id] = p
+    if severity <= S.WARN then
+      st.last = p
+    end
+  end
+  self.sorted = nil
   self.changed = true
   return true
 end
@@ -128,10 +217,19 @@ function Parser:json(line)
   return m.rendered or ""
 end
 
---- Feed one line of output (without its newline). Returns the text to
---- show for it: the line itself, or for cargo's JSON messages their
---- rendered text (false to show nothing).
-function Parser:feed(raw)
+--- Feed one line of output (without its newline) from a stream ("stdout"
+--- by default; each stream's lines are parsed apart, so a rustc message
+--- split by the other stream's line still has its location). Returns the
+--- text to show for it: the line itself, or for cargo's JSON messages
+--- their rendered text (false to show nothing).
+function Parser:feed(raw, stream)
+  stream = stream or "stdout"
+  local st = self.streams[stream]
+  if not st then
+    st = { name = stream, seq = 0 }
+    self.streams[stream] = st
+  end
+  self.stream = st
   local line = strip_ansi(raw)
   if line:sub(1, 1) == "{" and line:find('"reason"', 1, true) then
     local shown = self:json(line)
@@ -144,7 +242,7 @@ function Parser:feed(raw)
   -- it only ends a pending rustc message, as any other line would.
   if not line:find(":", 1, true) then
     if line:match("^%S") then
-      self.pending = nil
+      st.pending = nil
     end
     return raw
   end
@@ -156,20 +254,20 @@ function Parser:feed(raw)
     level, msg = line:match("^(%a+): (.+)$")
   end
   if level and (level == "error" or level == "warning") then
-    self.pending = { severity = severities[level], message = msg, code = code }
+    st.pending = { severity = severities[level], message = msg, code = code }
     return raw
   end
   local path, l, c = line:match("^%s*%-%->%s+(.-):(%d+):(%d+)%s*$")
   if path then
-    local p = self.pending
+    local p = st.pending
     if p then
       self:add(path, l, c, p.severity, p.message, { code = p.code, source = "rustc" })
-      self.pending = nil
+      st.pending = nil
     end
     return raw
   end
   if line:match("^%S") then
-    self.pending = nil
+    st.pending = nil
   end
 
   -- tsc: "src/a.ts(3,7): error TS2322: ..." and its pretty form
@@ -203,9 +301,10 @@ function Parser:feed(raw)
     if not glev then
       glev, gmsg = grest:match("^(%a[%a ]-):%s*(.*)$")
     end
-    local sev = glev and severities[glev:lower()]
+    glev = glev and glev:lower()
+    local sev = glev and severities[glev]
     if sev then
-      self:add(gf, gl, gc, sev, gmsg, { code = gcode })
+      self:add(gf, gl, gc, sev, gmsg, { code = gcode }, glev == "note" or glev == "help")
     else
       -- Plain "file:line:col: message", as go and many linters print it.
       self:add(gf, gl, gc, S.ERROR, grest)

@@ -326,13 +326,14 @@ end
 
 local function error_items(r)
   local items = {}
-  for i, d in ipairs(r and r.items or {}) do
+  for _, d in ipairs(r and r.items or {}) do
     local rel = vim.fn.fnamemodify(d.path, ":.")
     local look = d.severity == S.ERROR and { "circle-x", "gui.error" }
       or d.severity == S.WARN and { "triangle-alert", "gui.warn" }
       or { "info", "gui.info" }
     items[#items + 1] = {
-      key = tostring(i),
+      -- By arrival, not row: a problem sorted in above keeps the selection.
+      key = tostring(d.n),
       text = d.message:match("^[^\n]*"),
       icon = look[1],
       icon_hl = look[2],
@@ -514,9 +515,9 @@ local function on_output(r, data, stream)
     local line = text:sub(from, nl - 1)
     if shown > 0 then
       out[#out + 1] = line:sub(shown + 1) .. "\n"
-      r.parser:feed(line)
+      r.parser:feed(line, stream)
     else
-      local display = r.parser:feed(line)
+      local display = r.parser:feed(line, stream)
       if display ~= false then
         out[#out + 1] = display:sub(-1) == "\n" and display or (display .. "\n")
       end
@@ -533,7 +534,7 @@ local function on_output(r, data, stream)
   append(r, table.concat(out))
   if r.parser.changed then
     r.parser.changed = false
-    r.items = r.parser.items
+    r.items = r.parser:list()
     publish()
     if state.selected == r.id and widget and widget.visible then
       errors_model:set(error_items(r))
@@ -554,7 +555,7 @@ local function finish(r, code, signal)
   r.code = code
   r.signal = signal
   r.duration = now() - r.started
-  r.items = r.parser.items
+  r.items = r.parser:list()
   -- The job ended its progress item.
   r.progress = nil
   local e, w = counts(r)
@@ -1167,7 +1168,7 @@ function M.clear()
   r.items = {}
   r.finished, r.code, r.duration, r.error = false, nil, nil, nil
   if r.parser then
-    r.parser.items = {}
+    r.parser:clear()
   end
   publish_now()
   errors_model:set({})
