@@ -134,11 +134,14 @@ step("rename into a new folder in another loaded one")
 t:select(tree, dir .. "/c.txt")
 assert(t:key(ID, "r"))
 t:answer("src/moved/c.txt")
+assert(vim.fn.filereadable(dir .. "/c.txt") == 0 and vim.fn.filereadable(dir .. "/src/moved/c.txt") == 1)
+-- The old folder (the root) and the new one's nearest loaded folder (src)
+-- refresh separately, and either can land first: the reveal waits for src,
+-- so wait for the root too.
 t:wait(function()
-  return t:selected(tree) == dir .. "/src/moved/c.txt"
+  return t:selected(tree) == dir .. "/src/moved/c.txt" and not shown(dir .. "/c.txt")
 end)
 assert(shown(dir .. "/src/moved"), vim.inspect(t:outline(tree)))
-assert(not shown(dir .. "/c.txt"), vim.inspect(t:outline(tree)))
 
 step("delete asks first")
 t:select(tree, dir .. "/b.txt")
