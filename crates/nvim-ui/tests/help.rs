@@ -19,28 +19,30 @@ fn lua_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// The names the bundled plugins give `nvim_create_user_command`.
+/// The commands the bundled plugins make: the string literal each passes to
+/// `nvim_create_user_command(` or to a shared helper that makes a panel's
+/// command, `require("gpui.panel_command")(`. A name that isn't a literal
+/// is a helper passing its argument on, and is skipped; comments are too.
 fn bundled_commands() -> Vec<String> {
+    const CALLS: [&str; 2] = [
+        "nvim_create_user_command(",
+        "require(\"gpui.panel_command\")(",
+    ];
     let mut files = Vec::new();
     lua_files(&root().join("lua/gpui"), &mut files);
     let mut names = Vec::new();
     for file in files {
         let text = std::fs::read_to_string(&file).unwrap();
-        const CALL: &str = "nvim_create_user_command(";
-        for (at, _) in text.match_indices(CALL) {
-            let rest = text[at + CALL.len()..].trim_start();
-            let name = rest
-                .strip_prefix('"')
-                .and_then(|r| r.split_once('"'))
-                .map(|(name, _)| name.to_string())
-                .unwrap_or_else(|| {
-                    panic!(
-                        "{}: a command whose name isn't a string literal: {}",
-                        file.display(),
-                        rest.lines().next().unwrap_or("")
-                    )
-                });
-            names.push(name);
+        for line in text.lines().filter(|l| !l.trim_start().starts_with("--")) {
+            for call in CALLS {
+                for (at, _) in line.match_indices(call) {
+                    let rest = line[at + call.len()..].trim_start();
+                    if let Some((name, _)) = rest.strip_prefix('"').and_then(|r| r.split_once('"'))
+                    {
+                        names.push(name.to_string());
+                    }
+                }
+            }
         }
     }
     names.sort();
