@@ -1,8 +1,8 @@
 //! Embedding Neovim as a UI client.
 //!
 //! [`Neovim::spawn`] starts `nvim --embed`, and [`Neovim::ui_attach`] registers us
-//! as a UI. Neovim then streams `redraw` notifications, which [`redraw::decode_redraw`]
-//! turns into typed [`redraw::RedrawEvent`]s.
+//! as a UI. Neovim then streams `redraw` notifications, which the RPC reader
+//! thread turns into typed [`redraw::RedrawEvent`]s with [`redraw::decode_redraw`].
 
 pub mod env;
 pub mod gesture;

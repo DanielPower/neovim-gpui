@@ -6,7 +6,7 @@
 use std::time::{Duration, Instant};
 
 use futures::executor::block_on;
-use nvim_ui::redraw::{RedrawEvent, decode_redraw};
+use nvim_ui::redraw::RedrawEvent;
 use nvim_ui::{MIN_VERSION, Neovim, Notification, SpawnConfig, UiOptions};
 
 fn spawn() -> Option<(Neovim, async_channel::Receiver<Notification>)> {
@@ -41,7 +41,7 @@ fn redraw_until(
             Err(async_channel::TryRecvError::Closed) => panic!("neovim exited early"),
         };
         if note.method == "redraw" {
-            events.extend(decode_redraw(&note.params));
+            events.extend(note.redraw);
             if done(&events) {
                 return events;
             }
@@ -64,7 +64,7 @@ fn drain(
     while Instant::now() < deadline {
         match rx.try_recv() {
             Ok(n) if n.method == "redraw" => {
-                pending.extend(decode_redraw(&n.params));
+                pending.extend(n.redraw);
                 if let Some(end) = pending.iter().rposition(|e| *e == RedrawEvent::Flush) {
                     let rest = pending.split_off(end + 1);
                     for e in std::mem::replace(pending, rest) {
@@ -244,7 +244,7 @@ fn ext_ui_events_arrive_and_fold_into_state() {
         while Instant::now() < deadline {
             match rx.try_recv() {
                 Ok(note) if note.method == "redraw" => {
-                    for e in decode_redraw(&note.params) {
+                    for e in note.redraw {
                         ui.apply(e);
                     }
                     if done(&ui) {
@@ -644,7 +644,7 @@ fn drain_hovers(
     while Instant::now() < deadline {
         match rx.try_recv() {
             Ok(n) if n.method == "redraw" => {
-                pending.extend(decode_redraw(&n.params));
+                pending.extend(n.redraw);
                 if let Some(end) = pending.iter().rposition(|e| *e == RedrawEvent::Flush) {
                     let rest = pending.split_off(end + 1);
                     for e in std::mem::replace(&mut pending, rest) {

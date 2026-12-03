@@ -15,7 +15,7 @@ use gpui::{
     TouchPhase, UTF16Selection, WeakEntity, Window, canvas, div, prelude::*, px,
 };
 use nvim_ui::gesture::{Axis, Phase, ScrollRequest, Scroller};
-use nvim_ui::redraw::{GridId, Handle, RedrawEvent, decode_redraw};
+use nvim_ui::redraw::{GridId, Handle, RedrawEvent};
 use nvim_ui::ui::{Border, GLOBAL_GRID, UiState};
 use nvim_ui::{
     BufferState, CONFIG_NOTIFICATION, HOVER_NOTIFICATION, MIN_VERSION, Neovim, Notification,
@@ -1705,7 +1705,8 @@ async fn session(
                 // every line) over several notifications, with `flush` only
                 // in the last. Applying the pieces as they come would let a
                 // frame draw the grid half updated, so hold them until then.
-                let events = decode_redraw(&note.params);
+                // Decoded on the RPC reader thread.
+                let events = note.redraw;
                 for e in &events {
                     match e {
                         RedrawEvent::Restart { listen_addr } => {
