@@ -69,7 +69,7 @@ panel when there's an error) gets a one-time notice telling you to add it.
 | `search` | the search count, `[3/12]` |
 | `ruler` | the cursor's line and column (`'ruler'`) |
 | `progress` | progress messages and language servers' work, with a spinner |
-| `project` | the folder Neovim is in; click for the recent folders, or to open another |
+| `project` | the folder Neovim is in; click to move this window to a recent folder, or open another |
 | `title` | the window's title, as the system's title bar would show it |
 | `tabpages` | Neovim's tab pages, when there are two or more |
 | `docks` | buttons that show and hide the docks that have panels |
