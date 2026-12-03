@@ -1491,6 +1491,7 @@ fn the_config_hook_runs_again_without_doubling_up() {
     // hook's group, and its package loader once.
     let (first, now) = (first.unwrap(), hooked(&nvim));
     assert!(first.contains("CursorMoved = 1"), "{first}");
+    assert!(first.contains("WinLeave = 1"), "{first}");
     assert_eq!(now, first);
 
     // A new buffer: one state notification, not one per run of the hook,
@@ -1518,4 +1519,83 @@ fn the_config_hook_runs_again_without_doubling_up() {
     assert_eq!(zooms, [1], "{zoom} zooms this window");
     let err = lua(&nvim, "return vim.v.errmsg");
     assert_eq!(err.as_str(), Some(""), "no errors from stale handlers");
+}
+
+/// The latest [`nvim_ui::BufferState`] once `ms` pass with no new one.
+fn settled_state(rx: &async_channel::Receiver<Notification>, ms: u64) -> nvim_ui::BufferState {
+    let mut state = None;
+    let mut quiet = Instant::now();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline && (state.is_none() || quiet.elapsed().as_millis() < ms as u128)
+    {
+        match rx.try_recv() {
+            Ok(n) if n.method == nvim_ui::STATE_NOTIFICATION => {
+                state = n.params.first().and_then(nvim_ui::BufferState::from_value);
+                quiet = Instant::now();
+            }
+            Ok(_) => {}
+            Err(_) => std::thread::sleep(Duration::from_millis(5)),
+        }
+    }
+    state.expect("buffer state")
+}
+
+#[test]
+fn a_focused_float_keeps_the_title_of_the_window_behind_it() {
+    let Some((nvim, rx)) = spawn_hooked("") else {
+        eprintln!("skipping: no nvim");
+        return;
+    };
+    let dir = temp_dir();
+    let file = dir
+        .join("nvim-gpui-title.txt")
+        .to_string_lossy()
+        .into_owned();
+    // Opening the file and entering a float in one go: the float is entered
+    // before the state for the file is ever sent.
+    let open_float = r#"
+        local buf = vim.api.nvim_create_buf(false, true)
+        vim.bo[buf].filetype = "TelescopePrompt"
+        vim.bo[buf].buftype = "prompt"
+        return vim.api.nvim_open_win(buf, true,
+          { relative = "editor", row = 2, col = 2, width = 20, height = 1 })
+    "#;
+    block_on(nvim.exec_lua(
+        &format!("vim.cmd.edit(...) {open_float}"),
+        vec![file.clone().into()],
+    ))
+    .expect("open");
+    let state = settled_state(&rx, 200);
+    assert_eq!(state.name, file, "the file, not the prompt");
+    assert_eq!(state.buftype, "");
+
+    // A float closing straight onto another window: that one, even in the
+    // same turn.
+    let other = dir
+        .join("nvim-gpui-other.txt")
+        .to_string_lossy()
+        .into_owned();
+    block_on(nvim.exec_lua(
+        "local float = vim.api.nvim_get_current_win()
+         vim.cmd('wincmd p')
+         vim.cmd.split(...)
+         vim.api.nvim_set_current_win(float)
+         vim.cmd('wincmd p')
+         vim.api.nvim_win_close(float, true)",
+        vec![other.clone().into()],
+    ))
+    .expect("close");
+    let state = settled_state(&rx, 200);
+    assert_eq!(state.name, other, "the window it closed onto");
+
+    // A float in a tab whose normal window was never left: that window.
+    lua(&nvim, &format!("vim.cmd('tabnew') {open_float}"));
+    let state = settled_state(&rx, 200);
+    assert_eq!(state.name, "", "the new tab's empty window");
+    assert_eq!(state.buftype, "");
+
+    // Special buffers in normal windows keep their naming.
+    lua(&nvim, "vim.cmd('wincmd p | terminal')");
+    let state = settled_state(&rx, 200);
+    assert_eq!(state.buftype, "terminal");
 }
