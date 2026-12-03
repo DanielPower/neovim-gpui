@@ -51,6 +51,18 @@ fn row_matches(item: &Item, query: &str) -> bool {
     has(&item.text) || has(&item.desc) || item.cells.values().any(|c| has(c))
 }
 
+/// What `n`, `N` or an empty `/` say when no row has the last find.
+fn no_match(text: &str) -> String {
+    format!("No match: {text}")
+}
+
+/// What Enter in the find field searches for again: with the field
+/// empty, the last find (Vim's `/<CR>`), from the selected row on. It
+/// stays the last find.
+fn repeat_on_enter<'a>(field: &str, last: Option<&'a str>) -> Option<&'a str> {
+    field.is_empty().then_some(last).flatten()
+}
+
 /// The first of `len` rows, from `from` on (or back, if not `forward`),
 /// for which `matches` holds, wrapping past the end. With `skip_from`
 /// the search starts at the row after `from` and comes back to it last,
@@ -179,7 +191,10 @@ impl DockView {
         };
         let text = find.field.read(cx).text.clone();
         if keep {
-            if !text.is_empty() {
+            if let Some(last) = repeat_on_enter(&text, self.find.last.as_deref()) {
+                let last = last.to_owned();
+                self.repeat_find(&find.list, &last, true, cx);
+            } else if !text.is_empty() {
                 self.find.last = Some(text);
             }
         } else if let Some(key) = &find.origin {
@@ -199,11 +214,21 @@ impl DockView {
             return false;
         };
         self.state.borrow_mut().pending_g = false;
-        let current = self.host.read(cx).selection.get(&list.model).cloned();
-        if let Some(key) = self.search(&list, &text, current.as_deref(), forward, true, cx) {
-            self.select_row(&list, &key, cx);
-        }
+        self.repeat_find(&list, &text, forward, cx);
         true
+    }
+
+    /// Select the next (or previous) row of `list` with `text` after the
+    /// selected one, wrapping; with none, say so and leave the selection.
+    fn repeat_find(&mut self, list: &ListInfo, text: &str, forward: bool, cx: &mut Context<Self>) {
+        let current = self.host.read(cx).selection.get(&list.model).cloned();
+        match self.search(list, text, current.as_deref(), forward, true, cx) {
+            Some(key) => self.select_row(list, &key, cx),
+            None => self.host.update(cx, |h, cx| {
+                let title = h.widget_title(&list.widget);
+                h.message(title.as_deref(), &no_match(text), cx)
+            }),
+        }
     }
 
     /// Select a row of a list and scroll it into view.
@@ -354,6 +379,29 @@ mod tests {
         // The only match comes back to itself.
         assert_eq!(find(&rows, 1, true, true, "b.md").as_deref(), Some("b.md"));
         assert_eq!(find(&rows, 1, false, true, "b.md").as_deref(), Some("b.md"));
+    }
+
+    #[test]
+    fn n_with_no_matching_row_says_so() {
+        // The rows that had the text are gone: no row, so the selection
+        // stays, and the message names the text.
+        let rows = ["a.rs", "b.rs"];
+        assert_eq!(find(&rows, 1, true, true, "problem"), None);
+        assert_eq!(find(&rows, 1, false, true, "problem"), None);
+        assert_eq!(no_match("problem"), "No match: problem");
+    }
+
+    #[test]
+    fn enter_in_an_empty_field_repeats_the_last_find() {
+        assert_eq!(repeat_on_enter("", Some("rs")), Some("rs"));
+        // Typed text is a new find; with no last find, Enter just closes.
+        assert_eq!(repeat_on_enter("md", Some("rs")), None);
+        assert_eq!(repeat_on_enter("", None), None);
+        // It searches forward from the selected row, as `n` does.
+        let rows = ["a.rs", "b.md", "c.rs", "d.md"];
+        let last = repeat_on_enter("", Some(".rs")).unwrap();
+        assert_eq!(find(&rows, 0, true, true, last).as_deref(), Some("c.rs"));
+        assert_eq!(find(&rows, 2, true, true, last).as_deref(), Some("a.rs"));
     }
 
     #[test]

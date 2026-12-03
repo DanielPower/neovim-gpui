@@ -172,8 +172,10 @@ In a dock                                             *neovim-gpui-dock-keys*
   Shift-F10              The selected row's menu.
   /                      Find a row in the list: typing selects the next
                          row with the text (smart-case, as 'smartcase'),
-                         <CR> keeps it, <Esc> goes back.
-  n, N                   The next or previous match after a find.
+                         <CR> keeps it, <Esc> goes back. <CR> with the
+                         field empty finds the last text again.
+  n, N                   The next or previous match after a find, or
+                         "{panel}: No match: {text}" when no row has it.
   ?                      The keys the dock takes now, the panel's first.
 
 A panel that uses q, /, n or N itself keeps it (Outline's / filters).

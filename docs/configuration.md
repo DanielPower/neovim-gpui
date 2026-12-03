@@ -116,8 +116,10 @@ as shapes, so borders and statuslines join up even with `'linespace'`.
   list, `/` opens a find field at the bottom of the dock: typing selects
   the next row that has the text (smart-case, as `'smartcase'`; rows in
   closed folders aren't searched), Enter keeps it and Esc goes back, and
-  `n`/`N` then go to the next and previous match. A panel that uses `q`,
-  `/`, `n` or `N` itself (Outline's `/` filters) keeps its own.
+  `n`/`N` then go to the next and previous match, or say so ("Problems:
+  No match: …") and leave the selection when no row has it. Enter in an empty field
+  finds the last text again, from the selected row on, as Vim's `/<CR>`
+  does. A panel that uses `q`, `/`, `n` or `N` itself (Outline's `/` filters) keeps its own.
 - Map your own keys to the `<Plug>` mappings below and they show in the
   tooltips of the buttons and tabs that do the same:
   `<Plug>(gpui-toggle-left)` (and `-open-`, `-close-`, for `right` and
