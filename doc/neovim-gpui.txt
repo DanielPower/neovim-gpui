@@ -74,7 +74,9 @@ warns, as Neovim's ext_messages needs it.
 3. Layout                                                *neovim-gpui-layout*
 
 What sits in the docks, the status bar and the title bar is up to your
-layout; nothing shows that it doesn't list. Put it in a module and name it:
+layout; nothing shows that it doesn't list. Without one, the title bar has
+only Neovim's tab pages (`tabpages`, when there are two or more); your own
+layout replaces that entirely. Put it in a module and name it:
 >lua
     require("neovim_gpui").layout("me.layout")   -- lua/me/layout.lua
 <

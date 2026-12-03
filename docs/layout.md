@@ -3,7 +3,10 @@
 You decide what goes around the editor: which panels sit in the left, right
 and bottom docks, and which items sit in the status bar and the title bar.
 Nothing shows that your layout doesn't list. With no layout you get Neovim
-in a window, with an empty title bar.
+in a window with a small default: buffer tabs, and Neovim's tab pages
+(`tabpages`) at the left of the title bar when there are two or more. Your
+own layout replaces the default entirely, so list `tabpages` in it if you
+want them.
 
 Put the layout in a Lua module of its own, and name it from your config:
 

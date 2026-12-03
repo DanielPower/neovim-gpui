@@ -1303,7 +1303,7 @@ impl Workspace {
     /// tab there.
     fn tabpages(&self, editor: &Editor, host: &Host, chrome: Chrome) -> Option<AnyElement> {
         let tabline = editor.ui().tabline.as_ref()?;
-        if !editor.buffer_tabs() || tabline.tabs.len() < 2 {
+        if !shows_tabpages(editor.buffer_tabs(), tabline.tabs.len()) {
             return None;
         }
         let metrics = editor.ui_metrics();
@@ -1733,4 +1733,36 @@ fn map_get<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
         .iter()
         .find(|(k, _)| k.as_str() == Some(key))
         .map(|(_, v)| v)
+}
+
+/// Whether the `tabpages` item has anything to show: only with buffer tabs
+/// on (with them off, Neovim's tabline shows the tab pages) and two or more
+/// tab pages.
+fn shows_tabpages(buffer_tabs: bool, tab_pages: usize) -> bool {
+    buffer_tabs && tab_pages >= 2
+}
+
+#[cfg(test)]
+mod tests {
+    use super::shows_tabpages;
+    use gui_model::layout::{Align, Layout, Saved};
+
+    /// With no layout, the default puts `tabpages` in the title bar, and it
+    /// shows once there's a second tab page.
+    #[test]
+    fn without_a_layout_a_second_tab_page_shows() {
+        let mut l = Layout::new(Saved::default());
+        for id in crate::status::BUILTIN {
+            l.register_status(id);
+        }
+        let shown = |pages| {
+            l.status(Align::TopLeft)
+                .into_iter()
+                .filter(|&id| id != "tabpages" || shows_tabpages(true, pages))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(shown(2), ["tabpages"]);
+        assert!(shown(1).is_empty(), "one tab page: nothing extra");
+        assert!(!shows_tabpages(false, 2), "Neovim's tabline has them");
+    }
 }
