@@ -136,6 +136,8 @@ pub struct Editor {
     grid_boxes: Vec<GridBox>,
     /// The grid size we last asked Neovim for, so we only send changes.
     requested_size: (u64, u64),
+    /// Keeps to one resize request in flight (see `sync_size`).
+    resizes: Resizes,
     /// The room made for buffer tab strips in the last frame.
     strips: Strips,
     /// The newest message when an error-only "Press any key" prompt was
@@ -319,6 +321,7 @@ impl Editor {
             hover_metrics: Vec::new(),
             grid_boxes: Vec::new(),
             requested_size: initial_size,
+            resizes: Resizes::default(),
             strips: Strips::none(),
             skipped_prompt: None,
             hold_until: None,
@@ -1525,14 +1528,61 @@ impl Editor {
             return;
         }
         self.requested_size = size;
-        if let Some(nvim) = self.nvim.clone() {
-            cx.background_spawn(async move {
-                if let Err(err) = nvim.ui_try_resize(size.0, size.1).await {
-                    log::warn!("resize to {}x{} failed: {err}", size.0, size.1);
+        if let Some(size) = self.resizes.send(size) {
+            self.send_resize(size, cx);
+        }
+    }
+
+    /// Ask Neovim for `size`, then for the size wanted by the time it
+    /// answers if that has changed. Dragging a window edge changes the size
+    /// every frame, and each resize makes Neovim redraw every grid.
+    fn send_resize(&mut self, size: (u64, u64), cx: &mut Context<Self>) {
+        let Some(nvim) = self.nvim.clone() else {
+            self.resizes.done(None);
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            if let Err(err) = nvim.ui_try_resize(size.0, size.1).await {
+                log::warn!("resize to {}x{} failed: {err}", size.0, size.1);
+            }
+            this.update(cx, |editor, cx| {
+                let wanted = editor.attached.then_some(editor.requested_size);
+                if let Some(next) = editor.resizes.done(wanted) {
+                    editor.send_resize(next, cx);
                 }
             })
-            .detach();
+            .ok();
+        })
+        .detach();
+    }
+}
+
+/// Keeps to one `nvim_ui_try_resize` in flight, sending the latest wanted
+/// size when it's answered if that has changed since, so the final size
+/// always gets there.
+#[derive(Debug, Default)]
+struct Resizes {
+    /// The size asked for and not answered yet.
+    in_flight: Option<(u64, u64)>,
+}
+
+impl Resizes {
+    /// The size to ask for now that `wanted` is wanted: none while another
+    /// request is in flight.
+    fn send(&mut self, wanted: (u64, u64)) -> Option<(u64, u64)> {
+        if self.in_flight.is_some() {
+            return None;
         }
+        self.in_flight = Some(wanted);
+        Some(wanted)
+    }
+
+    /// The request in flight was answered: the size to ask for next, if the
+    /// size `wanted` now (none when detached) isn't the one just sent.
+    fn done(&mut self, wanted: Option<(u64, u64)>) -> Option<(u64, u64)> {
+        let sent = self.in_flight.take();
+        let wanted = wanted.filter(|w| sent != Some(*w))?;
+        self.send(wanted)
     }
 }
 
@@ -2291,5 +2341,27 @@ impl EntityInputHandler for Editor {
         _: &mut Context<Self>,
     ) -> Option<usize> {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Resizes;
+
+    #[test]
+    fn resizes_keep_one_in_flight_and_send_the_last_size() {
+        let mut r = Resizes::default();
+        assert_eq!(r.send((80, 24)), Some((80, 24)));
+        // A drag while the first is in flight sends nothing yet.
+        assert_eq!(r.send((81, 24)), None);
+        assert_eq!(r.send((82, 25)), None);
+        // When it's answered, only the latest size goes.
+        assert_eq!(r.done(Some((82, 25))), Some((82, 25)));
+        // Nothing more once Neovim has the size wanted.
+        assert_eq!(r.done(Some((82, 25))), None);
+        assert_eq!(r.send((90, 30)), Some((90, 30)));
+        // Detached meanwhile: nothing is sent, and the next size goes at once.
+        assert_eq!(r.done(None), None);
+        assert_eq!(r.send((91, 30)), Some((91, 30)));
     }
 }
