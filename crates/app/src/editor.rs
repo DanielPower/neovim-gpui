@@ -10,9 +10,9 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AsyncWindowContext, Bounds, Context, CursorStyle, DispatchPhase, ElementInputHandler, Entity,
-    EntityInputHandler, FocusHandle, Hitbox, HitboxBehavior, KeyDownEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollDelta, ScrollEvent,
-    TouchPhase, UTF16Selection, WeakEntity, Window, canvas, div, prelude::*, px,
+    EntityInputHandler, FocusHandle, FutureExt as _, Hitbox, HitboxBehavior, KeyDownEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollDelta,
+    ScrollEvent, TouchPhase, UTF16Selection, WeakEntity, Window, canvas, div, prelude::*, px,
 };
 use nvim_ui::gesture::{Axis, Phase, ScrollRequest, Scroller};
 use nvim_ui::redraw::{GridId, Handle, RedrawEvent};
@@ -72,13 +72,26 @@ struct StartError {
     message: String,
     /// Folders searched for `nvim`, when it wasn't found.
     searched: Vec<std::path::PathBuf>,
+    /// A local Neovim couldn't be started: say how to install one. Not
+    /// for a server we couldn't reach, where that's no help (#99).
+    install_advice: bool,
 }
 
 impl StartError {
+    /// Starting a local Neovim failed.
     fn new(message: impl Into<String>) -> Self {
         StartError {
             message: message.into(),
             searched: Vec::new(),
+            install_advice: true,
+        }
+    }
+
+    /// Reaching a Neovim server failed.
+    fn unreachable(message: impl Into<String>) -> Self {
+        StartError {
+            install_advice: false,
+            ..StartError::new(message)
         }
     }
 }
@@ -89,6 +102,7 @@ impl From<nvim_ui::SpawnError> for StartError {
             nvim_ui::SpawnError::NotFound { program, searched } => StartError {
                 message: format!("Couldn't find {program}."),
                 searched,
+                install_advice: true,
             },
             other => StartError::new(other.to_string()),
         }
@@ -1784,6 +1798,9 @@ impl Resizes {
 enum Attach {
     Size((u64, u64)),
     Done(anyhow::Result<nvim_ui::ApiInfo>),
+    /// `:connect` attached to it before leaving the last one, and this is
+    /// where its windows are.
+    Connected(nvim_ui::ApiInfo, Option<nvim_ui::WindowLayout>),
 }
 
 /// How a connection to Neovim ended.
@@ -1792,8 +1809,12 @@ enum Ended {
     Exited,
     /// The view is gone, or attaching failed (the error screen says why).
     Stop,
-    /// `:restart` or `:connect`: attach to the Neovim at this address.
-    MoveTo { addr: String, restart: bool },
+    /// `:restart`: attach to the Neovim at this address.
+    Restart { addr: String },
+    /// `:connect`: Neovim has detached us and closed our channel. Attach to
+    /// the Neovim at `addr`; if that fails, go back to this one through its
+    /// server at `back`.
+    Connect { addr: String, back: Option<String> },
 }
 
 /// Drive the Neovim connection: attach, then apply redraw batches until it
@@ -1807,10 +1828,13 @@ async fn run(
     cx: &mut AsyncWindowContext,
 ) {
     let (mut nvim, mut notifications, mut attach) = (nvim, notifications, attach);
+    // An error to show once attached: why `:connect` left us where we were.
+    let mut notice: Option<String> = None;
     // An embedded Neovim stops when we let go of it; the server `:restart`
     // starts in its place should too. One we `:connect` to is the user's.
     loop {
-        let (next, rx) = match session(&nvim, notifications, attach, &this, cx).await {
+        let ended = session(&nvim, notifications, attach, notice.take(), &this, cx).await;
+        let (next, rx, next_attach) = match ended {
             Ended::Stop => return,
             Ended::Exited => {
                 // Quit to move to another folder: start Neovim there.
@@ -1827,9 +1851,9 @@ async fn run(
                         .and_then(|config| Neovim::spawn(&config))
                 };
                 match spawned {
-                    Ok(pair) => {
+                    Ok((next, rx)) => {
                         this.update(cx, |editor, _| editor.config = config).ok();
-                        pair
+                        (next, rx, None)
                     }
                     Err(err) => {
                         log::error!("could not start Neovim in {}: {err}", dir.display());
@@ -1845,15 +1869,15 @@ async fn run(
                     }
                 }
             }
-            Ended::MoveTo { addr, restart } => {
-                log::info!("attaching to the Neovim at {addr}");
+            Ended::Restart { addr } => {
+                log::info!("attaching to the restarted Neovim at {addr}");
                 let (next, rx) = match connect(&addr) {
                     Ok(pair) => pair,
                     Err(err) => {
                         log::error!("could not connect to {addr}: {err}");
                         this.update(cx, |editor, cx| {
-                            editor.error = Some(StartError::new(format!(
-                                "Couldn't connect to the Neovim at {addr}: {err}"
+                            editor.error = Some(StartError::unreachable(format!(
+                                "Couldn't connect to the restarted Neovim at {addr}: {err}"
                             )));
                             cx.notify();
                         })
@@ -1861,15 +1885,49 @@ async fn run(
                         return;
                     }
                 };
-                if restart {
-                    // `:restart` started it from the one we had, in its
-                    // environment.
-                    next.set_environment(nvim.environment());
-                    if let Err(err) = next.own_server() {
-                        log::warn!("could not set up the restarted Neovim: {err}");
+                // `:restart` started it from the one we had, in its
+                // environment.
+                next.set_environment(nvim.environment());
+                if let Err(err) = next.own_server() {
+                    log::warn!("could not set up the restarted Neovim: {err}");
+                }
+                (next, rx, None)
+            }
+            Ended::Connect { addr, back } => {
+                // Switch only once the new Neovim is attached: a typo, or a
+                // server that isn't up yet, leaves us where we were (#99).
+                let Ok(size) = this.update(cx, |editor, _| editor.requested_size) else {
+                    return;
+                };
+                log::info!("attaching to the Neovim at {addr}");
+                match connect_ui(&addr, size, cx.background_executor()).await {
+                    Ok((next, rx, info, layout)) => {
+                        (next, rx, Some(Attach::Connected(info, layout)))
+                    }
+                    Err(err) => {
+                        let message = format!("Couldn't connect to {addr}: {err:#}");
+                        log::error!("{message}");
+                        match back.as_deref().map(connect) {
+                            Some(Ok((home, rx))) => {
+                                log::info!("going back to the Neovim we left");
+                                home.take_over(&nvim);
+                                notice = Some(message);
+                                (home, rx, None)
+                            }
+                            failed => {
+                                if let Some(Err(err)) = failed {
+                                    log::error!("could not go back to the Neovim we left: {err}");
+                                }
+                                this.update(cx, |editor, cx| {
+                                    editor.error = Some(StartError::unreachable(message));
+                                    cx.notify();
+                                })
+                                .ok();
+                                return;
+                            }
+                        }
                     }
                 }
-                (next, rx)
             }
         };
         let next = Arc::new(next);
@@ -1887,7 +1945,8 @@ async fn run(
         }) else {
             return;
         };
-        (nvim, notifications, attach) = (next, rx, Attach::Size(next_size));
+        let next_attach = next_attach.unwrap_or(Attach::Size(next_size));
+        (nvim, notifications, attach) = (next, rx, next_attach);
     }
 
     // The notification stream ends when Neovim exits (e.g. after `:qa`).
@@ -1903,6 +1962,31 @@ fn connect(addr: &str) -> std::io::Result<(Neovim, async_channel::Receiver<Notif
 #[cfg(not(unix))]
 fn connect(_addr: &str) -> std::io::Result<(Neovim, async_channel::Receiver<Notification>)> {
     Err(std::io::Error::other("not supported on this platform yet"))
+}
+
+/// How long `:connect` waits for the server to take us as its UI. Our
+/// channel to the Neovim it came from is closed by then, so a socket that
+/// never answers mustn't leave the window waiting for good.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// `:connect`: reach the Neovim at `addr` and attach to it, before the
+/// window lets go of the one it has.
+async fn connect_ui(
+    addr: &str,
+    size: (u64, u64),
+    executor: &gpui::BackgroundExecutor,
+) -> anyhow::Result<(
+    Neovim,
+    async_channel::Receiver<Notification>,
+    nvim_ui::ApiInfo,
+    Option<nvim_ui::WindowLayout>,
+)> {
+    let (nvim, rx) = connect(addr)?;
+    let (info, layout) = attach_ui(&nvim, size)
+        .with_timeout(CONNECT_TIMEOUT, executor)
+        .await
+        .map_err(|_| anyhow::anyhow!("no answer in {} seconds", CONNECT_TIMEOUT.as_secs()))??;
+    Ok((nvim, rx, info, layout))
 }
 
 /// Check Neovim's version, then attach to it as its UI, at a grid size of
@@ -1924,8 +2008,9 @@ async fn attach_ui(
     if let Err(err) = nvim.install_config_hook(info.channel_id).await {
         log::warn!("could not install the config hook: {err}");
     }
-    let layout = if nvim.is_shared() {
-        // A server an earlier UI may have drawn (`:connect`, #98).
+    let layout = if nvim.drawn_before() {
+        // A server an earlier UI may have drawn (`:connect`, #98), or the
+        // one a failed `:connect` took us from (#99).
         Some(
             nvim.ui_attach_shared(cols, rows, &UiOptions::default(), info.version)
                 .await?,
@@ -1942,6 +2027,7 @@ async fn session(
     nvim: &Arc<Neovim>,
     notifications: async_channel::Receiver<Notification>,
     attach: Attach,
+    notice: Option<String>,
     this: &WeakEntity<Editor>,
     cx: &mut AsyncWindowContext,
 ) -> Ended {
@@ -1952,6 +2038,7 @@ async fn session(
             Err(err) => (Err(err), None),
         },
         Attach::Done(result) => (result, None),
+        Attach::Connected(info, layout) => (Ok(info), layout),
     };
     let ok = this
         .update(cx, |editor, cx| {
@@ -1981,6 +2068,30 @@ async fn session(
     if !ok || result.is_err() {
         return Ended::Stop;
     }
+    if let Some(message) = notice
+        && let Err(err) = nvim.echo_error(&message)
+    {
+        log::warn!("could not show {message:?}: {err}");
+    }
+    // The way back if `:connect` goes nowhere. `:connect` closes our
+    // channel before we hear of it, so ask now, but don't wait for the
+    // answer: Neovim may not give it until a prompt at startup is answered.
+    // Dropped (and so cancelled) when the session ends.
+    let back: Arc<std::sync::Mutex<Option<String>>> = Arc::default();
+    let _asking_for_back = {
+        let (nvim, back) = (nvim.clone(), back.clone());
+        cx.background_executor().spawn(async move {
+            match nvim.server_address().await {
+                Ok(addr) if !addr.is_empty() => {
+                    if let Ok(mut back) = back.lock() {
+                        *back = Some(addr);
+                    }
+                }
+                Ok(_) => {}
+                Err(err) => log::warn!("could not ask for Neovim's server address: {err}"),
+            }
+        })
+    };
     // Where `:restart` said the new Neovim is, once this one has gone.
     let mut restart_to: Option<String> = None;
 
@@ -2002,9 +2113,9 @@ async fn session(
                         // Neovim has detached us: nothing more comes here,
                         // not even a `flush`.
                         RedrawEvent::Connect { server_addr } => {
-                            return Ended::MoveTo {
+                            return Ended::Connect {
                                 addr: server_addr.clone(),
-                                restart: false,
+                                back: back.lock().ok().and_then(|b| b.clone()),
                             };
                         }
                         _ => {}
@@ -2139,10 +2250,7 @@ async fn session(
     // The notification stream ends when Neovim exits (`:qa`, or after
     // `:restart` started its successor).
     match restart_to {
-        Some(addr) => Ended::MoveTo {
-            addr,
-            restart: true,
-        },
+        Some(addr) => Ended::Restart { addr },
         None => Ended::Exited,
     }
 }
@@ -2456,30 +2564,40 @@ impl Editor {
                 div()
                     .text_xl()
                     .text_color(chrome.error)
-                    .child("Couldn't start Neovim"),
+                    .child(if error.install_advice {
+                        "Couldn't start Neovim"
+                    } else {
+                        "Couldn't connect to Neovim"
+                    }),
             )
             .child(div().child(error.message.clone()));
-        body = body
-            .child(div().child(format!(
+        if error.install_advice {
+            body = body.child(div().child(format!(
                 "Install Neovim {MIN_VERSION} or newer, or set NVIM_GPUI_NVIM to the path of the nvim binary, then try again."
-            )))
-            .child(
-                div()
-                    .id("retry")
-                    .px_3()
-                    .py_1()
-                    .w(px(96.))
-                    .flex()
-                    .justify_center()
-                    .rounded(crate::theme::RADIUS_ROW)
-                    .border_1()
-                    .border_color(chrome.border_strong)
-                    .bg(chrome.raised_bg)
-                    .hover(move |s| s.bg(chrome.hover_bg))
-                    .cursor_pointer()
-                    .child("Try again")
-                    .on_click(cx.listener(|editor, _, window, cx| editor.start(window, cx))),
-            );
+            )));
+        }
+        body = body.child(
+            div()
+                .id("retry")
+                .px_3()
+                .py_1()
+                .w(px(96.))
+                .flex()
+                .justify_center()
+                .rounded(crate::theme::RADIUS_ROW)
+                .border_1()
+                .border_color(chrome.border_strong)
+                .bg(chrome.raised_bg)
+                .hover(move |s| s.bg(chrome.hover_bg))
+                .cursor_pointer()
+                // It starts a local Neovim, whatever failed before.
+                .child(if error.install_advice {
+                    "Try again"
+                } else {
+                    "Start Neovim"
+                })
+                .on_click(cx.listener(|editor, _, window, cx| editor.start(window, cx))),
+        );
         if !error.searched.is_empty() {
             let list = error
                 .searched
@@ -2602,7 +2720,20 @@ impl EntityInputHandler for Editor {
 
 #[cfg(test)]
 mod tests {
-    use super::{Resize, Resizes};
+    use super::{Resize, Resizes, StartError};
+
+    #[test]
+    fn install_advice_is_only_for_a_neovim_that_wont_start() {
+        // `nvim` missing or too old: installing one is the fix.
+        assert!(StartError::new("Neovim 0.10.0 is too old").install_advice);
+        let missing = nvim_ui::SpawnError::NotFound {
+            program: "nvim".into(),
+            searched: Vec::new(),
+        };
+        assert!(StartError::from(missing).install_advice);
+        // A server that isn't there (#99): installing Neovim won't help.
+        assert!(!StartError::unreachable("Couldn't connect to /tmp/typo.sock").install_advice);
+    }
 
     fn sizes(r: Option<Resize>) -> Option<(u64, u64)> {
         r.map(|r| r.size)

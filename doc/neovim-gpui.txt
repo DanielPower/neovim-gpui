@@ -114,7 +114,8 @@ Started without files, the app opens the folder you used last.
 `neovim-gpui {dir}` starts in {dir}.
 
 |:restart| keeps the window. After |:connect|, closing the window detaches
-and leaves the server running.
+and leaves the server running. A |:connect| that fails leaves the window
+with the Neovim it had, and shows why as an error message.
 
 ==============================================================================
 5. Keys                                                    *neovim-gpui-keys*

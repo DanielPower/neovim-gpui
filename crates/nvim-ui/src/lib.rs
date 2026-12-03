@@ -1170,6 +1170,9 @@ pub struct Neovim {
     environment: Mutex<Option<env::EnvReport>>,
     /// The address we connected to, for a server we didn't start.
     server: Option<String>,
+    /// A connection back to a Neovim we drew before (see
+    /// [`Neovim::take_over`]).
+    returned: AtomicBool,
 }
 
 impl Neovim {
@@ -1214,6 +1217,7 @@ impl Neovim {
                 scroll_defined: AtomicBool::new(false),
                 environment: Mutex::new(config.environment.clone()),
                 server: None,
+                returned: AtomicBool::new(false),
             },
             notifications,
         ))
@@ -1236,9 +1240,43 @@ impl Neovim {
                 scroll_defined: AtomicBool::new(false),
                 environment: Mutex::new(None),
                 server: Some(addr.to_string()),
+                returned: AtomicBool::new(false),
             },
             notifications,
         ))
+    }
+
+    /// Where this Neovim's own server listens (`v:servername`): the way
+    /// back to it once `:connect` has closed our channel.
+    pub async fn server_address(&self) -> Result<String, RpcError> {
+        let addr = self
+            .client
+            .request("nvim_get_vvar", vec!["servername".into()])
+            .await?;
+        Ok(addr.as_str().unwrap_or_default().to_owned())
+    }
+
+    /// This is a new connection to the Neovim `old` was connected to (after
+    /// `:connect` closed `old`'s channel): take over what `old` held of it,
+    /// so letting go of `old` doesn't stop it, and letting go of this does
+    /// what letting go of `old` would have.
+    pub fn take_over(&self, old: &Neovim) {
+        if let (Ok(mut mine), Ok(mut theirs)) = (self.child.lock(), old.child.lock()) {
+            *mine = theirs.take();
+        }
+        self.owns_server.store(
+            old.owns_server.swap(false, Ordering::Relaxed),
+            Ordering::Relaxed,
+        );
+        self.set_environment(old.environment());
+        self.returned.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether a UI may have drawn this Neovim and detached from it, so
+    /// attach with [`Neovim::ui_attach_shared`]: a server we connected to
+    /// (`:connect`), or the one we went back to after `:connect` failed.
+    pub fn drawn_before(&self) -> bool {
+        self.is_shared() || self.returned.load(Ordering::Relaxed)
     }
 
     /// Stop the server when we let go of it, as an embedded Neovim stops when
@@ -1617,14 +1655,24 @@ impl Neovim {
 
     /// Show a warning in Neovim's message area (and `:messages`).
     pub fn echo_warning(&self, message: &str) -> Result<(), RpcError> {
-        let chunk = Value::Array(vec![message.into(), "WarningMsg".into()]);
+        self.echo(message, "WarningMsg", Value::Map(Vec::new()))
+    }
+
+    /// Show an error in Neovim's message area (and `:messages`), as a
+    /// failed command does.
+    pub fn echo_error(&self, message: &str) -> Result<(), RpcError> {
+        self.echo(
+            message,
+            "ErrorMsg",
+            Value::Map(vec![("err".into(), true.into())]),
+        )
+    }
+
+    fn echo(&self, message: &str, group: &str, opts: Value) -> Result<(), RpcError> {
+        let chunk = Value::Array(vec![message.into(), group.into()]);
         self.client.notify(
             "nvim_echo",
-            vec![
-                Value::Array(vec![chunk]),
-                true.into(),
-                Value::Map(Vec::new()),
-            ],
+            vec![Value::Array(vec![chunk]), true.into(), opts],
         )
     }
 
