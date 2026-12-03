@@ -992,23 +992,10 @@ fn restart_hands_over_to_a_server_we_can_attach_to() {
 #[cfg(unix)]
 #[test]
 fn attaching_to_a_running_server_still_sends_the_config() {
-    let dir = temp_dir().join(format!("nvim-gpui-connect-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let addr = dir.join("nvim.sock");
-    let _ = std::fs::remove_file(&addr);
-    let Ok(mut server) = std::process::Command::new("nvim")
-        .args(["--headless", "--clean", "-n", "--listen"])
-        .arg(&addr)
-        .stdin(std::process::Stdio::null())
-        .spawn()
-    else {
-        eprintln!("skipping: no nvim");
+    let Some(mut server) = listen("connect", &[]) else {
         return;
     };
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !addr.exists() && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    let addr = server.1.clone();
     let (nvim, rx) = Neovim::connect(addr.to_str().unwrap()).expect("connect");
     let info = block_on(nvim.get_api_info()).unwrap();
     // Startup is long over: the hook can't wait for VimEnter.
@@ -1042,12 +1029,9 @@ fn attaching_to_a_running_server_still_sends_the_config() {
     drop(nvim);
     std::thread::sleep(Duration::from_millis(300));
     assert!(
-        matches!(server.try_wait(), Ok(None)),
+        matches!(server.0.try_wait(), Ok(None)),
         "the server keeps running"
     );
-    let _ = server.kill();
-    let _ = server.wait();
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// The temp folder with symlinks resolved, as Neovim reports paths in it
@@ -1241,14 +1225,18 @@ impl Drop for Server {
 }
 
 /// Start `nvim --headless --listen` in a fresh folder, as `:connect` finds a
-/// server, and wait for its socket.
+/// server, and wait until it takes connections.
+///
+/// The socket file appears when Neovim binds it, a moment before it listens,
+/// and a connect in between is refused (#151): so wait for a connect to work,
+/// not for the file.
 #[cfg(unix)]
 fn listen(name: &str, args: &[&str]) -> Option<Server> {
     let dir = temp_dir().join(format!("nvim-gpui-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let addr = dir.join("nvim.sock");
     let _ = std::fs::remove_file(&addr);
-    let Ok(server) = std::process::Command::new("nvim")
+    let Ok(child) = std::process::Command::new("nvim")
         .args(["--headless", "--clean", "-n", "--listen"])
         .arg(&addr)
         .args(args)
@@ -1259,11 +1247,24 @@ fn listen(name: &str, args: &[&str]) -> Option<Server> {
         eprintln!("skipping: no nvim");
         return None;
     };
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !addr.exists() && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(20));
+    let mut server = Server(child, addr);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        match std::os::unix::net::UnixStream::connect(&server.1) {
+            Ok(_) => return Some(server),
+            Err(err) => {
+                if let Ok(Some(status)) = server.0.try_wait() {
+                    panic!("the {name} server quit before listening: {status}");
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "the {name} server isn't listening at {}: {err}",
+                    server.1.display()
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
     }
-    Some(Server(server, addr))
 }
 
 /// #98: a UI that attaches to a server an earlier UI drew (and detached
