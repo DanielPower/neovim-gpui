@@ -6,8 +6,11 @@
 //!
 //! Text is shaped in runs of cells that share a highlight. Every glyph in a run is
 //! forced onto the cell grid (`force_width`), so fallback fonts and ligature-less
-//! glyphs can't drift out of their columns. A double-width character gets a run of
-//! its own, two cells wide.
+//! glyphs can't drift out of their columns. Double-width characters get runs of
+//! their own, two cells per glyph: neighbouring ones that are wide by nature
+//! (see `is_wide_char`) share a run, while ones Neovim makes wide through
+//! 'ambiwidth' or setcellwidths(), multi-code-point clusters and underlined or
+//! struck-through text are shaped one character at a time.
 
 use gpui::{
     App, BorderStyle, Bounds, ContentMask, Corners, Edges, Font, FontFallbacks, FontStyle,
@@ -236,8 +239,15 @@ fn symbol_fallbacks(installed: &[String]) -> Vec<String> {
     out
 }
 
-/// Rough East Asian Wide check for IME preedit text, which hasn't been through
-/// Neovim's own width calculation yet.
+/// Rough East Asian Wide check: characters whose glyphs are wide by nature.
+///
+/// Used for IME preedit text, which hasn't been through Neovim's own width
+/// calculation yet, and to decide which wide cells may share a run (see
+/// `mergeable_wide`). For the latter it must accept only characters whose
+/// glyphs are wider than one cell: GPUI's force width takes a glyph less than
+/// `force_width / 2` (one cell, at two cells per glyph) past the previous one
+/// as a combining mark and leaves it in place, so a narrower glyph in a
+/// merged run would be drawn at the wrong column.
 fn is_wide_char(c: char) -> bool {
     matches!(c as u32,
         0x1100..=0x115F | 0x2E80..=0x303E | 0x3041..=0x33FF | 0x3400..=0x4DBF
