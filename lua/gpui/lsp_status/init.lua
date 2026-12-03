@@ -32,11 +32,16 @@ local config = {
   poll = 1000,
   -- Lines longer than this are cut in the panel (a debug log can hold
   -- whole documents on one line).
-  max_log_line = 2000,
+  max_log_line_bytes = 2000,
 }
 
 -- Options' old names, which still work with a warning (gui.check_opts).
-local RENAMED = { log_bytes = "max_log_bytes", log_line_max = "max_log_line", log_lines = "max_log_lines" }
+local RENAMED = {
+  log_bytes = "max_log_bytes",
+  log_line_max = "max_log_line_bytes",
+  log_lines = "max_log_lines",
+  max_log_line = "max_log_line_bytes",
+}
 
 local gui -- require("neovim_gpui")
 local widget
@@ -471,8 +476,8 @@ local level_colour = {
 local function colour(text)
   local lines = vim.split(text, "\n", { plain = true })
   for i, line in ipairs(lines) do
-    if #line > config.max_log_line then
-      line = line:sub(1, config.max_log_line) .. " \u{2026}"
+    if #line > config.max_log_line_bytes then
+      line = line:sub(1, config.max_log_line_bytes) .. " \u{2026}"
     end
     local tag = line:match("^%[(%u+)%]")
     if tag and level_colour[tag] then

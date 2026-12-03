@@ -360,7 +360,8 @@ Options ~
                         opens.
   poll          1000    How often (ms) the log and the servers are checked
                         while the panel shows.
-  max_log_line  2000    Longer lines are cut in the panel (bytes).
+  max_log_line_bytes
+                2000    Longer lines are cut in the panel.
 
 ==============================================================================
 9. Outline                                               *neovim-gpui-outline*
