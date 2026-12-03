@@ -16,7 +16,7 @@ use gpui::{
 };
 use nvim_ui::gesture::{Axis, Phase, ScrollRequest, Scroller};
 use nvim_ui::redraw::{GridId, Handle, RedrawEvent};
-use nvim_ui::ui::{BlinkClock, Border, GLOBAL_GRID, UiState};
+use nvim_ui::ui::{Border, GLOBAL_GRID, UiState};
 use nvim_ui::{
     BufferState, CONFIG_NOTIFICATION, HOVER_NOTIFICATION, MIN_VERSION, Neovim, Notification,
     SCROLLED_NOTIFICATION, STATE_NOTIFICATION, SpawnConfig, UI_NOTIFICATION, UiOptions,
@@ -25,6 +25,7 @@ use nvim_ui::{
 };
 
 use crate::animation;
+use crate::blink::Blink;
 use crate::input::{ALT_IS_META, escape_text, keystroke_to_nvim, mouse_modifiers};
 use crate::menu;
 use crate::messages::Messages;
@@ -228,9 +229,9 @@ pub struct Editor {
     pub ui_settings: crate::theme::UiSettings,
     /// Whether the window has keyboard focus.
     focused: bool,
-    /// When the cursor last moved or changed shape, or a key was pressed:
-    /// blinking restarts from there.
-    cursor_activity: BlinkClock,
+    /// The cursor blink: when it restarted, and the timer for its next
+    /// change.
+    blink: Blink,
     /// The current buffer, for the window title.
     buffer_state: BufferState,
     /// What the window title, edited marker and document path were last set to.
@@ -242,11 +243,6 @@ pub struct Editor {
     pointer: CursorStyle,
     /// Last cell a plain mouse move was reported in, for 'mousemoveevent'.
     last_move_cell: Option<(GridId, u64, u64)>,
-    /// Wakes the view for the next blink.
-    _blink_task: Option<gpui::Task<()>>,
-    /// When `_blink_task` wakes: the cursor activity it was timed from and
-    /// milliseconds after it, so frames in between don't respawn it.
-    blink_due: Option<(Instant, u128)>,
     default_font: FontSettings,
     metrics: Metrics,
     /// Metrics for hover floats, by font scale.
@@ -365,7 +361,7 @@ impl Editor {
         let subscriptions = vec![
             cx.on_focus_in(&focus_handle, window, |editor: &mut Self, window, cx| {
                 editor.focused = true;
-                editor.cursor_activity.restart(Instant::now());
+                editor.blink.restart(Instant::now());
                 editor.send(|nvim| nvim.send_focus(true));
                 cx.notify();
                 // See on_blur.
@@ -390,7 +386,7 @@ impl Editor {
                 }
                 if active != editor.focused {
                     editor.focused = active;
-                    editor.cursor_activity.restart(Instant::now());
+                    editor.blink.restart(Instant::now());
                     editor.send(|nvim| nvim.send_focus(active));
                     cx.notify();
                 }
@@ -438,9 +434,7 @@ impl Editor {
             scrollbars: HashMap::new(),
             flushes: 0,
             external_sizes: HashMap::new(),
-            cursor_activity: BlinkClock::new(Instant::now()),
-            _blink_task: None,
-            blink_due: None,
+            blink: Blink::new(Instant::now()),
             buffer_state: BufferState::default(),
             shown_title: None,
             title_key: None,
@@ -726,30 +720,6 @@ impl Editor {
         self.shown_title = Some(wanted);
     }
 
-    /// Whether a blinking cursor is in its on phase, scheduling a redraw for
-    /// the next change. Always on when the cursor doesn't blink.
-    fn blink_phase(&mut self, cx: &mut Context<Self>) -> bool {
-        let blink = self.ui.cursor_style().blink.filter(|_| self.focused);
-        let Some(blink) = blink else {
-            self._blink_task = None;
-            self.blink_due = None;
-            return true;
-        };
-        let since = self.cursor_activity.since();
-        let elapsed = since.elapsed();
-        let (on, wait) = blink.phase(elapsed);
-        let due = (since, (elapsed + wait).as_millis());
-        if self.blink_due == Some(due) {
-            return on;
-        }
-        self.blink_due = Some(due);
-        self._blink_task = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(wait).await;
-            this.update(cx, |_, cx| cx.notify()).ok();
-        }));
-        on
-    }
-
     /// Handle one notification from Neovim. A `redraw`'s events are a
     /// whole batch ending in `flush` ([`session`] holds the pieces until
     /// then), and `mid_redraw` says a later batch has started arriving.
@@ -764,7 +734,7 @@ impl Editor {
                 if self.apply(note.redraw) {
                     // Only a cursor that moved or changed shape restarts
                     // the blink, not every redraw (#39).
-                    self.cursor_activity.flushed(&self.ui, Instant::now());
+                    self.blink.flushed(&self.ui, Instant::now());
                     cx.notify();
                 }
             }
@@ -998,7 +968,7 @@ impl Editor {
         if self.preedit.is_some() {
             return;
         }
-        self.cursor_activity.restart(Instant::now());
+        self.blink.restart(Instant::now());
         let k = &event.keystroke;
         if self.mouse_menu_key(k) {
             cx.stop_propagation();
@@ -2252,7 +2222,8 @@ impl Render for Editor {
         // While fully shown, nothing changes until the fade starts.
         self.wake_for_fade(fade_at, cx);
 
-        let cursor_on = self.blink_phase(cx);
+        let blink = self.ui.cursor_style().blink.filter(|_| self.focused);
+        let cursor_on = self.blink.phase(blink, cx);
         self.cursor_on = cursor_on;
         self.scrollbars = scrollbars.clone();
         let layout = Layout {
