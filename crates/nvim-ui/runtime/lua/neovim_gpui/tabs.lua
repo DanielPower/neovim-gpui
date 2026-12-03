@@ -299,20 +299,34 @@ local function url_title(buf, scheme, rest)
   return ft ~= "" and ft or ("[" .. scheme .. "]"), nil, "", false
 end
 
--- A terminal's title: the one its program set (OSC 0/2), else its command's
--- name from the buffer's `term://{cwd}//{pid}:{cmd}` name, with
--- toggleterm's number (`;#toggleterm#1`) after it: `sh #1`. Neovim starts
--- `b:term_title` as that raw name, so a title like it doesn't count.
+-- A terminal's title and folder. The title is the one its program set
+-- (OSC 0/2), else its command's name from the buffer's
+-- `term://{cwd}//{pid}:{cmd}` name, with toggleterm's number
+-- (`;#toggleterm#1`) after it: `sh #1`. `env` and `NAME=value` words before
+-- the command are skipped. Neovim starts `b:term_title` as that raw name, so
+-- a title like it doesn't count. The folder (`~/proj`) tells two terminals
+-- with the same title apart.
 local function terminal_title(buf, name)
+  local cwd, cmd = name:match("^term://(.-)//%d+:(.*)$")
+  local dir = cwd and cwd ~= "" and vim.fn.fnamemodify(vim.fs.normalize(cwd), ":~") or nil
   local t = vim.b[buf].term_title
   if type(t) == "string" and t ~= "" and not t:match("^term://") then
-    return t
+    return t, dir
   end
-  local cmd = (name:match("^term://.-//%d+:(.*)$") or ""):gsub(";#(%w+)#(%d+)$", "")
   local num = name:match(";#toggleterm#(%d+)$")
-  local first = vim.trim(cmd):match("^%S+")
-  local label = first and vim.fs.basename(first) or "Terminal"
-  return num and ("%s #%s"):format(label, num) or label
+  local label, env
+  for word in ((cmd or ""):gsub(";#%w+#%d+$", "")):gmatch("%S+") do
+    if word:match("^[%a_][%w_]*=") or (env and word:match("^%-")) then
+      -- `FOO=1` or one of env's flags: not the command.
+    elseif vim.fs.basename(word) == "env" and not env then
+      env = true
+    else
+      label = vim.fs.basename(word)
+      break
+    end
+  end
+  label = label or (env and "env") or "Terminal"
+  return num and ("%s #%s"):format(label, num) or label, dir
 end
 
 -- A tab's title, a hint that tells it from others with the same title (a
@@ -322,7 +336,8 @@ local function title(buf)
   local name = api.nvim_buf_get_name(buf)
   local bt = vim.bo[buf].buftype
   if bt == "terminal" then
-    return terminal_title(buf, name), nil, "", false
+    local t, dir = terminal_title(buf, name)
+    return t, dir, "", false
   elseif name == "" then
     -- The command-line window (q:, q/): only one, and it has the keyboard.
     local cmdwin = vim.fn.getcmdwintype()
@@ -482,11 +497,13 @@ sync = function()
     end
   end
   -- Two tabs called main.rs get their folders as a hint.
-  local count = {}
+  local count, same = {}, {}
   for _, w in ipairs(wins) do
     for _, b in ipairs(w.bufs) do
-      local t = title(b)
+      local t, hint = title(b)
       count[t] = (count[t] or 0) + 1
+      local k = t .. "\0" .. (hint or "")
+      same[k] = (same[k] or 0) + 1
     end
   end
   local here = #roots > 0 and root_of(vim.fs.normalize(vim.fn.getcwd())) or nil
@@ -497,6 +514,10 @@ sync = function()
       local t, hint, file, always = title(b)
       local icon, icon_hl = icon_for(file, vim.bo[b].filetype)
       local desc = (always or count[t] > 1) and hint or nil
+      -- Two terminals with the same title in the same folder: their pids.
+      if desc and vim.bo[b].buftype == "terminal" and same[t .. "\0" .. desc] > 1 then
+        desc = ("pid %s"):format(vim.b[b].terminal_job_pid or b)
+      end
       if #roots > 0 and vim.bo[b].buftype == "" then
         local r = root_of(vim.fs.normalize(api.nvim_buf_get_name(b)))
         if r and r ~= here then

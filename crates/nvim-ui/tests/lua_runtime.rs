@@ -2253,7 +2253,12 @@ fn terminal_tabs_are_named_after_their_command() {
         vim.fn.jobstart("sh;#toggleterm#1", { term = true })
         vim.cmd.enew()
         vim.fn.jobstart({ "sh" }, { term = true })
-        vim.b.term_title = "lazygit""#,
+        vim.b.term_title = "lazygit"
+        -- Commands behind environment assignments and env.
+        vim.cmd.enew()
+        vim.fn.jobstart("FOO=1 sleep 60", { term = true })
+        vim.cmd.enew()
+        vim.fn.jobstart("env -i FOO=1 sleep 60", { term = true })"#,
     );
     let (wins, _) = tabs_op(&gui);
     let names: Vec<&str> = wins[0]
@@ -2262,7 +2267,32 @@ fn terminal_tabs_are_named_after_their_command() {
         .map(|t| t.name.as_str())
         .filter(|n| *n != "[No Name]")
         .collect();
-    assert_eq!(names, ["sh", "sh #1", "lazygit"]);
+    assert_eq!(names, ["sh", "sh #1", "lazygit", "sleep", "sleep"]);
+}
+
+#[test]
+fn terminals_with_the_same_name_get_their_folder_or_pid() {
+    let Some(gui) = start() else { return };
+    // Two plain shells in the same folder, and a third elsewhere.
+    let pids = gui.lua(
+        r#"local pids = {}
+        for _, cwd in ipairs({ ".", ".", "/tmp" }) do
+          vim.cmd.enew()
+          vim.fn.jobstart({ "sh" }, { term = true, cwd = cwd })
+          pids[#pids + 1] = vim.b.terminal_job_pid
+        end
+        return pids"#,
+    );
+    let pid = |i: usize| format!("pid {}", pids[i].as_i64().unwrap());
+    let (wins, _) = tabs_op(&gui);
+    let tabs: Vec<(String, Option<String>)> = wins[0]
+        .tabs
+        .iter()
+        .filter(|t| t.name == "sh")
+        .map(|t| (t.name.clone(), t.desc.clone()))
+        .collect();
+    let s = |d: String| ("sh".to_string(), Some(d));
+    assert_eq!(tabs, [s(pid(0)), s(pid(1)), s("/tmp".to_string())]);
 }
 
 #[test]
