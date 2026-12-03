@@ -10,8 +10,8 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Context, Entity, FocusHandle, KeyDownEvent, ListAlignment, ListOffset,
-    ListState, MouseButton, MouseDownEvent, Pixels, Point, ScrollStrategy, SharedString,
+    AnyElement, App, Context, Entity, FocusHandle, KeyDownEvent, ListOffset, ListState,
+    MouseButton, MouseDownEvent, Pixels, Point, ScrollStrategy, SharedString,
     UniformListScrollHandle, WeakEntity, Window, div, prelude::*, px, uniform_list,
 };
 use gui_model::layout::Side;
@@ -191,13 +191,7 @@ impl DockState {
     }
 }
 
-/// A list with rows of different heights: GPUI's measuring `list`, and
-/// the model version and row keys it was last told about.
-struct MeasuredList {
-    state: ListState,
-    version: u64,
-    keys: Vec<String>,
-}
+use crate::measured::MeasuredList;
 
 impl DockState {
     /// Scroll a list so row `ix` is in view (`center`: in the middle).
@@ -479,12 +473,14 @@ pub fn list(el: &Element, ctx: &Ctx, path: &str) -> AnyElement {
     };
     let row_height = ctx.host.ui.row;
     let measured = if m.wraps {
-        Some(sync_measured(
-            &mut ctx.state.borrow_mut(),
-            model,
-            m,
-            row_height,
-        ))
+        let look = crate::measured::Look {
+            ui: ctx.host.ui,
+            font: ctx.host.font.clone(),
+            mono: ctx.host.mono.clone(),
+            mono_size: ctx.host.mono_size,
+            icon_family: ctx.host.icon_family.clone(),
+        };
+        Some(sync_measured(&mut ctx.state.borrow_mut(), model, m, look))
     } else {
         ctx.state.borrow_mut().measured.remove(&model);
         None
@@ -924,56 +920,18 @@ struct DraggedRow {
     ix: usize,
 }
 
-/// Bring a measured list's state up to date with its model: the rows
-/// changed height or number when the model changed. The row at the top
-/// stays at the top, by key, so rows coming and going above it don't move
-/// the view.
+/// A measured list's state, brought up to date with its model.
 fn sync_measured(
     state: &mut DockState,
     model: u64,
     m: &gui_model::model::TreeModel,
-    row_height: Pixels,
+    look: crate::measured::Look,
 ) -> ListState {
-    let rows = m.visible_rows();
-    let keys = || rows.iter().map(|r| r.key.clone()).collect::<Vec<_>>();
-    let entry = state.measured.entry(model).or_insert_with(|| MeasuredList {
-        // Measure every row (on each change, and when the width changes),
-        // so scrolling to a row far away lands on it: unmeasured rows would
-        // count as one line.
-        state: ListState::new(rows.len(), ListAlignment::Top, px(200.))
-            .with_uniform_item_height(row_height)
-            .measure_all(),
-        version: m.version,
-        keys: keys(),
-    });
-    if entry.version != m.version {
-        entry.version = m.version;
-        let same =
-            entry.keys.len() == rows.len() && entry.keys.iter().zip(rows).all(|(k, r)| *k == r.key);
-        if same {
-            entry.state.remeasure_items(0..rows.len());
-        } else {
-            let top = entry.state.logical_scroll_top();
-            let ix = entry
-                .keys
-                .get(top.item_ix)
-                .and_then(|k| rows.iter().position(|r| &r.key == k));
-            entry
-                .state
-                .reset_with_uniform_height(rows.len(), row_height);
-            entry.state.scroll_to(match ix {
-                Some(item_ix) => ListOffset {
-                    item_ix,
-                    offset_in_item: top.offset_in_item,
-                },
-                None => ListOffset {
-                    item_ix: top.item_ix.min(rows.len()),
-                    offset_in_item: px(0.),
-                },
-            });
-            entry.keys = keys();
-        }
-    }
+    let entry = state
+        .measured
+        .entry(model)
+        .or_insert_with(|| MeasuredList::new(m, look.clone()));
+    entry.sync(m, &look);
     entry.state.clone()
 }
 

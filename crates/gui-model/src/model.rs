@@ -94,6 +94,44 @@ impl Item {
     }
 }
 
+impl Item {
+    /// Whether rows drawn from the two items take the same room: the same
+    /// text, columns, badge, icon and so on. What only changes a row's look
+    /// (its icon's colour, its tooltip) or a tree's state (`expanded`,
+    /// `children`) doesn't count.
+    pub fn same_layout(&self, other: &Item) -> bool {
+        // Spelled out, so a new field has to be put on one side or the other.
+        let Item {
+            key,
+            text,
+            icon,
+            icon_hl: _,
+            desc,
+            badge,
+            tooltip: _,
+            has_children,
+            expanded: _,
+            children: _,
+            busy,
+            actions,
+            mono,
+            wrap,
+            cells,
+        } = self;
+        *key == other.key
+            && *text == other.text
+            && *icon == other.icon
+            && *desc == other.desc
+            && *badge == other.badge
+            && *has_children == other.has_children
+            && *busy == other.busy
+            && *actions == other.actions
+            && *mono == other.mono
+            && *wrap == other.wrap
+            && *cells == other.cells
+    }
+}
+
 fn decode_items(v: Option<&Value>) -> Vec<Item> {
     match v {
         Some(Value::Array(items)) => items.iter().filter_map(Item::decode).collect(),
@@ -272,6 +310,8 @@ struct Node {
     expanded: bool,
     /// Children were asked for and haven't arrived.
     loading: bool,
+    /// The [`TreeModel::layout_version`] its item last changed size at.
+    stamp: u64,
 }
 
 impl Node {
@@ -299,6 +339,12 @@ pub struct TreeModel {
     rows_dirty: bool,
     /// Bumped on every change, so views know to redraw.
     pub version: u64,
+    /// Bumped only by changes that can move or resize rows: rows added,
+    /// removed, reordered or indented differently, or an item changed in a
+    /// way [`Item::same_layout`] notices. Changing `current`, a reveal, or an
+    /// item's look leaves it alone, so views that measure their rows know
+    /// when they needn't. Which rows changed size: [`TreeModel::layout_stamp`].
+    pub layout_version: u64,
     /// The item last revealed by [`Change::Reveal`], to scroll to and
     /// select, and a count of reveals so views scroll once for each.
     pub reveal: Option<String>,
@@ -361,6 +407,19 @@ impl TreeModel {
         self.nodes.get(key).map(|n| &n.item)
     }
 
+    /// The [`TreeModel::layout_version`] at which `key`'s item last changed
+    /// in a way that can change its row's size: a row whose stamp is the same
+    /// as when it was measured needn't be measured again.
+    pub fn layout_stamp(&self, key: &str) -> u64 {
+        self.nodes.get(key).map_or(0, |n| n.stamp)
+    }
+
+    /// A new layout stamp, for an item that changed size.
+    fn next_stamp(&mut self) -> u64 {
+        self.layout_version += 1;
+        self.layout_version
+    }
+
     pub fn is_expanded(&self, key: &str) -> bool {
         self.nodes.get(key).is_some_and(|n| n.expanded)
     }
@@ -387,6 +446,12 @@ impl TreeModel {
         if self.nodes.contains_key(&key) {
             self.remove_subtree(&key);
         }
+        // An item given again the same keeps its stamp, so its row keeps
+        // its measured height.
+        let stamp = match old.get(&key) {
+            Some(o) if o.item.same_layout(&item) => o.stamp,
+            _ => self.next_stamp(),
+        };
         let mut item = keep_state(old, item);
         if !old.contains_key(&key)
             && let Some(&expanded) = self.remembered.get(&key)
@@ -403,6 +468,7 @@ impl TreeModel {
             parent: parent.map(str::to_string),
             children: None,
             loading: false,
+            stamp,
         };
         if let Some(given) = given {
             let keys = given
@@ -575,12 +641,24 @@ impl TreeModel {
             Change::Update(item) => {
                 let item = *item;
                 self.wraps |= item.wrap;
+                let resized = self
+                    .nodes
+                    .get(&item.key)
+                    .is_some_and(|n| !n.item.same_layout(&item));
+                let stamp = if resized {
+                    Some(self.next_stamp())
+                } else {
+                    None
+                };
                 if let Some(node) = self.nodes.get_mut(&item.key) {
                     let had = node.item.has_children;
                     node.item = Item {
                         children: None,
                         ..item
                     };
+                    if let Some(stamp) = stamp {
+                        node.stamp = stamp;
+                    }
                     if had != node.item.has_children {
                         self.rows_dirty = true;
                     }
@@ -749,6 +827,9 @@ impl TreeModel {
                 }
                 rows.push(Row { key, depth });
             }
+            if rows != self.rows {
+                self.layout_version += 1;
+            }
             self.rows = rows;
         }
         &self.rows
@@ -896,6 +977,70 @@ mod tests {
             items: vec![item("z")],
         });
         assert_eq!(keys(&mut m), ["x", "y", "c", "z"]);
+    }
+
+    #[test]
+    fn layout_version_moves_only_for_changes_that_resize_rows() {
+        let mut m = TreeModel::new();
+        m.apply(Change::Set(vec![item("a"), item("b"), dir("c")]));
+        m.rows();
+        let (v, a, b) = (m.layout_version, m.layout_stamp("a"), m.layout_stamp("b"));
+
+        // The current item, a reveal, a look: nothing to measure again.
+        m.apply(Change::Current {
+            key: Some("b".into()),
+            scroll: true,
+        });
+        m.apply(Change::Reveal {
+            key: "a".into(),
+            path: vec![],
+        });
+        m.apply(Change::Update(Box::new(Item {
+            tooltip: Some("tip".into()),
+            icon_hl: Some("Error".into()),
+            ..item("a")
+        })));
+        // The same items again, as a refresh sends them.
+        m.apply(Change::Set(vec![item("a"), item("b"), dir("c")]));
+        m.rows();
+        assert_eq!(m.layout_version, v);
+        assert_eq!((m.layout_stamp("a"), m.layout_stamp("b")), (a, b));
+
+        // One item's text: only its stamp moves.
+        m.apply(Change::Set(vec![
+            item("a"),
+            Item {
+                text: vec![Span::plain("longer")],
+                ..item("b")
+            },
+            dir("c"),
+        ]));
+        m.rows();
+        assert!(m.layout_version > v);
+        assert_eq!(m.layout_stamp("a"), a);
+        assert!(m.layout_stamp("b") > b);
+
+        // An update that changes the badge.
+        let v = m.layout_version;
+        m.apply(Change::Update(Box::new(Item {
+            badge: vec![Span::plain("3")],
+            ..item("a")
+        })));
+        assert!(m.layout_version > v && m.layout_stamp("a") > a);
+
+        // Rows coming, going or moving.
+        let v = m.layout_version;
+        m.apply(Change::Remove("a".into()));
+        m.rows();
+        assert!(m.layout_version > v);
+        let v = m.layout_version;
+        m.set_expanded("c", true);
+        m.apply(Change::Children {
+            parent: "c".into(),
+            items: vec![item("c/x")],
+        });
+        m.rows();
+        assert!(m.layout_version > v);
     }
 
     #[test]

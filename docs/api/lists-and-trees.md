@@ -77,8 +77,12 @@ item `wrap = true` to let its text wrap onto more lines instead, for
 messages that must be read whole (diagnostics, test failures); its `desc`
 follows the text in the same paragraph, and the icon, badge and actions sit
 by the first line. Rows then differ in height, so a list with any wrapping
-item measures its rows as they scroll into view rather than assuming one
-height: fine for thousands of rows, but keep `wrap` off in a list of a
+item measures every row (about 20 µs each), so that scrolling to a far row
+lands on it. After that only the rows that change are measured again: rows
+added, or rows whose text, badge, icon or other content changed. A `set`
+that gives most items back unchanged is cheap, and `set_current` measures
+nothing. Replacing every item measures them all again, which takes a
+quarter of a second at 10,000 rows, so keep `wrap` off in a list of a
 hundred thousand files.
 
 ## What handlers get

@@ -12,6 +12,7 @@ mod host;
 mod icons;
 mod input;
 mod markdown;
+mod measured;
 mod menu;
 mod messages;
 mod notices;
