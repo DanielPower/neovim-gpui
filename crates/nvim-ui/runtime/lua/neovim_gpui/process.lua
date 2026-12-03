@@ -170,11 +170,13 @@ local function base(path)
 end
 
 --- The program a command line runs: its first word that isn't `env`, one
---- of env's flags or a `NAME=value`, without its folder or `.exe`. "env"
---- when that's all there is, nil for none.
+--- of env's flags or a `NAME=value`, without its folder or `.exe`, nor a
+--- plugin's marker after it (toggleterm's `zsh;#toggleterm#1`). "env" when
+--- that's all there is, nil for none.
 function M.command_name(cmd)
   local env
-  for word in (cmd or ""):gmatch("%S+") do
+  cmd = (cmd or ""):gsub(";#%w+#%d+%s*$", "")
+  for word in cmd:gmatch("%S+") do
     if word:match("^[%a_][%w_]*=") or (env and word:match("^%-")) then
       -- `FOO=1` or one of env's flags: not the command.
     elseif base(word) == "env" and not env then
@@ -217,8 +219,8 @@ end
 -- What a shell at `pid` runs in the foreground, by name, or nil at its
 -- prompt. On Linux: the terminal's foreground process group, when it isn't
 -- the shell's own, so background children (`cmd &`, a prompt's gitstatusd)
--- don't count; a shell started from it is looked into the same way. Elsewhere,
--- without ps: any child that's alive.
+-- don't count. Elsewhere: any child that's alive (found without ps; ps
+-- names it). A shell started from it is looked into the same way.
 local function shell_foreground(pid, depth)
   if is_linux then
     local fields = stat(pid)
@@ -234,7 +236,13 @@ local function shell_foreground(pid, depth)
   end
   for _, c in ipairs(children(pid)) do
     if exists(c) then
-      return M.name(c) or "the running program"
+      local name = M.name(c)
+      -- A shell the job's shell started (toggleterm's `zsh -c 'zsh;…'`):
+      -- what runs in it.
+      if name and SHELLS[base(name)] and (depth or 0) < 3 then
+        return shell_foreground(c, (depth or 0) + 1)
+      end
+      return name or "the running program"
     end
   end
   return nil

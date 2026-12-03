@@ -908,6 +908,41 @@ fn closing_a_busy_terminal_tab_asks_first() {
         "and stops its job"
     );
 
+    // toggleterm starts `shell;#toggleterm#1`: the marker isn't a program,
+    // and the shell it starts is looked into.
+    gui.lua("asked = {} answer = 2");
+    let tt = gui.lua(
+        "vim.cmd.enew()
+         vim.fn.jobstart('sh;#toggleterm#1', { term = true })
+         return vim.api.nvim_get_current_buf()",
+    );
+    gui.lua("vim.wait(300)");
+    assert_eq!(
+        gui.call_lua(
+            "return require('neovim_gpui.process').terminal_busy(...)",
+            vec![tt.clone()]
+        ),
+        Value::Nil,
+        "idle toggleterm"
+    );
+    run(&tt, "sleep 30\n", "process.terminal_busy(buf) ~= nil");
+    close(&tt);
+    assert_eq!(asked(), Value::Array(vec!["Stop sleep?".into()]));
+    gui.lua("answer = 1");
+    close(&tt);
+    assert!(!valid(&tt), "Stop closes toggleterm's terminal");
+    // Idle, it closes without asking.
+    gui.lua("asked = {}");
+    let tt = gui.lua(
+        "vim.cmd.enew()
+         vim.fn.jobstart('sh;#toggleterm#1', { term = true })
+         return vim.api.nvim_get_current_buf()",
+    );
+    gui.lua("vim.wait(300)");
+    close(&tt);
+    assert!(!valid(&tt), "idle toggleterm closed");
+    assert_eq!(asked(), Value::Array(vec![]));
+
     // A program that isn't a shell asks until it exits, then doesn't.
     gui.lua("asked = {} answer = 2");
     let prog = open("terminal sleep 30");

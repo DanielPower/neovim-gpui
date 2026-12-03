@@ -314,7 +314,7 @@ local function terminal_title(buf, name)
     return t, dir
   end
   local num = name:match(";#toggleterm#(%d+)$")
-  local label = require("neovim_gpui.process").command_name((cmd or ""):gsub(";#%w+#%d+$", "")) or "Terminal"
+  local label = require("neovim_gpui.process").command_name(cmd) or "Terminal"
   return num and ("%s #%s"):format(label, num) or label, dir
 end
 
