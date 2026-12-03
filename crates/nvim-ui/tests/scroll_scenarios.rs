@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use futures::executor::block_on;
 use nvim_ui::gesture::{Axis, Phase, ScrollRequest, Scroller};
-use nvim_ui::redraw::{GridId, Handle, RedrawEvent, decode_redraw};
+use nvim_ui::redraw::{GridId, Handle, RedrawEvent};
 use nvim_ui::ui::UiState;
 use nvim_ui::{Neovim, Notification, SpawnConfig, UiOptions};
 
@@ -221,7 +221,7 @@ impl Sim {
     fn deliver(&mut self, arrival: Arrival) {
         match arrival {
             Arrival::Note(n) if n.method == "redraw" => {
-                self.pending.extend(decode_redraw(&n.params));
+                self.pending.extend(n.redraw);
                 if let Some(end) = self.pending.iter().rposition(|e| *e == RedrawEvent::Flush) {
                     let rest = self.pending.split_off(end + 1);
                     for e in std::mem::replace(&mut self.pending, rest) {
