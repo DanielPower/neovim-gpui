@@ -20,8 +20,8 @@ use nvim_ui::ui::{Border, GLOBAL_GRID, UiState};
 use nvim_ui::{
     BufferState, CONFIG_NOTIFICATION, HOVER_NOTIFICATION, MIN_VERSION, Neovim, Notification,
     SCROLLED_NOTIFICATION, STATE_NOTIFICATION, SpawnConfig, UI_NOTIFICATION, UiOptions,
-    VIEW_NOTIFICATION, ZOOM_NOTIFICATION, config_disabled_extensions, decode_hover,
-    decode_scrolled, decode_view,
+    VIEW_NOTIFICATION, ZOOM_NOTIFICATION, config_disabled_extensions, config_extension_warning,
+    decode_hover, decode_scrolled, decode_view,
 };
 
 use crate::input::{ALT_IS_META, escape_text, keystroke_to_nvim, mouse_modifiers};
@@ -1724,23 +1724,32 @@ async fn session(
                 }
             }
             CONFIG_NOTIFICATION => {
-                if let Some(config) = note.params.first().cloned()
-                    && this
-                        .update(cx, |editor, cx| {
-                            editor.ui_settings = crate::theme::UiSettings::from_config(&config);
-                            cx.notify();
-                        })
-                        .is_err()
-                {
+                let Some(config) = note.params.into_iter().next() else {
+                    continue;
+                };
+                let alive = this.update(cx, |editor, cx| {
+                    editor.ui_settings = crate::theme::UiSettings::from_config(&config);
+                    cx.notify();
+                });
+                if alive.is_err() {
                     return Ended::Stop;
                 }
-                let names = note
-                    .params
-                    .first()
-                    .map(config_disabled_extensions)
-                    .unwrap_or_default();
-                for name in names {
+                if let Some(warning) = config_extension_warning(&config) {
+                    log::warn!("{warning}");
+                    if let Err(err) = nvim.echo_warning(warning) {
+                        log::warn!("could not show a warning: {err}");
+                    }
+                }
+                for name in config_disabled_extensions(&config) {
                     log::info!("g:neovim_gpui turns off {name}");
+                    // Stop drawing it first: a plugin that asked for it with
+                    // vim.ui_attach (noice.nvim) keeps Neovim sending it to us.
+                    if this
+                        .update(cx, |editor, _| editor.ui.disable_extension(&name))
+                        .is_err()
+                    {
+                        return Ended::Stop;
+                    }
                     if let Err(err) = nvim.set_ui_option(&name, false).await {
                         log::warn!("could not turn off {name}: {err}");
                     }
