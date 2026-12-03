@@ -21,6 +21,7 @@ mod panes;
 mod picker;
 mod recent;
 mod renderer;
+mod scrolling;
 mod status;
 mod textfield;
 mod theme;
