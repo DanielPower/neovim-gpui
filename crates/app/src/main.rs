@@ -3,6 +3,7 @@
 
 mod animation;
 mod buftabs;
+mod context_menu;
 mod dock;
 mod editor;
 mod elements;

@@ -18,6 +18,7 @@ use nvim_ui::ui::UiState;
 use rmpv::Value;
 
 use crate::buftabs::{self, DraggedBufTab, DropAction, DropTarget};
+use crate::context_menu::{self, ContextMenu, MenuState};
 use crate::dock::{DockEvent, DockView};
 use crate::editor::{Editor, EditorEvent, Prestart};
 use crate::elements::color;
@@ -107,8 +108,6 @@ pub struct Workspace {
     /// keyboard can work it.
     tab_menu: Option<TabMenu>,
     tab_menu_focus: gpui::FocusHandle,
-    /// The tab menu's scroll, for a list of more tabs than fit the window.
-    tab_menu_scroll: gpui::ScrollHandle,
     _subscriptions: Vec<gpui::Subscription>,
 }
 
@@ -119,7 +118,7 @@ struct TabMenu {
     buf: u64,
     win: u64,
     position: Point<Pixels>,
-    selected: Option<usize>,
+    keyboard: MenuState,
     list: bool,
 }
 
@@ -247,7 +246,6 @@ impl Workspace {
             picker: None,
             tab_menu: None,
             tab_menu_focus: cx.focus_handle(),
-            tab_menu_scroll: gpui::ScrollHandle::new(),
             _subscriptions: subscriptions,
         }
     }
@@ -271,7 +269,7 @@ impl Workspace {
                 buf,
                 win,
                 position,
-                selected: None,
+                keyboard: MenuState::new(None),
                 list: false,
             },
             window,
@@ -292,7 +290,7 @@ impl Workspace {
             buf: 0,
             win,
             position,
-            selected: None,
+            keyboard: MenuState::new(None),
             list: true,
         };
         let active = self
@@ -303,19 +301,16 @@ impl Workspace {
             .find(|t| t.win == win)
             .map(|t| t.active);
         self.tab_menu = Some(menu.clone());
-        menu.selected = self
-            .tab_menu_entries(cx)
-            .iter()
-            .position(|e| e.as_ref().is_some_and(|e| Some(e.buf) == active));
+        // From the top, with the keyboard's entry (the active tab) in view.
+        menu.keyboard = MenuState::new(
+            self.tab_menu_entries(cx)
+                .iter()
+                .position(|e| e.as_ref().is_some_and(|e| Some(e.buf) == active)),
+        );
         self.show_tab_menu(menu, window, cx);
     }
 
     fn show_tab_menu(&mut self, menu: TabMenu, window: &mut Window, cx: &mut Context<Self>) {
-        // From the top, with the keyboard's entry (the active tab) in view.
-        self.tab_menu_scroll = gpui::ScrollHandle::new();
-        if let Some(ix) = menu.selected {
-            self.tab_menu_scroll.scroll_to_item(ix);
-        }
         self.tab_menu = Some(menu);
         self.tab_menu_focus.focus(window, cx);
         cx.notify();
@@ -399,6 +394,8 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Keys while the tab menu is open ([`context_menu::TAB_KEYS`]): it
+    /// has the keyboard to itself.
     fn tab_menu_key(
         &mut self,
         e: &gpui::KeyDownEvent,
@@ -411,94 +408,68 @@ impl Workspace {
             return;
         };
         cx.stop_propagation();
-        match e.keystroke.key.as_str() {
-            "down" | "j" => {
-                menu.selected = crate::elements::menu_step(&selectable, menu.selected, true)
-            }
-            "up" | "k" => {
-                menu.selected = crate::elements::menu_step(&selectable, menu.selected, false)
-            }
-            "enter" | "space" => {
-                if let Some(Some(entry)) = menu.selected.and_then(|i| entries.get(i)) {
-                    return self.run_tab_menu(entry.action, entry.buf, window, cx);
+        let lhs = context_menu::bare_lhs(&e.keystroke.key);
+        match menu
+            .keyboard
+            .key(&context_menu::TAB_KEYS, &selectable, &lhs)
+        {
+            context_menu::Action::Pick(i) => {
+                if let Some(Some(entry)) = entries.get(i) {
+                    self.run_tab_menu(entry.action, entry.buf, window, cx);
                 }
             }
-            "escape" => return self.close_tab_menu(window, cx),
-            _ => {}
+            context_menu::Action::Close | context_menu::Action::Pass => {
+                self.close_tab_menu(window, cx)
+            }
+            context_menu::Action::Stay | context_menu::Action::Ignore => cx.notify(),
         }
-        if let Some(ix) = menu.selected {
-            self.tab_menu_scroll.scroll_to_item(ix);
-        }
-        cx.notify();
     }
 
     fn tab_menu_element(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let menu = self.tab_menu.as_ref()?;
-        let entries = self.tab_menu_entries(cx);
         let host = self.host.read(cx);
-        let (chrome, ui) = (host.chrome, host.ui);
-        let any_check = entries.iter().flatten().any(|e| e.checked);
-        let max_h =
-            crate::elements::menu_max_height(window.viewport_size().height, menu.position.y);
-        let mut panel = crate::elements::menu_panel("tab-menu", chrome)
-            // A list of more tabs than fit scrolls (its children are the
-            // entries, so the keyboard's entry is scrolled to by index).
-            .max_h(max_h)
-            .overflow_y_scroll()
-            .track_scroll(&self.tab_menu_scroll)
-            .track_focus(&self.tab_menu_focus)
-            .on_key_down(cx.listener(Self::tab_menu_key))
-            .on_mouse_down_out(cx.listener(|this, _, window, cx| {
-                this.tab_menu = None;
-                // A click on something that doesn't take the keyboard
-                // leaves it with the editor, not with the closed menu.
-                cx.defer_in(window, |this, window, cx| {
-                    if this.tab_menu_focus.is_focused(window) {
-                        this.focus_editor(window, cx);
-                    }
-                });
-                cx.notify();
-            }));
-        for (i, entry) in entries.into_iter().enumerate() {
-            let Some(entry) = entry else {
-                panel = panel.child(crate::elements::menu_separator(chrome));
-                continue;
-            };
-            let (mut row, _) = crate::elements::menu_row(
-                ("tab-menu-item", i),
-                chrome,
-                ui,
-                menu.selected == Some(i),
-                false,
-            );
-            // Rows keep their height in a menu that scrolls.
-            row = row.flex_none();
-            if any_check {
-                row = row.child(div().w(ui.icon).flex_none().when(entry.checked, |d| {
-                    d.child(crate::elements::icon_view(host, "check", chrome.accent))
-                }));
-            }
-            row = row.child(div().flex_1().whitespace_nowrap().child(entry.label));
-            if let Some(hint) = entry.hint {
-                row = row.child(
-                    div()
-                        .text_size(ui.small)
-                        .text_color(chrome.muted)
-                        .whitespace_nowrap()
-                        .child(hint),
-                );
-            }
-            let (action, buf) = (entry.action, entry.buf);
-            panel =
-                panel.child(row.on_click(cx.listener(move |this, _, window, cx| {
-                    this.run_tab_menu(action, buf, window, cx)
-                })));
-        }
-        Some(
-            gpui::deferred(gpui::anchored().position(menu.position).child(panel))
-                .with_priority(1)
-                .into_any_element(),
+        let rows = self
+            .tab_menu_entries(cx)
+            .into_iter()
+            .map(|entry| {
+                entry.map(|e| context_menu::Row {
+                    label: context_menu::Label::Text(e.label),
+                    icon: None,
+                    checked: e.checked,
+                    hint: e.hint.map(context_menu::Hint::Text),
+                    disabled: false,
+                })
+            })
+            .collect();
+        let el = ContextMenu::new(
+            "tab-menu",
+            menu.position,
+            rows,
+            &menu.keyboard,
+            &context_menu::TAB_KEYS,
         )
+        // A list of more tabs than fit scrolls.
+        .cap(window.viewport_size().height)
+        .focus(&self.tab_menu_focus, cx.listener(Self::tab_menu_key))
+        .on_pick(cx.listener(|this, &i: &usize, window, cx| {
+            let entries = this.tab_menu_entries(cx);
+            if let Some(Some(entry)) = entries.get(i) {
+                this.run_tab_menu(entry.action, entry.buf, window, cx)
+            }
+        }))
+        .on_dismiss(cx.listener(|this, _, window, cx| {
+            this.tab_menu = None;
+            // A click on something that doesn't take the keyboard
+            // leaves it with the editor, not with the closed menu.
+            cx.defer_in(window, |this, window, cx| {
+                if this.tab_menu_focus.is_focused(window) {
+                    this.focus_editor(window, cx);
+                }
+            });
+            cx.notify();
+        }))
+        .render(Some(host), host.chrome, host.ui);
+        Some(el)
     }
 
     fn on_editor_event(
@@ -986,68 +957,45 @@ impl Workspace {
     fn status_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let host = self.host.read(cx);
         let (at, entries) = host.status_menu.as_ref()?;
-        let chrome = host.chrome;
-        let ui = host.ui;
-        let any_icon = entries.iter().any(|e| e.icon.is_some());
-        let mut panel = crate::elements::menu_panel("status-menu", chrome).on_mouse_down_out(
-            cx.listener(|this, _, _, cx| {
-                this.host.update(cx, |h, cx| {
-                    h.status_menu = None;
-                    cx.notify();
-                });
-            }),
-        );
-        for (i, entry) in entries.iter().enumerate() {
-            let (mut row, fg) = crate::elements::menu_row(
-                ("status-menu-item", i),
-                chrome,
-                ui,
-                false,
-                entry.disabled,
-            );
-            if any_icon {
-                row = row.child(
-                    div()
-                        .w(ui.icon)
-                        .flex_none()
-                        .when_some(entry.icon.as_deref(), |d, g| {
-                            d.child(crate::elements::icon_view(host, g, fg))
-                        }),
-                );
-            }
-            row = row.child(
-                div()
-                    .flex_1()
-                    .child(crate::elements::styled(host, &entry.label)),
-            );
-            if let Some(key) = &entry.key {
-                row = row.child(
-                    div()
-                        .text_size(ui.small)
-                        .text_color(chrome.muted)
-                        .font_features(crate::theme::key_features())
-                        .child(crate::elements::key_label(key)),
-                );
-            }
-            if !entry.disabled {
-                let fire = entry.on_click;
-                row = row.on_click(cx.listener(move |this, _, _, cx| {
-                    this.host.update(cx, |h, cx| {
-                        h.status_menu = None;
-                        if let Some(handler) = fire {
-                            h.fire(handler, Value::Nil, cx);
-                        }
-                        cx.notify();
-                    });
-                }));
-            }
-            panel = panel.child(row);
-        }
-        Some(
-            gpui::deferred(gpui::anchored().position(*at).child(panel))
-                .with_priority(1)
-                .into_any_element(),
+        let rows = entries
+            .iter()
+            .map(|e| {
+                Some(context_menu::Row {
+                    label: context_menu::Label::Spans(e.label.clone()),
+                    icon: e.icon.clone(),
+                    checked: false,
+                    hint: e.key.clone().map(context_menu::Hint::Key),
+                    disabled: e.disabled,
+                })
+            })
+            .collect();
+        let el = ContextMenu::new(
+            "status-menu",
+            *at,
+            rows,
+            &MenuState::default(),
+            &context_menu::STATUS_KEYS,
         )
+        .on_pick(cx.listener(|this, &i: &usize, _, cx| {
+            this.host.update(cx, |h, cx| {
+                let fire = h
+                    .status_menu
+                    .take()
+                    .and_then(|(_, entries)| entries.get(i).and_then(|e| e.on_click));
+                if let Some(handler) = fire {
+                    h.fire(handler, Value::Nil, cx);
+                }
+                cx.notify();
+            });
+        }))
+        .on_dismiss(cx.listener(|this, _, _, cx| {
+            this.host.update(cx, |h, cx| {
+                h.status_menu = None;
+                cx.notify();
+            });
+        }))
+        .render(Some(host), host.chrome, host.ui);
+        Some(el)
     }
 
     /// One status bar item, built-in or a plugin's, or None when it has

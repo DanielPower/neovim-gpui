@@ -60,7 +60,7 @@ struct MouseDrag {
 struct MouseMenuState {
     /// The menu this is about.
     serial: u64,
-    selected: Option<usize>,
+    keyboard: crate::context_menu::MenuState,
     /// An entry was picked or the menu cancelled: it's hidden, and nothing
     /// more is sent, until Neovim closes it and shows another.
     answered: bool,
@@ -935,29 +935,23 @@ impl Editor {
             return false;
         };
         let selectable: Vec<bool> = menu.items.iter().map(Option::is_some).collect();
-        let selected = self.mouse_menu.selected;
-        match lhs.as_str() {
-            "j" | "<Down>" | "<C-n>" | "<Tab>" => {
-                self.mouse_menu.selected = crate::elements::menu_step(&selectable, selected, true);
+        use crate::context_menu::{Action, MOUSE_KEYS};
+        match self.mouse_menu.keyboard.key(&MOUSE_KEYS, &selectable, &lhs) {
+            Action::Stay => true,
+            Action::Pick(i) => {
+                self.pick_mouse_menu(i);
+                true
             }
-            "k" | "<Up>" | "<C-p>" | "<S-Tab>" => {
-                self.mouse_menu.selected = crate::elements::menu_step(&selectable, selected, false);
-            }
-            "<CR>" | "<Space>" => match selected {
-                Some(i) => self.pick_mouse_menu(i),
-                None => {
-                    self.cancel_mouse_menu();
-                }
-            },
-            "<Esc>" | "<C-c>" => {
+            Action::Close => {
                 self.cancel_mouse_menu();
+                true
             }
-            _ => {
+            Action::Pass => {
                 self.cancel_mouse_menu();
-                return false;
+                false
             }
+            Action::Ignore => false,
         }
-        true
     }
 
     /// The mouse menu, drawn like the docks' context menus where Neovim
@@ -972,46 +966,34 @@ impl Editor {
         let origin = self.bounds.get().map_or(at, |b| b.origin + at);
         let chrome = crate::theme::Chrome::from_ui(&self.ui);
         let ui = self.ui_metrics();
-        let mut panel = crate::elements::menu_panel("mouse-menu", chrome)
-            .font(self.ui_font())
-            .text_size(ui.text);
-        for (i, item) in menu.items.iter().enumerate() {
-            let Some(label) = item else {
-                panel = panel.child(crate::elements::menu_separator(chrome));
-                continue;
-            };
-            let on = self.mouse_menu.selected == Some(i);
-            let (row, _) = crate::elements::menu_row(("mouse-menu-item", i), chrome, ui, on, false);
-            panel = panel.child(
-                row.child(gpui::SharedString::from(label.clone()))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.pick_mouse_menu(i);
-                        cx.notify();
-                    }))
-                    // Let go of the right button that opened the menu on
-                    // an entry: that entry, as in Neovim.
-                    .on_mouse_up(
-                        MouseButton::Right,
-                        cx.listener(move |this, _, _, cx| {
-                            this.pick_mouse_menu(i);
-                            cx.notify();
-                        }),
-                    ),
-            );
-        }
+        let rows = menu
+            .items
+            .iter()
+            .map(|item| item.clone().map(crate::context_menu::Row::text))
+            .collect();
+        let el = crate::context_menu::ContextMenu::new(
+            "mouse-menu",
+            origin,
+            rows,
+            &self.mouse_menu.keyboard,
+            &crate::context_menu::MOUSE_KEYS,
+        )
+        .font(self.ui_font(), ui.text)
+        .pick_on_right_release()
+        .on_pick(cx.listener(|this, &i: &usize, _, cx| {
+            this.pick_mouse_menu(i);
+            cx.notify();
+        }))
         // A click anywhere else closes it, and the editor lets that click
         // go (see `mouse_down`).
-        let panel = panel.on_mouse_down_out(cx.listener(|this, e: &MouseDownEvent, _, cx| {
+        .on_dismiss(cx.listener(|this, e: &MouseDownEvent, _, cx| {
             if this.cancel_mouse_menu() {
                 this.mouse_menu.dismissed_at = Some(e.position);
             }
             cx.notify();
-        }));
-        Some(
-            gpui::deferred(gpui::anchored().position(origin).child(panel))
-                .with_priority(1)
-                .into_any_element(),
-        )
+        }))
+        .render(None, chrome, ui);
+        Some(el)
     }
 
     fn in_visual_mode(&self) -> bool {

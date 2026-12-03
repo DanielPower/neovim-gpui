@@ -393,9 +393,11 @@ the frame (`renderer/floats.rs`):
   `ui.small`, disabled entries `muted` without hover, and a
   `border_strong` hairline between groups (`border` hardly shows on the
   raised surface). They take the keyboard while open: the keyboard's
-  entry is on `selection_bg`. Build them with `elements::menu_panel`,
-  `menu_row`, `menu_separator` and `menu_step`, so they all look and move
-  alike.
+  entry is on `selection_bg`. Build them with `context_menu::ContextMenu`
+  (on `elements::menu_panel`, `menu_row`, `menu_separator`) and take their
+  keys with `context_menu::MenuState::key` (on `menu_step`), so they all
+  look and move alike. How each menu takes keys is its `Keys` (for now
+  the dock, mouse, tab and status menus still differ: #103).
 - **A strip with more tabs than fit** fades (`tabbar_bg` to clear, 24px)
   where tabs run under an edge, and ends in an overflow button: the count
   of tabs out of view and a chevron, on `tabbar_bg`, which lists the
