@@ -22,6 +22,7 @@
 local M = {}
 
 local say = require("neovim_gpui.message")
+local Outq = require("neovim_gpui.outq")
 
 local api, uv = vim.api, vim.uv
 local is_win = vim.fn.has("win32") == 1
@@ -445,14 +446,8 @@ local function reader(job, s)
       if job.stopped then
         return -- dropped unread
       end
-      -- Appended at an explicit tail: drain clears entries from the head,
-      -- and `#` on a table with nils in front can return any border.
-      local tail = job.tail
-      job.q[tail + 1] = s
-      job.q[tail + 2] = data
-      job.tail = tail + 2
-      job.waiting = job.waiting + #data
-      if job.waiting > HIGH and not job.paused then
+      job.out:push(s, data)
+      if job.out:waiting() > HIGH and not job.paused then
         job.paused = true
         read_stop(job)
       end
@@ -516,43 +511,6 @@ local function deliver(job, s, text)
   end
 end
 
--- Where to cut a chunk to fit `room` bytes: after its last newline that
--- fits, or failing that not inside a UTF-8 character or a CSI escape, so
--- each piece is text a consumer can use on its own (the GUI drops a log
--- append that isn't valid UTF-8). 0: nothing fits.
-local function cut_at(data, room)
-  for at = room, math.max(1, room - 4096), -1 do
-    if data:byte(at) == 10 then
-      return at
-    end
-  end
-  local cut = room
-  -- Not before a continuation byte (0x80-0xBF): back to the lead byte.
-  while cut > 0 and cut > room - 4 do
-    local b = data:byte(cut + 1)
-    if not b or b < 0x80 or b > 0xBF then
-      break
-    end
-    cut = cut - 1
-  end
-  -- Not inside an escape: one that starts near the end and isn't complete
-  -- by the cut waits for the next piece.
-  local from = math.max(1, cut - 64)
-  local esc
-  local at = data:find("\27", from, true)
-  while at and at <= cut do
-    esc = at
-    at = data:find("\27", at + 1, true)
-  end
-  if esc then
-    local _, e = data:find("^\27%[[0-?]*[ -/]*[@-~]", esc)
-    if data:byte(esc + 1) == 91 and (not e or e > cut) or esc == cut then
-      cut = esc - 1
-    end
-  end
-  return cut
-end
-
 -- One turn's share of what's waiting: pieces of at most PIECE bytes, one
 -- after another until SLICE has passed or TURN bytes have gone, so each
 -- turn is short however slow the plugin's callbacks are per byte. The
@@ -563,50 +521,22 @@ local function drain(job)
     return
   end
   local start, sent = uv.hrtime(), 0
-  while job.head < job.tail and not job.stopped do
-    -- Read again each time: a callback that waits (vim.wait) lets a turn
-    -- run inside it, which may have drained some.
-    local q, i = job.q, job.head
-    -- The next piece: whole chunks of one stream, and the front of a chunk
-    -- that would take it past PIECE (its rest stays at the head).
-    local s = q[i]
-    local parts, size = {}, 0
-    while i < job.tail and q[i] == s and size < PIECE do
-      local data = q[i + 1]
-      local room = PIECE - size
-      if #data > room then
-        local cut = cut_at(data, room)
-        if cut == 0 and size > 0 then
-          break -- this piece ends before the chunk
-        end
-        cut = math.max(cut, 1)
-        parts[#parts + 1] = data:sub(1, cut)
-        q[i + 1] = data:sub(cut + 1)
-        size = size + cut
-        break
-      else
-        parts[#parts + 1] = data
-        size = size + #data
-        q[i], q[i + 1] = nil, nil
-        i = i + 2
-      end
-    end
-    job.head = i
-    job.waiting = job.waiting - size
-    sent = sent + size
-    deliver(job, s, #parts == 1 and parts[1] or table.concat(parts))
+  -- Ask the queue each time, never keep its head or tail here: a callback
+  -- that waits (vim.wait) lets a turn run inside it, which may have
+  -- drained some, or the job may have stopped and cleared it.
+  while not job.out:empty() and not job.stopped do
+    local s, text = job.out:take(PIECE)
+    sent = sent + #text
+    deliver(job, s, text)
     if sent >= TURN or uv.hrtime() - start >= SLICE then
       break
     end
   end
-  if not job.stopped and job.head > job.tail then
-    job.q, job.head, job.tail = {}, 1, 0
-  end
-  if job.paused and job.waiting < LOW then
+  if job.paused and job.out:waiting() < LOW then
     job.paused = false
     read_start(job)
   end
-  if job.head <= job.tail then
+  if not job.out:empty() then
     kick(job)
   elseif job.exited and not job.open.stdout and not job.open.stderr then
     finish(job)
@@ -741,10 +671,7 @@ function M.run(cmd, opts)
     on_line = opts.on_line,
     on_exit = opts.on_exit,
     grace = opts.grace == nil and GRACE or opts.grace,
-    q = {}, -- stream, data, stream, data, ... from head to tail
-    head = 1,
-    tail = 0,
-    waiting = 0,
+    out = Outq.new(), -- read, not yet handed over
     open = { stdout = true, stderr = true },
     partial = { stdout = {}, stderr = {} },
     partial_bytes = { stdout = 0, stderr = 0 },
@@ -847,7 +774,7 @@ function Job:stop()
     return false
   end
   self.stopped = true
-  self.q, self.head, self.tail, self.waiting = {}, 1, 0, 0
+  self.out:clear()
   if self.paused then
     -- Keep reading (and dropping), so nothing blocks writing while it
     -- cleans up.
