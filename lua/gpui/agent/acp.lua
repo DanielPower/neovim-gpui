@@ -18,17 +18,25 @@ local json_opts = { luanil = { object = true, array = true } }
 ---     requests; call reply(result) or reply(nil, { code, message }).
 ---   on_notification(method, params)
 ---   on_exit(code, stderr_tail)
-function M.start(opts)
-  local self = setmetatable({
+local function new(opts)
+  return setmetatable({
     next_id = 1,
     pending = {}, -- id -> callback(result, err)
     handlers = opts.handlers or {},
     on_notification = opts.on_notification or function() end,
     on_exit = opts.on_exit or function() end,
-    partial = "",
+    -- A line that's still arriving, in the pieces it came in.
+    partial = {},
     stderr = {},
     closed = false,
   }, Client)
+end
+
+-- For tests: a client with no agent behind it, fed through `_receive`.
+M._new = new
+
+function M.start(opts)
+  local self = new(opts)
   -- gui.run: output in batches, and stopping the agent stops whatever it
   -- started; Neovim quitting stops it too.
   local job
@@ -74,8 +82,23 @@ function Client:_write(msg)
   self.job:write(vim.json.encode(msg) .. "\n")
 end
 
+-- Output comes in pieces (at most 16 KB each from gui.run), and one long
+-- message can span many: a piece with no newline is only kept, and the
+-- pieces are joined once a line ends, so a long line isn't copied and
+-- searched again with every piece.
 function Client:_receive(data)
-  local buf = self.partial .. data
+  local partial = self.partial
+  if not data:find("\n", 1, true) then
+    if data ~= "" then
+      partial[#partial + 1] = data
+    end
+    return
+  end
+  local buf = data
+  if #partial > 0 then
+    partial[#partial + 1] = data
+    buf = table.concat(partial)
+  end
   local start = 1
   while true do
     local nl = buf:find("\n", start, true)
@@ -91,7 +114,7 @@ function Client:_receive(data)
       end
     end
   end
-  self.partial = buf:sub(start)
+  self.partial = start <= #buf and { buf:sub(start) } or {}
 end
 
 function Client:_dispatch(msg)
