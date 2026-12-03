@@ -155,29 +155,47 @@ end)
 
 test("a flood is read in batches, keeps the loop free, and sends a bounded log", function()
   local count = 0
+  local started = vim.uv.now()
   local log = gui.log_model()
+  local shows, show = 0, log.flush
+  function log:flush()
+    shows = shows + 1
+    return show(self)
+  end
   local job = gui.run({ "sh", "-c", "head -c 30000000 /dev/zero | tr '\\0' 'x' | fold -w 100" }, {
     log = log,
     on_line = function()
       count = count + 1
     end,
   })
-  local maxgap, last = 0, vim.uv.now()
-  local timer = vim.uv.new_timer()
-  timer:start(10, 10, vim.schedule_wrap(function()
-    local now = vim.uv.now()
-    maxgap = math.max(maxgap, now - last)
-    last = now
-  end))
+  -- How long each callback the flood puts on the main loop runs, entry to
+  -- exit (draining output, the log's ticks): a busy loop or a blocking wait
+  -- in one freezes the UI, but the machine stalling the process between
+  -- them (macOS CI does, for 100 ms and more) isn't ours. A stall that
+  -- lands inside a callback does count: CI hasn't shown one.
+  local maxcb, schedule = 0, vim.schedule
+  vim.schedule = function(fn)
+    return schedule(function()
+      local t0 = vim.uv.hrtime()
+      fn()
+      maxcb = math.max(maxcb, (vim.uv.hrtime() - t0) / 1e6)
+    end)
+  end
   local res = job:wait(60000)
-  timer:stop()
-  timer:close()
+  vim.schedule = schedule
+  local elapsed = vim.uv.now() - started
   eq(res and res.code, 0)
   eq(count, 300000, "every line")
-  check(maxgap < 250, "the loop stayed free", maxgap)
+  check(maxcb < 250, "the loop stayed free", maxcb)
   t:flush()
+  -- Its budget (1 MB), then at most the last 64 KB (and a "… not shown …"
+  -- line) each time it shows what it held: once a second for as long as
+  -- the flood lasts, and at each pause, so at most once a tick (200 ms)
+  -- and once at the end.
   local sent = #t.logs[log.id]
-  check(sent < 1.2 * 1024 * 1024, "the log sent about its budget", sent)
+  local info = { sent = sent, shows = shows, elapsed = elapsed }
+  check(shows > 0 and shows <= elapsed / 200 + 2, "it shows what it held at most once a tick", info)
+  check(sent <= 1024 * 1024 + shows * (64 * 1024 + 64), "the log sent about its budget", info)
   local lines = t:log(log)
   local marker = vim.iter(lines):find(function(l)
     return l:find("not shown", 1, true) ~= nil

@@ -69,8 +69,9 @@ most that much. Past it the log holds the output back, keeping only its
 last 64 KB, and shows "… 48.2 MB not shown …" followed by those 64 KB
 once a second and as soon as the output pauses. `log:flush()` shows what's
 held back now (`gui.run` does when the command ends). That bounds what
-crosses to the window whatever a plugin appends, and the next burst gets
-the whole budget again.
+crosses to the window whatever a plugin appends: `max_bytes`, then 64 KB
+each time it shows what it held, however much more comes. The next burst
+gets the whole budget again.
 
 ```lua
 local log = gui.log_model({ max_bytes = 4 * 1024 * 1024 })
