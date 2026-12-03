@@ -52,6 +52,10 @@ cargo clippy --workspace --all-targets
 cargo fmt
 ```
 
+Build and test with the worktree's default `target/` directory. Never set
+`CARGO_TARGET_DIR` or `--target-dir` to a scratchpad or anywhere under
+`/tmp`: /tmp is RAM-backed on some machines, and Rust build output fills it.
+
 The bundled fonts are generated: `scripts/build-icon-font.py` (Nerd Font
 symbols) and `scripts/build-ui-font.py` (the Inter UI font), and so are the
 Lucide icons (`scripts/build-icons.py`) and the app icon
