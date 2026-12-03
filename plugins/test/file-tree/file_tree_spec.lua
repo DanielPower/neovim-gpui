@@ -51,6 +51,46 @@ vim.uv.new_fs_event = function()
   }
 end
 
+-- A folder's scan can be held back (its result kept until released), to
+-- make one scan finish after another.
+local held = {} -- dir -> false while held, or the held result's callback
+local fs_scandir = vim.uv.fs_scandir
+vim.uv.fs_scandir = function(path, cb)
+  return fs_scandir(path, function(...)
+    if held[path] == false then
+      local args = { ... }
+      held[path] = function()
+        cb(unpack(args))
+      end
+    else
+      cb(...)
+    end
+  end)
+end
+local function release(path)
+  local done = held[path]
+  held[path] = nil
+  if done then
+    done()
+  end
+end
+
+-- Pairs of keys the tree must never have at once (a renamed file in its old
+-- place and its new one), checked against every batch sent to the GUI.
+local never_both = {}
+local both_seen
+local take = t._take
+t._take = function(self, op)
+  take(self, op)
+  if op.op == "model" and tree and op.id == tree.id then
+    for _, pair in ipairs(never_both) do
+      if tree._nodes[pair[1]] and tree._nodes[pair[2]] then
+        both_seen = both_seen or (pair[1] .. " and " .. pair[2] .. " both listed")
+      end
+    end
+  end
+end
+
 local function shown(key)
   for _, r in ipairs(t:rows(tree)) do
     if r.key == key then
@@ -130,16 +170,22 @@ t:wait(function()
 end)
 assert(shown(dir .. "/made2"), vim.inspect(t:outline(tree)))
 
-step("rename into a new folder in another loaded one")
+step("rename into a new folder in another loaded one, never listed in both")
+never_both[#never_both + 1] = { dir .. "/c.txt", dir .. "/src/moved/c.txt" }
 t:select(tree, dir .. "/c.txt")
 assert(t:key(ID, "r"))
+-- The old folder (the root) and the new one's nearest loaded folder (src)
+-- rescan separately and can finish in either order. Hold the root's scan
+-- until src's has landed: the file mustn't show in both meanwhile.
+held[dir] = false
 t:answer("src/moved/c.txt")
 assert(vim.fn.filereadable(dir .. "/c.txt") == 0 and vim.fn.filereadable(dir .. "/src/moved/c.txt") == 1)
--- The old folder (the root) and the new one's nearest loaded folder (src)
--- refresh separately, and either can land first: the reveal waits for src,
--- so wait for the root too.
 t:wait(function()
-  return t:selected(tree) == dir .. "/src/moved/c.txt" and not shown(dir .. "/c.txt")
+  assert(not both_seen, both_seen)
+  if t:selected(tree) == dir .. "/src/moved/c.txt" then
+    release(dir)
+  end
+  return held[dir] == nil and t:selected(tree) == dir .. "/src/moved/c.txt" and not shown(dir .. "/c.txt")
 end)
 assert(shown(dir .. "/src/moved"), vim.inspect(t:outline(tree)))
 
@@ -154,6 +200,8 @@ t:wait(function()
   return not shown(dir .. "/b.txt")
 end)
 assert(vim.fn.filereadable(dir .. "/b.txt") == 0)
+
+assert(not both_seen, both_seen)
 
 step("files made outside show up (the watcher's on from here)")
 watcher_on = true

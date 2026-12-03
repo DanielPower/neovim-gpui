@@ -387,6 +387,21 @@ local function refresh_above(path)
   refresh(dir)
 end
 
+-- Take `path` out of its folder's listing now. Its old folder and its new
+-- one rescan separately and can finish in either order, and until the old
+-- one does, a moved file would show in both.
+local function drop(path)
+  local keys = shown[vim.fs.dirname(path)]
+  for i, k in ipairs(keys or {}) do
+    if k == path then
+      table.remove(keys, i)
+      tree:remove(path)
+      forget(path)
+      return
+    end
+  end
+end
+
 -- File operations. Each one refreshes what changed right away, rather than
 -- waiting for the watcher.
 local actions = {}
@@ -452,6 +467,7 @@ function actions.rename(path)
         end
       end
     end
+    drop(path)
     refresh(vim.fs.dirname(path))
     refresh_above(target)
     reveal(target)
