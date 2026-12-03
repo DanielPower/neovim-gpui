@@ -1282,11 +1282,17 @@ impl Neovim {
             self.exec_lua(WINDOW_LAYOUT_LUA, vec![])
         );
         attached?;
-        let layout = layout?;
-        let Value::Array(wins) = layout else {
-            return Err(RpcError::UnexpectedResponse(format!(
-                "window layout: {layout}"
-            )));
+        // We're attached: without the layout we're only as blank as before.
+        let wins = match layout {
+            Ok(Value::Array(wins)) => wins,
+            Ok(other) => {
+                log::warn!("unexpected window layout: {other}");
+                Vec::new()
+            }
+            Err(err) => {
+                log::warn!("could not read the window layout: {err}");
+                Vec::new()
+            }
         };
         Ok(wins
             .iter()
