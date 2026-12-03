@@ -1412,3 +1412,110 @@ fn a_failed_connect_can_go_back_to_the_neovim_it_left() {
     }
     assert!(!process_alive(pid), "left running");
 }
+
+/// Wait up to `ms` for notifications, returning how many of each `methods`
+/// arrived (in that order).
+fn count_notes(
+    rx: &async_channel::Receiver<Notification>,
+    methods: &[&str],
+    ms: u64,
+) -> Vec<usize> {
+    let deadline = Instant::now() + Duration::from_millis(ms);
+    let mut counts = vec![0; methods.len()];
+    while Instant::now() < deadline {
+        match rx.try_recv() {
+            Ok(n) => {
+                if let Some(i) = methods.iter().position(|m| *m == n.method) {
+                    counts[i] += 1;
+                }
+            }
+            Err(_) => std::thread::sleep(Duration::from_millis(5)),
+        }
+    }
+    counts
+}
+
+/// #118: the config hook runs again each time the app attaches to a Neovim
+/// it drew before (`:connect` back to a server, or back after a failed
+/// `:connect`). It must leave one copy of each handler, all talking to the
+/// newest channel, not one more per attach.
+#[cfg(unix)]
+#[test]
+fn the_config_hook_runs_again_without_doubling_up() {
+    let Some(server) = listen("rehook", &[]) else {
+        return;
+    };
+    let addr = server.1.to_str().unwrap();
+    // The hook's autocmds by event, and how often its loader is installed.
+    let hooked = |nvim: &Neovim| {
+        let code = r#"
+            local per_event = {}
+            for _, au in ipairs(vim.api.nvim_get_autocmds({ group = "neovim_gpui_hook" })) do
+              per_event[au.event] = (per_event[au.event] or 0) + 1
+            end
+            local hook = package.loaded["neovim_gpui._hook"]
+            per_event.loaders = #vim.tbl_filter(function(l)
+              return l == hook.loader
+            end, package.loaders)
+            return vim.inspect(per_event)
+        "#;
+        lua(nvim, code).as_str().unwrap().to_string()
+    };
+    let (mut first, mut last) = (None, None);
+    for round in 0..3 {
+        let (nvim, rx) = Neovim::connect(addr).expect("connect");
+        let info = block_on(nvim.get_api_info()).unwrap();
+        block_on(nvim.install_config_hook(info.channel_id)).expect("hook");
+        if round == 0 {
+            block_on(nvim.ui_attach(60, 16, &UiOptions::default())).unwrap();
+            // Loaded now, so later runs find it wrapped already.
+            lua(&nvim, "require('vim.lsp.util')");
+        } else {
+            block_on(nvim.ui_attach_shared(60, 16, &UiOptions::default(), info.version)).unwrap();
+        }
+        let config = count_notes(&rx, &[nvim_ui::CONFIG_NOTIFICATION], 300);
+        assert_eq!(config, [1], "round {round}: one config notification");
+        if round == 0 {
+            first = Some(hooked(&nvim));
+        }
+        if round < 2 {
+            nvim.ui_detach().unwrap();
+            drop((nvim, rx));
+        } else {
+            last = Some((nvim, rx));
+        }
+    }
+    let (nvim, rx) = last.unwrap();
+
+    // As many handlers per hooked event as after the first run, all in the
+    // hook's group, and its package loader once.
+    let (first, now) = (first.unwrap(), hooked(&nvim));
+    assert!(first.contains("CursorMoved = 1"), "{first}");
+    assert_eq!(now, first);
+
+    // A new buffer: one state notification, not one per run of the hook,
+    // and no handler left talking to a closed channel.
+    lua(&nvim, "vim.v.errmsg = '' vim.cmd('enew')");
+    let state = count_notes(&rx, &[nvim_ui::STATE_NOTIFICATION], 300);
+    assert_eq!(state, [1], "one state notification for one :enew");
+
+    // A hover float: reported once, to us.
+    lua(
+        &nvim,
+        "vim.lsp.util.open_floating_preview({ 'docs' }, 'markdown', {})",
+    );
+    let hover = count_notes(&rx, &[nvim_ui::HOVER_NOTIFICATION], 300);
+    assert_eq!(hover, [1], "one hover notification");
+
+    // The default mappings talk to this channel, not the first one's.
+    let zoom = if cfg!(target_os = "macos") {
+        "<D-0>"
+    } else {
+        "<C-0>"
+    };
+    nvim.send_input(zoom).unwrap();
+    let zooms = count_notes(&rx, &[nvim_ui::ZOOM_NOTIFICATION], 300);
+    assert_eq!(zooms, [1], "{zoom} zooms this window");
+    let err = lua(&nvim, "return vim.v.errmsg");
+    assert_eq!(err.as_str(), Some(""), "no errors from stale handlers");
+}

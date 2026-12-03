@@ -526,6 +526,15 @@ const CONFIG_HOOK_LUA: &str = r#"
 local chan, method, zoom_method, platform, state_method, view_method, ui_method, runtime, hover_method, shared, plugins_dir, environment = ...
 vim.g.neovim_gpui_running = 1
 
+-- This runs again on a Neovim it has run on before: `:connect` back to a
+-- server this app drew, or going back after a failed `:connect`. So every
+-- autocmd here goes in this group, cleared first, and what can't be undone
+-- (a wrapped function, a package loader) is added once and reads the
+-- current run's values from `hook`.
+local group = vim.api.nvim_create_augroup("neovim_gpui_hook", { clear = true })
+local hook = package.loaded["neovim_gpui._hook"] or {}
+package.loaded["neovim_gpui._hook"] = hook
+
 -- Hover docs, signature help and diagnostic floats all open through
 -- vim.lsp.util.open_floating_preview. Tell the GUI which windows those are,
 -- so it draws them in a smaller font, in a frame of its own (so Neovim's
@@ -539,17 +548,22 @@ local function hover_scale()
   local scale = type(hover) == "table" and tonumber(hover.font_scale) or 0.85
   return math.min(math.max(scale, 0.5), 1.5)
 end
+hook.hover_scale = hover_scale
+hook.report_hover = function(win, scale)
+  vim.rpcnotify(chan, hover_method, win, scale)
+end
 local function wrap_util(util)
   local open = util.open_floating_preview
-  if type(open) ~= "function" then return end
+  if hook.wrapped == util or type(open) ~= "function" then return end
+  hook.wrapped = util
   util.open_floating_preview = function(contents, syntax, opts, ...)
-    local scale = hover_scale()
+    local scale = hook.hover_scale()
     if not scale then return open(contents, syntax, opts, ...) end
     opts = vim.tbl_extend("force", opts or {}, { border = "none" })
     local buf, win = open(contents, syntax, opts, ...)
     if type(win) == "number" and vim.api.nvim_win_is_valid(win)
       and vim.api.nvim_win_get_config(win).relative ~= "" then
-      vim.rpcnotify(chan, hover_method, win, scale)
+      hook.report_hover(win, scale)
     end
     return buf, win
   end
@@ -582,19 +596,22 @@ end
 -- The bundled plugins (require("gpui.tasks") and so on), found after
 -- anything on 'runtimepath', so a copy of the user's own wins. A loader
 -- rather than a 'runtimepath' entry, which plugin managers often reset.
-if type(plugins_dir) == "string" then
-  table.insert(package.loaders, function(name)
-    if name ~= "gpui" and name:sub(1, 5) ~= "gpui." then
+hook.plugins_dir = plugins_dir
+if not hook.loader then
+  hook.loader = function(name)
+    local dir = hook.plugins_dir
+    if type(dir) ~= "string" or (name ~= "gpui" and name:sub(1, 5) ~= "gpui.") then
       return nil
     end
-    local rel = plugins_dir .. "/lua/" .. name:gsub("%.", "/")
+    local rel = dir .. "/lua/" .. name:gsub("%.", "/")
     for _, path in ipairs({ rel .. ".lua", rel .. "/init.lua" }) do
       if vim.uv.fs_stat(path) then
         return assert(loadfile(path))
       end
     end
     return "\n\tno bundled plugin '" .. rel .. ".lua'"
-  end)
+  end
+  table.insert(package.loaders, hook.loader)
 end
 local gui = require("neovim_gpui")
 gui._environment = environment
@@ -692,6 +709,7 @@ vim.api.nvim_create_autocmd({
   "WinScrolled", "CursorMoved", "CursorMovedI", "BufWinEnter", "WinEnter",
   "TextChanged", "TextChangedI", "OptionSet",
 }, {
+  group = group,
   callback = function()
     if not view_pending then
       view_pending = true
@@ -733,6 +751,7 @@ vim.api.nvim_create_autocmd({
   "VimEnter", "BufEnter", "BufWinEnter", "BufModifiedSet", "BufWritePost", "BufFilePost",
   "WinEnter", "TabEnter", "TabNew", "TabClosed", "DirChanged",
 }, {
+  group = group,
   callback = function()
     if not pending then
       pending = true
@@ -743,11 +762,13 @@ vim.api.nvim_create_autocmd({
 
 -- Shortcuts people expect from a GUI app. Each applies only where the user
 -- (or a plugin) hasn't mapped the key, and `default_mappings = false` in
--- g:neovim_gpui turns them all off.
+-- g:neovim_gpui turns them all off. One of ours from an earlier run of this
+-- hook is replaced, as it talks to the channel of that run.
 local function default_mappings()
   local function map(modes, lhs, rhs, desc)
     for _, mode in ipairs(modes) do
-      if vim.fn.maparg(lhs, mode) == "" then
+      local current = vim.fn.maparg(lhs, mode, false, true)
+      if vim.tbl_isempty(current) or (current.desc or ""):find("^neovim%-gpui: ") then
         -- <Plug> mappings need remapping; they also name the key in the
         -- tooltips of the buttons that do the same.
         local plug = type(rhs) == "string" and rhs:find("^<Plug>") ~= nil
@@ -877,7 +898,7 @@ if vim.v.vim_did_enter == 1 then
   vim.schedule(on_enter)
   vim.schedule(send_state)
 else
-  vim.api.nvim_create_autocmd("VimEnter", { once = true, callback = on_enter })
+  vim.api.nvim_create_autocmd("VimEnter", { group = group, once = true, callback = on_enter })
 end
 "#;
 
