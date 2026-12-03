@@ -1,13 +1,13 @@
 name: Bump version
 
-# Once a day (09:30 UTC, 06:00 in Newfoundland) this raises the minor
-# version, if main has changed since the last release: it sets it in
-# crates/app/Cargo.toml, commits that to main, tags it (v0.2.0) and runs the
-# Release workflow for the tag, which builds every platform and publishes the
-# GitHub release. A day with no new commits on main (the workflow's own
-# version bumps don't count) is skipped. Actions > Bump version > Run workflow
-# releases straight away, with a patch, minor, major or exact version, whether
-# or not main has changed.
+# Once a day, at 09:30 UTC (06:00 Newfoundland standard time, 07:00 in
+# summer), this raises the minor version if main has changed since the last
+# release: it sets it in crates/app/Cargo.toml, commits that to main, tags it
+# (v0.2.0) and runs the Release workflow for the tag, which builds every
+# platform and publishes the GitHub release. A day with no new commits on main
+# (the workflow's own version bumps don't count) is skipped. Actions > Bump
+# version > Run workflow releases straight away, with a patch, minor, major or
+# exact version, whether or not main has changed.
 #
 # Runs share one queue, so a manual run and the daily one never cut a release
 # at the same time. The bump commit is pushed with the workflow's token, which
@@ -48,11 +48,14 @@ jobs:
       - name: Bump, commit, tag and push
         id: bump
         env:
+          # The author of the version bumps, which the daily run doesn't count
+          # as changes.
+          BOT: github-actions[bot]
           # Empty on the daily run, which raises the minor version.
           BUMP: ${{ inputs.bump || 'minor' }}
           EXACT: ${{ inputs.version }}
         run: |
-          git config user.name "github-actions[bot]"
+          git config user.name "$BOT"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           # Another push can land on main while this runs; start again from
           # the new main when the push is refused.
@@ -63,7 +66,7 @@ jobs:
             # the version bumps this workflow commits aren't new.
             if [ "${{ github.event_name }}" = schedule ] &&
                latest=$(git describe --tags --abbrev=0 --match 'v*' HEAD 2> /dev/null); then
-              changes=$(git log --format=%an "$latest..HEAD" | grep -cvxF 'github-actions[bot]' || true)
+              changes=$(git log --format=%an "$latest..HEAD" | grep -cvxF "$BOT" || true)
               if [ "$changes" -eq 0 ]; then
                 echo "main has no changes since $latest; nothing to release"
                 exit 0

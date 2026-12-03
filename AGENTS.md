@@ -64,13 +64,14 @@ there, not in the PNGs).
 
 ## Releasing
 
-Releases are cut once a day, at 09:30 UTC (06:00 in Newfoundland), when
-`main` has changed since the last `v*` tag: the Bump version workflow raises
-the minor version in `crates/app/Cargo.toml`, commits it to `main` (so pull
-before your next push), tags it and runs the Release workflow, which builds
-every platform, starts each build against a real Neovim, and publishes a
-GitHub release with checksums. Days with no new commits (the workflow's own
-version bumps don't count) make no release. To release straight away, or for
-a patch, major or exact version, run Bump version by hand (Actions > Bump
-version > Run workflow). Pushing a `v*` tag yourself releases without a bump;
-running Release by hand only builds the files.
+Releases are cut once a day, at 09:30 UTC (06:00 Newfoundland standard time,
+07:00 in summer), when `main` has changed since the last `v*` tag: the Bump
+version workflow raises the minor version in `crates/app/Cargo.toml`,
+commits it to `main` (so pull before your next push), tags it and runs the
+Release workflow, which builds every platform, starts each build against a
+real Neovim, and publishes a GitHub release with checksums. Days with no new
+commits (the workflow's own version bumps don't count) make no release. To
+release straight away, or for a patch, major or exact version, run Bump
+version by hand (Actions > Bump version > Run workflow). Pushing a `v*` tag
+yourself releases without a bump; running Release by hand only builds the
+files.
