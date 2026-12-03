@@ -94,8 +94,33 @@ impl MeasuredList {
         }
 
         let top = self.state.logical_scroll_top();
-        let top_key = self.rows.get(top.item_ix).map(|r| r.key.clone());
         let diff = diff(&self.rows, &rows);
+        // Where the row at the top went or, if it's gone, the next row
+        // after it that's still here.
+        let new_at: HashMap<&str, usize> = rows
+            .iter()
+            .enumerate()
+            .map(|(i, r)| (r.key.as_str(), i))
+            .collect();
+        let top_row = self
+            .rows
+            .get(top.item_ix)
+            .map(|r| new_at.get(r.key.as_str()));
+        let want = match top_row {
+            Some(Some(&item_ix)) => ListOffset {
+                item_ix,
+                offset_in_item: top.offset_in_item,
+            },
+            _ => ListOffset {
+                item_ix: self
+                    .rows
+                    .iter()
+                    .skip(top.item_ix)
+                    .find_map(|r| new_at.get(r.key.as_str()).copied())
+                    .unwrap_or(rows.len()),
+                offset_in_item: px(0.),
+            },
+        };
         // From the end, so each hunk's place is still as it was.
         for hunk in diff.hunks.iter().rev() {
             self.state.splice(hunk.old.clone(), hunk.new.len());
@@ -108,16 +133,6 @@ impl MeasuredList {
         // does, and it measures only the ones not measured yet.
         self.state.remeasure_items(0..0);
 
-        let want = match top_key.and_then(|k| rows.iter().position(|r| r.key == k)) {
-            Some(item_ix) => ListOffset {
-                item_ix,
-                offset_in_item: top.offset_in_item,
-            },
-            None => ListOffset {
-                item_ix: top.item_ix.min(rows.len()),
-                offset_in_item: px(0.),
-            },
-        };
         if self.state.logical_scroll_top() != want {
             self.state.scroll_to(want);
         }
@@ -432,6 +447,22 @@ mod tests {
         assert_eq!(f.top_key(), "r50");
         let (got, want) = f.heights();
         assert_eq!(got, want);
+    }
+
+    #[gpui::test]
+    fn the_top_row_gone_the_next_one_left_is_at_the_top(cx: &mut TestAppContext) {
+        let mut f = Fixture::new(cx, items(300));
+        f.list.borrow().state.scroll_to(ListOffset {
+            item_ix: 50,
+            offset_in_item: px(0.),
+        });
+        f.ordinary();
+        let mut next = items(300);
+        next.drain(45..53);
+        next.insert(0, item("new", "xx"));
+        f.apply(Change::Set(next));
+        f.frame();
+        assert_eq!(f.top_key(), "r53");
     }
 
     #[gpui::test]
