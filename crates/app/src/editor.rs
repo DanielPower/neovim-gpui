@@ -509,6 +509,7 @@ impl Editor {
         self.nvim = None;
         self.resizes.new_session();
         self.ui = UiState::new();
+        self.messages.reset();
         self._io_task = Some(
             cx.spawn_in(window, async move |this, cx| match start.await {
                 Ok(Started {

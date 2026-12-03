@@ -21,6 +21,12 @@ const MAX_EXTRA_LINES: u32 = 10;
 
 /// The editor's message state, other than the messages themselves (those
 /// are in `UiState::messages`).
+///
+/// Part of it belongs to the attached Neovim and goes with it on a
+/// reattach ([`Messages::reset`]): `timed` and `skipped_prompt` hold
+/// message serials, which a new Neovim starts over. The rest belongs to the
+/// window and stays: `hits` (where the panels were drawn) and `inset`
+/// (shared with the workspace).
 pub struct Messages {
     /// Messages that already have a dismiss timer, by serial.
     timed: HashSet<u64>,
@@ -67,12 +73,12 @@ pub fn dismiss_delay(message: &Message) -> Option<Duration> {
 impl Messages {
     /// Forget the old Neovim's messages when another one attaches: its
     /// serials start over, so a new message mustn't be taken for one that
-    /// already has a timer. The panels' bounds and the inset are about the
-    /// window rather than the Neovim, and stay. So does `skipped_prompt`,
-    /// as it always has: a new Neovim's first error prompt whose newest
-    /// serial matches the last one answered isn't answered for the user.
+    /// already has a timer, nor a new error prompt for one already
+    /// answered (#153). The panels' bounds and the inset are about the
+    /// window rather than the Neovim, and stay.
     pub fn reset(&mut self) {
         self.timed.clear();
+        self.skipped_prompt = None;
     }
 
     /// Start a timer for each message in `messages` that should go away
@@ -364,6 +370,27 @@ mod tests {
         assert!(!messages.answer_error_prompt(&ui));
         // Back to the prompt: these errors weren't answered yet.
         ui.cmdlines.get_mut(&1).unwrap().prompt = "Press any key".into();
+        assert!(messages.answer_error_prompt(&ui));
+    }
+
+    #[test]
+    fn reattaching_answers_the_new_prompt() {
+        let mut ui = UiState::new();
+        ui.cmdlines.insert(
+            1,
+            Cmdline {
+                prompt: "Press any key to continue".into(),
+                ..Default::default()
+            },
+        );
+        ui.messages = vec![message(1, "emsg", "E37"), message(2, "emsg", "E162")];
+        let mut messages = Messages::default();
+        assert!(messages.answer_error_prompt(&ui));
+        assert!(!messages.answer_error_prompt(&ui));
+
+        messages.reset();
+        // The new Neovim's serials start over, and its prompt has the same
+        // newest serial as the one answered before.
         assert!(messages.answer_error_prompt(&ui));
     }
 }
