@@ -3024,7 +3024,7 @@ dependencies = [
 
 [[package]]
 name = "neovim-gpui"
-version = "0.32.0"
+version = "0.33.0"
 dependencies = [
  "anyhow",
  "async-channel",
