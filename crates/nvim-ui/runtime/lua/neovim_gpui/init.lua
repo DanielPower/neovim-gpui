@@ -2260,7 +2260,7 @@ end
 
 --- Log models: drop all the lines.
 function Model:clear()
-  self._sent, self._nl = 0, true
+  self._sent, self._nl, self._carry = 0, true, nil
   self:_unhold()
   change(self, { k = "log_clear" })
 end
@@ -2274,10 +2274,34 @@ local function human_bytes(n)
   return n .. " bytes"
 end
 
+-- Text for the window, which needs whole UTF-8 characters: one cut off at
+-- the end (output arrives in pieces, cut anywhere) waits for its rest.
+local function log_change(m, text)
+  if m._carry then
+    text, m._carry = m._carry .. text, nil
+  end
+  local n = #text
+  for i = n, math.max(1, n - 2), -1 do
+    local b = text:byte(i)
+    if b < 0x80 then
+      break
+    elseif b >= 0xC0 then
+      local need = b >= 0xF0 and 4 or b >= 0xE0 and 3 or 2
+      if n - i + 1 < need then
+        m._carry, text = text:sub(i), text:sub(1, i - 1)
+      end
+      break
+    end
+  end
+  if text ~= "" then
+    change(m, { k = "log", text = text })
+  end
+end
+
 function Model:_log_send(text)
   self._sent = self._sent + #text
   self._nl = text:sub(-1) == "\n"
-  change(self, { k = "log", text = text })
+  log_change(self, text)
 end
 
 function Model:_log_append(text)
@@ -2370,6 +2394,9 @@ function Model:flush()
   local skipped = h.total - #tail
   local out = {}
   if skipped > 0 then
+    -- Not the rest of a character that was skipped.
+    local whole = tail:gsub("^[\128-\191]+", "")
+    skipped, tail, self._carry = skipped + #tail - #whole, whole, nil
     out[#out + 1] = (self._nl and "" or "\n")
       .. "\27[0m\27[2m\u{2026} "
       .. human_bytes(skipped)
@@ -2379,7 +2406,7 @@ function Model:flush()
   local text = table.concat(out)
   self._sent = self._sent + #text
   self._nl = text:sub(-1) == "\n"
-  change(self, { k = "log", text = text })
+  log_change(self, text)
   h.parts, h.bytes, h.total, h.shown = {}, 0, 0, vim.uv.now()
 end
 

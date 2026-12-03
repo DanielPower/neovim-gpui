@@ -2,13 +2,15 @@
 --
 -- What it takes care of, so each plugin doesn't have to:
 --
--- * Output is read in the background and handed to the plugin in batches,
---   at most TURN bytes per event loop turn, each batch from a timer, so the
---   GUI's own requests (a Stop click) get in between batches however much
---   output is waiting. (A callback that schedules itself again with
---   vim.schedule never lets them in: Neovim runs scheduled callbacks until
---   there are none left.) Past HIGH bytes waiting, reading pauses, so the
---   program waits for us instead of filling Neovim's memory.
+-- * Output is read in the background and handed to the plugin in pieces
+--   of PIECE bytes, until SLICE has passed or TURN bytes have gone in one
+--   event loop turn, each batch from a timer, so typing and the GUI's own
+--   requests (a Stop click) get in between batches however much output is
+--   waiting and however slow the plugin is with it. (A callback that
+--   schedules itself again with vim.schedule never lets them in: Neovim
+--   runs scheduled callbacks until there are none left.) Past HIGH bytes
+--   waiting, reading pauses, so the program waits for us instead of
+--   filling Neovim's memory.
 -- * stdout and stderr have a line buffer each, so their lines never join.
 -- * Stopping signals the whole process tree: every descendant found by
 --   parent pid, whatever its process group, and the group too. They're
@@ -22,7 +24,9 @@ local M = {}
 local api, uv = vim.api, vim.uv
 local is_win = vim.fn.has("win32") == 1
 
-local TURN = 256 * 1024 -- bytes handed to the plugin per loop turn
+local TURN = 256 * 1024 -- at most this many bytes handed over per loop turn
+local SLICE = 8 * 1e6 -- and handing over stops once a turn has taken this (ns)
+local PIECE = 16 * 1024 -- bytes per call to on_output, between the checks
 local HIGH = 1024 * 1024 -- waiting bytes past which reading pauses
 local LOW = 256 * 1024 -- and below which it starts again
 local LINE_MAX = 1024 * 1024 -- a longer line is cut here
@@ -338,52 +342,109 @@ local function lines(job, s, text, last)
   end
 end
 
--- One turn's share of what's waiting.
+-- Hand one run of one stream's output to the log and the plugin.
+local function deliver(job, s, text)
+  if job.log then
+    -- Two pipes merged after the fact: when the other stream takes over
+    -- in the middle of a line, it starts a line of its own.
+    local logged = text
+    if job.log_stream and job.log_stream ~= s and not job.log_bol then
+      logged = "\n" .. text
+    end
+    job.log:append(logged)
+    job.log_stream, job.log_bol = s, text:sub(-1) == "\n"
+  end
+  call(job.on_output, text, s)
+  if job.on_line and not job.stopped then
+    lines(job, s, text, false)
+  end
+end
+
+-- Where to cut a chunk to fit `room` bytes: after its last newline that
+-- fits, or failing that not inside a UTF-8 character or a CSI escape, so
+-- each piece is text a consumer can use on its own (the GUI drops a log
+-- append that isn't valid UTF-8). 0: nothing fits.
+local function cut_at(data, room)
+  for at = room, math.max(1, room - 4096), -1 do
+    if data:byte(at) == 10 then
+      return at
+    end
+  end
+  local cut = room
+  -- Not before a continuation byte (0x80-0xBF): back to the lead byte.
+  while cut > 0 and cut > room - 4 do
+    local b = data:byte(cut + 1)
+    if not b or b < 0x80 or b > 0xBF then
+      break
+    end
+    cut = cut - 1
+  end
+  -- Not inside an escape: one that starts near the end and isn't complete
+  -- by the cut waits for the next piece.
+  local from = math.max(1, cut - 64)
+  local esc
+  local at = data:find("\27", from, true)
+  while at and at <= cut do
+    esc = at
+    at = data:find("\27", at + 1, true)
+  end
+  if esc then
+    local _, e = data:find("^\27%[[0-?]*[ -/]*[@-~]", esc)
+    if data:byte(esc + 1) == 91 and (not e or e > cut) or esc == cut then
+      cut = esc - 1
+    end
+  end
+  return cut
+end
+
+-- One turn's share of what's waiting: pieces of at most PIECE bytes, one
+-- after another until SLICE has passed or TURN bytes have gone, so each
+-- turn is short however slow the plugin's callbacks are per byte. The
+-- rest waits for the next turn.
 local function drain(job)
   job.armed = false
   if job.done then
     return
   end
-  local q, budget = job.q, TURN
-  local segs = {} -- { stream, text } runs of one stream, in order
-  local i = job.head
-  while i < job.tail and budget > 0 and not job.stopped do
-    local s, data = q[i], q[i + 1]
-    q[i], q[i + 1] = nil, nil
-    i = i + 2
-    budget = budget - #data
-    job.waiting = job.waiting - #data
-    local last = segs[#segs]
-    if last and last[1] == s then
-      last[#last + 1] = data
-    else
-      segs[#segs + 1] = { s, data }
+  local start, sent = uv.hrtime(), 0
+  while job.head < job.tail and not job.stopped do
+    -- Read again each time: a callback that waits (vim.wait) lets a turn
+    -- run inside it, which may have drained some.
+    local q, i = job.q, job.head
+    -- The next piece: whole chunks of one stream, and the front of a chunk
+    -- that would take it past PIECE (its rest stays at the head).
+    local s = q[i]
+    local parts, size = {}, 0
+    while i < job.tail and q[i] == s and size < PIECE do
+      local data = q[i + 1]
+      local room = PIECE - size
+      if #data > room then
+        local cut = cut_at(data, room)
+        if cut == 0 and size > 0 then
+          break -- this piece ends before the chunk
+        end
+        cut = math.max(cut, 1)
+        parts[#parts + 1] = data:sub(1, cut)
+        q[i + 1] = data:sub(cut + 1)
+        size = size + cut
+        break
+      else
+        parts[#parts + 1] = data
+        size = size + #data
+        q[i], q[i + 1] = nil, nil
+        i = i + 2
+      end
     end
-  end
-  job.head = i
-  if i > job.tail then
-    job.q, job.head, job.tail = {}, 1, 0
-  end
-  for _, seg in ipairs(segs) do
-    if job.stopped then
+    job.head = i
+    job.waiting = job.waiting - size
+    sent = sent + size
+    deliver(job, s, #parts == 1 and parts[1] or table.concat(parts))
+    if sent >= TURN or uv.hrtime() - start >= SLICE then
       break
     end
-    local s = seg[1]
-    local text = #seg == 2 and seg[2] or table.concat(seg, "", 2)
-    local seg_text = text
-    if job.log then
-      -- Two pipes merged after the fact: when the other stream takes over
-      -- in the middle of a line, it starts a line of its own.
-      if job.log_stream and job.log_stream ~= s and not job.log_bol then
-        text = "\n" .. text
-      end
-      job.log:append(text)
-      job.log_stream, job.log_bol = s, text:sub(-1) == "\n"
-    end
-    call(job.on_output, seg_text, s)
-    if job.on_line and not job.stopped then
-      lines(job, s, seg_text, false)
-    end
+  end
+  if not job.stopped and job.head > job.tail then
+    job.q, job.head, job.tail = {}, 1, 0
   end
   if job.paused and job.waiting < LOW then
     job.paused = false
