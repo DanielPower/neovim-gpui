@@ -16,12 +16,9 @@ if vim.fn.has("win32") == 1 then
 end
 
 local failures = 0
-local function test(name, fn)
-  local ok, err = xpcall(fn, debug.traceback)
-  if not ok then
-    failures = failures + 1
-    io.stderr:write("FAIL " .. name .. "\n" .. tostring(err) .. "\n")
-  end
+local function fail(name, err)
+  failures = failures + 1
+  io.stderr:write("FAIL " .. name .. "\n" .. tostring(err) .. "\n")
 end
 
 local function eq(a, b, what)
@@ -48,6 +45,59 @@ local function detached(script)
   local file = vim.fn.tempname()
   vim.fn.writefile(vim.split(script, "\n"), file)
   return "perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' sh " .. file
+end
+
+-- Every job a test starts, so it can be checked once the test ends.
+local started = {}
+local run = gui.run
+gui.run = function(...)
+  local job = run(...)
+  started[#started + 1] = job
+  return job
+end
+
+-- What of a job is still running: its own process and the descendants
+-- found when it was stopped.
+local function remains(job)
+  local pids = {}
+  if job.pid and running(job.pid) then
+    pids[#pids + 1] = job.pid
+  end
+  for pid in pairs(job.pids or {}) do
+    if pid ~= job.pid and running(pid) then
+      pids[#pids + 1] = pid
+    end
+  end
+  return pids
+end
+
+-- Each test ends with its jobs finished and their processes gone. A job
+-- it stopped still waits for its SIGKILL timer (3 s by default) when
+-- there's nothing left to kill, and quitting would count it (the quit
+-- test would wait QUIT_WAIT for it), so that goes too: with nothing
+-- running, _on_leave just drops it. A test that leaves anything running
+-- fails here, and what it left is stopped.
+local function test(name, fn)
+  started = {}
+  local ok, err = xpcall(fn, debug.traceback)
+  if not ok then
+    fail(name, err)
+  end
+  vim.wait(2000, function()
+    return vim.iter(started):all(function(job)
+      return job.done and #remains(job) == 0
+    end)
+  end, 10)
+  local left = {}
+  for _, job in ipairs(started) do
+    if not job.done or #remains(job) > 0 then
+      left[#left + 1] = { cmd = job.cmd, done = job.done == true, pids = remains(job) }
+    end
+  end
+  process._on_leave()
+  if ok and #left > 0 then
+    fail(name, "left jobs running: " .. vim.inspect(left))
+  end
 end
 
 local function read_pid(file)
@@ -327,6 +377,8 @@ test("in the log, a stream taking over mid-line starts a line", function()
 end)
 
 test("quitting stops everything, and SIGKILLs it before Neovim exits", function()
+  -- Only its own job: another's grace would set how long quitting waits.
+  eq(#process._live(), 0, "nothing running from earlier tests")
   local pidfile = vim.fn.tempname()
   local job = gui.run({
     "sh",
@@ -345,6 +397,7 @@ test("quitting stops everything, and SIGKILLs it before Neovim exits", function(
   end)
   check(not running(root), "the job is gone")
   check(not running(pid), "and its stubborn grandchild")
+  check(job:wait(1000), "and it finished")
 end)
 
 test("a log's budget: a burst within it is sent whole, a new burst after a pause gets it again", function()
