@@ -132,9 +132,10 @@ These are added only where you haven't mapped the key; `:map <D-b>` shows
 what one runs. In a dock, `?` lists its keys.
 
 CTRL-W h, j or l at the edge of your windows moves into the dock that way
-(the bottom dock is below); CTRL-W h, k or l, CTRL-W p or <Esc> moves back,
-and CTRL-W c closes the dock. In the terminal panel this works while you
-type too: CTRL-W . sends CTRL-W to the shell.
+(the bottom dock is below), from Visual mode too, keeping the selection;
+CTRL-W h, k or l, CTRL-W p or <Esc> moves back, and CTRL-W c closes the
+dock. In the terminal panel this works while you type too: CTRL-W . sends
+CTRL-W to the shell.
 
 ==============================================================================
 6. Buffer tabs                                             *neovim-gpui-tabs*

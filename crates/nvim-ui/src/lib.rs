@@ -766,7 +766,7 @@ local function default_mappings()
   end
   local all = { "n", "v", "i", "c", "t" }
   -- <C-w> and a direction carries on into the docks at the edge of
-  -- Neovim's windows (see gui.wincmd).
+  -- Neovim's windows (see gui.wincmd), from Normal and Visual mode.
   for dir, keys in pairs({
     h = { "h", "<C-h>", "<Left>" },
     j = { "j", "<C-j>", "<Down>" },
@@ -774,7 +774,7 @@ local function default_mappings()
     l = { "l", "<C-l>", "<Right>" },
   }) do
     for _, key in ipairs(keys) do
-      map({ "n" }, "<C-w>" .. key, function() gui.wincmd(dir) end, "window " .. dir .. ", or the dock that way")
+      map({ "n", "x" }, "<C-w>" .. key, function() gui.wincmd(dir) end, "window " .. dir .. ", or the dock that way")
     end
   end
   -- And from the terminal panel in Terminal mode (`<C-w>.` sends <C-w>).

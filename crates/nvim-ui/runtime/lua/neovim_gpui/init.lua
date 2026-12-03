@@ -1333,11 +1333,20 @@ vim.api.nvim_create_autocmd("WinEnter", {
 --- The GUI maps <C-w>h/j/k/l (and <C-w><C-h>, <C-w><Left>, ...) to this
 --- unless you've mapped them; call it from your own mappings
 --- (`<C-h>` = `function() gui.wincmd("h") end`) to keep the docks in reach.
+--- From Visual mode, going into a dock keeps the selection (as a click
+--- does, so the agent panel still has it); anything else ends Visual mode
+--- first, as Neovim's own v_CTRL-W does.
 function M.wincmd(dir)
   local count = vim.v.count1
   local win = vim.api.nvim_get_current_win()
+  local function end_visual()
+    if vim.fn.mode():find("^[vV\22]") then
+      vim.cmd("normal! \27")
+    end
+  end
   local owner = view_owner(win)
   if owner then
+    end_visual()
     M._send({ op = "wincmd", dir = dir, widget = owner.id })
     return
   end
@@ -1346,6 +1355,7 @@ function M.wincmd(dir)
     M._send({ op = "wincmd", dir = dir })
     return
   end
+  end_visual()
   vim.cmd(count .. "wincmd " .. dir)
 end
 
