@@ -2,7 +2,6 @@
 //! [`UiState`], and paints that state with GPUI.
 
 use std::cell::Cell;
-use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -34,6 +33,7 @@ use crate::renderer::{
     build_frame, build_grid_frame, hover_metrics, tabline_height,
 };
 use crate::scrolling::{Opacity, Scrolling, wheel_distance};
+use crate::sizing::{HOLD_FOR_LAYOUT, Resize, Sizing};
 
 /// The smallest font zooming out goes to, in points.
 const MIN_FONT_SIZE: f32 = 6.0;
@@ -250,19 +250,11 @@ pub struct Editor {
     hover_metrics: Vec<(f32, Metrics)>,
     /// Where each grid was drawn in the last frame, bottom to top.
     grid_boxes: Vec<GridBox>,
-    /// The grid size we last asked Neovim for, so we only send changes.
-    requested_size: (u64, u64),
-    /// Keeps to one resize request in flight (see `sync_size`).
-    resizes: Resizes,
+    /// The grid sizes asked of Neovim, resizes in flight and the hold on
+    /// the last frame while Neovim lays its windows out again.
+    sizing: Sizing,
     /// The room made for buffer tab strips in the last frame.
     strips: Strips,
-    /// While Neovim lays its windows out again for a new number of strip
-    /// bands (a split above or below another), the last frame is shown
-    /// instead of one with no room for the new strip, until this deadline.
-    hold_until: Option<Instant>,
-    /// Neovim was attached before the window was laid out (a [`Prestart`]):
-    /// hold its first screen until it's the size the window asks for.
-    hold_first_screen: bool,
     last_frame: Option<Rc<Frame>>,
     focus_handle: FocusHandle,
     /// Uncommitted IME composition text.
@@ -294,8 +286,6 @@ pub struct Editor {
     cursor_on: bool,
     /// How many redraws Neovim has finished (`flush`).
     flushes: u64,
-    /// The size last asked for each external window's grid.
-    external_sizes: HashMap<GridId, (u64, u64)>,
     /// The GUI's side of Neovim's mouse menu.
     mouse_menu: MouseMenuState,
     _io_task: Option<gpui::Task<()>>,
@@ -425,7 +415,6 @@ impl Editor {
             focused: true,
             cursor_on: true,
             flushes: 0,
-            external_sizes: HashMap::new(),
             blink: Blink::new(Instant::now()),
             buffer_state: BufferState::default(),
             shown_title: None,
@@ -436,11 +425,8 @@ impl Editor {
             metrics,
             hover_metrics: Vec::new(),
             grid_boxes: Vec::new(),
-            requested_size: started.as_ref().map_or(initial_size, |(size, _)| *size),
-            resizes: Resizes::default(),
+            sizing: Sizing::new(started.as_ref().map_or(initial_size, |(size, _)| *size)),
             strips: Strips::none(),
-            hold_until: None,
-            hold_first_screen: false,
             last_frame: None,
             focus_handle,
             preedit: None,
@@ -474,7 +460,7 @@ impl Editor {
     fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let task = cx
             .background_executor()
-            .spawn(start_neovim(self.config.clone(), self.requested_size));
+            .spawn(start_neovim(self.config.clone(), self.sizing.requested()));
         self.take_over(task, window, cx);
     }
 
@@ -488,7 +474,7 @@ impl Editor {
         self.error = None;
         self.attached = false;
         self.nvim = None;
-        self.resizes.new_session();
+        self.sizing.new_session();
         self.ui = UiState::new();
         self.messages.reset();
         self._io_task = Some(
@@ -1477,15 +1463,11 @@ impl Editor {
 
     /// Ask Neovim to make an external window's grid fit `area`.
     pub fn fit_external(&mut self, grid: GridId, area: gpui::Size<Pixels>, cx: &mut Context<Self>) {
-        let (cols, rows) = self.metrics.grid_size(area);
-        let size = (cols.max(1), rows.max(1));
-        // Asked already (Neovim may not have caught up yet): don't ask again.
-        if self.external_sizes.get(&grid) == Some(&size) {
+        let cells = self.metrics.grid_size(area);
+        let grids = &self.ui.grids;
+        let Some(size) = self.sizing.external(grid, cells, |g| grids.contains_key(g)) else {
             return;
-        }
-        self.external_sizes
-            .retain(|g, _| self.ui.grids.contains_key(g));
-        self.external_sizes.insert(grid, size);
+        };
         let Some(nvim) = self.nvim() else { return };
         cx.background_spawn(async move {
             if let Err(err) = nvim.ui_try_resize_grid(grid, size.0, size.1).await {
@@ -1576,11 +1558,8 @@ impl Editor {
         // Until Neovim has drawn its first screen (after the user's config)
         // it has no windows, so no strip bands, and resizing for that would
         // only be undone once they arrive.
-        if !self.attached || !self.has_screen() || size == self.requested_size {
-            return;
-        }
-        self.requested_size = size;
-        if let Some(resize) = self.resizes.send(size) {
+        let ready = self.attached && self.has_screen();
+        if let Some(resize) = self.sizing.want(size, ready) {
             self.send_resize(resize, cx);
         }
     }
@@ -1590,7 +1569,7 @@ impl Editor {
     /// every frame, and each resize makes Neovim redraw every grid.
     fn send_resize(&mut self, resize: Resize, cx: &mut Context<Self>) {
         let Some(nvim) = self.nvim.clone() else {
-            self.resizes.done(resize.session, None);
+            self.sizing.answered(resize, false);
             return;
         };
         let size = resize.size;
@@ -1599,68 +1578,13 @@ impl Editor {
                 log::warn!("resize to {}x{} failed: {err}", size.0, size.1);
             }
             this.update(cx, |editor, cx| {
-                let wanted = editor.attached.then_some(editor.requested_size);
-                if let Some(next) = editor.resizes.done(resize.session, wanted) {
+                if let Some(next) = editor.sizing.answered(resize, editor.attached) {
                     editor.send_resize(next, cx);
                 }
             })
             .ok();
         })
         .detach();
-    }
-}
-
-/// Keeps to one `nvim_ui_try_resize` in flight, sending the latest wanted
-/// size when it's answered if that has changed since, so the final size
-/// always gets there.
-#[derive(Debug, Default)]
-struct Resizes {
-    /// The size asked for and not answered yet.
-    in_flight: Option<(u64, u64)>,
-    /// Counts the Neovim sessions the window has had. A request belongs to
-    /// the session it was sent in, so one a Neovim we've left never answers
-    /// (it hangs after `:connect`) doesn't hold up the next one's.
-    session: u64,
-}
-
-/// A `nvim_ui_try_resize` to send, and the session it's for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Resize {
-    size: (u64, u64),
-    session: u64,
-}
-
-impl Resizes {
-    /// The size to ask for now that `wanted` is wanted: none while another
-    /// request is in flight.
-    fn send(&mut self, wanted: (u64, u64)) -> Option<Resize> {
-        if self.in_flight.is_some() {
-            return None;
-        }
-        self.in_flight = Some(wanted);
-        Some(Resize {
-            size: wanted,
-            session: self.session,
-        })
-    }
-
-    /// The request in flight in `session` was answered: the size to ask
-    /// for next, if the size `wanted` now (none when detached) isn't the
-    /// one just sent. An answer from an earlier session changes nothing.
-    fn done(&mut self, session: u64, wanted: Option<(u64, u64)>) -> Option<Resize> {
-        if session != self.session {
-            return None;
-        }
-        let sent = self.in_flight.take();
-        let wanted = wanted.filter(|w| sent != Some(*w))?;
-        self.send(wanted)
-    }
-
-    /// The window moved to another Neovim: forget the request the last
-    /// one hasn't answered.
-    fn new_session(&mut self) {
-        self.session += 1;
-        self.in_flight = None;
     }
 }
 
@@ -1767,7 +1691,7 @@ async fn run(
             Ended::Connect { addr, back } => {
                 // Switch only once the new Neovim is attached: a typo, or a
                 // server that isn't up yet, leaves us where we were (#99).
-                let Ok(size) = this.update(cx, |editor, _| editor.requested_size) else {
+                let Ok(size) = this.update(cx, |editor, _| editor.sizing.requested()) else {
                     return;
                 };
                 log::info!("attaching to the Neovim at {addr}");
@@ -1805,14 +1729,14 @@ async fn run(
         let Ok(next_size) = this.update(cx, |editor, cx| {
             editor.nvim = Some(next.clone());
             editor.attached = false;
-            // The new Neovim attaches at `requested_size`; resizes from
-            // here on go to it, whatever the last one left in flight.
-            editor.resizes.new_session();
+            // The new Neovim attaches at the size last asked for; resizes
+            // from here on go to it, whatever the last one left in flight.
+            editor.sizing.new_session();
             editor.ui = UiState::new();
             editor.messages.reset();
             cx.emit(EditorEvent::Reattaching);
             cx.notify();
-            editor.requested_size
+            editor.sizing.requested()
         }) else {
             return;
         };
@@ -1935,7 +1859,7 @@ async fn session(
                     // Neovim was sized before the window was laid out (and
                     // the user's 'guifont' changes the cell size): don't
                     // draw its first screen at the wrong size.
-                    editor.hold_first_screen = early;
+                    editor.sizing.hold_first_screen(early);
                     cx.emit(EditorEvent::Attached);
                 }
                 Err(err) => {
@@ -2070,8 +1994,7 @@ impl Render for Editor {
         } else {
             px(0.)
         };
-        if self.hold_first_screen && self.has_screen() {
-            self.hold_first_screen = false;
+        if self.sizing.first_screen(self.has_screen()) {
             self.hold_for_layout(cx);
         }
         let strips = Strips::new(&self.ui, strip_height);
@@ -2088,13 +2011,12 @@ impl Render for Editor {
             .grids
             .get(&GLOBAL_GRID)
             .map(|g| (g.width as u64, g.height as u64));
-        if self.hold_until.is_some_and(|t| Instant::now() < t)
-            && neovim_size != Some(self.requested_size)
+        if self.sizing.holding(neovim_size, Instant::now())
             && let Some(frame) = self.last_frame.clone()
         {
             return self.frame_view(frame, window, cx);
         }
-        self.hold_until = None;
+        self.sizing.end_hold();
         self.schedule_message_dismissal(cx);
 
         let animating = self
@@ -2170,19 +2092,14 @@ impl Render for Editor {
     }
 }
 
-/// How long to wait for Neovim to lay its windows out again at the size
-/// asked for, before drawing what it has.
-const HOLD_FOR_LAYOUT: Duration = Duration::from_millis(150);
-
 impl Editor {
     /// Keep showing the last frame until Neovim's grid is the size asked
     /// for, for up to [`HOLD_FOR_LAYOUT`], rather than draw it laid out for
     /// another size and then reflow it.
     fn hold_for_layout(&mut self, cx: &mut Context<Self>) {
-        if self.last_frame.is_none() {
+        if !self.sizing.hold(self.last_frame.is_some(), Instant::now()) {
             return;
         }
-        self.hold_until = Some(Instant::now() + HOLD_FOR_LAYOUT);
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(HOLD_FOR_LAYOUT).await;
             this.update(cx, |_, cx| cx.notify()).ok();
@@ -2536,7 +2453,7 @@ impl EntityInputHandler for Editor {
 
 #[cfg(test)]
 mod tests {
-    use super::{Resize, Resizes, StartError};
+    use super::StartError;
 
     #[test]
     fn install_advice_is_only_for_a_neovim_that_wont_start() {
@@ -2549,55 +2466,5 @@ mod tests {
         assert!(StartError::from(missing).install_advice);
         // A server that isn't there (#99): installing Neovim won't help.
         assert!(!StartError::unreachable("Couldn't connect to /tmp/typo.sock").install_advice);
-    }
-
-    fn sizes(r: Option<Resize>) -> Option<(u64, u64)> {
-        r.map(|r| r.size)
-    }
-
-    #[test]
-    fn resizes_keep_one_in_flight_and_send_the_last_size() {
-        let mut r = Resizes::default();
-        assert_eq!(sizes(r.send((80, 24))), Some((80, 24)));
-        // A drag while the first is in flight sends nothing yet.
-        assert_eq!(r.send((81, 24)), None);
-        assert_eq!(r.send((82, 25)), None);
-        // When it's answered, only the latest size goes.
-        assert_eq!(sizes(r.done(0, Some((82, 25)))), Some((82, 25)));
-        // Nothing more once Neovim has the size wanted.
-        assert_eq!(r.done(0, Some((82, 25))), None);
-        assert_eq!(sizes(r.send((90, 30))), Some((90, 30)));
-        // Detached meanwhile: nothing is sent, and the next size goes at once.
-        assert_eq!(r.done(0, None), None);
-        assert_eq!(sizes(r.send((91, 30))), Some((91, 30)));
-    }
-
-    #[test]
-    fn resizes_after_connect_dont_wait_for_the_old_neovim() {
-        let mut r = Resizes::default();
-        // The old Neovim hangs and never answers this one.
-        let hung = r.send((80, 24)).unwrap();
-        assert_eq!(r.send((81, 24)), None);
-        // `:connect` moves the window to another Neovim.
-        r.new_session();
-        // Its first resize goes at once, tagged with the new session.
-        let first = r.send((100, 40)).unwrap();
-        assert_eq!(first.size, (100, 40));
-        assert_ne!(first.session, hung.session);
-        assert_eq!(r.send((101, 40)), None);
-        // Should the old one answer after all, it's dropped: nothing is
-        // sent, and the new session's request stays in flight.
-        assert_eq!(r.done(hung.session, Some((102, 40))), None);
-        assert_eq!(r.send((102, 40)), None);
-        // The new one's answer still sends the latest size.
-        let next = r.done(first.session, Some((102, 40))).unwrap();
-        assert_eq!(
-            next,
-            Resize {
-                size: (102, 40),
-                session: first.session
-            }
-        );
-        assert_eq!(r.done(next.session, Some((102, 40))), None);
     }
 }
