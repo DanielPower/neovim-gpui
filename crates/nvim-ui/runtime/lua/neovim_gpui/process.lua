@@ -142,6 +142,42 @@ local function kill(pid, sig)
   pcall(uv.kill, pid, sig)
 end
 
+--- A process's name: from /proc on Linux; elsewhere from nvim_get_proc,
+--- which runs ps, unless `no_ps` (then nil).
+function M.name(pid, no_ps)
+  if is_linux then
+    local f = io.open("/proc/" .. pid .. "/comm", "r")
+    if f then
+      local name = f:read("*l")
+      f:close()
+      return name ~= "" and name or nil
+    end
+    return nil
+  end
+  if no_ps then
+    return nil
+  end
+  local ok, p = pcall(api.nvim_get_proc, pid)
+  return ok and type(p) == "table" and p.name or nil
+end
+
+--- What `pid` is running: its direct children still alive, as
+--- { { pid = ..., name = ... } }, names only for the first `names` (1 by
+--- default; each costs a ps off Linux). Cheap to ask when there are none:
+--- no ps, so a tab can check its terminal's shell when it's closed.
+function M.running_children(pid, names)
+  names = names or 1
+  local out = {}
+  for _, c in ipairs(children(pid)) do
+    -- On Linux lookup() rules out zombies from /proc; elsewhere a pid
+    -- that exists counts, to keep ps out of it.
+    if exists(c) and (not is_linux or lookup(c)) then
+      out[#out + 1] = { pid = c, name = #out < names and M.name(c) or nil }
+    end
+  end
+  return out
+end
+
 -- Whether a pid is still running as the process we noted. The job's own
 -- process can't be mistaken: its number isn't reused until we've seen it
 -- exit. One that's gone is ruled out without asking who it is.
