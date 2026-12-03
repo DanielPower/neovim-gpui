@@ -1336,3 +1336,79 @@ fn reattaching_to_a_server_draws_its_windows() {
     assert_eq!(text(float), "floating");
     assert_eq!(float.origin(), (3.0, 10.0));
 }
+
+/// `:connect` to an address nothing listens at (#99): Neovim has already
+/// closed our channel, but it keeps running, so the app can go back to it
+/// through its own server, unsaved edit and all, and say why there.
+// `pid_of` and `process_alive` read /proc.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_failed_connect_can_go_back_to_the_neovim_it_left() {
+    let Some((nvim, rx)) = spawn() else { return };
+    block_on(nvim.ui_attach(60, 15, &UiOptions::default())).expect("ui_attach");
+    nvim.send_input("iunsaved<Esc>").unwrap();
+    drain(&rx, &mut nvim_ui::ui::UiState::new(), &mut Vec::new(), 200);
+    let home = block_on(nvim.server_address()).expect("its server");
+    let pid = pid_of(&nvim);
+    let dir = temp_dir().join(format!("nvim-gpui-bad-connect-{}", std::process::id()));
+    let addr = dir.join("typo.sock");
+    let addr = addr.to_str().unwrap();
+    nvim.send_input(&format!(":connect {addr}<CR>")).unwrap();
+    let events = redraw_until(&rx, |e| {
+        e.iter().any(|e| matches!(e, RedrawEvent::Connect { .. }))
+    });
+    assert!(events.contains(&RedrawEvent::Connect {
+        server_addr: addr.into()
+    }));
+    let err = Neovim::connect(addr).err().expect("nothing listens there");
+    assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
+    assert!(process_alive(pid), "the Neovim we left keeps running");
+
+    // Back to the Neovim we had, as the app goes back: our earlier UI drew
+    // it, so attach as to a shared server (#98), and it draws again.
+    let (back, rx2) = Neovim::connect(&home).expect("connect to the one we left");
+    back.take_over(&nvim);
+    drop(nvim);
+    assert!(back.drawn_before());
+    let version = block_on(back.get_api_info()).unwrap().version;
+    let layout =
+        block_on(back.ui_attach_shared(60, 15, &UiOptions::default(), version)).expect("attach");
+    let mut ui = nvim_ui::ui::UiState::new();
+    ui.pending_layout = Some(layout);
+    drain(&rx2, &mut ui, &mut Vec::new(), 500);
+    let (grid, _) = ui
+        .placements
+        .iter()
+        .find(|(_, p)| matches!(p, nvim_ui::ui::Placement::Window { .. }))
+        .expect("its window is placed");
+    assert_eq!(
+        ui.grids[grid].row_text(0).trim_end(),
+        "unsaved",
+        "its text draws"
+    );
+    let line = block_on(back.exec_lua("return vim.api.nvim_get_current_line()", vec![])).unwrap();
+    assert_eq!(line.as_str(), Some("unsaved"));
+    assert_eq!(pid_of(&back), pid, "the same Neovim, not a new one");
+    let modified = block_on(back.exec_lua("return vim.bo.modified", vec![])).unwrap();
+    assert_eq!(modified, rmpv::Value::from(true));
+    back.echo_error(&format!("Couldn't connect to {addr}: {err}"))
+        .unwrap();
+    let messages = block_on(back.exec_lua("return vim.fn.execute('messages')", vec![])).unwrap();
+    assert!(
+        messages
+            .as_str()
+            .unwrap_or("")
+            .contains("Couldn't connect to"),
+        "{messages}"
+    );
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(process_alive(pid), "letting go of the old channel keeps it");
+    // It's still ours: closing the window stops it, as before `:connect`.
+    assert!(!back.is_shared());
+    drop(back);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while process_alive(pid) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!process_alive(pid), "left running");
+}
