@@ -258,6 +258,9 @@ pub struct DockView {
     /// from the field, a click on a row), so `autofocus` doesn't take it
     /// back until the keyboard leaves the dock.
     pub in_list: bool,
+    /// The editor's [`Editor::external_redraw_key`] when this dock last
+    /// drew a Neovim window.
+    editor_seen: Option<u64>,
     /// The widget last told it has the keyboard (`on_focus`), if any.
     focus_reported: Option<String>,
     /// `<C-w>` was pressed: the next key is a window command.
@@ -1476,10 +1479,17 @@ impl DockView {
         cx: &mut Context<Self>,
     ) -> Self {
         cx.observe(&host, |_, _, cx| cx.notify()).detach();
-        // A Neovim window in the dock changes with every redraw.
+        // A Neovim window in the dock changes when Neovim redraws, not on
+        // every frame the editor draws (smooth scrolling the editor, its
+        // cursor blinking).
         if let Some(editor) = host.read(cx).editor() {
-            cx.observe(&editor, |this: &mut Self, _, cx| {
-                if this.state.borrow().has_view {
+            cx.observe(&editor, |this: &mut Self, editor, cx| {
+                if !this.state.borrow().has_view {
+                    return;
+                }
+                let key = editor.read(cx).external_redraw_key();
+                if key.is_none() || key != this.editor_seen {
+                    this.editor_seen = key;
                     cx.notify();
                 }
             })
@@ -1512,6 +1522,7 @@ impl DockView {
             fields_synced: None,
             want_field: None,
             in_list: false,
+            editor_seen: None,
             focus_reported: None,
             pending_wincmd: false,
         }

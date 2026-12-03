@@ -179,6 +179,8 @@ pub struct Editor {
     /// blinking cursor was on, and the scrollbars showing.
     cursor_on: bool,
     scrollbars: HashMap<GridId, f32>,
+    /// How many redraws Neovim has finished (`flush`).
+    flushes: u64,
     /// The size last asked for each external window's grid.
     external_sizes: HashMap<GridId, (u64, u64)>,
     /// The GUI's side of Neovim's mouse menu.
@@ -294,6 +296,7 @@ impl Editor {
             focused: true,
             cursor_on: true,
             scrollbars: HashMap::new(),
+            flushes: 0,
             external_sizes: HashMap::new(),
             cursor_activity: Instant::now(),
             _blink_task: None,
@@ -396,9 +399,31 @@ impl Editor {
             flushed |= self.ui.apply(event);
         }
         if flushed {
+            self.flushes += 1;
             self.skip_error_prompt();
         }
         flushed
+    }
+
+    /// What a dock showing a Neovim window (a terminal) is drawn from:
+    /// `Some(n)` changes when Neovim has redrawn, and `None` asks for every
+    /// frame, while the cursor is in such a window (it blinks, and goes
+    /// hollow with focus) or one is scrolling or showing its scrollbar.
+    pub fn external_redraw_key(&self) -> Option<u64> {
+        let external = |grid: &GridId| {
+            self.ui
+                .placements
+                .get(grid)
+                .is_some_and(|p| p.is_external())
+        };
+        let busy = self.ui.cursor.is_some_and(|c| external(&c.grid))
+            || self.scrollbars.keys().any(external)
+            || self
+                .ui
+                .scroll
+                .iter()
+                .any(|(grid, s)| external(grid) && s.is_animating());
+        (!busy).then_some(self.flushes)
     }
 
     /// Neovim's "Press any key to continue" after a command that only
