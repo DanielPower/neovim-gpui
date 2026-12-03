@@ -202,6 +202,8 @@ changed since the search is skipped, and so is an open file whose copy
 on disk changed after it was read (saving the buffer would undo that
 change): a bar above the results names it, and reloads it and searches again.
 
+<img src="../docs/images/plugin-search-stale.png" alt="The search panel's bar naming a file that changed on disk, with Reload and search again" width="300">
+
 `:Search [text]` (or `:'<,'>Search`) focuses it;
 `require("gpui.search").open_cursor()` searches the word under the cursor.
 
