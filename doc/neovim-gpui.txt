@@ -119,6 +119,9 @@ Saving the module changes the window straight away. See docs/layout.md.
 Started without files, the app opens the folder you used last.
 `neovim-gpui {dir}` starts in {dir}.
 
+The bundled panels' commands (|:FileTree|, |:Terminal|, |:Problems|, ...)
+are in |neovim-gpui-plugins.txt|.
+
 |:restart| keeps the window. After |:connect|, closing the window detaches
 and leaves the server running. A |:connect| that fails leaves the window
 with the Neovim it had, and shows why as an error message.
@@ -201,7 +204,8 @@ search, tests, tasks, debug, agent and more). Nothing runs until you call
 a plugin's setup(): >lua
     require("gpui.file_tree").setup()
 <
-Then list its id in your layout. To write your own panels, see
+Then list its id in your layout. Each panel's command, keys and options
+are in |neovim-gpui-plugins.txt|. To write your own panels, see
 docs/plugins.md.
 
 ==============================================================================

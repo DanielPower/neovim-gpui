@@ -43,6 +43,11 @@ docs: keep its options, commands and keys in step with
 plugin's `setup()` checks its options against its defaults table
 (`gui.check_opts`): an option with no default goes in its `extra` table.
 
+`doc/neovim-gpui-plugins.txt` (`:help neovim-gpui-plugins.txt`) has each
+bundled panel's command, subcommands, keys and `setup()` options: keep it in
+step with the plugin's code and `plugins/README.md`. A test fails when a
+bundled plugin's command has no `*:Name*` tag there.
+
 ## Building and testing
 
 ```sh
