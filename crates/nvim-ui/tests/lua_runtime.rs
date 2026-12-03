@@ -2242,6 +2242,30 @@ fn url_buffers_get_readable_tabs_and_stand_ins_get_none() {
 }
 
 #[test]
+fn terminal_tabs_are_named_after_their_command() {
+    let Some(gui) = start() else { return };
+    // A plain :terminal, one started the way toggleterm starts its own, and
+    // one whose program set a title.
+    gui.lua(
+        r#"vim.cmd.enew()
+        vim.fn.jobstart({ "sh" }, { term = true })
+        vim.cmd.enew()
+        vim.fn.jobstart("sh;#toggleterm#1", { term = true })
+        vim.cmd.enew()
+        vim.fn.jobstart({ "sh" }, { term = true })
+        vim.b.term_title = "lazygit""#,
+    );
+    let (wins, _) = tabs_op(&gui);
+    let names: Vec<&str> = wins[0]
+        .tabs
+        .iter()
+        .map(|t| t.name.as_str())
+        .filter(|n| *n != "[No Name]")
+        .collect();
+    assert_eq!(names, ["sh", "sh #1", "lazygit"]);
+}
+
+#[test]
 fn the_quickfix_and_location_lists_get_a_title_instead_of_tabs() {
     let Some(gui) = start() else { return };
     gui.lua(

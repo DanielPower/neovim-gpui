@@ -299,6 +299,22 @@ local function url_title(buf, scheme, rest)
   return ft ~= "" and ft or ("[" .. scheme .. "]"), nil, "", false
 end
 
+-- A terminal's title: the one its program set (OSC 0/2), else its command's
+-- name from the buffer's `term://{cwd}//{pid}:{cmd}` name, with
+-- toggleterm's number (`;#toggleterm#1`) after it: `sh #1`. Neovim starts
+-- `b:term_title` as that raw name, so a title like it doesn't count.
+local function terminal_title(buf, name)
+  local t = vim.b[buf].term_title
+  if type(t) == "string" and t ~= "" and not t:match("^term://") then
+    return t
+  end
+  local cmd = (name:match("^term://.-//%d+:(.*)$") or ""):gsub(";#(%w+)#(%d+)$", "")
+  local num = name:match(";#toggleterm#(%d+)$")
+  local first = vim.trim(cmd):match("^%S+")
+  local label = first and vim.fs.basename(first) or "Terminal"
+  return num and ("%s #%s"):format(label, num) or label
+end
+
 -- A tab's title, a hint that tells it from others with the same title (a
 -- folder or a revision), the file its icon is for, and whether the hint
 -- shows even when no other tab has the title.
@@ -306,8 +322,7 @@ local function title(buf)
   local name = api.nvim_buf_get_name(buf)
   local bt = vim.bo[buf].buftype
   if bt == "terminal" then
-    local t = vim.b[buf].term_title
-    return (t and t ~= "") and t or "Terminal", nil, "", false
+    return terminal_title(buf, name), nil, "", false
   elseif name == "" then
     -- The command-line window (q:, q/): only one, and it has the keyboard.
     local cmdwin = vim.fn.getcmdwintype()
