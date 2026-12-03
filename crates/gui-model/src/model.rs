@@ -456,12 +456,17 @@ impl TreeModel {
         }
     }
 
+    /// What [`Change::Remove`] does, for any number of keys.
+    fn remove_keys(&mut self, keys: &[String]) {
+        self.remove_subtrees(keys.iter().map(String::as_str));
+        self.rows_dirty = true;
+    }
+
     /// Remove several keys at once, as that many [`Change::Remove`]s would.
     pub fn remove_all(&mut self, keys: &[String]) -> Effects {
         let mut effects = Effects::default();
         self.version += 1;
-        self.remove_subtrees(keys.iter().map(String::as_str));
-        self.rows_dirty = true;
+        self.remove_keys(keys);
         if self.pending_reveal.is_some() {
             self.try_reveal(&mut effects);
         }
@@ -581,10 +586,7 @@ impl TreeModel {
                     }
                 }
             }
-            Change::Remove(key) => {
-                self.remove_subtree(&key);
-                self.rows_dirty = true;
-            }
+            Change::Remove(key) => self.remove_keys(std::slice::from_ref(&key)),
             Change::Children { parent, items } => {
                 let Some(node) = self.nodes.get_mut(&parent) else {
                     return effects;
