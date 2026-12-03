@@ -22,6 +22,12 @@ use gui_model::protocol::Span;
 
 use crate::{host::Host, theme::Chrome};
 
+/// The `g` a menu held back, as a keystroke, for a menu that passes keys on
+/// as keystrokes.
+pub fn g_keystroke() -> gpui::Keystroke {
+    gpui::Keystroke::parse("g").expect("g is a keystroke")
+}
+
 /// What a key does to an open menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -31,8 +37,9 @@ pub enum Action {
     Pick(usize),
     /// Close, running nothing.
     Close,
-    /// Close, and the key goes on to where the keyboard was before.
-    Pass,
+    /// Close, and the key goes on to where the keyboard was before: after
+    /// a `g` the menu held back (`after_g`), which goes first.
+    Pass { after_g: bool },
 }
 
 /// What `lhs` (in Neovim's notation, `<C-n>`) does to a menu whose entries
@@ -59,7 +66,7 @@ fn key_action(
             None => (selected, Action::Stay),
         },
         "<Esc>" | "<C-c>" | "q" => (selected, Action::Close),
-        _ => (selected, Action::Pass),
+        _ => (selected, Action::Pass { after_g: pending_g }),
     }
 }
 
@@ -75,15 +82,20 @@ pub fn lhs(k: &gpui::Keystroke) -> Option<String> {
 }
 
 /// An open menu's keyboard: the entry it's on, the scroll of a menu
-/// taller than the window, and where the keyboard goes back to when it
-/// closes (for a menu that takes it, [`ContextMenu::focus`]).
+/// taller than the window, and, for a menu that takes the keyboard
+/// ([`ContextMenu::focus`]), where it goes back to when the menu closes.
+///
+/// A menu that takes the keyboard opens with [`MenuState::opening`] and
+/// closes with [`MenuState::closed`]. One that doesn't (the dock's, which
+/// the dock has the keyboard for, and Neovim's mouse menu, which the editor
+/// has it for) leaves it where it is, and passes keys on itself.
 #[derive(Clone, Debug, Default)]
 pub struct MenuState {
     pub selected: Option<usize>,
     pub scroll: ScrollHandle,
     /// The first key of `gg`.
     pending_g: bool,
-    pub return_to: Option<FocusHandle>,
+    return_to: Option<FocusHandle>,
 }
 
 impl MenuState {
@@ -98,6 +110,66 @@ impl MenuState {
             scroll,
             pending_g: false,
             return_to: None,
+        }
+    }
+
+    /// A menu that takes the keyboard (`own`) opening with it on
+    /// `selected`. It gives the keyboard back to where it is now, or, when
+    /// it replaces an open menu of its kind (`previous`), to where that
+    /// one would have.
+    pub fn opening(
+        selected: Option<usize>,
+        own: &FocusHandle,
+        previous: Option<&MenuState>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self {
+        let return_to = match window.focused(cx) {
+            Some(f) if &f == own => previous.and_then(|p| p.return_to.clone()),
+            focused => focused,
+        };
+        own.focus(window, cx);
+        MenuState {
+            return_to,
+            ..Self::new(selected)
+        }
+    }
+
+    /// The menu that took the keyboard (`own`) closed: give it back, if
+    /// the menu still has it, to where it was as the menu opened
+    /// (`fallback` if nowhere), and send `pass` there, the keys that closed
+    /// the menu.
+    pub fn closed(
+        self,
+        own: &FocusHandle,
+        pass: Vec<gpui::Keystroke>,
+        fallback: &FocusHandle,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if own.is_focused(window) {
+            self.return_to
+                .as_ref()
+                .unwrap_or(fallback)
+                .focus(window, cx);
+        }
+        if !pass.is_empty() {
+            // Once the update that closed the menu is over, as the keys may
+            // come back to the view that drew it.
+            window.defer(cx, move |window, cx| {
+                for k in pass {
+                    window.dispatch_keystroke(k, cx);
+                }
+            });
+        }
+    }
+
+    /// The keys to pass on for `action`, the `Pass` of `keystroke`.
+    pub fn passed(action: Action, keystroke: &gpui::Keystroke) -> Vec<gpui::Keystroke> {
+        match action {
+            Action::Pass { after_g: true } => vec![g_keystroke(), keystroke.clone()],
+            Action::Pass { after_g: false } => vec![keystroke.clone()],
+            _ => Vec::new(),
         }
     }
 
@@ -412,9 +484,14 @@ mod tests {
             keys(Some(4), &["g", "j"]),
             (Some(0), vec![Action::Stay, Action::Stay])
         );
+        // A g then a key that goes on: the g goes on first (`gt`).
         assert_eq!(
-            keys(Some(4), &["g", "x"]).1,
-            vec![Action::Stay, Action::Pass]
+            keys(Some(4), &["g", "t"]).1,
+            vec![Action::Stay, Action::Pass { after_g: true }]
+        );
+        assert_eq!(
+            MenuState::passed(Action::Pass { after_g: true }, &g_keystroke()).len(),
+            2
         );
     }
 
@@ -435,7 +512,7 @@ mod tests {
         for lhs in ["x", "a", "<C-j>", "<M-k>", "<F2>", ":"] {
             assert_eq!(
                 keys(Some(0), &[lhs]),
-                (Some(0), vec![Action::Pass]),
+                (Some(0), vec![Action::Pass { after_g: false }]),
                 "{lhs}"
             );
         }

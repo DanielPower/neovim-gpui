@@ -2259,7 +2259,16 @@ impl DockView {
         if let Some(entry) = entry {
             self.pick(entry, cx);
         }
-        action == context_menu::Action::Pass
+        match action {
+            context_menu::Action::Pass { after_g } => {
+                // The `g` the menu held back goes first (`gt`).
+                if after_g {
+                    self.press("g", None, cx);
+                }
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Vim-style movement in the focused list or tree.

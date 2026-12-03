@@ -912,8 +912,12 @@ impl Editor {
                 self.cancel_mouse_menu();
                 true
             }
-            Action::Pass => {
+            Action::Pass { after_g } => {
                 self.cancel_mouse_menu();
+                // The `g` the menu held back goes first (`gt`).
+                if after_g {
+                    self.send_keys("g".into());
+                }
                 false
             }
         }
