@@ -24,6 +24,7 @@ use nvim_ui::{
     decode_scrolled, decode_view,
 };
 
+use crate::animation;
 use crate::input::{ALT_IS_META, escape_text, keystroke_to_nvim, mouse_modifiers};
 use crate::menu;
 use crate::renderer::{
@@ -283,6 +284,9 @@ pub struct Editor {
     /// Wakes the view when a shown scrollbar starts to fade, and when.
     _scrollbar_task: Option<gpui::Task<()>>,
     scrollbar_due: Option<Instant>,
+    /// Wakes the view for the next step of a scroll or fade animation when
+    /// it's capped (see [`animation::next_frame`]).
+    _animation_task: Option<gpui::Task<()>>,
     /// Turns scroll input into smooth scrolling.
     scroller: Scroller,
     /// Where the editor was laid out in the last frame, in window
@@ -462,6 +466,7 @@ impl Editor {
             scroll_seen: HashMap::new(),
             _scrollbar_task: None,
             scrollbar_due: None,
+            _animation_task: None,
             scroller: Scroller::default(),
             bounds: Rc::new(Cell::new(None)),
             messages_inset: Rc::new(Cell::new(px(0.))),
@@ -2202,8 +2207,22 @@ impl Render for Editor {
 
         let animating = self.step_scroll_animation();
         let (scrollbars, fading, fade_at) = self.scrollbar_opacity();
+        self._animation_task = None;
         if animating || fading {
-            window.request_animation_frame();
+            match animation::next_frame(cx.power_mode()) {
+                animation::Frame::Next => window.request_animation_frame(),
+                animation::Frame::After(delay) => {
+                    // From now, not from when the task first runs (after
+                    // this frame is painted).
+                    let due = Instant::now() + delay;
+                    self._animation_task = Some(cx.spawn(async move |this, cx| {
+                        cx.background_executor()
+                            .timer(due.saturating_duration_since(Instant::now()))
+                            .await;
+                        this.update(cx, |_, cx| cx.notify()).ok();
+                    }));
+                }
+            }
         }
         // While fully shown, nothing changes until the fade starts.
         self.wake_for_fade(fade_at, cx);
