@@ -707,7 +707,7 @@ local function wait_for_extensions(config)
     end
   end
   if #want == 0 then return end
-  vim.wait(2000, function()
+  local done = vim.wait(2000, function()
     for _, ui in ipairs(vim.api.nvim_list_uis()) do
       if ui.chan == chan then
         for _, name in ipairs(want) do
@@ -717,6 +717,11 @@ local function wait_for_extensions(config)
     end
     return true
   end, 5)
+  if not done then
+    vim.notify("neovim-gpui: waited 2 s at startup for the app to turn off "
+      .. table.concat(want, ", ") .. "; it hasn't yet. See :help neovim-gpui-noice",
+      vim.log.levels.WARN)
+  end
 end
 
 local function on_enter()
@@ -767,7 +772,8 @@ pub fn config_extension_warning(config: &Value) -> Option<&'static str> {
     (off("ext_cmdline") && !off("ext_messages")).then_some(
         "neovim-gpui: ext_cmdline = false needs ext_messages = false too (Neovim's \
          ext_messages implies ext_cmdline), so the app's command line stays on. \
-         For noice.nvim, turn off ext_cmdline, ext_popupmenu and ext_messages.",
+         For noice.nvim, turn off ext_cmdline, ext_popupmenu and ext_messages. \
+         See :help neovim-gpui-noice",
     )
 }
 
