@@ -13,6 +13,7 @@ mod icons;
 mod input;
 mod markdown;
 mod menu;
+mod messages;
 mod notices;
 mod panes;
 mod picker;

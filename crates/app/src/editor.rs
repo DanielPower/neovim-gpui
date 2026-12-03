@@ -27,6 +27,7 @@ use nvim_ui::{
 use crate::animation;
 use crate::input::{ALT_IS_META, escape_text, keystroke_to_nvim, mouse_modifiers};
 use crate::menu;
+use crate::messages::Messages;
 use crate::renderer::{
     FontSettings, Fonts, Frame, GridBox, Layout, MessageRows, Metrics, Strips, TabHit, box_at,
     build_frame, build_grid_frame, hover_metrics, tabline_height,
@@ -196,9 +197,8 @@ fn grid_area(viewport: gpui::Size<Pixels>, reserved: gpui::Size<Pixels>) -> gpui
 }
 
 pub struct Editor {
-    /// Room the plugins' notifications take at the bottom right (set by
-    /// the workspace as it lays them out), above which messages stack.
-    pub messages_inset: Rc<Cell<Pixels>>,
+    /// When messages go away, and where they were drawn.
+    messages: Messages,
     /// The toasts' layouts, kept from frame to frame.
     message_rows: MessageRows,
     ui: UiState,
@@ -259,9 +259,6 @@ pub struct Editor {
     resizes: Resizes,
     /// The room made for buffer tab strips in the last frame.
     strips: Strips,
-    /// The newest message when an error-only "Press any key" prompt was
-    /// last answered for the user (see `skip_error_prompt`).
-    skipped_prompt: Option<u64>,
     /// While Neovim lays its windows out again for a new number of strip
     /// bands (a split above or below another), the last frame is shown
     /// instead of one with no room for the new strip, until this deadline.
@@ -285,11 +282,8 @@ pub struct Editor {
     tab_hits: Vec<(Bounds<Pixels>, TabHit)>,
     /// The tabline part under the mouse, so hover effects redraw.
     tab_hover: Option<TabHit>,
-    message_hits: Vec<(Bounds<Pixels>, Option<u64>)>,
     /// Height of the tabline in the last frame; the grid area starts below it.
     tabline_height: Pixels,
-    /// Messages that already have a dismiss timer, by serial.
-    timed_messages: std::collections::HashSet<u64>,
     /// When the last frame of a smooth scroll was drawn, while one is running.
     last_scroll_frame: Option<Instant>,
     /// Each window's last seen scroll serial, and when it changed, for
@@ -459,7 +453,6 @@ impl Editor {
             requested_size: started.as_ref().map_or(initial_size, |(size, _)| *size),
             resizes: Resizes::default(),
             strips: Strips::none(),
-            skipped_prompt: None,
             hold_until: None,
             hold_first_screen: false,
             last_frame: None,
@@ -473,9 +466,7 @@ impl Editor {
             pum_bounds: None,
             tab_hits: Vec::new(),
             tab_hover: None,
-            message_hits: Vec::new(),
             tabline_height: px(0.),
-            timed_messages: Default::default(),
             last_scroll_frame: None,
             scroll_seen: HashMap::new(),
             _scrollbar_task: None,
@@ -483,7 +474,7 @@ impl Editor {
             _animation_task: None,
             scroller: Scroller::default(),
             bounds: Rc::new(Cell::new(None)),
-            messages_inset: Rc::new(Cell::new(px(0.))),
+            messages: Messages::default(),
             message_rows: MessageRows::default(),
             initial_area: viewport,
             _io_task: None,
@@ -582,31 +573,10 @@ impl Editor {
         (!busy).then_some(self.flushes)
     }
 
-    /// Neovim's "Press any key to continue" after a command that only
-    /// failed (`:q` with unsaved changes says E37, then E162): the errors
-    /// already show as toasts, which stay up, so answer the prompt rather
-    /// than make the user press a key that's then thrown away. A prompt
-    /// after anything else (output to read) is left alone.
+    /// Answer a "Press any key to continue" that only follows errors
+    /// (see [`Messages::answer_error_prompt`]).
     fn skip_error_prompt(&mut self) {
-        let ui = &self.ui;
-        let prompt = ui.cmdlines.len() == 1
-            && ui.cmdlines.values().all(|c| {
-                c.firstc.is_empty()
-                    && c.content.iter().all(|chunk| chunk.text.is_empty())
-                    && c.prompt.starts_with("Press any key")
-            });
-        let shown: Vec<_> = ui
-            .messages
-            .iter()
-            .filter(|m| !m.is_search_count())
-            .collect();
-        let serial = shown.iter().map(|m| m.serial).max();
-        if prompt
-            && !shown.is_empty()
-            && shown.iter().all(|m| m.is_error())
-            && serial != self.skipped_prompt
-        {
-            self.skipped_prompt = serial;
+        if self.messages.answer_error_prompt(&self.ui) {
             self.send(|nvim| nvim.send_input("<Esc>"));
         }
     }
@@ -1192,19 +1162,11 @@ impl Editor {
             return;
         }
         // Clicking a message dismisses it.
-        if let Some(&(_, serial)) = self
-            .message_hits
-            .iter()
-            .find(|(bounds, _)| bounds.contains(&self.local(event.position)))
+        if let Some(dismissed) = self
+            .messages
+            .click(self.local(event.position), &mut self.ui)
         {
-            if let Some(serial) = serial
-                && self
-                    .ui
-                    .messages
-                    .iter()
-                    .any(|m| m.serial == serial && !m.is_confirm())
-                && self.ui.dismiss_message(serial)
-            {
+            if dismissed {
                 cx.notify();
             }
             return;
@@ -1599,33 +1561,11 @@ impl Editor {
     }
 
     /// Start a timer for each new message that should go away on its own.
-    /// Prompts (like "Press ENTER" or `confirm()`) stay until Neovim clears them.
     fn schedule_message_dismissal(&mut self, cx: &mut Context<Self>) {
-        let messages = &self.ui.messages;
-        self.timed_messages
-            .retain(|s| messages.iter().any(|m| m.serial == *s));
-        for message in &self.ui.messages {
-            if message.is_confirm()
-                || message.stays_until_key()
-                || !self.timed_messages.insert(message.serial)
-            {
-                continue;
-            }
-            let lines = message.content.lines().max(1) as u64;
-            let base = if message.is_error() { 8000 } else { 4000 };
-            let delay = Duration::from_millis(base + 500 * (lines - 1).min(10));
-            let serial = message.serial;
-            cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(delay).await;
-                this.update(cx, |editor, cx| {
-                    if editor.ui.dismiss_message(serial) {
-                        cx.notify();
-                    }
-                })
-                .ok();
-            })
-            .detach();
-        }
+        self.messages
+            .schedule_dismissal(&self.ui.messages, cx, |editor, serial| {
+                editor.ui.dismiss_message(serial)
+            });
     }
 
     /// The frame for an external window shown in a dock, if Neovim has
@@ -1654,6 +1594,12 @@ impl Editor {
         };
         let frame = build_grid_frame(&self.ui, &self.metrics, grid, &layout, window)?;
         Some((grid, frame))
+    }
+
+    /// The room the plugins' notifications take at the bottom right, for
+    /// the workspace to set as it lays them out: messages stack above it.
+    pub fn messages_inset(&self) -> Rc<Cell<Pixels>> {
+        self.messages.inset()
     }
 
     /// The external window's grid, if Neovim has drawn it.
@@ -1995,7 +1941,7 @@ async fn run(
             // here on go to it, whatever the last one left in flight.
             editor.resizes.new_session();
             editor.ui = UiState::new();
-            editor.timed_messages.clear();
+            editor.messages.reset();
             cx.emit(EditorEvent::Reattaching);
             cx.notify();
             editor.requested_size
@@ -2319,7 +2265,7 @@ impl Render for Editor {
             ui_metrics: self.ui_metrics(),
             float_frames: !self.ui_settings.plain_floats,
             strips,
-            messages_inset: self.messages_inset.get(),
+            messages_inset: self.messages.inset().get(),
             cmdline_below: self.cmdline_below,
             message_rows: self.message_rows.clone(),
         };
@@ -2333,7 +2279,8 @@ impl Render for Editor {
         self.cmdline_below = frame.cmdline_below;
         self.sync_pum_bounds(frame.pum_bounds);
         self.tab_hits = std::mem::take(&mut frame.tab_hits);
-        self.message_hits = std::mem::take(&mut frame.message_hits);
+        self.messages
+            .set_hits(std::mem::take(&mut frame.message_hits));
         // The workspace draws the buffer tab strips from these boxes, and it
         // renders before this view does: when they move (a tab page closed,
         // say, bringing back windows it hid), draw once more so the strips

@@ -386,7 +386,10 @@ pub struct MouseMenu {
 #[derive(Debug, Clone, Default)]
 pub struct MessageText {
     chunks: Vec<StyledChunk>,
-    /// See [`version`](Self::version).
+    /// See [`version`](Self::version). Every change to `chunks` must go
+    /// through [`push`](Self::push), which bumps this: a `truncate` or
+    /// `clear` added later has to bump it too, or a frontend keeps showing
+    /// the old text's layout.
     version: u64,
     /// Length of the plain text in bytes.
     bytes: usize,
