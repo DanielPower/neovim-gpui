@@ -961,8 +961,8 @@ impl Builder<'_> {
         // A confirm question goes with its answer, above the prompt.
         let confirm = self.ui.messages.iter().filter(|m| m.is_confirm());
         let block: Vec<Vec<Cell>> = confirm
-            .map(|m| &m.content)
-            .chain(&self.ui.cmdline_block)
+            .map(|m| m.content.chunks())
+            .chain(self.ui.cmdline_block.iter().map(Vec::as_slice))
             .flat_map(|line| layout_words(line, max_cols))
             .collect();
         let (lines, cursor) = layout_cells(&chunks, max_cols, Some(cursor_byte));
@@ -1943,7 +1943,7 @@ mod tests {
     fn message(serial: u64, text: &str) -> Message {
         Message {
             kind: "shell_out".into(),
-            content: vec![chunk(text)],
+            content: vec![chunk(text)].into(),
             id: None,
             serial,
             count: 1,
