@@ -359,17 +359,19 @@ impl Editor {
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
         let subscriptions = vec![
+            // On window (de)activation both these and the activation
+            // observer below run; `set_focused` tells Neovim once.
             cx.on_focus_in(&focus_handle, window, |editor: &mut Self, window, cx| {
-                editor.focused = true;
+                editor.set_focused(true);
                 editor.blink.restart(Instant::now());
-                editor.send(|nvim| nvim.send_focus(true));
                 cx.notify();
                 // See on_blur.
                 window.on_next_frame(|window, _| window.refresh());
             }),
+            // Also runs when focus moves to a dock panel in the same window,
+            // so Neovim gets FocusLost then too.
             cx.on_blur(&focus_handle, window, |editor: &mut Self, window, cx| {
-                editor.focused = false;
-                editor.send(|nvim| nvim.send_focus(false));
+                editor.set_focused(false);
                 cx.notify();
                 // GPUI tells us while it draws the frame that moved focus,
                 // too late for this notify to count: without another frame
@@ -377,17 +379,18 @@ impl Editor {
                 window.on_next_frame(|window, _| window.refresh());
             }),
             // Switching apps doesn't move GPUI focus, but the window stops
-            // taking keys all the same.
+            // taking keys all the same. GPUI's focus events for it come with
+            // the next frame; this comes straight away.
             cx.observe_window_activation(window, |editor: &mut Self, window, cx| {
                 let active = window.is_window_active();
                 if active {
                     // The window in front is the one being worked in.
                     crate::recent::used(&editor.buffer_state.cwd.clone(), cx);
                 }
-                if active != editor.focused {
-                    editor.focused = active;
+                // Coming back to a window whose focus is in a dock panel
+                // leaves the editor unfocused.
+                if editor.set_focused(active && editor.focus_handle.is_focused(window)) {
                     editor.blink.restart(Instant::now());
-                    editor.send(|nvim| nvim.send_focus(active));
                     cx.notify();
                 }
             }),
@@ -659,6 +662,17 @@ impl Editor {
             );
             self.metrics = Metrics::new(settings, linespace, window.text_system());
         }
+    }
+
+    /// Record whether the editor has keyboard focus, telling Neovim
+    /// (FocusGained/FocusLost) only when that changes. Returns whether it did.
+    fn set_focused(&mut self, focused: bool) -> bool {
+        if self.focused == focused {
+            return false;
+        }
+        self.focused = focused;
+        self.send(|nvim| nvim.send_focus(focused));
+        true
     }
 
     /// Send something to Neovim if it's running, logging failures.
