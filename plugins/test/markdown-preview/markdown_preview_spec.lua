@@ -209,7 +209,7 @@ assert(t:find(ID, { t = "text", text = "a.md" }), "pin didn't hold for a non-Mar
 -- Edits to the pinned buffer from elsewhere still show.
 local a_buf = vim.fn.bufnr(a_md)
 api.nvim_buf_set_lines(a_buf, 0, 1, false, { "# Pinned edit" })
-api.nvim_exec_autocmds("TextChanged", { buf = a_buf })
+api.nvim_exec_autocmds("TextChanged", { buffer = a_buf })
 wait_text(buf_text(a_buf))
 step("unpin: back to the current buffer")
 t:click(ID, { tooltip = "Unpin: show the current buffer" })

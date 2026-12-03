@@ -18,11 +18,17 @@ local watcher -- fs_event on .git/HEAD
 local refreshing, again = false, false
 
 local function git(args, cwd, on_done)
-  vim.system(vim.list_extend({ "git" }, args), { cwd = cwd, text = true }, function(res)
+  -- vim.system throws when it can't start: no git, or the folder is gone.
+  local ok, err = pcall(vim.system, vim.list_extend({ "git" }, args), { cwd = cwd, text = true }, function(res)
     vim.schedule(function()
       on_done(res.code == 0, vim.trim(res.stdout or ""), vim.trim(res.stderr or ""))
     end)
   end)
+  if not ok then
+    vim.schedule(function()
+      on_done(false, "", tostring(err))
+    end)
+  end
 end
 
 local function render(state)
@@ -168,18 +174,22 @@ function M.pick()
     table.insert(choices, 1, { create = true })
     vim.ui.select(choices, {
       prompt = "Switch to branch",
+      kind = "gpui.branch_picker",
       format_item = function(c)
         if c.create then
-          return "+ Create a new branch..."
+          return "Create a new branch\u{2026}"
         end
-        local notes = {}
-        if c.current then
-          table.insert(notes, "current")
+        return c.current and (c.name .. "  (current)") or c.name
+      end,
+      -- The quick pick's own additions: muted text and an icon.
+      format_detail = function(c)
+        return c.when or ""
+      end,
+      format_icon = function(c)
+        if c.create then
+          return "plus"
         end
-        if c.when then
-          table.insert(notes, c.when)
-        end
-        return #notes > 0 and ("%s  (%s)"):format(c.name, table.concat(notes, ", ")) or c.name
+        return c.remote and "cloud" or "git-branch"
       end,
     }, function(choice)
       if not choice or choice.current then

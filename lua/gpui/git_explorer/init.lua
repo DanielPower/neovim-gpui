@@ -33,11 +33,18 @@ local timer
 local function git(args, on_done, opts)
   opts = opts or {}
   local cmd = vim.list_extend({ "git", "--no-optional-locks", "-c", "core.quotepath=off" }, args)
-  vim.system(cmd, { cwd = opts.cwd or (repo and repo.root) or vim.fn.getcwd(), text = true, stdin = opts.stdin }, function(res)
+  local cwd = opts.cwd or (repo and repo.root) or vim.fn.getcwd()
+  -- vim.system throws when it can't start: no git, or the folder is gone.
+  local ok, err = pcall(vim.system, cmd, { cwd = cwd, text = true, stdin = opts.stdin }, function(res)
     vim.schedule(function()
       on_done(res.code == 0, res.stdout or "", vim.trim(res.stderr or ""))
     end)
   end)
+  if not ok then
+    vim.schedule(function()
+      on_done(false, "", vim.fn.executable("git") == 1 and tostring(err) or "git isn't installed")
+    end)
+  end
 end
 
 local function notify_err(what, err)
@@ -121,6 +128,16 @@ end
 
 local render
 
+-- The branch from status's "## main...origin/main [ahead 1]" line. Branch
+-- names can have dots in them ("release-1.2"), so cut at "..." only.
+function M._branch_name(line)
+  line = line:gsub("^No commits yet on ", ""):gsub("^Initial commit on ", "")
+  if line:match("^HEAD %(no branch%)") then
+    return "HEAD (detached)"
+  end
+  return line:match("^(.-)%.%.%.") or line:match("^(%S+)") or line
+end
+
 local function find_repo(on_done)
   git({ "rev-parse", "--absolute-git-dir", "--show-toplevel" }, function(ok, out)
     if not ok then
@@ -164,7 +181,7 @@ local function load_status()
     -- The first record is "## branch...upstream [ahead 1]".
     local first, rest = out:match("^## ([^%z]*)%z(.*)$")
     if first then
-      state.branch = first:match("^([^%.%s]+)") or first
+      state.branch = M._branch_name(first)
       out = rest
     end
     local st, ch = parse_status(out)
@@ -196,7 +213,7 @@ function M.refresh()
           end
           staged:set({})
           changes:set({})
-          state.error = nil
+          state.error = vim.fn.executable("git") == 0 and "git isn't installed, so there's nothing to show." or nil
           render()
           return
         end
@@ -325,11 +342,21 @@ end
 
 -- Side by side in a new tab: the old version on the left, the new on the
 -- right, in Neovim's diff mode.
+local diff_tab -- the tab page of the last diff, which the next one replaces
+
 local function open_diff(entry)
   local path = entry.path
   local abs = repo.root .. "/" .. path
   local function show(left_buf, right)
+    local previous = diff_tab
     vim.cmd("tabnew")
+    diff_tab = vim.api.nvim_get_current_tabpage()
+    -- Like VS Code's preview, going down the list of changes reuses one tab
+    -- rather than opening a tab per file. (Unless it can't close: a buffer
+    -- with unsaved changes and 'nohidden'.)
+    if previous and previous ~= diff_tab and vim.api.nvim_tabpage_is_valid(previous) then
+      pcall(vim.cmd.tabclose, vim.api.nvim_tabpage_get_number(previous))
+    end
     local tab_win = vim.api.nvim_get_current_win()
     if type(right) == "string" then
       vim.cmd.edit(vim.fn.fnameescape(vim.fn.fnamemodify(right, ":.")))
@@ -351,8 +378,9 @@ local function open_diff(entry)
     pcall(vim.cmd, "normal! ]c")
     gui.focus_editor()
   end
-  if entry.letter == "?" or entry.letter == "A" and entry.kind == "changes" then
-    -- New file: nothing to compare with.
+  if entry.letter == "?" or entry.letter == "U" or entry.letter == "A" and entry.kind == "changes" then
+    -- New file: nothing to compare with. A conflict: the file has the
+    -- markers, and the index has no single version to compare with.
     vim.cmd.edit(vim.fn.fnameescape(vim.fn.fnamemodify(abs, ":.")))
     gui.focus_editor()
   elseif entry.kind == "staged" then
@@ -485,17 +513,33 @@ function actions.commit()
     if not msg or vim.trim(msg) == "" then
       return
     end
-    git({ "commit", "-F", "-" }, function(ok, out, err)
-      if not ok then
-        notify_err("git commit", err ~= "" and err or out)
-      else
-        vim.notify(vim.split(out, "\n")[1])
-      end
-      M.refresh()
-      -- The history of the current file may have a new commit.
-      state.history_file = nil
-      follow_buffer()
-    end, { stdin = msg })
+    -- With gui.run: hooks can run for long (a pre-commit hook running the
+    -- tests), so the commit shows as progress and can be cancelled.
+    local lines = {}
+    gui.run({ "git", "commit", "-F", "-" }, {
+      cwd = repo.root,
+      stdin = msg,
+      on_line = function(line)
+        if #lines < 200 then
+          lines[#lines + 1] = line
+        end
+      end,
+      task = { title = "git commit", source = "gpui.git_explorer", notify = false },
+      on_exit = function(res)
+        local out = vim.trim(table.concat(lines, "\n"))
+        if res.stopped then
+          vim.notify("Commit cancelled", vim.log.levels.WARN)
+        elseif res.code ~= 0 then
+          notify_err("git commit", out ~= "" and out or (res.error or ("exit code " .. res.code)))
+        else
+          vim.notify(vim.split(out, "\n")[1])
+        end
+        M.refresh()
+        -- The history of the current file may have a new commit.
+        state.history_file = nil
+        follow_buffer()
+      end,
+    })
   end)
 end
 

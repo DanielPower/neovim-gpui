@@ -85,6 +85,47 @@ t:wait(function()
 end)
 local log = vim.system({ "git", "log", "--format=%s" }, { cwd = dir, text = true }):wait().stdout
 assert(log == "second\nfirst\n", log)
+-- It ran as a task: hooks can take a while.
+t:wait(function()
+  local p = t:progress("git commit")[1]
+  return p and p.status == "success"
+end)
+
+-- The branch name from status's header line.
+local branch = require("gpui.git_explorer")._branch_name
+for line, want in pairs({
+  ["main"] = "main",
+  ["release-1.2...origin/release-1.2 [ahead 1]"] = "release-1.2",
+  ["v2.0"] = "v2.0",
+  ["No commits yet on main"] = "main",
+  ["HEAD (no branch)"] = "HEAD (detached)",
+}) do
+  assert(branch(line) == want, line .. " -> " .. branch(line))
+end
+t:wait(function()
+  return t:find("git-explorer", { t = "text", text = "main" }) ~= nil
+end)
+
+-- Opening one change after another reuses the diff's tab.
+vim.fn.writefile({ "three" }, dir .. "/a.txt")
+vim.fn.writefile({ "four" }, dir .. "/b.txt")
+require("gpui.git_explorer").refresh()
+t:wait(function()
+  local m = t:models("git-explorer")[1]
+  return m and #t:rows(m) == 2
+end)
+changes = t:models("git-explorer")[1]
+local tabs = #vim.api.nvim_list_tabpages()
+t:open(changes, "changes:a.txt")
+t:wait(function()
+  return #vim.api.nvim_list_tabpages() == tabs + 1 and vim.wo.diff
+end)
+t:open(changes, "changes:b.txt")
+t:wait(function()
+  return vim.fs.basename(vim.api.nvim_buf_get_name(0)) == "b.txt"
+end)
+assert(#vim.api.nvim_list_tabpages() == tabs + 1, "a tab per diff")
+assert(vim.wo.diff and #vim.api.nvim_tabpage_list_wins(0) == 2, "b.txt isn't in a diff")
 
 vim.fn.delete(dir, "rf")
 print("ok")

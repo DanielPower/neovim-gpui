@@ -65,12 +65,21 @@ local function render()
   local items = {}
   for _, t in ipairs(terms) do
     t.shown_title = title(t)
-    items[#items + 1] = {
+    local item = {
       key = tostring(t.buf),
       label = t.shown_title,
       icon = "square-terminal",
       tooltip = t.cmd_text,
     }
+    -- Its program exited and the tab stayed (close_on_exit = false): say
+    -- how it went.
+    if t.exit_code then
+      local ok = t.exit_code == 0
+      item.icon = ok and "circle-check" or "circle-x"
+      item.icon_hl = ok and "gui.ok" or "gui.error"
+      item.tooltip = t.cmd_text .. "\n" .. (ok and "Exited" or ("Exited with code " .. t.exit_code))
+    end
+    items[#items + 1] = item
   end
   local body
   if active and api.nvim_buf_is_valid(active) then
@@ -378,6 +387,9 @@ function M.setup(opts)
         vim.schedule(function()
           M.close(args.buf)
         end)
+      elseif i then
+        terms[i].exit_code = vim.v.event.status
+        vim.schedule(render)
       end
     end,
   })

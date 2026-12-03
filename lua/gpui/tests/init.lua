@@ -818,12 +818,16 @@ local function update_progress(running, c)
 end
 
 local function update_status()
-  if not config.status or not gui then
+  if not gui then
     return
   end
   local c = total_counts()
   local running = any_running()
+  -- The progress item shows a run (and can stop it) without our own item.
   update_progress(running, c)
+  if not config.status then
+    return
+  end
   if c.passed + c.failed + c.skipped == 0 and not running then
     if status then
       status:remove()

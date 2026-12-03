@@ -1546,7 +1546,8 @@ fn handlers_leave_other_widgets_windows() {
     assert_eq!(gui.lua("return seen == editor_win"), true.into());
 }
 
-/// Run a Lua spec with `nvim --headless -l`; it prints "ok" when it passes.
+/// Run a Lua spec with `nvim --headless -l`; it prints "ok" or "… passed"
+/// as its last line when it passes.
 fn run_spec(path: &str) {
     let out = match std::process::Command::new("nvim")
         .args(["--headless", "--clean", "-l", path])
@@ -1564,7 +1565,10 @@ fn run_spec(path: &str) {
     // `print` in `nvim -l` goes to stderr.
     assert!(
         out.status.success()
-            && (stdout.trim_end().ends_with("ok") || stderr.trim_end().ends_with("ok")),
+            && [stdout.trim_end(), stderr.trim_end()].iter().any(|out| {
+                let last = out.lines().last().unwrap_or("");
+                last.ends_with("ok") || last.contains("passed")
+            }),
         "{path} failed:\n{stdout}\n{stderr}"
     );
 }
@@ -1577,6 +1581,71 @@ fn the_lua_api_works_through_the_testing_module() {
 #[test]
 fn the_git_explorer_passes_its_own_tests() {
     run_spec("plugins/test/git-explorer/git_explorer_spec.lua");
+}
+
+#[test]
+fn the_branch_picker_passes_its_own_tests() {
+    run_spec("plugins/test/branch-picker/branch_picker_spec.lua");
+}
+
+#[test]
+fn the_file_tree_passes_its_own_tests() {
+    run_spec("plugins/test/file-tree/file_tree_spec.lua");
+}
+
+#[test]
+fn the_debug_panel_passes_its_own_tests() {
+    run_spec("plugins/test/debug/debug_spec.lua");
+}
+
+#[test]
+fn the_lsp_status_panel_passes_its_own_tests() {
+    run_spec("plugins/test/lsp-status/lsp_status_spec.lua");
+}
+
+#[test]
+fn the_markdown_preview_passes_its_own_tests() {
+    run_spec("plugins/test/markdown-preview/markdown_preview_spec.lua");
+}
+
+#[test]
+fn the_outline_passes_its_own_tests() {
+    run_spec("plugins/test/outline/outline_spec.lua");
+}
+
+#[test]
+fn the_problems_panel_passes_its_own_tests() {
+    run_spec("plugins/test/problems/problems_spec.lua");
+}
+
+#[test]
+fn the_registers_panel_passes_its_own_tests() {
+    run_spec("plugins/test/registers/registers_spec.lua");
+}
+
+#[test]
+fn the_search_panel_passes_its_own_tests() {
+    run_spec("plugins/test/search/search_spec.lua");
+}
+
+#[test]
+fn the_task_panel_passes_its_own_tests() {
+    run_spec("plugins/test/tasks/tasks_spec.lua");
+}
+
+#[test]
+fn the_terminal_panel_passes_its_own_tests() {
+    run_spec("plugins/test/terminal/terminal_spec.lua");
+}
+
+#[test]
+fn the_test_panel_passes_its_own_tests() {
+    run_spec("plugins/test/tests/tests_spec.lua");
+}
+
+#[test]
+fn the_undo_history_passes_its_own_tests() {
+    run_spec("plugins/test/undo-history/undo_history_spec.lua");
 }
 
 #[test]

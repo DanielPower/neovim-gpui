@@ -118,7 +118,7 @@ check(#vim.diagnostic.get(0, { namespace = my_ns }) == 0, "no duplicate in the p
 
 -- Nearest: on test_add's line.
 vim.api.nvim_win_set_cursor(0, { 5, 0 })
-vim.api.nvim_exec_autocmds("CursorMoved", { buf = 0 })
+vim.api.nvim_exec_autocmds("CursorMoved", { buffer = 0 })
 t:flush()
 check(t:current(tree) == K(file .. "::test_add"), "test_add is current", t:current(tree))
 assert(t:key(ID, "n"))

@@ -25,14 +25,14 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             clang cmake libasound2-dev libfontconfig-dev libfreetype-dev libssl-dev \
             libvulkan-dev libwayland-dev libx11-xcb-dev libxcb1-dev \
-            libxkbcommon-dev libxkbcommon-x11-dev libzstd-dev
+            libxkbcommon-dev libxkbcommon-x11-dev libzstd-dev ripgrep
           curl -fsSL https://github.com/neovim/neovim/releases/download/stable/nvim-linux-x86_64.tar.gz \
             | tar xz -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/nvim-linux-x86_64/bin" >> "$GITHUB_PATH"
 
       - name: Install Neovim (macOS)
         if: runner.os == 'macOS'
-        run: brew install neovim
+        run: brew install neovim ripgrep
 
       # rustup reads rust-toolchain.toml and installs the pinned toolchain.
       - name: Show toolchain

@@ -26,7 +26,6 @@ local root -- the directory shown
 local loaded = {} -- dir -> true once its children were sent
 local watchers = {} -- dir -> fs_event
 local refresh_timers = {} -- dir -> timer, to batch bursts of changes
-local selected -- key of the selected item
 local MAX_WATCHERS = 1000
 
 local function join(dir, name)
@@ -309,7 +308,6 @@ local function reveal(path)
   local function step(i)
     if i > #dirs then
       tree:reveal(path)
-      selected = path
       return
     end
     local dir = dirs[i]
@@ -367,7 +365,7 @@ end
 
 
 local function dir_for_new(path)
-  path = path or selected or root
+  path = path or tree:selected() or root
   if is_dir(path) then
     return path
   end
@@ -407,7 +405,7 @@ function actions.new_file(path)
 end
 
 function actions.rename(path)
-  path = path or selected
+  path = path or (tree and tree:selected())
   if not path or path == root then
     return
   end
@@ -416,6 +414,13 @@ function actions.rename(path)
       return
     end
     local target = join(root, name)
+    -- rename() replaces a file that's already there; don't lose it. (A
+    -- change of case alone finds the same file on macOS and Windows.)
+    local there, here = uv.fs_stat(target), uv.fs_stat(path)
+    if there and not (here and there.ino == here.ino and there.dev == here.dev) then
+      vim.notify(rel(target) .. " already exists", vim.log.levels.ERROR)
+      return
+    end
     vim.fn.mkdir(vim.fs.dirname(target), "p")
     local ok, err = uv.fs_rename(path, target)
     if not ok then
@@ -443,7 +448,7 @@ function actions.rename(path)
 end
 
 function actions.delete(path)
-  path = path or selected
+  path = path or (tree and tree:selected())
   if not path or path == root then
     return
   end
@@ -467,7 +472,7 @@ function actions.delete(path)
 end
 
 function actions.copy_path(path)
-  path = path or selected
+  path = path or (tree and tree:selected())
   if path then
     vim.fn.setreg("+", path)
     vim.fn.setreg('"', path)
@@ -507,9 +512,6 @@ local function render()
         model = tree,
         on_open = function(item)
           open(item.key, nil, item.via == "key")
-        end,
-        on_select = function(item)
-          selected = item.key
         end,
         empty = "This folder is empty",
         menu = {
