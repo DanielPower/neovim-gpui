@@ -152,12 +152,33 @@ out of your layout, or set `laststatus=0` (or `3` for one global line).
 | Variable | |
 | --- | --- |
 | `NVIM_GPUI_NVIM` | the `nvim` to run, if it isn't on `PATH` |
+| `NVIM_GPUI_NO_LOGIN_SHELL` | any value but empty or `0` (`1`, `true`, `yes`) runs Neovim in the environment the app was started with, without asking the login shell |
 | `RUST_LOG` | `debug` logs RPC traffic and which font drew each icon, `trace` unhandled UI events |
 
-Started from the Dock, Finder or a desktop launcher, the app runs Neovim in
-your login shell's environment, so it finds the same `PATH` and language
-servers as your terminal. It also looks in the usual install folders
-(Homebrew, Nix, `~/.local/bin`, bob).
+Started without a terminal (from the Dock, Finder or a desktop launcher,
+or detached with `nohup`, `setsid`, tmux `run-shell` or a script), the app
+asks your login shell (`$SHELL -l -i`) for its environment and fills in
+what its own lacks, so Neovim finds the same `PATH` and language servers
+as your terminal. What the app was started with is kept: its variables
+keep their values, and every `PATH` entry it had stays, in its order. The
+login shell starts from the system's default `PATH` (`getconf PATH`), so
+its `PATH` holds what your profile and rc files add. Each entry only it
+has goes where it puts it: just before the next entry the two share, or at
+the end. So a launcher's bare `/usr/bin:/bin` gets your `~/.local/bin` or
+Homebrew in front of it, and an activated virtualenv, `nix develop` or
+direnv still comes first. Where the two order the same entries
+differently, the order the app was started with wins. Set
+`NVIM_GPUI_NO_LOGIN_SHELL=1` to skip the login shell altogether.
+
+If mise, direnv or asdf works in your terminal but not in the app, your rc
+file probably runs it by name (`eval "$(mise activate zsh)"`) while its
+folder is put on `PATH` somewhere else, such as your desktop session or a
+parent shell. The login shell starts from the default `PATH`, so it can't
+find the tool there. Put the tool's folder on `PATH` in the rc file before
+that line, or set `NVIM_GPUI_NO_LOGIN_SHELL=1`.
+`:checkhealth neovim_gpui` says which environment Neovim got and why. To
+find `nvim`, the app also looks in the usual install folders (Homebrew,
+Nix, `~/.local/bin`, bob).
 
 Started without files, the app opens the folder you used last: the
 folder of the window you were last in, or the last one you `:cd`'d to.

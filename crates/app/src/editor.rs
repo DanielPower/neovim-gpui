@@ -1654,8 +1654,13 @@ async fn run(
                         return;
                     }
                 };
-                if restart && let Err(err) = next.own_server() {
-                    log::warn!("could not set up the restarted Neovim: {err}");
+                if restart {
+                    // `:restart` started it from the one we had, in its
+                    // environment.
+                    next.set_environment(nvim.environment());
+                    if let Err(err) = next.own_server() {
+                        log::warn!("could not set up the restarted Neovim: {err}");
+                    }
                 }
                 (next, rx)
             }

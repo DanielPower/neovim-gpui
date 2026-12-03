@@ -11,6 +11,7 @@ CONTENTS                                               *neovim-gpui-contents*
   6. Buffer tabs ..................... |neovim-gpui-tabs|
   7. Plugins ......................... |neovim-gpui-plugins|
   8. Health .......................... |neovim-gpui-health|
+  9. Environment ..................... |neovim-gpui-environment|
 
 ==============================================================================
 1. Introduction                                                  *neovim-gpui*
@@ -164,6 +165,35 @@ docs/plugins.md.
 
 `:checkhealth neovim_gpui` checks the Neovim version, the clipboard,
 |g:neovim_gpui|, your layout (and widgets it lists that no plugin made),
-and that the bundled plugins load.
+and that the bundled plugins load. It also says which environment Neovim
+runs in, and why (|neovim-gpui-environment|).
+
+==============================================================================
+9. Environment                                      *neovim-gpui-environment*
+
+Started without a terminal (a desktop launcher, the Dock, `nohup`,
+`setsid`, tmux `run-shell`, a script), the app asks your login shell
+(`$SHELL -l -i`) for its environment and fills in what the app's own
+environment lacks. Variables it was started with keep their values, and
+every `PATH` entry it had stays, in its order. The login shell starts from
+the system's default `PATH` (`getconf PATH`), and each entry only it has
+goes just before the next entry the two share (or at the end), so a
+launcher's bare `/usr/bin:/bin` gets your `~/.local/bin` in front, and a
+virtualenv, `nix develop` or direnv still comes first. Where the two order
+the same entries differently, the app's own order wins.
+`:checkhealth neovim_gpui` says which environment Neovim got and why.
+
+                                                  *$NVIM_GPUI_NO_LOGIN_SHELL*
+NVIM_GPUI_NO_LOGIN_SHELL	Any value but empty or 0 (1, true, yes) skips
+			the login shell and runs Neovim in the
+			environment the app was started with.
+NVIM_GPUI_NVIM		The `nvim` to run, if it isn't on `PATH`.
+
+If mise, direnv or asdf works in your terminal but not in the app, your rc
+file probably runs it by name (`eval "$(mise activate zsh)"`) while its
+folder is put on `PATH` somewhere else, such as your desktop session or a
+parent shell. The login shell starts from the default `PATH`, so it can't
+find the tool there. Put the tool's folder on `PATH` in the rc file before
+that line, or set |$NVIM_GPUI_NO_LOGIN_SHELL| to 1.
 
  vim:tw=78:ts=8:ft=help:norl:

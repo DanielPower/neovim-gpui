@@ -12,7 +12,7 @@ pub mod scroll;
 pub mod ui;
 
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -56,6 +56,9 @@ pub struct SpawnConfig {
     pub env: Vec<(OsString, OsString)>,
     /// The folder Neovim starts in (ours if `None`).
     pub cwd: Option<PathBuf>,
+    /// Where Neovim's environment came from, once [`SpawnConfig::resolve`]
+    /// has chosen it. For `:checkhealth neovim_gpui`.
+    pub environment: Option<env::EnvReport>,
 }
 
 impl Default for SpawnConfig {
@@ -68,26 +71,60 @@ impl Default for SpawnConfig {
             args: Vec::new(),
             env: Vec::new(),
             cwd: None,
+            environment: None,
         }
     }
 }
 
 impl SpawnConfig {
-    /// Get ready to spawn: when we weren't started from a terminal, adopt the
-    /// login shell's environment (see [`env`]), then find `nvim` on its `PATH`
-    /// or in the usual install folders. Blocks for as long as the shell takes,
-    /// up to a few seconds, so call it off the UI thread.
+    /// Get ready to spawn: when we weren't started from a terminal, fill in
+    /// what our environment lacks from the login shell's (see [`env`]), then
+    /// find `nvim` on its `PATH` or in the usual install folders. Blocks for
+    /// as long as the shell takes, up to a few seconds, so call it off the UI
+    /// thread.
     pub fn resolve(mut self) -> Result<Self, SpawnError> {
-        if self.env.is_empty()
-            && env::launched_outside_terminal()
-            && let Some(vars) = env::login_shell_env()
-        {
-            log::info!("using the login shell's environment");
-            self.env = vars;
+        // What Neovim would get without the login shell: ours, then `env`.
+        let inherited: Vec<_> = std::env::vars_os()
+            .chain(self.env.iter().cloned())
+            .collect();
+        let mut shell = None;
+        let mut elapsed = None;
+        let (vars, source) = env::choose(
+            env::opted_out(),
+            // There's no login shell to ask on Windows.
+            !cfg!(windows) && env::launched_outside_terminal(),
+            &inherited,
+            || {
+                let login = env::login_shell();
+                shell = Some(Path::new(&login).display().to_string());
+                let started = std::time::Instant::now();
+                let vars = env::login_shell_env(&login);
+                elapsed = Some(started.elapsed());
+                vars
+            },
+        );
+        match &source {
+            env::EnvSource::Merged { added, path_added } => log::info!(
+                "filled in {} variables and {} PATH entries from the login shell",
+                added.len(),
+                path_added.len()
+            ),
+            env::EnvSource::ShellFailed { error } => log::warn!(
+                "the login shell {} {error}",
+                shell.as_deref().unwrap_or_default()
+            ),
+            _ => {}
         }
+        self.env.extend(vars);
+        self.environment = Some(env::EnvReport {
+            source,
+            shell,
+            elapsed,
+        });
         let path = self
             .env
             .iter()
+            .rev()
             .find(|(k, _)| k == "PATH")
             .map(|(_, v)| v.clone())
             .or_else(|| std::env::var_os("PATH"));
@@ -388,12 +425,43 @@ fn unpack_plugins(base: &std::path::Path) -> Option<std::path::PathBuf> {
     Some(dir)
 }
 
+/// An [`env::EnvReport`] for Lua (`require("neovim_gpui")._environment`,
+/// read by `:checkhealth neovim_gpui`).
+fn environment_value(report: &env::EnvReport) -> Value {
+    let strings = |v: &[String]| Value::Array(v.iter().map(|s| s.as_str().into()).collect());
+    let mut map: Vec<(Value, Value)> = Vec::new();
+    let mut put = |k: &str, v: Value| map.push((k.into(), v));
+    match &report.source {
+        env::EnvSource::Inherited { reason } => {
+            put("source", "inherited".into());
+            put("reason", reason.as_str().into());
+        }
+        env::EnvSource::OptedOut => put("source", "opted_out".into()),
+        env::EnvSource::Merged { added, path_added } => {
+            put("source", "merged".into());
+            put("added", strings(added));
+            put("path_added", strings(path_added));
+        }
+        env::EnvSource::ShellFailed { error } => {
+            put("source", "shell_failed".into());
+            put("reason", error.as_str().into());
+        }
+    }
+    if let Some(shell) = &report.shell {
+        put("shell", shell.as_str().into());
+    }
+    if let Some(elapsed) = report.elapsed {
+        put("ms", (elapsed.as_millis() as u64).into());
+    }
+    Value::Map(map)
+}
+
 /// Notification naming a floating window that shows hover docs (or another
 /// `open_floating_preview` float), with the font scale to draw it at.
 pub const HOVER_NOTIFICATION: &str = "neovim_gpui.hover";
 
 const CONFIG_HOOK_LUA: &str = r#"
-local chan, method, zoom_method, platform, state_method, view_method, ui_method, runtime, hover_method, shared, plugins_dir = ...
+local chan, method, zoom_method, platform, state_method, view_method, ui_method, runtime, hover_method, shared, plugins_dir, environment = ...
 vim.g.neovim_gpui_running = 1
 
 -- Hover docs, signature help and diagnostic floats all open through
@@ -467,6 +535,7 @@ if type(plugins_dir) == "string" then
   end)
 end
 local gui = require("neovim_gpui")
+gui._environment = environment
 gui._setup(chan, ui_method)
 require("neovim_gpui.pum")._setup(function(win)
   local scale = hover_scale()
@@ -1035,6 +1104,8 @@ pub struct Neovim {
     channel: AtomicU64,
     /// Whether [`SCROLL_LUA`] has been run in this Neovim.
     scroll_defined: AtomicBool,
+    /// Where its environment came from, when we know.
+    environment: Mutex<Option<env::EnvReport>>,
 }
 
 impl Neovim {
@@ -1077,6 +1148,7 @@ impl Neovim {
                 owns_server: AtomicBool::new(false),
                 channel: AtomicU64::new(0),
                 scroll_defined: AtomicBool::new(false),
+                environment: Mutex::new(config.environment.clone()),
             },
             notifications,
         ))
@@ -1097,6 +1169,7 @@ impl Neovim {
                 owns_server: AtomicBool::new(false),
                 channel: AtomicU64::new(0),
                 scroll_defined: AtomicBool::new(false),
+                environment: Mutex::new(None),
             },
             notifications,
         ))
@@ -1116,6 +1189,20 @@ impl Neovim {
     pub fn is_shared(&self) -> bool {
         !self.owns_server.load(Ordering::Relaxed)
             && self.child.lock().map(|c| c.is_none()).unwrap_or(false)
+    }
+
+    /// Where this Neovim's environment came from, if we started it.
+    pub fn environment(&self) -> Option<env::EnvReport> {
+        self.environment.lock().ok().and_then(|e| e.clone())
+    }
+
+    /// Say where this Neovim's environment came from: for the server
+    /// `:restart` starts, which inherits its predecessor's. Call before
+    /// [`Neovim::install_config_hook`].
+    pub fn set_environment(&self, report: Option<env::EnvReport>) {
+        if let Ok(mut e) = self.environment.lock() {
+            *e = report;
+        }
     }
 
     /// Stop being its UI, leaving the server running.
@@ -1187,6 +1274,10 @@ impl Neovim {
                 self.is_shared().into(),
                 plugins_dir()
                     .map(|d| d.to_string_lossy().into_owned().into())
+                    .unwrap_or(Value::Nil),
+                self.environment()
+                    .as_ref()
+                    .map(environment_value)
                     .unwrap_or(Value::Nil),
             ],
         )
