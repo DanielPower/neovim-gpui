@@ -718,6 +718,11 @@ local function track_buffer(buf)
 end
 
 function M.setup(opts)
+  -- Warn about unknown options and wrong types (once; never throws).
+  local has_gui, gpui = pcall(require, "neovim_gpui")
+  if has_gui and gpui.check_opts then
+    gpui.check_opts("gpui.problems.setup", config, opts, { severity = { "string", values = { "all", "error", "warn", "info" } } })
+  end
   config = vim.tbl_extend("force", config, opts or {})
   local ok, mod = pcall(require, "neovim_gpui")
   if not ok or not vim.g.neovim_gpui_running then

@@ -1,0 +1,209 @@
+-- Checking options: g:neovim_gpui at startup and in :checkhealth, and the
+-- tables plugins take in setup() (require("neovim_gpui").check_opts). A
+-- mistake warns, worded the way vim.validate words it, once per Neovim; it
+-- never stops anything from starting.
+
+local M = {}
+
+-- The options g:neovim_gpui takes (docs/configuration.md): the types each
+-- may have, and for some the values or the fields of a table.
+M.OPTIONS = {
+  native_ui = { "boolean" },
+  ext_cmdline = { "boolean" },
+  ext_popupmenu = { "boolean" },
+  ext_messages = { "boolean" },
+  ext_tabline = { "boolean" },
+  tabs = { "boolean" },
+  tabs_close = { "string", values = { "hide" } },
+  picker = { "boolean" },
+  hover = { "boolean", "table", fields = { font_scale = { "number" } } },
+  floats = { "boolean" },
+  default_mappings = { "boolean" },
+  ui_font = { "string" },
+  ui_font_size = { "number" },
+  lsp_progress = { "boolean" },
+  density = { "string", values = { "comfortable", "compact" } },
+}
+
+-- The widget ids of the bundled plugins (plugins/README.md), for
+-- :checkhealth's "did you mean" when a layout lists one that isn't there.
+M.BUNDLED_WIDGETS = {
+  "agent",
+  "debug",
+  "debug.console",
+  "file-tree",
+  "git-explorer",
+  "lsp-status",
+  "markdown-preview",
+  "outline",
+  "problems",
+  "registers",
+  "search",
+  "tasks",
+  "terminal",
+  "tests",
+  "undo-history",
+}
+
+-- What has been warned about in this Neovim. It lives as long as the module,
+-- so the config hook running again (:connect) doesn't say it twice.
+local warned = {}
+
+-- Levenshtein distance, ignoring case and taking - and _ as the same.
+local function distance(a, b)
+  a = a:lower():gsub("%-", "_")
+  b = b:lower():gsub("%-", "_")
+  if a == b then return 0 end
+  local prev = {}
+  for j = 0, #b do prev[j] = j end
+  for i = 1, #a do
+    local cur = { [0] = i }
+    for j = 1, #b do
+      local cost = a:byte(i) == b:byte(j) and 0 or 1
+      cur[j] = math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost)
+    end
+    prev = cur
+  end
+  return prev[#b]
+end
+M._distance = distance
+
+--- The candidate closest to `word`, if one is close enough to be a typo of
+--- it: an edit or two, scaled to the word's length.
+---@param word string
+---@param candidates string[]
+---@return string?
+function M.closest(word, candidates)
+  local most = math.max(1, math.min(3, math.floor(#word / 3)))
+  local best, best_d
+  local sorted = vim.deepcopy(candidates)
+  table.sort(sorted)
+  for _, c in ipairs(sorted) do
+    if type(c) == "string" and c ~= word then
+      local d = distance(word, c)
+      if d <= most and (not best_d or d < best_d) then
+        best, best_d = c, d
+      end
+    end
+  end
+  return best
+end
+
+local function sorted_keys(t)
+  local keys = vim.tbl_keys(t)
+  table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+  return keys
+end
+
+-- The problems with `opts` against `spec` (key -> { types..., values =,
+-- fields =, any = }), each "<label><key>: <what>", appended to `out`.
+local function validate(label, spec, opts, out)
+  for _, key in ipairs(sorted_keys(opts)) do
+    local value = opts[key]
+    local s = type(key) == "string" and spec[key] or nil
+    local at = label .. tostring(key)
+    if not s then
+      local near = type(key) == "string" and M.closest(key, vim.tbl_keys(spec))
+      out[#out + 1] = at .. ": unknown option" .. (near and (" (did you mean " .. near .. "?)") or "")
+    elseif not s.any then
+      if #s > 0 and not vim.tbl_contains(s, type(value)) then
+        out[#out + 1] = ("%s: expected %s, got %s"):format(at, table.concat(s, "|"), type(value))
+      elseif s.values and not vim.tbl_contains(s.values, value) then
+        local quoted = vim.tbl_map(function(v) return ("%q"):format(v) end, s.values)
+        out[#out + 1] = ("%s: expected %s, got %s"):format(at, table.concat(quoted, "|"), vim.inspect(value))
+      elseif s.fields and type(value) == "table" then
+        validate(at .. ".", s.fields, value, out)
+      end
+    end
+  end
+  return out
+end
+
+-- A spec from a plugin's defaults: each key takes its default's type, and a
+-- table of named fields is checked one level down. `extra` adds keys with no
+-- default (nil-able options) or overrides one: true takes anything, a type
+-- name or a list of them ({ "boolean", "number" }) those types, and a list
+-- may have `fields` too. A key in `extra` isn't checked any deeper unless
+-- it says so.
+local function spec_of(defaults, extra, deep)
+  local spec = {}
+  for key, value in pairs(defaults or {}) do
+    local s = { type(value) }
+    if deep and type(value) == "table" and next(value) ~= nil and not vim.islist(value) then
+      s.fields = spec_of(value, nil, false)
+    end
+    spec[key] = s
+  end
+  for key, want in pairs(extra or {}) do
+    if want == true then
+      spec[key] = { any = true }
+    elseif type(want) == "string" then
+      spec[key] = { want }
+    elseif type(want) == "table" then
+      spec[key] = want
+    end
+  end
+  return spec
+end
+
+--- The problems with a plugin's options, without warning.
+---@param name string what took them, e.g. "gpui.file_tree.setup"
+---@param defaults table
+---@param opts any
+---@param extra? table<string, true|string|string[]>
+---@return string[]
+function M.problems(name, defaults, opts, extra)
+  if opts == nil then return {} end
+  if type(opts) ~= "table" then
+    return { ("%s: expected table, got %s"):format(name, type(opts)) }
+  end
+  return validate(name .. ": ", spec_of(defaults, extra, true), opts, {})
+end
+
+local function notify(msg)
+  if warned[msg] then return end
+  warned[msg] = true
+  pcall(vim.notify, msg, vim.log.levels.WARN)
+end
+
+--- Check a plugin's options against its defaults, warning about each
+--- problem once per Neovim. Returns the problems. Never throws.
+---@param name string
+---@param defaults table
+---@param opts any
+---@param extra? table<string, true|string|string[]>
+---@return string[]
+function M.check(name, defaults, opts, extra)
+  local ok, problems = pcall(M.problems, name, defaults, opts, extra)
+  if not ok then return {} end
+  for _, p in ipairs(problems) do
+    notify(p)
+  end
+  return problems
+end
+
+--- The problems with g:neovim_gpui (or `config`, as read from it).
+---@param config any
+---@return string[]
+function M.config_problems(config)
+  if config == nil then return {} end
+  if type(config) ~= "table" then
+    return { "g:neovim_gpui: expected table, got " .. type(config) }
+  end
+  return validate("g:neovim_gpui.", M.OPTIONS, config, {})
+end
+
+--- At startup: one warning listing every problem with g:neovim_gpui, once
+--- per Neovim for the same problems. Returns them. Never throws.
+---@param config any
+---@return string[]
+function M.check_config(config)
+  local ok, problems = pcall(M.config_problems, config)
+  if not ok or #problems == 0 then return {} end
+  notify("neovim-gpui: g:neovim_gpui has mistakes, which it ignores:\n  "
+    .. table.concat(problems, "\n  ")
+    .. "\nSee :checkhealth neovim_gpui and :help neovim-gpui-options")
+  return problems
+end
+
+return M

@@ -33,7 +33,8 @@ end
 | [Debug](#debug) | `gpui.debug` | `debug`, `debug.console` | `debug` (the session) |
 | [Markdown preview](#markdown-preview) | `gpui.markdown_preview` | `markdown-preview` | |
 
-Each plugin's options are at the top of its `lua/gpui/<name>/init.lua`.
+Each plugin's options are at the top of its `lua/gpui/<name>/init.lua`;
+an unknown one or one of the wrong type warns when `setup()` runs.
 Keys listed below work while the panel has focus; every button's tooltip
 shows its key too, and `?` in a panel lists them all. Outside neovim-gpui
 there's no `gpui` module, so keep the `setup()` calls inside the `if`.

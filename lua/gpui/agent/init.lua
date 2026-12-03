@@ -2808,6 +2808,17 @@ function M._answer(option_id, id)
 end
 
 function M.setup(opts)
+  -- Warn about unknown options and wrong types (once; never throws).
+  local has_gui, gpui = pcall(require, "neovim_gpui")
+  if has_gui and gpui.check_opts then
+    gpui.check_opts("gpui.agent.setup", config, opts, {
+      -- Agents by name, any you like.
+      agents = "table",
+      agent = "string",
+      store = "string",
+      registry = { "string", "boolean" },
+    })
+  end
   opts = opts or {}
   if opts.agents then
     config.agents = opts.agents

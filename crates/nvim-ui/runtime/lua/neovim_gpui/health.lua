@@ -5,25 +5,6 @@ local M = {}
 
 local health = vim.health
 
--- The options g:neovim_gpui takes (docs/configuration.md).
-local OPTIONS = {
-  native_ui = "boolean",
-  ext_cmdline = "boolean",
-  ext_popupmenu = "boolean",
-  ext_messages = "boolean",
-  ext_tabline = "boolean",
-  tabs = "boolean",
-  tabs_close = "string",
-  picker = "boolean",
-  hover = { "boolean", "table" },
-  floats = "boolean",
-  default_mappings = "boolean",
-  ui_font = "string",
-  ui_font_size = "number",
-  lsp_progress = "boolean",
-  density = "string",
-}
-
 -- noice.nvim draws the command line, messages and completion menu, and
 -- refuses to while the app draws any of them.
 local function check_noice(config)
@@ -58,29 +39,11 @@ local function check_config()
     })
     return
   end
-  local fine = true
-  for key, value in pairs(config) do
-    local want = OPTIONS[key]
-    if want == nil then
-      fine = false
-      health.warn(("Unknown option %q: it does nothing."):format(tostring(key)), {
-        "The options there are: :help neovim-gpui-options",
-      })
-    else
-      local types = type(want) == "table" and want or { want }
-      if not vim.tbl_contains(types, type(value)) then
-        fine = false
-        health.warn(("%s is a %s, but should be a %s."):format(key, type(value), table.concat(types, " or ")))
-      end
-    end
-  end
-  if config.tabs_close ~= nil and config.tabs_close ~= "hide" then
-    fine = false
-    health.warn(('tabs_close is %q; the only value it takes is "hide".'):format(tostring(config.tabs_close)))
-  end
-  if config.density ~= nil and config.density ~= "compact" and config.density ~= "comfortable" then
-    fine = false
-    health.warn(('density is %q; it takes "comfortable" or "compact".'):format(tostring(config.density)))
+  -- The same checks as the warning at startup (neovim_gpui.options).
+  local problems = require("neovim_gpui.options").config_problems(config)
+  local fine = #problems == 0
+  for _, problem in ipairs(problems) do
+    health.warn(problem, { "The options there are: :help neovim-gpui-options" })
   end
   local warning = require("neovim_gpui")._ext_plan(config).warning
   if warning then
@@ -110,10 +73,25 @@ local function check_layout()
   end
   health.ok(info.module and ("Layout module: " .. info.module) or "Layout set from a table.")
   if #info.missing > 0 then
-    health.warn("No plugin has made these widgets the layout lists: " .. table.concat(info.missing, ", "), {
+    local advice = {}
+    -- A near miss of an id that exists, or of a bundled plugin's
+    -- (file_tree for file-tree).
+    local options = require("neovim_gpui.options")
+    local known = gui.widget_ids()
+    for _, id in ipairs(options.BUNDLED_WIDGETS) do
+      if not vim.tbl_contains(known, id) then known[#known + 1] = id end
+    end
+    for _, id in ipairs(info.missing) do
+      local near = options.closest(id, known)
+      if near then
+        advice[#advice + 1] = ("%s: did you mean %s?"):format(id, near)
+      end
+    end
+    vim.list_extend(advice, {
       'Call the plugin\'s setup() (require("gpui.<name>").setup() for a bundled one), or take the id out of the layout.',
       "A plugin that loads later (lazily) is fine: its widget shows up when it does.",
     })
+    health.warn("No plugin has made these widgets the layout lists: " .. table.concat(info.missing, ", "), advice)
   elseif #info.listed > 0 then
     health.ok("Every widget the layout lists is there: " .. table.concat(info.listed, ", "))
   end

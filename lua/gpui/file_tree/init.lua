@@ -607,6 +607,11 @@ end
 M.actions = actions
 
 function M.setup(opts)
+  -- Warn about unknown options and wrong types (once; never throws).
+  local has_gui, gpui = pcall(require, "neovim_gpui")
+  if has_gui and gpui.check_opts then
+    gpui.check_opts("gpui.file_tree.setup", config, opts)
+  end
   config = vim.tbl_deep_extend("force", config, opts or {})
   local ok, mod = pcall(require, "neovim_gpui")
   if not ok then
