@@ -16,7 +16,7 @@ use gpui::{
 };
 use nvim_ui::gesture::{Axis, Phase, ScrollRequest, Scroller};
 use nvim_ui::redraw::{GridId, Handle, RedrawEvent};
-use nvim_ui::ui::{Border, GLOBAL_GRID, UiState};
+use nvim_ui::ui::{BlinkClock, Border, GLOBAL_GRID, UiState};
 use nvim_ui::{
     BufferState, CONFIG_NOTIFICATION, HOVER_NOTIFICATION, MIN_VERSION, Neovim, Notification,
     SCROLLED_NOTIFICATION, STATE_NOTIFICATION, SpawnConfig, UI_NOTIFICATION, UiOptions,
@@ -210,8 +210,9 @@ pub struct Editor {
     pub ui_settings: crate::theme::UiSettings,
     /// Whether the window has keyboard focus.
     focused: bool,
-    /// Last time the cursor moved or a key was pressed; blinking restarts.
-    cursor_activity: Instant,
+    /// When the cursor last moved or changed shape, or a key was pressed:
+    /// blinking restarts from there.
+    cursor_activity: BlinkClock,
     /// The current buffer, for the window title.
     buffer_state: BufferState,
     /// What the window title, edited marker and document path were last set to.
@@ -349,7 +350,7 @@ impl Editor {
         let subscriptions = vec![
             cx.on_focus_in(&focus_handle, window, |editor: &mut Self, window, cx| {
                 editor.focused = true;
-                editor.cursor_activity = Instant::now();
+                editor.cursor_activity.restart(Instant::now());
                 editor.send(|nvim| nvim.send_focus(true));
                 cx.notify();
                 // See on_blur.
@@ -374,7 +375,7 @@ impl Editor {
                 }
                 if active != editor.focused {
                     editor.focused = active;
-                    editor.cursor_activity = Instant::now();
+                    editor.cursor_activity.restart(Instant::now());
                     editor.send(|nvim| nvim.send_focus(active));
                     cx.notify();
                 }
@@ -422,7 +423,7 @@ impl Editor {
             scrollbars: HashMap::new(),
             flushes: 0,
             external_sizes: HashMap::new(),
-            cursor_activity: Instant::now(),
+            cursor_activity: BlinkClock::new(Instant::now()),
             _blink_task: None,
             blink_due: None,
             buffer_state: BufferState::default(),
@@ -724,9 +725,10 @@ impl Editor {
             self.blink_due = None;
             return true;
         };
-        let elapsed = self.cursor_activity.elapsed();
+        let since = self.cursor_activity.since();
+        let elapsed = since.elapsed();
         let (on, wait) = blink.phase(elapsed);
-        let due = (self.cursor_activity, (elapsed + wait).as_millis());
+        let due = (since, (elapsed + wait).as_millis());
         if self.blink_due == Some(due) {
             return on;
         }
@@ -931,7 +933,7 @@ impl Editor {
         if self.preedit.is_some() {
             return;
         }
-        self.cursor_activity = Instant::now();
+        self.cursor_activity.restart(Instant::now());
         let k = &event.keystroke;
         if self.mouse_menu_key(k) {
             cx.stop_propagation();
@@ -1951,7 +1953,9 @@ async fn session(
                 let events = std::mem::replace(&mut pending, rest);
                 let applied = this.update(cx, |editor, cx| {
                     if editor.apply(events) {
-                        editor.cursor_activity = Instant::now();
+                        // Only a cursor that moved or changed shape restarts
+                        // the blink, not every redraw (#39).
+                        editor.cursor_activity.flushed(&editor.ui, Instant::now());
                         cx.notify();
                     }
                 });
