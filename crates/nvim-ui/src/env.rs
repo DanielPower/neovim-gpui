@@ -4,8 +4,13 @@
 //! doesn't inherit the user's shell setup: `PATH` is often just
 //! `/usr/bin:/bin:/usr/sbin:/sbin`. Homebrew's `nvim`, and the language
 //! servers and tools a Neovim config expects on `PATH`, are then missing. Like
-//! other editors, we ask the user's login shell for its environment and run
-//! Neovim in that.
+//! other editors, we ask the user's login shell for its environment.
+//!
+//! We never drop what we were started with, though: the app can be started
+//! without a terminal from a shell too (`nohup`, `setsid`, tmux `run-shell`, a
+//! script), with a virtualenv, `nix develop` or direnv set up. So the login
+//! shell only fills in what the inherited environment lacks (see [`merge`]),
+//! and `$NVIM_GPUI_NO_LOGIN_SHELL` skips it altogether.
 
 use std::ffi::{OsStr, OsString};
 use std::io::Read;
@@ -21,31 +26,184 @@ const MARKER: &str = "__NEOVIM_GPUI_ENV__";
 /// EOF.
 const END_MARKER: &str = "__NEOVIM_GPUI_ENV_END__";
 
-/// Whether we were started outside a terminal, so the environment is probably
-/// not the user's shell environment.
+/// Set (to anything but `0` or nothing) to run Neovim in the environment the
+/// app was started with, without asking the login shell.
+pub const OPT_OUT_VAR: &str = "NVIM_GPUI_NO_LOGIN_SHELL";
+
+/// Path lists: the inherited entries stay first, in order, and the login
+/// shell's are added after them. Only `PATH`: it's what finds language
+/// servers and tools, and appending to it can't change which one is found
+/// when the inherited `PATH` has it. (Library and data paths can, and keep
+/// their inherited value as everything else does.)
+const PATH_LISTS: &[&str] = &["PATH"];
+
+/// Variables that describe the login shell itself, not the user's setup, so
+/// they're never taken from it.
+const SHELL_ONLY: &[&str] = &["_", "PWD", "OLDPWD", "SHLVL"];
+
+/// Which environment Neovim runs in, and why. Shown by
+/// `:checkhealth neovim_gpui`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EnvSource {
+    /// The environment the app was started with, as it is. `reason` says why
+    /// the login shell wasn't asked.
+    Inherited { reason: String },
+    /// `$NVIM_GPUI_NO_LOGIN_SHELL` is set: the inherited environment, as it is.
+    OptedOut,
+    /// The inherited environment, with what it lacked filled in from the login
+    /// shell: the variables in `added`, and the `PATH` entries in `appended`.
+    Merged {
+        added: Vec<String>,
+        appended: Vec<String>,
+    },
+    /// The login shell was asked but couldn't say (it failed or took too
+    /// long), so the inherited environment, as it is.
+    ShellFailed { error: String },
+}
+
+/// Where Neovim's environment came from: see [`choose`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EnvReport {
+    pub source: EnvSource,
+    /// The shell asked, if one was.
+    pub shell: Option<String>,
+    /// How long it took to answer (or to fail).
+    pub elapsed: Option<Duration>,
+}
+
+/// Whether we were started outside a terminal, so the environment may lack
+/// the user's shell setup.
 pub fn launched_outside_terminal() -> bool {
     use std::io::IsTerminal;
     !std::io::stdin().is_terminal() && !std::io::stdout().is_terminal()
 }
 
-/// The environment of the user's login shell (`$SHELL -l -i`), or `None` if it
+/// Whether `$NVIM_GPUI_NO_LOGIN_SHELL` asks us to leave the login shell alone.
+pub fn opted_out() -> bool {
+    std::env::var_os(OPT_OUT_VAR).is_some_and(|v| !v.is_empty() && v != "0")
+}
+
+/// The variables to set for Neovim on top of `inherited` (the environment it
+/// would otherwise get), and why. `login` asks the login shell; it's only
+/// called when we're `outside_terminal` and not `opted_out`.
+pub fn choose(
+    opted_out: bool,
+    outside_terminal: bool,
+    inherited: &[(OsString, OsString)],
+    login: impl FnOnce() -> Result<Vec<(OsString, OsString)>, String>,
+) -> (Vec<(OsString, OsString)>, EnvSource) {
+    if opted_out {
+        return (Vec::new(), EnvSource::OptedOut);
+    }
+    if !outside_terminal {
+        let reason = if cfg!(windows) {
+            "Windows has no login shell to ask"
+        } else {
+            "started from a terminal"
+        }
+        .to_string();
+        return (Vec::new(), EnvSource::Inherited { reason });
+    }
+    match login() {
+        Ok(vars) => {
+            let merged = merge(inherited, vars);
+            let source = EnvSource::Merged {
+                added: merged.added,
+                appended: merged.appended,
+            };
+            (merged.set, source)
+        }
+        Err(error) => (Vec::new(), EnvSource::ShellFailed { error }),
+    }
+}
+
+/// What [`merge`] changes.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Merged {
+    /// The variables to set on top of the inherited environment.
+    pub set: Vec<(OsString, OsString)>,
+    /// The names of variables the inherited environment lacked.
+    pub added: Vec<String>,
+    /// The `PATH` entries added after the inherited ones.
+    pub appended: Vec<String>,
+}
+
+/// Fill in what `inherited` lacks from `login`, the login shell's environment.
+/// A variable `inherited` has keeps its value, even an empty one, except a
+/// path list (`PATH`), which gets the login shell's entries it doesn't have
+/// appended.
+pub fn merge(inherited: &[(OsString, OsString)], login: Vec<(OsString, OsString)>) -> Merged {
+    let mut merged = Merged::default();
+    let get = |name: &OsStr| {
+        inherited
+            .iter()
+            .rev()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v)
+    };
+    for (name, value) in login {
+        let name_str = name.to_string_lossy();
+        if SHELL_ONLY.contains(&&*name_str) || merged.set.iter().any(|(k, _)| *k == name) {
+            continue;
+        }
+        let Some(have) = get(&name) else {
+            merged.added.push(name_str.into_owned());
+            merged.set.push((name, value));
+            continue;
+        };
+        if !PATH_LISTS.contains(&&*name_str) {
+            continue;
+        }
+        let have_dirs: Vec<PathBuf> = std::env::split_paths(have).collect();
+        let mut extra: Vec<PathBuf> = Vec::new();
+        for dir in std::env::split_paths(&value) {
+            if !dir.as_os_str().is_empty() && !have_dirs.contains(&dir) && !extra.contains(&dir) {
+                extra.push(dir);
+            }
+        }
+        if extra.is_empty() {
+            continue;
+        }
+        let Ok(tail) = std::env::join_paths(&extra) else {
+            continue;
+        };
+        let mut joined = have.clone();
+        if !joined.is_empty() {
+            joined.push(if cfg!(windows) { ";" } else { ":" });
+        }
+        joined.push(tail);
+        merged
+            .appended
+            .extend(extra.iter().map(|d| d.to_string_lossy().into_owned()));
+        merged.set.push((name, joined));
+    }
+    merged
+}
+
+/// The user's login shell: `$SHELL`, or `/bin/sh`.
+pub fn login_shell() -> OsString {
+    std::env::var_os("SHELL")
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "/bin/sh".into())
+}
+
+/// The environment of the login shell `shell` (`$SHELL -l -i`), or why it
 /// couldn't be read in time. Interactive too, since many people set `PATH` in
 /// `.zshrc` or `.bashrc` rather than a profile.
-pub fn login_shell_env() -> Option<Vec<(OsString, OsString)>> {
+pub fn login_shell_env(shell: &OsStr) -> Result<Vec<(OsString, OsString)>, String> {
     if cfg!(windows) {
-        return None;
+        return Err("there's no login shell to ask on Windows".into());
     }
-    let shell = std::env::var_os("SHELL").unwrap_or_else(|| "/bin/sh".into());
+    let shell_name = Path::new(shell).display().to_string();
     let script = format!("printf '%s' '{MARKER}'; /usr/bin/env -0; printf '%s' '{END_MARKER}'");
-    let mut child = Command::new(&shell)
+    let mut child = Command::new(shell)
         .args(["-l", "-i", "-c", &script])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|err| log::warn!("could not run {}: {err}", shell.display()))
-        .ok()?;
-    let mut stdout = child.stdout.take()?;
+        .map_err(|err| format!("could not run {shell_name}: {err}"))?;
+    let mut stdout = child.stdout.take().ok_or("no stdout")?;
     // Read up to the end marker rather than EOF: a daemon the rc files
     // start can keep stdout open long after the shell exits.
     let (tx, rx) = std::sync::mpsc::channel();
@@ -71,29 +229,22 @@ pub fn login_shell_env() -> Option<Vec<(OsString, OsString)>> {
                 std::thread::sleep(Duration::from_millis(10))
             }
             _ => {
-                log::warn!(
-                    "{} took too long to report its environment",
-                    shell.display()
-                );
                 let _ = child.kill();
                 let _ = child.wait();
-                return None;
+                return Err(format!(
+                    "{shell_name} took longer than {}s to report its environment",
+                    SHELL_TIMEOUT.as_secs()
+                ));
             }
         }
     }
     let left = SHELL_TIMEOUT.saturating_sub(started.elapsed());
     let Ok(out) = rx.recv_timeout(left.max(Duration::from_millis(500))) else {
-        log::warn!(
-            "{} did not finish reporting its environment",
-            shell.display()
-        );
-        return None;
+        return Err(format!(
+            "{shell_name} did not finish reporting its environment"
+        ));
     };
-    let env = parse_env(&out);
-    if env.is_none() {
-        log::warn!("could not read the environment of {}", shell.display());
-    }
-    env
+    parse_env(&out).ok_or_else(|| format!("could not read the environment of {shell_name}"))
 }
 
 /// Parse `env -0` output that follows [`MARKER`] (anything a shell's startup
@@ -247,6 +398,134 @@ mod tests {
             ]
         );
         assert!(parse_env(b"no marker").is_none());
+    }
+
+    fn vars(list: &[(&str, &str)]) -> Vec<(OsString, OsString)> {
+        list.iter()
+            .map(|(k, v)| ((*k).into(), (*v).into()))
+            .collect()
+    }
+
+    #[test]
+    fn inherited_values_win_and_missing_ones_are_filled_in() {
+        let inherited = vars(&[
+            ("VIRTUAL_ENV", "/proj/.venv"),
+            ("EMPTY", ""),
+            ("HOME", "/h"),
+        ]);
+        let login = vars(&[
+            ("VIRTUAL_ENV", "/other"),
+            ("EMPTY", "login"),
+            ("HOME", "/h"),
+            ("CARGO_HOME", "/h/.cargo"),
+            ("PWD", "/h"),
+            ("SHLVL", "2"),
+            ("_", "/usr/bin/env"),
+        ]);
+        let merged = merge(&inherited, login);
+        assert_eq!(merged.set, vars(&[("CARGO_HOME", "/h/.cargo")]));
+        assert_eq!(merged.added, ["CARGO_HOME"]);
+        assert!(merged.appended.is_empty());
+    }
+
+    #[test]
+    fn the_last_inherited_value_counts() {
+        // `SpawnConfig::env` comes after our own environment.
+        let inherited = vars(&[("X", "ours"), ("X", "config")]);
+        assert_eq!(
+            merge(&inherited, vars(&[("X", "login")])),
+            Merged::default()
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn path_keeps_inherited_entries_first_and_appends_new_ones_once() {
+        let inherited = vars(&[("PATH", "/proj/.venv/bin:/usr/bin:/bin:/usr/bin")]);
+        let login = vars(&[(
+            "PATH",
+            "/h/.cargo/bin:/usr/bin::/opt/x/bin:/h/.cargo/bin:/bin",
+        )]);
+        let merged = merge(&inherited, login);
+        assert_eq!(
+            merged.set,
+            vars(&[(
+                "PATH",
+                "/proj/.venv/bin:/usr/bin:/bin:/usr/bin:/h/.cargo/bin:/opt/x/bin"
+            )])
+        );
+        assert_eq!(merged.appended, ["/h/.cargo/bin", "/opt/x/bin"]);
+        assert!(merged.added.is_empty());
+
+        // Nothing new: PATH is left alone.
+        let login = vars(&[("PATH", "/usr/bin:/bin")]);
+        assert_eq!(merge(&inherited, login), Merged::default());
+        // An empty inherited PATH gets the login shell's entries.
+        let merged = merge(&vars(&[("PATH", "")]), vars(&[("PATH", "/a:/b")]));
+        assert_eq!(merged.set, vars(&[("PATH", "/a:/b")]));
+        // No inherited PATH: the login shell's, whole.
+        let merged = merge(&[], vars(&[("PATH", "/a::/a")]));
+        assert_eq!(merged.set, vars(&[("PATH", "/a::/a")]));
+        assert_eq!(merged.added, ["PATH"]);
+    }
+
+    #[test]
+    fn other_path_lists_keep_their_inherited_value() {
+        let inherited = vars(&[("LD_LIBRARY_PATH", "/nix/lib")]);
+        let login = vars(&[("LD_LIBRARY_PATH", "/usr/lib")]);
+        assert_eq!(merge(&inherited, login), Merged::default());
+    }
+
+    #[test]
+    fn an_empty_login_shell_changes_nothing() {
+        let inherited = vars(&[("PATH", "/usr/bin")]);
+        assert_eq!(merge(&inherited, Vec::new()), Merged::default());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn choose_says_why() {
+        let inherited = vars(&[("PATH", "/venv/bin"), ("A", "1")]);
+        let never = || -> Result<Vec<(OsString, OsString)>, String> {
+            panic!("the login shell must not be asked")
+        };
+        assert_eq!(
+            choose(true, true, &inherited, never),
+            (Vec::new(), EnvSource::OptedOut)
+        );
+        let (set, source) = choose(false, false, &inherited, never);
+        assert!(set.is_empty());
+        assert!(matches!(source, EnvSource::Inherited { .. }));
+        assert_eq!(
+            choose(false, true, &inherited, || Err("timed out".into())),
+            (
+                Vec::new(),
+                EnvSource::ShellFailed {
+                    error: "timed out".into()
+                }
+            )
+        );
+        let (set, source) = choose(false, true, &inherited, || {
+            Ok(vars(&[("PATH", "/usr/bin"), ("A", "2"), ("B", "3")]))
+        });
+        assert_eq!(set, vars(&[("PATH", "/venv/bin:/usr/bin"), ("B", "3")]));
+        assert_eq!(
+            source,
+            EnvSource::Merged {
+                added: vec!["B".into()],
+                appended: vec!["/usr/bin".into()],
+            }
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_shell_that_fails_is_reported() {
+        let err = login_shell_env(OsStr::new("/nonexistent/shell")).unwrap_err();
+        assert!(err.contains("could not run /nonexistent/shell"), "{err}");
+        // Runs, but prints no environment.
+        let err = login_shell_env(OsStr::new("/bin/false")).unwrap_err();
+        assert!(err.contains("could not read"), "{err}");
     }
 
     #[test]

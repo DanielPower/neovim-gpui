@@ -1112,3 +1112,107 @@ fn mouse_menu_is_read_from_its_grid_and_answered_with_a_click() {
     nvim.send_input("<Esc>").unwrap();
     pump(&mut ui, &|ui| ui.mouse_menu().is_none());
 }
+
+/// Started without a terminal (`nohup`, `setsid`, a script), the app fills in
+/// what's missing from the login shell, but what it was started with reaches
+/// Neovim as it was. The test runs itself again with stdin and stdout off the
+/// terminal, and a stand-in login shell.
+#[test]
+#[cfg(unix)]
+fn detached_launch_keeps_the_launch_environment() {
+    const CHILD: &str = "NVIM_UI_TEST_DETACHED";
+    if let Some(expect) = std::env::var_os(CHILD) {
+        detached_child(&expect.to_string_lossy());
+        return;
+    }
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::{Command, Stdio};
+    let dir = std::env::temp_dir().join(format!("nvim-ui-detached-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let shell = dir.join("login-shell");
+    std::fs::write(
+        &shell,
+        "#!/bin/sh\nprintf '%s' __NEOVIM_GPUI_ENV__\n\
+         env -i PATH=/login/bin:/usr/bin SHARED=login LOGIN_ONLY=login /usr/bin/env -0\n\
+         printf '%s' __NEOVIM_GPUI_ENV_END__\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!(
+        "{}:{}",
+        dir.join("launch-bin").display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    for (expect, opt_out) in [("merged", None), ("opted_out", Some("1"))] {
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .args([
+                "--exact",
+                "detached_launch_keeps_the_launch_environment",
+                "--nocapture",
+            ])
+            .env(CHILD, expect)
+            .env("SHELL", &shell)
+            .env("PATH", &path)
+            .env("LAUNCH_ONLY", "launch")
+            .env("SHARED", "launch")
+            .env_remove("LOGIN_ONLY")
+            .env_remove("NVIM_GPUI_NO_LOGIN_SHELL")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::inherit());
+        if let Some(value) = opt_out {
+            command.env("NVIM_GPUI_NO_LOGIN_SHELL", value);
+        }
+        let status = command.status().unwrap();
+        assert!(status.success(), "{expect}: {status}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+fn detached_child(expect: &str) {
+    assert!(nvim_ui::env::launched_outside_terminal());
+    let config = SpawnConfig {
+        args: ["--clean", "-n"].map(Into::into).to_vec(),
+        ..Default::default()
+    };
+    let config = match config.resolve() {
+        Ok(config) => config,
+        Err(err) => {
+            eprintln!("skipping: {err}");
+            return;
+        }
+    };
+    let Ok((nvim, _rx)) = Neovim::spawn(&config) else {
+        eprintln!("skipping: no nvim");
+        return;
+    };
+    let info = block_on(nvim.get_api_info()).expect("api info");
+    block_on(nvim.install_config_hook(info.channel_id)).expect("hook");
+    block_on(nvim.ui_attach(40, 10, &UiOptions::default())).expect("ui_attach");
+    let got = block_on(nvim.exec_lua(
+        "local e = require('neovim_gpui')._environment
+         return { vim.env.LAUNCH_ONLY, vim.env.SHARED, vim.env.LOGIN_ONLY or vim.NIL,
+                  vim.env.PATH, e.source }",
+        vec![],
+    ))
+    .expect("exec_lua");
+    let got: Vec<String> = got
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap_or("nil").to_string())
+        .collect();
+    let launch_path = std::env::var("PATH").unwrap();
+    assert_eq!(got[0], "launch");
+    assert_eq!(got[1], "launch");
+    assert_eq!(got[4], expect);
+    if expect == "merged" {
+        assert_eq!(got[2], "login");
+        assert_eq!(got[3], format!("{launch_path}:/login/bin"));
+    } else {
+        assert_eq!(got[2], "nil");
+        assert_eq!(got[3], launch_path);
+    }
+}

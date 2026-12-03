@@ -11,6 +11,7 @@ CONTENTS                                               *neovim-gpui-contents*
   6. Buffer tabs ..................... |neovim-gpui-tabs|
   7. Plugins ......................... |neovim-gpui-plugins|
   8. Health .......................... |neovim-gpui-health|
+  9. Environment ..................... |neovim-gpui-environment|
 
 ==============================================================================
 1. Introduction                                                  *neovim-gpui*
@@ -164,6 +165,21 @@ docs/plugins.md.
 
 `:checkhealth neovim_gpui` checks the Neovim version, the clipboard,
 |g:neovim_gpui|, your layout (and widgets it lists that no plugin made),
-and that the bundled plugins load.
+and that the bundled plugins load. It also says which environment Neovim
+runs in, and why (|neovim-gpui-environment|).
+
+==============================================================================
+9. Environment                                      *neovim-gpui-environment*
+
+Started without a terminal (a desktop launcher, the Dock, `nohup`,
+`setsid`, a script), the app asks your login shell (`$SHELL -l -i`) for its
+environment and fills in what the app's own environment lacks. Variables it
+was started with keep their values, and the login shell's `PATH` entries go
+after its own, so a virtualenv, `nix develop` or direnv still wins.
+
+                                                  *$NVIM_GPUI_NO_LOGIN_SHELL*
+NVIM_GPUI_NO_LOGIN_SHELL	Set to 1 to skip the login shell and run Neovim
+			in the environment the app was started with.
+NVIM_GPUI_NVIM		The `nvim` to run, if it isn't on `PATH`.
 
  vim:tw=78:ts=8:ft=help:norl:

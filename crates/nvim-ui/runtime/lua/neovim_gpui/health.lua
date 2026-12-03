@@ -137,6 +137,45 @@ local function check_neovim()
   end
 end
 
+-- Which environment Neovim runs in, and why (crates/nvim-ui/src/env.rs).
+local function check_environment()
+  health.start("Environment")
+  local env = require("neovim_gpui")._environment
+  local launched = "The environment the app was started with"
+  if type(env) ~= "table" then
+    health.info("Not known: the app didn't start this Neovim (:connect), so it has the environment of what did.")
+  elseif env.source == "inherited" then
+    health.ok(launched .. ", as it is (" .. tostring(env.reason) .. ").")
+  elseif env.source == "opted_out" then
+    health.ok(launched .. ", as it is: NVIM_GPUI_NO_LOGIN_SHELL is set, so the login shell wasn't asked.")
+  elseif env.source == "merged" then
+    local added, appended = env.added or {}, env.appended or {}
+    health.ok(("%s, with what it lacked filled in from the login shell (%s, %d ms)."):format(
+      launched,
+      tostring(env.shell),
+      env.ms or 0
+    ))
+    if #added > 0 then
+      health.info("Variables from the login shell: " .. table.concat(added, ", "))
+    end
+    if #appended > 0 then
+      health.info("PATH entries from the login shell, after the inherited ones: " .. table.concat(appended, ", "))
+    end
+    if #added == 0 and #appended == 0 then
+      health.info("The login shell had nothing the app wasn't started with.")
+    end
+  elseif env.source == "shell_failed" then
+    health.warn(("%s, as it is: the login shell couldn't say (%s), so what only it sets up may be missing."):format(
+      launched,
+      tostring(env.reason)
+    ), {
+      "Start the app from a terminal, or speed up your shell's startup files.",
+      "Set NVIM_GPUI_NO_LOGIN_SHELL=1 to stop asking the login shell: :help neovim-gpui-environment",
+    })
+  end
+  health.info("PATH: " .. (vim.env.PATH or ""))
+end
+
 local function check_plugins()
   health.start("Bundled plugins")
   local ok = pcall(require, "gpui.file_tree")
@@ -151,6 +190,7 @@ end
 
 function M.check()
   check_neovim()
+  check_environment()
   check_config()
   check_layout()
   check_plugins()

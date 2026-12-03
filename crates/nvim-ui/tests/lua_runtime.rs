@@ -934,6 +934,42 @@ fn help_and_health_are_on_the_runtimepath() {
     assert!(text.contains("No layout is set"), "{text}");
     assert!(text.contains("Unknown option \"densty\""), "{text}");
     assert!(!text.contains("Not running inside"), "{text}");
+    // Started by the test, not through `SpawnConfig::resolve`.
+    assert!(text.contains("Not known: the app didn't start"), "{text}");
+
+    // Which environment Neovim got, and why.
+    gui.lua(
+        "vim.cmd('bwipeout') require('neovim_gpui')._environment = { source = 'merged', \
+         shell = '/bin/zsh', ms = 120, added = { 'CARGO_HOME' }, appended = { '/opt/x/bin' } }",
+    );
+    gui.lua("vim.cmd('checkhealth neovim_gpui')");
+    let text = gui.lua("return table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), '\\n')");
+    let text = text.as_str().unwrap();
+    assert!(
+        text.contains("filled in from the login shell (/bin/zsh, 120 ms)"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Variables from the login shell: CARGO_HOME"),
+        "{text}"
+    );
+    assert!(
+        text.contains("after the inherited ones: /opt/x/bin"),
+        "{text}"
+    );
+    gui.lua(
+        "vim.cmd('bwipeout') require('neovim_gpui')._environment = \
+         { source = 'shell_failed', reason = '/bin/zsh took longer than 5s' }",
+    );
+    gui.lua("vim.cmd('checkhealth neovim_gpui')");
+    let text = gui.lua("return table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), '\\n')");
+    let text = text.as_str().unwrap();
+    assert!(
+        text.contains("couldn't say (/bin/zsh took longer than 5s)"),
+        "{text}"
+    );
+    assert!(text.contains("NVIM_GPUI_NO_LOGIN_SHELL=1"), "{text}");
+    gui.lua("require('neovim_gpui')._environment = nil");
 
     // noice.nvim needs all three ext options off, and ext_cmdline alone
     // can't be.

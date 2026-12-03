@@ -152,12 +152,20 @@ out of your layout, or set `laststatus=0` (or `3` for one global line).
 | Variable | |
 | --- | --- |
 | `NVIM_GPUI_NVIM` | the `nvim` to run, if it isn't on `PATH` |
+| `NVIM_GPUI_NO_LOGIN_SHELL` | `1` runs Neovim in the environment the app was started with, without asking the login shell |
 | `RUST_LOG` | `debug` logs RPC traffic and which font drew each icon, `trace` unhandled UI events |
 
-Started from the Dock, Finder or a desktop launcher, the app runs Neovim in
-your login shell's environment, so it finds the same `PATH` and language
-servers as your terminal. It also looks in the usual install folders
-(Homebrew, Nix, `~/.local/bin`, bob).
+Started without a terminal (from the Dock, Finder or a desktop launcher,
+or detached with `nohup`, `setsid` or a script), the app asks your login
+shell (`$SHELL -l -i`) for its environment and fills in what its own
+lacks, so Neovim finds the same `PATH` and language servers as your
+terminal. What the app was started with is kept: its variables keep their
+values, and the login shell's `PATH` entries go after its own, so an
+activated virtualenv, `nix develop` or direnv still wins. Set
+`NVIM_GPUI_NO_LOGIN_SHELL=1` to skip the login shell altogether.
+`:checkhealth neovim_gpui` says which environment Neovim got and why. To
+find `nvim`, the app also looks in the usual install folders (Homebrew,
+Nix, `~/.local/bin`, bob).
 
 Started without files, the app opens the folder you used last: the
 folder of the window you were last in, or the last one you `:cd`'d to.
