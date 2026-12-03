@@ -668,24 +668,33 @@ impl Render for TextField {
             .cursor(CursorStyle::IBeam)
             .w_full()
             .text_color(chrome.panel_fg)
-            .when(!self.bare, |d| {
-                d.px(px(10.))
-                    .py(px(6.))
-                    .rounded(px(6.))
-                    .border_1()
-                    .border_color(if focused {
-                        chrome.accent
-                    } else {
-                        chrome.border_strong
-                    })
-                    .bg(chrome.raised_bg)
-            })
+            .when(!self.bare, |d| frame(d, chrome, border(chrome, focused)))
             .when(self.multiline, |d| d.max_h(px(240.)).overflow_y_scroll())
             .child(TextElement {
                 field: cx.entity(),
                 focused,
             })
     }
+}
+
+/// A text field's edge: `accent` while it has the keyboard.
+pub fn border(chrome: Chrome, focused: bool) -> Hsla {
+    if focused {
+        chrome.accent
+    } else {
+        chrome.border_strong
+    }
+}
+
+/// A text field's padding, edge and background, for a field and for
+/// something drawn as one around a `bare` field (the dock's find field).
+pub fn frame<E: Styled>(d: E, chrome: Chrome, border: Hsla) -> E {
+    d.px(px(10.))
+        .py(px(6.))
+        .rounded(px(6.))
+        .border_1()
+        .border_color(border)
+        .bg(chrome.raised_bg)
 }
 
 /// Draws the text, selection and cursor, and takes the platform's text

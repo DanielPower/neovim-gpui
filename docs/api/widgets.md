@@ -98,7 +98,9 @@ buttons' and row actions' keys named by their tooltips) with the dock's own
 keys, and picking one presses it. The widget's own `keys`
 come first, then its buttons', then list movement (`j`, `k`, `gg`, ...), so
 don't take those in a widget with a list. The dock also takes `?`, `gt`,
-`gT`, `<C-w>`, Shift+F10 and Esc, after the widget's keys.
+`gT`, `<C-w>`, Shift+F10, Esc and `q` (close the dock), and with a list `/`
+(find a row) and `n`/`N`, after the widget's keys: a widget that takes one
+of them gets it instead.
 
 Ctrl and Alt chords also work while a text field in the widget has the
 keyboard, unless the field uses them itself (Ctrl+U, Ctrl+W, Ctrl+arrows).

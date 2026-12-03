@@ -111,8 +111,13 @@ as shapes, so borders and statuslines join up even with `'linespace'`.
   you map `<C-h>` and friends to `<C-w>h`, use
   `require("neovim_gpui").wincmd("h")` instead to keep the docks in reach.
 - In a dock: `?` lists the keys that work there, `gt`/`gT` (or
-  Ctrl+Tab/Ctrl+Shift+Tab, Ctrl+PageDown/PageUp) switch its tabs, Shift+F10 opens the selected row's
-  menu, and Ctrl+W c closes the dock.
+  Ctrl+Tab/Ctrl+Shift+Tab, Ctrl+PageDown/PageUp) switch its tabs, Shift+F10
+  opens the selected row's menu, and `q` or Ctrl+W c closes the dock. In a
+  list, `/` opens a find field at the bottom of the dock: typing selects
+  the next row that has the text (smart-case, as `'smartcase'`; rows in
+  closed folders aren't searched), Enter keeps it and Esc goes back, and
+  `n`/`N` then go to the next and previous match. A panel that uses `q`,
+  `/`, `n` or `N` itself (Outline's `/` filters) keeps its own.
 - Map your own keys to the `<Plug>` mappings below and they show in the
   tooltips of the buttons and tabs that do the same:
   `<Plug>(gpui-toggle-left)` (and `-open-`, `-close-`, for `right` and

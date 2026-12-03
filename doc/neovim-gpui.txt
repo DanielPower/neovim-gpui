@@ -163,14 +163,20 @@ In a dock                                             *neovim-gpui-dock-keys*
   CTRL-W h, k or l       Back to the editor, or from the bottom dock to the
                          side dock that way.
   CTRL-W p               Back to the editor.
-  CTRL-W c               Close the dock.
+  CTRL-W c, q            Close the dock.
   CTRL-Tab, CTRL-Shift-Tab
                          The dock's next or previous tab.
   CTRL-PageDown, CTRL-PageUp
                          The same.
   gt, gT                 The same.
   Shift-F10              The selected row's menu.
+  /                      Find a row in the list: typing selects the next
+                         row with the text (smart-case, as 'smartcase'),
+                         <CR> keeps it, <Esc> goes back.
+  n, N                   The next or previous match after a find.
   ?                      The keys the dock takes now, the panel's first.
+
+A panel that uses q, /, n or N itself keeps it (Outline's / filters).
 
 ==============================================================================
 6. Buffer tabs                                             *neovim-gpui-tabs*

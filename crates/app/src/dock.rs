@@ -24,6 +24,8 @@ use crate::host::Host;
 use crate::input::keystroke_to_nvim;
 use crate::textfield::{FieldEvent, TextField};
 
+mod find;
+
 /// What a dock asks of the window.
 pub enum DockEvent {
     /// Escape: give the keyboard back to the editor.
@@ -265,6 +267,8 @@ pub struct DockView {
     focus_reported: Option<String>,
     /// `<C-w>` was pressed: the next key is a window command.
     pending_wincmd: bool,
+    /// `/` and its field (`find.rs`).
+    find: find::FindState,
 }
 
 /// `{ via = how }`, what a button's on_click gets: `"mouse"` or `"key"`.
@@ -1525,6 +1529,7 @@ impl DockView {
             editor_seen: None,
             focus_reported: None,
             pending_wincmd: false,
+            find: Default::default(),
         }
     }
 
@@ -1911,6 +1916,10 @@ impl DockView {
     /// Keys while the dock has focus.
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &event.keystroke;
+        // The find field has the keyboard: it takes its own keys.
+        if self.find_has_keyboard(window, cx) {
+            return;
+        }
         // A text field in the widget has the keyboard.
         if !self.focus_handle.is_focused(window) {
             self.field_key(k, window, cx);
@@ -1997,6 +2006,12 @@ impl DockView {
             "<C-PageUp>" | "<C-S-Tab>" => self.cycle_tab(false, cx),
             "<S-F10>" => self.row_menu(cx),
             "?" => self.key_help(cx),
+            "q" => {
+                let side = self.side;
+                self.host.update(cx, |h, cx| h.wincmd(Some(side), "c", cx));
+            }
+            "/" => return self.open_find(cx),
+            "n" | "N" => return self.find_next(lhs == "n", cx),
             _ => return false,
         }
         true
@@ -2184,6 +2199,12 @@ impl DockView {
             if state.lists.len() > 1 {
                 entries.push(entry("Next list", "<Tab>", None));
             }
+            if !self.takes_key("/", cx) {
+                entries.push(entry("Find", "/", None));
+            }
+            if self.find.last.is_some() && !self.takes_key("n", cx) {
+                entries.push(entry("Next/previous match", "n/N", Some("n")));
+            }
         }
         let tabs = widget.map_or(0, |_| {
             host.layout
@@ -2203,6 +2224,9 @@ impl DockView {
         };
         entries.push(entry("Back to the editor", "<Esc>", None));
         entries.push(entry("Editor", toward_editor, None));
+        if !self.takes_key("q", cx) {
+            entries.push(entry("Close the panel", "q", None));
+        }
         entries.push(entry("Close the panel", "<C-w>c", None));
         entries
     }
@@ -2620,6 +2644,7 @@ impl Render for DockView {
         });
         self.sync_fields(cx);
         self.take_menu_reply(cx);
+        self.sync_find_focus(window, cx);
         // The keyboard was in a field that's gone (the widget changed views)
         // or on the dock itself: it goes to the field that asks for it.
         let lost = focused_field
@@ -2667,6 +2692,7 @@ impl Render for DockView {
         self.report_focus(focused, cx);
         let tab_bar = self.tab_bar(focused, cx);
         let menu = self.context_menu(cx);
+        let find_bar = self.find_bar(window, cx);
         let dock = cx.weak_entity();
         let host = self.host.read(cx);
         let chrome = host.chrome;
@@ -2719,6 +2745,7 @@ impl Render for DockView {
                     .p(px(4.))
                     .child(body),
             )
+            .children(find_bar)
             .child({
                 // Where the dock is, for the key help.
                 let state = self.state.clone();
