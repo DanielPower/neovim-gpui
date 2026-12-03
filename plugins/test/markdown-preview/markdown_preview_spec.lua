@@ -30,6 +30,8 @@ end
 
 local dir = vim.fn.tempname()
 vim.fn.mkdir(dir .. "/sub", "p")
+-- Buffer names resolve links (macOS: /var is /private/var): match them.
+dir = vim.uv.fs_realpath(dir)
 local function write(name, lines)
   vim.fn.writefile(lines, dir .. "/" .. name)
   return dir .. "/" .. name
