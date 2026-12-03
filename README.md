@@ -133,6 +133,7 @@ plugins](plugins/README.md) you want, and name your layout:
 ```lua
 if vim.g.neovim_gpui_running then
   vim.o.guifont = "JetBrains Mono:h14"
+  vim.o.laststatus = 0
   vim.g.neovim_gpui = { density = "compact" }   -- see docs/configuration.md
 
   require("gpui.file_tree").setup()
@@ -144,6 +145,10 @@ if vim.g.neovim_gpui_running then
   require("neovim_gpui").layout("me.layout")    -- lua/me/layout.lua
 end
 ```
+
+`laststatus = 0` hides Neovim's statusline, which would repeat the mode
+and ruler the app's status bar already shows (see
+[Statuslines](docs/configuration.md#statuslines)).
 
 The layout says what goes in the docks, the status bar and the title bar.
 Nothing shows that it doesn't list:
