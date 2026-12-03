@@ -1238,14 +1238,19 @@ end
 --- one level into tables of named fields. Each problem warns once per
 --- Neovim, and this never throws. `extra` names options with no default
 --- (true for any value, or the types they take) or overrides a default's
---- type. Returns the problems.
+--- type. `renamed` maps options' old names to their new ones: an old name
+--- warns that it "is now" the new one, and its value moves there (the new
+--- name's wins if both are given). Returns the problems, and the options to
+--- use: `opts` with the old names moved.
 ---@param name string e.g. "myplugin.setup"
 ---@param defaults table
 ---@param opts any
 ---@param extra? table<string, true|string|string[]>
+---@param renamed? table<string, string>
 ---@return string[]
-function M.check_opts(name, defaults, opts, extra)
-  return require("neovim_gpui.options").check(name, defaults, opts, extra)
+---@return any opts
+function M.check_opts(name, defaults, opts, extra, renamed)
+  return require("neovim_gpui.options").check(name, defaults, opts, extra, renamed)
 end
 
 --- A message that says where it comes from: "<source>: <msg>" through

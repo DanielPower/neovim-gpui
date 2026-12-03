@@ -12,7 +12,7 @@ local api = vim.api
 local config = {
   -- Mark the symbol around the cursor as you move (the crosshair button,
   -- F). It never moves the panel's selection.
-  follow = true,
+  follow_cursor = true,
   -- "position" (the order in the file) or "name" (the s key).
   sort = "position",
   -- Which symbols start open: true (all), false (none), or a depth (1: the
@@ -21,7 +21,7 @@ local config = {
   -- Wait this long (ms) after the text changes before asking again, and
   -- after the cursor moves before marking its symbol.
   debounce = 400,
-  follow_debounce = 80,
+  cursor_debounce = 80,
   -- Wait this long (ms) after a key in the filter field before filtering.
   filter_debounce = 40,
   -- Moving through the list (j/k, a click) shows each symbol in the
@@ -41,6 +41,9 @@ local config = {
   -- Center the symbol's line in the window after a jump.
   center = false,
 }
+
+-- Options' old names, which still work with a warning (gui.check_opts).
+local RENAMED = { follow = "follow_cursor", follow_debounce = "cursor_debounce" }
 
 local gui
 local widget
@@ -1329,11 +1332,12 @@ function M.setup(opts)
   -- Warn about unknown options and wrong types (once; never throws).
   local has_gui, gpui = pcall(require, "neovim_gpui")
   if has_gui and gpui.check_opts then
-    gpui.check_opts("gpui.outline.setup", config, opts, {
+    local _, moved = gpui.check_opts("gpui.outline.setup", config, opts, {
       sort = { "string", values = { "position", "name" } },
       expand = { "boolean", "number" },
       kinds = "table",
-    })
+    }, RENAMED)
+    opts = moved
   end
   config = vim.tbl_extend("force", config, opts or {})
   local ok, mod = pcall(require, "neovim_gpui")
@@ -1341,7 +1345,7 @@ function M.setup(opts)
     return
   end
   gui = mod
-  state.follow = config.follow and true or false
+  state.follow = config.follow_cursor and true or false
   state.sort = config.sort == "name" and "name" or "position"
   timer = timer or vim.uv.new_timer()
   follow_timer = follow_timer or vim.uv.new_timer()
@@ -1473,7 +1477,7 @@ function M.setup(opts)
         state.win = win
       end
       follow_timer:stop()
-      follow_timer:start(config.follow_debounce, 0, vim.schedule_wrap(function()
+      follow_timer:start(config.cursor_debounce, 0, vim.schedule_wrap(function()
         update_current()
       end))
     end,

@@ -32,7 +32,7 @@ local config = {
   -- A long line shows this many characters before its first match, and
   -- this many bytes in all.
   context = 16,
-  max_line = 240,
+  max_line_bytes = 240,
   -- Search again when a file is saved (while the panel shows), so fixed
   -- results go away.
   refresh_on_write = true,
@@ -44,12 +44,15 @@ local config = {
   sort = true,
   -- Moving through the results (j/k, a click) shows each one in the
   -- editor, keeping the keyboard in the panel.
-  preview_on_select = true,
+  jump_on_select = true,
   -- The toggles at startup.
   match_case = false,
   whole_word = false,
   regex = false,
 }
+
+-- Options' old names, which still work with a warning (gui.check_opts).
+local RENAMED = { max_line = "max_line_bytes", preview_on_select = "jump_on_select" }
 
 local gui
 local widget
@@ -340,8 +343,8 @@ local function line_chunks(path, m)
   end
   local to = #s
   local tail = ""
-  if to - from + 1 > config.max_line then
-    to = char_start(s, from + config.max_line) - 1
+  if to - from + 1 > config.max_line_bytes then
+    to = char_start(s, from + config.max_line_bytes) - 1
     tail = "\u{2026}"
   end
   local out = {}
@@ -1499,7 +1502,7 @@ local function body()
     model = tree,
     grow = true,
     on_select = function(args)
-      if config.preview_on_select and args.item and args.item.kind == "match" then
+      if config.jump_on_select and args.item and args.item.kind == "match" then
         open_item(args.item, false)
       end
     end,
@@ -1784,7 +1787,8 @@ function M.setup(opts)
   -- Warn about unknown options and wrong types (once; never throws).
   local has_gui, gpui = pcall(require, "neovim_gpui")
   if has_gui and gpui.check_opts then
-    gpui.check_opts("gpui.search.setup", config, opts)
+    local _, moved = gpui.check_opts("gpui.search.setup", config, opts, nil, RENAMED)
+    opts = moved
   end
   config = vim.tbl_extend("force", config, opts or {})
   local ok, mod = pcall(require, "neovim_gpui")

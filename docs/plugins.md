@@ -49,7 +49,7 @@ window.
 
 ## Checking setup() options
 
-`gui.check_opts(name, defaults, opts, extra)` checks the table a user
+`gui.check_opts(name, defaults, opts, extra, renamed)` checks the table a user
 passed to your `setup()` against your defaults, and warns once per Neovim
 about each mistake, worded as `vim.validate` words them:
 
@@ -71,6 +71,23 @@ options with no default (`nil` isn't a key), or changes what one takes:
 `true` for anything, a type name, or a list of them that may have `values`
 (`{ "string", values = { "top", "cursor" } }`) or `fields`. It returns the
 problems, and never throws.
+
+When you rename an option, pass `renamed`, a table of old names to new ones,
+so your users' configs keep working. An old name warns once
+(`myplugin.setup: "wait" is now "debounce"`) and its value moves to the new
+name; if both are given, the new one wins. `check_opts` returns the options
+to use as its second value:
+
+```lua
+function M.setup(opts)
+  local _, moved = gui.check_opts("myplugin.setup", config, opts, nil, { wait = "debounce" })
+  config = vim.tbl_deep_extend("force", config, moved or {})
+end
+```
+
+The bundled plugins share some names (`jump_on_select`, `follow_cursor`,
+`cursor_debounce`, `max_` for limits): see `:help neovim-gpui-shared-options`
+and use them where they fit.
 
 ## Reference
 

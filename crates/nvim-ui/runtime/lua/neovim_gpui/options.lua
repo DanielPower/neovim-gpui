@@ -146,6 +146,38 @@ local function spec_of(defaults, extra, deep)
   return spec
 end
 
+--- Options given under an old name (`renamed` maps old to new): a copy of
+--- `opts` with each one's value moved to its new name, or `opts` itself when
+--- none is there, and a problem for each, "<name>: "old" is now "new"". When
+--- both names are given the new one's value wins.
+---@param name string
+---@param opts any
+---@param renamed? table<string, string>
+---@return any opts
+---@return string[]
+function M.rename(name, opts, renamed)
+  local out, problems = opts, {}
+  if type(opts) ~= "table" or type(renamed) ~= "table" then return out, problems end
+  for _, old in ipairs(sorted_keys(renamed)) do
+    local new = renamed[old]
+    if opts[old] ~= nil and type(new) == "string" then
+      if out == opts then
+        out = {}
+        for k, v in pairs(opts) do out[k] = v end
+      end
+      out[old] = nil
+      local msg = ('%s: "%s" is now "%s"'):format(name, old, new)
+      if opts[new] ~= nil then
+        msg = msg .. (' (both are given: using "%s")'):format(new)
+      else
+        out[new] = opts[old]
+      end
+      problems[#problems + 1] = msg
+    end
+  end
+  return out, problems
+end
+
 --- The problems with a plugin's options, without warning.
 ---@param name string what took them, e.g. "gpui.file_tree.setup"
 ---@param defaults table
@@ -169,15 +201,24 @@ local function notify(source, msg)
 end
 
 --- Check a plugin's options against its defaults, warning about each
---- problem once per Neovim. Returns the problems. Never throws.
+--- problem once per Neovim. Options under an old name (`renamed`, old ->
+--- new) move to the new one, with a warning, rather than being unknown.
+--- Returns the problems and the options to use (see M.rename). Never
+--- throws.
 ---@param name string
 ---@param defaults table
 ---@param opts any
 ---@param extra? table<string, true|string|string[]>
+---@param renamed? table<string, string>
 ---@return string[]
-function M.check(name, defaults, opts, extra)
-  local ok, problems = pcall(M.problems, name, defaults, opts, extra)
-  if not ok then return {} end
+---@return any opts
+function M.check(name, defaults, opts, extra, renamed)
+  local ok, problems, moved = pcall(function()
+    local moved, problems = M.rename(name, opts, renamed)
+    vim.list_extend(problems, M.problems(name, defaults, moved, extra))
+    return problems, moved
+  end)
+  if not ok then return {}, opts end
   for _, p in ipairs(problems) do
     -- Each starts "<name>: ", which says where it's from.
     local prefix = tostring(name) .. ": "
@@ -187,7 +228,7 @@ function M.check(name, defaults, opts, extra)
       notify(tostring(name), p)
     end
   end
-  return problems
+  return problems, moved
 end
 
 --- The problems with g:neovim_gpui (or `config`, as read from it).

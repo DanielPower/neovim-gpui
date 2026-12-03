@@ -36,7 +36,7 @@ end
 big[#big + 1] = "[ERROR][2026-11-30 10:00:01] rpc stderr: something broke"
 vim.fn.writefile(big, log_file)
 
-require("gpui.lsp_status").setup({ throttle = 20, poll = 50, log_path = log_file, log_lines = 300 })
+require("gpui.lsp_status").setup({ throttle = 20, poll = 50, log_path = log_file, max_log_lines = 300 })
 local lsp_status = require("gpui.lsp_status")
 local function st()
   return (lsp_status._state())
@@ -65,7 +65,7 @@ t:show(ID)
 settle()
 check(t:find(ID, { t = "text", text = "No language servers running. Open a file a server is set up for (:help lsp-quickstart)" }), "empty state")
 
--- The log: the end of the file, whole lines, at most log_lines.
+-- The log: the end of the file, whole lines, at most max_log_lines.
 t:wait(function()
   local lines = t:log(log)
   return #lines > 0 and lines[#lines]:find("something broke", 1, true) ~= nil

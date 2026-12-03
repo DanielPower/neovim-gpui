@@ -99,6 +99,38 @@ eq(gui.check_opts("demo.setup", defaults, { [1] = "x", [true] = 2 }), {
 })
 take()
 
+step("renamed options: the value moves to the new name, with one warning")
+local renamed = { wait = "debounce", hidden = "show_hidden" }
+local problems, moved = gui.check_opts("demo.setup", defaults, { wait = 50, hide = { "x" } }, nil, renamed)
+eq(problems, { 'demo.setup: "wait" is now "debounce"' })
+eq(moved, { debounce = 50, hide = { "x" } })
+eq(take(), { 'demo.setup: "wait" is now "debounce"' })
+-- Once per Neovim.
+gui.check_opts("demo.setup", defaults, { wait = 60 }, nil, renamed)
+eq(take(), {})
+-- The new name's type is checked, and the old one isn't unknown.
+eq(gui.check_opts("demo.setup", defaults, { wait = "x" }, nil, renamed), {
+  'demo.setup: "wait" is now "debounce"',
+  "demo.setup: debounce: expected number, got string",
+})
+take()
+-- Both given: the new one wins.
+problems, moved = gui.check_opts("demo.setup", defaults, { wait = 1, debounce = 2 }, nil, renamed)
+eq(problems, { 'demo.setup: "wait" is now "debounce" (both are given: using "debounce")' })
+eq(moved, { debounce = 2 })
+take()
+-- The caller's table is left alone, and one with nothing renamed comes back.
+local given = { hidden = false }
+_, moved = gui.check_opts("demo.setup", defaults, given, nil, renamed)
+eq(given, { hidden = false })
+eq(moved, { show_hidden = false })
+take()
+given = { debounce = 3 }
+eq(select(2, gui.check_opts("demo.setup", defaults, given, nil, renamed)) == given, true)
+eq(select(2, gui.check_opts("demo.setup", defaults, nil, nil, renamed)), nil)
+eq({ gui.check_opts("demo.setup", defaults, "yes", nil, renamed) }, { { "demo.setup: expected table, got string" }, "yes" })
+take()
+
 step("closest ids: - and _ are the same")
 eq(options.closest("file_tree", options.BUNDLED_WIDGETS), "file-tree")
 eq(options.closest("problem", options.BUNDLED_WIDGETS), "problems")
@@ -186,6 +218,47 @@ require("gpui.terminal").setup({ startinsert = true })
 eq(take(), { "gpui.terminal.setup: startinsert: unknown option (did you mean start_insert?)" })
 require("gpui.problems").setup({ severity = "warning" })
 eq(take(), { 'gpui.problems.setup: severity: expected "all"|"error"|"warn"|"info", got "warning"' })
+
+step("the bundled plugins' old option names still work")
+-- A plugin's options as setup() left them.
+local function config_of(module)
+  local setup = require(module).setup
+  for i = 1, math.huge do
+    local name, value = debug.getupvalue(setup, i)
+    if not name then break end
+    if name == "config" then return value end
+  end
+  error(module .. ": no config")
+end
+local old_names = {
+  { "gpui.search", "preview_on_select", "jump_on_select", false },
+  { "gpui.search", "max_line", "max_line_bytes", 120 },
+  { "gpui.outline", "follow", "follow_cursor", false },
+  { "gpui.outline", "follow_debounce", "cursor_debounce", 33 },
+  { "gpui.markdown_preview", "follow", "scroll_with_editor", false },
+  { "gpui.lsp_status", "log_line_max", "max_log_line_bytes", 99 },
+  { "gpui.lsp_status", "max_log_line", "max_log_line_bytes", 98 },
+  { "gpui.lsp_status", "log_lines", "max_log_lines", 77 },
+  { "gpui.lsp_status", "log_bytes", "max_log_bytes", 4096 },
+  { "gpui.registers", "edit_chars", "max_edit_chars", 500 },
+  { "gpui.tests", "expand_files_max", "max_files_to_expand", 5 },
+}
+for _, r in ipairs(old_names) do
+  local module, old, new, value = r[1], r[2], r[3], r[4]
+  local what = module .. " " .. old
+  require(module).setup({ [old] = value })
+  eq(take(), { ('%s.setup: "%s" is now "%s"'):format(module, old, new) }, what)
+  local config = config_of(module)
+  eq(config[new], value, what)
+  eq(config[old], nil, what)
+  -- Once per Neovim.
+  require(module).setup({ [old] = value })
+  eq(take(), {}, what)
+end
+-- Both names: the new one wins.
+require("gpui.search").setup({ preview_on_select = false, jump_on_select = true })
+eq(take(), { 'gpui.search.setup: "preview_on_select" is now "jump_on_select" (both are given: using "jump_on_select")' })
+eq(config_of("gpui.search").jump_on_select, true)
 
 step("the README's examples raise no warning")
 -- Options are given in the README as `setup(...)` calls, and inline as
