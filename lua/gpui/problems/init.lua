@@ -785,28 +785,22 @@ function M.setup(opts)
     end,
   })
 
-  api.nvim_create_user_command("Problems", function(o)
-    local arg = o.fargs[1]
-    if arg == "toggle" then
-      M.toggle()
-    elseif arg == "current" then
+  local subs = {
+    toggle = M.toggle,
+    current = function()
       toggle_current_file()
-    elseif arg and filters[arg] then
-      set_filter(arg)
-      widget:focus()
-    elseif arg then
-      say("Problems", "unknown argument " .. arg .. " for :Problems (toggle, current, all, error, warn, info)", vim.log.levels.ERROR)
-    else
+    end,
+  }
+  for name in pairs(filters) do
+    subs[name] = function()
+      set_filter(name)
       widget:focus()
     end
-  end, {
-    nargs = "?",
-    complete = function(lead)
-      return vim.tbl_filter(function(s)
-        return s:find(lead, 1, true) == 1
-      end, { "toggle", "current", "all", "error", "warn", "info" })
-    end,
-    desc = "Focus the Problems panel",
+  end
+  require("gpui.panel_command")("Problems", {
+    widget = widget,
+    subs = subs,
+    desc = "Problems panel: focus it, or toggle, close, current, all, error, warn, info",
   })
   schedule()
 end

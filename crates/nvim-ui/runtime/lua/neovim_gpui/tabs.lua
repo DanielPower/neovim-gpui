@@ -734,15 +734,11 @@ function M.close(buf, win)
     end)
   elseif bt == "terminal" then
     -- Only when closing the tab deletes the buffer.
-    local running = config().tabs_close ~= "hide" and not listed_elsewhere(buf, win) and require("neovim_gpui.process").terminal_busy(buf)
-    if not running then
+    if config().tabs_close == "hide" or listed_elsewhere(buf, win) then
       return finish(true)
     end
-    -- Like Neovim's E89, but asked rather than refused. Scheduled like the
-    -- unsaved-file question above.
-    vim.schedule(function()
-      local ok, answer = pcall(vim.fn.confirm, ("Stop %s?"):format(running), "&Stop\n&Cancel", 1)
-      if ok and answer == 1 and api.nvim_buf_is_valid(buf) then
+    require("neovim_gpui").confirm_stop_terminal(buf, function()
+      if api.nvim_buf_is_valid(buf) then
         finish(true)
       end
     end)

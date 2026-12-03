@@ -50,7 +50,7 @@ step("a usage error names its command's panel first")
 require("gpui.terminal").setup()
 vim.cmd("Terminal bogus")
 eq(take(), { {
-  msg = "Terminal: usage: :Terminal [new [cmd]|toggle|close|next|prev]",
+  msg = "Terminal: unknown argument bogus for :Terminal (close, kill, new, next, prev, toggle)",
   level = vim.log.levels.ERROR,
   opts = { title = "Terminal" },
 } })

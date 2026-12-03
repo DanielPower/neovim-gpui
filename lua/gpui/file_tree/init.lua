@@ -642,14 +642,17 @@ function M.setup(opts)
     vim.api.nvim_create_autocmd("BufEnter", { group = group, callback = M.reveal_current })
   end
   vim.api.nvim_create_autocmd("VimLeavePre", { group = group, callback = unwatch_all })
-  vim.api.nvim_create_user_command("FileTree", function(o)
-    if o.args == "reveal" then
-      widget:show()
-      M.reveal_current()
-    else
-      widget:focus()
-    end
-  end, { nargs = "?", complete = function() return { "reveal" } end, desc = "Focus the file tree" })
+  require("gpui.panel_command")("FileTree", {
+    title = "Explorer",
+    widget = widget,
+    subs = {
+      reveal = function()
+        widget:show()
+        M.reveal_current()
+      end,
+    },
+    desc = "Explorer panel: focus it, or reveal, toggle, close",
+  })
 end
 
 return M

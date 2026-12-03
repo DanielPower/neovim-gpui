@@ -684,6 +684,23 @@ function M.strip_ansi(text)
   return require("neovim_gpui.process").strip_ansi(text)
 end
 
+--- Before closing a terminal buffer: on_stop() at once when nothing runs
+--- in it but the shell's prompt; else (scheduled, so a click's RPC call
+--- doesn't wait on the answer) asks "Stop {program}?", like Neovim's E89
+--- but asked rather than refused, and calls on_stop() on Stop.
+function M.confirm_stop_terminal(buf, on_stop)
+  local running = require("neovim_gpui.process").terminal_busy(buf)
+  if not running then
+    return on_stop()
+  end
+  vim.schedule(function()
+    local ok, answer = pcall(vim.fn.confirm, ("Stop %s?"):format(running), "&Stop\n&Cancel", 1)
+    if ok and answer == 1 then
+      on_stop()
+    end
+  end)
+end
+
 --- A pulsing dot, for work in progress.
 M.spinner = element("spinner")
 --- A list showing a list_model, drawing only the rows in view. Props:

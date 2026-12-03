@@ -36,6 +36,18 @@ module, its command, the keys it takes while it has the keyboard, and its
 setup() options with their defaults. An unknown option, or one of the wrong
 type, warns when setup() runs.
 
+                                                  *neovim-gpui-panel-commands*
+Every panel's command takes the same verbs, besides its own subcommands
+(<Tab> completes them all). With :Problems for the command:
+
+:Problems               Show the panel and give it the keyboard.
+:Problems toggle        Show the panel, or hide it if it's showing.
+:Problems close         Hide the panel.
+
+:Terminal toggle puts the cursor in the terminal rather than only showing
+the panel (|:Terminal|). |:Search| takes no verbs: its argument is the text
+to search for, so `:Search toggle` searches for "toggle".
+
 `?` in a panel lists its keys, the panel's own first. The keys every panel
 takes (j, k, <CR>, <Esc>, CTRL-W, /, n, q, ...) are in
 |neovim-gpui-dock-keys|. A button's tooltip shows its key too.
@@ -199,8 +211,11 @@ to the shell in Terminal mode, and CTRL-\ CTRL-N goes to Normal mode.
                         and put the cursor in it.
 :Terminal toggle        Hide the panel when the terminal has the cursor,
                         else as :Terminal.
-:Terminal close         Kill the selected terminal and close its tab. The
-                        panel hides after the last one.
+:Terminal close         Hide the panel. The terminals keep running.
+                                                              *:Terminal-kill*
+:Terminal kill          Kill the selected terminal and close its tab,
+                        asking first while a program runs in it. The panel
+                        hides after the last one.
 :Terminal next          Select the next terminal.
 :Terminal prev          Select the previous terminal.
 
@@ -386,7 +401,9 @@ Search and replace in the current directory with ripgrep, as you type.
 
                                                                      *:Search*
 :Search [{text}]        Show the panel and put the keyboard in its search
-                        field, searching for {text} if given.
+                        field, searching for {text} if given. Unlike the
+                        other panels, it takes no toggle or close: any
+                        {text} is searched for.
 :'<,'>Search            Search for the selected text (in one line), or
                         else the first line of the range.
 
@@ -461,7 +478,8 @@ Title: Undo history. Id: `undo-history`. Module: `gpui.undo_history`.
 The current buffer's undo tree, with the diff of the selected state.
 
                                                                 *:UndoHistory*
-:UndoHistory            Show the panel. The keyboard stays where it is.
+:UndoHistory            Show the panel and give the list of states the
+                        keyboard.
 
 Keys ~
   <CR>          Go back to the selected state
@@ -625,11 +643,10 @@ The current Markdown buffer, rendered as you type and scrolled with the
 editor.
 
                                                             *:MarkdownPreview*
-:MarkdownPreview        Show the panel, or hide it if it's showing. The
-                        keyboard stays where it is.
-:MarkdownPreview toggle The same.
-:MarkdownPreview show   Show the panel.
-:MarkdownPreview hide   Hide it.
+:MarkdownPreview        Show the panel and give it the keyboard.
+:MarkdownPreview toggle Show the panel, or hide it if it's showing.
+:MarkdownPreview show   Show the panel; the keyboard stays where it is.
+:MarkdownPreview hide   Hide it (as :MarkdownPreview close).
 :MarkdownPreview pin    Keep showing this file, or follow the current
                         buffer again.
 :MarkdownPreview follow Turn scrolling with the editor on or off.

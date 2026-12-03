@@ -2308,6 +2308,11 @@ fn the_undo_history_passes_its_own_tests() {
 }
 
 #[test]
+fn every_panel_command_focuses_toggles_and_closes() {
+    run_spec("plugins/test/panel-commands/panel_commands_spec.lua");
+}
+
+#[test]
 fn whole_trees_keep_expansion_and_reveal_paths_load_through_the_gui() {
     let Some(gui) = start() else { return };
     gui.lua(

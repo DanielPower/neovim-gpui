@@ -2941,58 +2941,78 @@ function M.setup(opts)
       end
     end,
   })
-  local subs = { "new", "worktree", "threads", "switch", "rename", "archive", "delete", "review", "commit", "merge",
-    "stop", "agent", "browse" }
-  vim.api.nvim_create_user_command("AgentPanel", function(a)
-    local sub = a.fargs[1]
-    if sub == "new" then
+  local function rest_or_nil(rest)
+    return rest ~= "" and rest or nil
+  end
+  -- Each one then focuses the panel.
+  local subs = {
+    new = function()
       M.new_thread()
-    elseif sub == "worktree" then
-      M.new_worktree_thread({ branch = a.fargs[2] })
-    elseif sub == "threads" then
-      M.history()
-    elseif sub == "switch" then
-      return M.switch()
-    elseif sub == "rename" then
-      M.rename(ensure_cur().id, a.fargs[2] and table.concat(vim.list_slice(a.fargs, 2), " ") or nil)
-    elseif sub == "archive" then
-      M.archive()
-    elseif sub == "delete" then
-      M.delete()
-    elseif sub == "review" then
-      return M.review()
-    elseif sub == "commit" then
-      M.commit(nil, a.fargs[2] and table.concat(vim.list_slice(a.fargs, 2), " ") or nil)
-    elseif sub == "merge" then
-      M.merge()
-    elseif sub == "stop" then
-      M.stop()
-    elseif sub == "agent" then
-      M.pick_agent()
-    elseif sub == "browse" then
-      M.browse()
-    elseif sub and sub ~= "" then
-      M.send(a.args)
-    elseif a.range > 0 then
-      -- :'<,'>AgentPanel: send these lines with the next prompt.
-      state.pinned = { buf = vim.api.nvim_get_current_buf(), first = a.line1, last = a.line2 }
-      state.include_selection = true
-      refresh_selection()
-    end
-    widget:focus()
-  end, {
-    nargs = "*",
-    range = true,
-    complete = function(lead, line)
-      if #vim.split(line, "%s+") > 2 then
-        return {}
-      end
-      return vim.tbl_filter(function(s)
-        return vim.startswith(s, lead)
-      end, subs)
     end,
+    worktree = function(a)
+      M.new_worktree_thread({ branch = a.fargs[2] })
+    end,
+    threads = function()
+      M.history()
+    end,
+    rename = function(_, rest)
+      M.rename(ensure_cur().id, rest_or_nil(rest))
+    end,
+    archive = function()
+      M.archive()
+    end,
+    delete = function()
+      M.delete()
+    end,
+    commit = function(_, rest)
+      M.commit(nil, rest_or_nil(rest))
+    end,
+    merge = function()
+      M.merge()
+    end,
+    stop = function()
+      M.stop()
+    end,
+    agent = function()
+      M.pick_agent()
+    end,
+    browse = function()
+      M.browse()
+    end,
+  }
+  for name, fn in pairs(subs) do
+    subs[name] = function(a, rest)
+      fn(a, rest)
+      widget:focus()
+    end
+  end
+  -- These pick something first, and leave the focus to what they open.
+  subs.switch = function()
+    return M.switch()
+  end
+  subs.review = function()
+    return M.review()
+  end
+  require("gpui.panel_command")("AgentPanel", {
+    title = "Agent",
+    widget = widget,
+    -- :'<,'>AgentPanel: send these lines with the next prompt.
+    bare = function(a)
+      if a.range > 0 then
+        state.pinned = { buf = vim.api.nvim_get_current_buf(), first = a.line1, last = a.line2 }
+        state.include_selection = true
+        refresh_selection()
+      end
+    end,
+    subs = subs,
+    -- Anything else is a prompt to send.
+    fallback = function(a)
+      M.send(a.args)
+      widget:focus()
+    end,
+    range = true,
     desc = "Focus the agent panel (new, worktree, threads, switch, rename, archive, delete, review, commit, merge, "
-      .. "stop, agent, browse, or a prompt to send); with a range, attach those lines",
+      .. "stop, agent, browse, toggle, close, or a prompt to send); with a range, attach those lines",
   })
 end
 

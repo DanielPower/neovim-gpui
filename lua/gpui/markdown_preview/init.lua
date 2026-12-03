@@ -720,13 +720,6 @@ function M.setup(opts)
   })
 
   local subs = {
-    toggle = function()
-      if widget.visible then
-        widget:hide()
-      else
-        widget:show()
-      end
-    end,
     show = function()
       widget:show()
     end,
@@ -744,19 +737,11 @@ function M.setup(opts)
       M.pick_link({ via = "key" })
     end,
   }
-  api.nvim_create_user_command("MarkdownPreview", function(cmd)
-    local fn = subs[cmd.args ~= "" and cmd.args or "toggle"]
-    if not fn then
-      say("Markdown preview", "unknown command " .. cmd.args .. " for :MarkdownPreview", vim.log.levels.ERROR)
-      return
-    end
-    fn()
-  end, {
-    nargs = "?",
-    desc = "Markdown preview: toggle, show, hide, pin, follow, link (under the cursor), links",
-    complete = function()
-      return vim.tbl_keys(subs)
-    end,
+  require("gpui.panel_command")("MarkdownPreview", {
+    title = "Markdown preview",
+    widget = widget,
+    subs = subs,
+    desc = "Markdown preview: focus it, or toggle, close, show, hide, pin, follow, link (under the cursor), links",
   })
 end
 

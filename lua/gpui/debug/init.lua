@@ -1979,29 +1979,6 @@ function M._state()
   return st, { vars = vars, watch = watch, stack = stack, bps = bps }, refs
 end
 
-local function command(o)
-  local sub = o.fargs[1]
-  local rest = vim.trim((o.args or ""):gsub("^%S+", "", 1))
-  if not sub then
-    M.focus()
-  elseif sub == "toggle" then
-    M.toggle()
-  elseif sub == "repl" or sub == "console" then
-    M.focus_repl()
-  elseif sub == "watch" then
-    if rest == "" then
-      ask_watch()
-    else
-      M.add_watch(rest)
-    end
-    widget:show()
-  elseif sub == "start" then
-    M.start()
-  else
-    notify("unknown argument " .. sub .. " for :DebugPanel (toggle, repl, watch, start)", vim.log.levels.ERROR)
-  end
-end
-
 function M.setup(opts)
   -- Warn about unknown options and wrong types (once; never throws).
   local has_gui, gpui = pcall(require, "neovim_gpui")
@@ -2093,17 +2070,31 @@ function M.setup(opts)
       end
     end,
   })
-  api.nvim_create_user_command("DebugPanel", command, {
-    nargs = "*",
-    complete = function(lead, line)
-      if line:match("^%s*%S+%s+%S*$") then
-        return vim.tbl_filter(function(s)
-          return s:find(lead, 1, true) == 1
-        end, { "toggle", "repl", "watch", "start" })
-      end
-      return {}
-    end,
-    desc = "The Run and debug panel",
+  require("gpui.panel_command")("DebugPanel", {
+    title = "Run and debug",
+    widget = widget,
+    focus = M.focus,
+    subs = {
+      toggle = M.toggle,
+      repl = function()
+        M.focus_repl()
+      end,
+      console = function()
+        M.focus_repl()
+      end,
+      watch = function(_, rest)
+        if rest == "" then
+          ask_watch()
+        else
+          M.add_watch(rest)
+        end
+        widget:show()
+      end,
+      start = function()
+        M.start()
+      end,
+    },
+    desc = "The Run and debug panel: focus it, or toggle, close, repl, watch, start",
   })
 end
 

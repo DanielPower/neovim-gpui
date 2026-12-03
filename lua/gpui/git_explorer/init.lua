@@ -725,9 +725,11 @@ function M.setup(opts)
       follow_buffer()
     end,
   })
-  vim.api.nvim_create_user_command("GitExplorer", function()
-    widget:focus()
-  end, { desc = "Focus the Source Control panel" })
+  require("gpui.panel_command")("GitExplorer", {
+    title = "Source control",
+    widget = widget,
+    desc = "Source control panel: focus it, or toggle, close",
+  })
   M.refresh()
 end
 

@@ -384,7 +384,7 @@ step(":MarkdownPreview subcommands")
 vim.cmd("MarkdownPreview show")
 assert(#t:ops("show") == shows + 2)
 vim.cmd("MarkdownPreview bogus")
-assert(notes[#notes].msg:match("unknown command"))
+assert(notes[#notes].msg:match("unknown argument bogus for :MarkdownPreview"))
 
 io.stdout:write("markdown_preview_spec: all passed\n")
 vim.fn.delete(dir, "rf")

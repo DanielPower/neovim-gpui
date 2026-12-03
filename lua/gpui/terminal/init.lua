@@ -60,6 +60,21 @@ local function title(t)
   return t.name
 end
 
+-- Kill a terminal (the selected one by default) and close its tab, asking
+-- first while something other than the shell's prompt runs in it, as
+-- closing a busy terminal's editor tab does.
+local function kill(buf)
+  buf = buf or active
+  if not buf or not index_of(buf) then
+    return
+  end
+  gui.confirm_stop_terminal(buf, function()
+    if index_of(buf) then
+      M.close(buf)
+    end
+  end)
+end
+
 local function render()
   if not widget then
     return
@@ -122,14 +137,14 @@ local function render()
       M.select(tonumber(args.key))
     end,
     on_close = function(args)
-      M.close(tonumber(args.key))
+      kill(tonumber(args.key))
     end,
     actions = {
       gui.button({ icon = "plus", tooltip = "New terminal", on_click = function()
         M.new()
       end }),
       gui.button({ icon = "trash-2", tooltip = "Kill terminal", on_click = function()
-        M.close()
+        kill()
       end }),
     },
     body,
@@ -333,26 +348,6 @@ function M.list()
   return vim.deepcopy(terms)
 end
 
-local function command(opts)
-  local sub = opts.fargs[1]
-  if not sub then
-    M.focus()
-  elseif sub == "new" then
-    local rest = opts.args:gsub("^%s*new%s*", "")
-    M.new({ cmd = rest ~= "" and rest or nil })
-  elseif sub == "toggle" then
-    M.toggle()
-  elseif sub == "close" then
-    M.close()
-  elseif sub == "next" then
-    M.step(1)
-  elseif sub == "prev" then
-    M.step(-1)
-  else
-    say("Terminal", "usage: :Terminal [new [cmd]|toggle|close|next|prev]", vim.log.levels.ERROR)
-  end
-end
-
 function M.setup(opts)
   -- Warn about unknown options and wrong types (once; never throws).
   local has_gui, gpui = pcall(require, "neovim_gpui")
@@ -442,17 +437,27 @@ function M.setup(opts)
   if config.toggle_key then
     vim.keymap.set({ "n", "i", "t", "x" }, config.toggle_key, M.toggle, { desc = "Toggle the terminal panel" })
   end
-  api.nvim_create_user_command("Terminal", command, {
-    nargs = "*",
-    complete = function(lead, line)
-      if line:match("^%s*%S+%s+%S*$") then
-        return vim.tbl_filter(function(s)
-          return s:find(lead, 1, true) == 1
-        end, { "new", "toggle", "close", "next", "prev" })
-      end
-      return {}
-    end,
-    desc = "The terminal panel",
+  require("gpui.panel_command")("Terminal", {
+    widget = widget,
+    focus = M.focus,
+    subs = {
+      new = function(_, rest)
+        M.new({ cmd = rest ~= "" and rest or nil })
+      end,
+      toggle = M.toggle,
+      -- Kill the selected terminal (the panel hides after the last one),
+      -- asking first while something runs in it.
+      kill = function()
+        kill()
+      end,
+      next = function()
+        M.step(1)
+      end,
+      prev = function()
+        M.step(-1)
+      end,
+    },
+    desc = "The terminal panel: focus it, or new [cmd], toggle, close, kill (the selected terminal), next, prev",
   })
 end
 

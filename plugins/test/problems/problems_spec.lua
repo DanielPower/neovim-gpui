@@ -431,7 +431,7 @@ vim.cmd("Problems current")
 eq(state.current_file, true)
 vim.cmd("Problems current")
 vim.cmd("Problems all")
-eq(vim.fn.getcompletion("Problems ", "cmdline"), { "toggle", "current", "all", "error", "warn", "info" })
+eq(vim.fn.getcompletion("Problems ", "cmdline"), { "all", "close", "current", "error", "info", "toggle", "warn" })
 
 ----------------------------------------------------------------------------
 -- Many problems

@@ -42,6 +42,14 @@ there's no `gpui` module, so keep the `setup()` calls inside the `if`.
 Inside Neovim, `:help neovim-gpui-plugins.txt` has every panel's command,
 subcommands, keys and options (`:help :Problems`, `:help :Terminal`, ...).
 
+Every panel's command works the same way: `:FileTree` (bare) focuses the
+panel, showing its dock; `:FileTree toggle` shows it, or hides it when it's
+showing; and `:FileTree close` hides it. Tab completes these with the
+panel's own subcommands, listed below. `:Terminal toggle` focuses the
+terminal rather than only showing it, and `:Search` takes no verbs: its
+argument is the text to search for, so `:Search toggle` searches for
+"toggle".
+
 ## File tree
 
 <img src="../docs/images/plugin-file-tree.png" alt="The file tree beside the editor" width="560">
@@ -143,7 +151,10 @@ panel is wide and along the top when it's narrow.
 the terminal has focus (so does `:q`). Ctrl+W k (or h, l) leaves it for the
 editor or the dock that way, even while you type; Ctrl+W . sends Ctrl+W to
 the shell. `:Terminal` focuses it,
-`:Terminal new [cmd]` starts another, and `:Terminal toggle|close|next|prev`. A
+`:Terminal new [cmd]` starts another, `:Terminal kill` kills the
+selected one (asking first while a program runs in it, as the tab's ×
+does), `:Terminal next|prev` switches, `:Terminal toggle` does what
+`` Ctrl+` `` does, and `:Terminal close` hides the panel. A
 terminal closes when its process exits, unless `close_on_exit = false`
 (also per terminal: `require("gpui.terminal").new({ cmd = ...,
 close_on_exit = false })`). A click keeps typing going to the shell;
@@ -166,7 +177,7 @@ panel, and the panel's tab shows the errors (else the warnings).
 
 Keys: `f` cycles the severity filter, `c` shows only the current file, `W`
 collapses or expands everything, `a` asks for a quick fix, `y` copies the
-message. `:Problems` focuses it; `:Problems toggle|current|all|error|warn|info`.
+message. `:Problems` focuses it; `:Problems current|all|error|warn|info`.
 
 ## Language servers
 
@@ -235,7 +246,7 @@ the lines it changed; branches are indented and saves marked. Select a
 state to see what going back to it would change (`d` shows the change
 that made it instead, `p` hides the diff). Enter or a double-click goes
 back to it; a single click only selects. Browsing never touches the
-buffer itself. `:UndoHistory` shows it.
+buffer itself. `:UndoHistory` focuses it.
 
 ## Tests
 
@@ -293,7 +304,8 @@ following). `p` pins the file shown. `l` picks one of its links to follow
 (`:MarkdownPreview link` follows the one under the cursor): relative files
 open in the editor, `#anchors` scroll, web links open in the browser.
 `auto_show = true` shows it when you enter a Markdown buffer.
-`:MarkdownPreview` toggles it; `:MarkdownPreview show|hide|pin|follow|links`.
+`:MarkdownPreview` focuses it; `:MarkdownPreview
+show|hide|pin|follow|link|links`.
 
 ## Changing a plugin
 
