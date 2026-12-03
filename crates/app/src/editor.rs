@@ -224,16 +224,22 @@ impl Editor {
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
         let subscriptions = vec![
-            cx.on_focus_in(&focus_handle, window, |editor: &mut Self, _, cx| {
+            cx.on_focus_in(&focus_handle, window, |editor: &mut Self, window, cx| {
                 editor.focused = true;
                 editor.cursor_activity = Instant::now();
                 editor.send(|nvim| nvim.send_focus(true));
                 cx.notify();
+                // See on_blur.
+                window.on_next_frame(|window, _| window.refresh());
             }),
-            cx.on_blur(&focus_handle, window, |editor: &mut Self, _, cx| {
+            cx.on_blur(&focus_handle, window, |editor: &mut Self, window, cx| {
                 editor.focused = false;
                 editor.send(|nvim| nvim.send_focus(false));
                 cx.notify();
+                // GPUI tells us while it draws the frame that moved focus,
+                // too late for this notify to count: without another frame
+                // the cursor stays solid until something else redraws.
+                window.on_next_frame(|window, _| window.refresh());
             }),
             // Switching apps doesn't move GPUI focus, but the window stops
             // taking keys all the same.
@@ -447,8 +453,9 @@ impl Editor {
             .map(|f| f.with_symbol_fallbacks(&self.installed_fonts))
             .unwrap_or_else(|| self.default_font.clone());
         if self.warned_guifont.as_deref() != Some(&guifont) {
+            let default = FontSettings::is_neovim_default(&guifont);
             self.warned_guifont = Some(guifont);
-            if !missing.is_empty() {
+            if !missing.is_empty() && !default {
                 let message = format!(
                     "neovim-gpui: font not installed: {}. Using {}.",
                     missing.join(", "),

@@ -90,21 +90,34 @@ impl FontSettings {
     /// font to a user), and drop the ones that aren't. Neovim's default `guifont`
     /// lists several candidates, and GPUI won't fall back from a missing primary
     /// family. Returns what's left (`None` if nothing is), and the families
-    /// that aren't installed, so the user can be told.
+    /// the user should hear about: the ones missing ahead of the font that's
+    /// used, or all of them if none is installed. The list is a list of
+    /// candidates, so the ones after the font in use don't matter, and
+    /// generic names (`monospace`) never name an installed font.
     pub fn split_installed(mut self, installed: &[String]) -> (Option<Self>, Vec<String>) {
         let mut missing = Vec::new();
-        self.families = self
-            .families
-            .iter()
-            .filter_map(|f| {
-                let found = find_installed(f, installed);
-                if found.is_none() {
-                    missing.push(f.clone());
-                }
-                found
-            })
-            .collect();
+        let mut families = Vec::new();
+        for f in &self.families {
+            match find_installed(f, installed) {
+                Some(found) => families.push(found),
+                None if families.is_empty() && !is_generic_family(f) => missing.push(f.clone()),
+                None => {}
+            }
+        }
+        self.families = families;
         ((!self.families.is_empty()).then_some(self), missing)
+    }
+
+    /// Whether `guifont` is Neovim's own default, which lists fonts for
+    /// every machine: no one chose those, so none of them missing is news.
+    pub fn is_neovim_default(guifont: &str) -> bool {
+        const DEFAULTS: [&str; 4] = [
+            "DejaVu Sans Mono,Courier New,monospace",
+            "SF Mono,Menlo,Monaco,Courier New,monospace",
+            "Source Code Pro,DejaVu Sans Mono,Courier New,monospace",
+            "Cascadia Code,Cascadia Mono,Consolas,Courier New,monospace",
+        ];
+        DEFAULTS.contains(&guifont.trim())
     }
 
     /// Append installed symbol fonts as fallbacks, so Powerline separators and
@@ -169,6 +182,15 @@ impl FontSettings {
         }
         f
     }
+}
+
+/// CSS-style generic families, which fontconfig resolves but which never
+/// appear in the installed list.
+fn is_generic_family(name: &str) -> bool {
+    matches!(
+        normalize_family(name).as_str(),
+        "monospace" | "sans-serif" | "serif" | "system-ui" | "ui-monospace"
+    )
 }
 
 fn normalize_family(name: &str) -> String {
@@ -1526,7 +1548,24 @@ mod tests {
             .unwrap()
             .split_installed(&installed);
         assert_eq!(found.unwrap().families, ["Menlo"]);
+        assert!(
+            missing.is_empty(),
+            "a later candidate missing is fine: {missing:?}"
+        );
+        // Only what's missing ahead of the font used is worth a word.
+        let (found, missing) = FontSettings::from_guifont("Nope,Menlo,Gone,monospace")
+            .unwrap()
+            .split_installed(&installed);
+        assert_eq!(found.unwrap().families, ["Menlo"]);
         assert_eq!(missing, ["Nope"]);
+        let (_, missing) = FontSettings::from_guifont("Gone,monospace")
+            .unwrap()
+            .split_installed(&installed);
+        assert_eq!(missing, ["Gone"]);
+        assert!(FontSettings::is_neovim_default(
+            "Source Code Pro,DejaVu Sans Mono,Courier New,monospace"
+        ));
+        assert!(!FontSettings::is_neovim_default("Source Code Pro"));
     }
 
     #[test]
