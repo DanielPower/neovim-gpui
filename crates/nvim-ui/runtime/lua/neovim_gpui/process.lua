@@ -80,10 +80,22 @@ end
 
 local is_linux = vim.fn.has("linux") == 1
 
+-- Whether a pid exists (a zombie does). Cheap: no /proc read, no ps.
+-- EPERM means it exists but isn't ours to signal.
+local function exists(pid)
+  local ok, _, name = uv.kill(pid, 0)
+  return ok == 0 or name == "EPERM"
+end
+
+-- ident's answers during one signal_tree ([pid] = id, or false), so each
+-- pid is looked up once rather than once per round. Off Linux each lookup
+-- runs ps, and a dozen of them made quitting take seconds.
+local ident_cache
+
 -- Who a pid is, so a number reused by a new process isn't mistaken for one
 -- we found: its start time on Linux, its name elsewhere. nil when it's
 -- gone (or a zombie).
-local function ident(pid)
+local function lookup(pid)
   if is_linux then
     local f = io.open("/proc/" .. pid .. "/stat", "r")
     if not f then
@@ -106,6 +118,18 @@ local function ident(pid)
   return ok and type(p) == "table" and p.name or nil
 end
 
+local function ident(pid)
+  if not ident_cache then
+    return lookup(pid)
+  end
+  local id = ident_cache[pid]
+  if id == nil then
+    id = lookup(pid) or false
+    ident_cache[pid] = id
+  end
+  return id or nil
+end
+
 local function children(pid)
   local ok, kids = pcall(api.nvim_get_proc_children, pid)
   return ok and kids or {}
@@ -117,13 +141,13 @@ end
 
 -- Whether a pid is still running as the process we noted. The job's own
 -- process can't be mistaken: its number isn't reused until we've seen it
--- exit.
+-- exit. One that's gone is ruled out without asking who it is.
 local function alive(job, pid)
   if pid == job.pid then
     return not job.exited
   end
   local id = job.pids[pid]
-  return id ~= nil and ident(pid) == id
+  return id ~= nil and exists(pid) and ident(pid) == id
 end
 
 -- Note the descendants of the running pids we know that we don't know yet,
@@ -137,7 +161,7 @@ local function find_new(job, freeze)
         if freeze then
           kill(c, "sigstop")
         end
-        local id = ident(c)
+        local id = exists(c) and ident(c)
         if id then
           job.pids[c] = id
           new = new + 1
@@ -165,6 +189,7 @@ local function signal_tree(job, sig)
   if freeze and not job.exited then
     kill(job.pid, "sigstop")
   end
+  ident_cache = {}
   -- Until no new ones turn up (a round or two: they're frozen).
   for _ = 1, 5 do
     if find_new(job, freeze) == 0 then
@@ -177,6 +202,7 @@ local function signal_tree(job, sig)
       list[#list + 1] = pid
     end
   end
+  ident_cache = nil
   -- On Windows uv.kill terminates each process; there are no groups.
   for _, pid in ipairs(list) do
     kill(pid, sig)
