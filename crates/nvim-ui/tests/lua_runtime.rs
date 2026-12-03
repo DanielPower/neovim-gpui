@@ -3623,6 +3623,11 @@ fn the_output_queue_cuts_and_takes_pieces() {
 }
 
 #[test]
+fn a_line_buffer_hands_over_whole_lines() {
+    run_spec("crates/nvim-ui/tests/lua/linebuf_spec.lua");
+}
+
+#[test]
 fn a_jobs_process_tree_is_signalled_whole() {
     run_spec("crates/nvim-ui/tests/lua/proctree_spec.lua");
 }

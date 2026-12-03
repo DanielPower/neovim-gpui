@@ -232,6 +232,10 @@ pub const RUNTIME: &[(&str, &str)] = &[
         include_str!("../runtime/lua/neovim_gpui/outq.lua"),
     ),
     (
+        "neovim_gpui.linebuf",
+        include_str!("../runtime/lua/neovim_gpui/linebuf.lua"),
+    ),
+    (
         "neovim_gpui.proctree",
         include_str!("../runtime/lua/neovim_gpui/proctree.lua"),
     ),
