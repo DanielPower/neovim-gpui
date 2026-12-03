@@ -490,7 +490,12 @@ the frame (`renderer/floats.rs`):
   like the rows it matches. A row can have a `muted` `ui.icon` icon before
   its text and a `muted` `ui.small` detail after it (a folder's path, a
   shortcut; `selection_muted` on the selected row), cut off with an
-  ellipsis before the text is.
+  ellipsis before the text is. A removable row shows a 14px `muted` `x`
+  at its right end in a 20px `hover_bg` button while it's selected or
+  hovered (so the keyboard's row always shows it), and the footer adds the
+  keys a picker has beyond the usual ("Ctrl+⏎ new window", "Shift+Del
+  remove"). A pinned row (an action like "Open Folder…") goes first in the
+  list and stays, after the matches, whatever is typed.
 - **Messages:** toasts at the bottom right, raised, with a severity icon,
   `×N` for repeats, and a note when lines are cut off. They go after a few
   seconds, except what a command typed on the command line printed (`:ls`,

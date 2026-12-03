@@ -44,6 +44,14 @@ fn strings(value: &Value, key: &str) -> Vec<String> {
     }
 }
 
+/// A list of flags (anything but `true` in it is false).
+fn bools(value: &Value, key: &str) -> Vec<bool> {
+    match get(value, key) {
+        Some(Value::Array(items)) => items.iter().map(|i| i.as_bool() == Some(true)).collect(),
+        _ => Vec::new(),
+    }
+}
+
 fn get_bool(value: &Value, key: &str) -> bool {
     get(value, key).and_then(Value::as_bool).unwrap_or(false)
 }
@@ -760,7 +768,8 @@ impl Element {
 }
 
 /// `vim.ui.select()` (items) or `vim.ui.input()` (`input`), answered with
-/// `_picked(id, index or text)`.
+/// `_picked(id, index or text, alt)`; a removed item is told with
+/// `_picker_removed(id, index)`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PickerSpec {
     pub id: u64,
@@ -770,6 +779,13 @@ pub struct PickerSpec {
     pub details: Vec<String>,
     /// An icon before each item (a Lucide name); empty for none.
     pub icons: Vec<String>,
+    /// Items shown whatever is typed (after the matches): "Open Folder…".
+    pub pinned: Vec<bool>,
+    /// Items with a remove button (and Shift+Delete).
+    pub removable: Vec<bool>,
+    /// What Ctrl+Enter (Cmd+Enter on macOS) does to the selected item, for
+    /// the footer ("new window"); `None` when it does nothing else.
+    pub alt: Option<String>,
     pub input: bool,
     pub default: Option<String>,
 }
@@ -966,6 +982,16 @@ pub enum Op {
     },
     /// Ask for a folder with the platform's picker and open a window there.
     OpenFolder,
+    /// Take a folder off the recent folders.
+    ForgetRecentFolder(String),
+    /// Move this window to the folder `cwd`. Unless `confirmed`, a window
+    /// already there comes to the front instead, or Lua is asked
+    /// (`_switch_folder`) what to do with unsaved changes first; confirmed,
+    /// this window's Neovim quits and a new one starts there.
+    SwitchFolder {
+        cwd: String,
+        confirmed: bool,
+    },
     /// Changes to a list, tree or text model.
     Model(crate::model::ModelOp),
     /// A notification, maybe with buttons (`gui.notify`).
@@ -1085,6 +1111,9 @@ impl Op {
                 items: strings(v, "items"),
                 details: strings(v, "details"),
                 icons: strings(v, "icons"),
+                pinned: bools(v, "pinned"),
+                removable: bools(v, "removable"),
+                alt: get_str(v, "alt"),
                 input: get_bool(v, "input"),
                 default: get_str(v, "default"),
             }),
@@ -1093,6 +1122,11 @@ impl Op {
                 reuse: get_bool(v, "reuse"),
             },
             "open_folder" => Op::OpenFolder,
+            "forget_recent_folder" => Op::ForgetRecentFolder(get_str(v, "path")?),
+            "switch_folder" => Op::SwitchFolder {
+                cwd: get_str(v, "cwd")?,
+                confirmed: get_bool(v, "confirmed"),
+            },
             "model" => Op::Model(crate::model::ModelOp::decode(v)?),
             "notify" => Op::Notify(Notice {
                 id: get(v, "id").and_then(Value::as_u64)?,

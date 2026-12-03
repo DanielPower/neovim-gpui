@@ -529,8 +529,16 @@ impl Workspace {
                 let view = cx.new(|cx| PickerView::new(spec, chrome, ui, mono, window, cx));
                 let sub =
                     cx.subscribe_in(&view, window, |this, _, event: &PickerEvent, window, cx| {
-                        let PickerEvent::Done(id, answer) = event;
-                        let args = vec![Value::from(*id), answer.clone()];
+                        let (id, answer, alt) = match event {
+                            PickerEvent::Done(id, answer, alt) => (id, answer, alt),
+                            PickerEvent::Removed(id, item) => {
+                                let args = vec![Value::from(*id), Value::from(*item)];
+                                this.host
+                                    .update(cx, |h, cx| h.call("_picker_removed", args, cx));
+                                return;
+                            }
+                        };
+                        let args = vec![Value::from(*id), answer.clone(), Value::from(*alt)];
                         this.host.update(cx, |h, cx| h.call("_picked", args, cx));
                         if let Some((_, before, _)) = this.picker.take() {
                             match before {
@@ -557,7 +565,29 @@ impl Workspace {
             HostEvent::OpenFolder => {
                 windows::prompt_open_folder(window.window_handle().downcast(), cx);
             }
+            HostEvent::SwitchFolder(dir, false) => {
+                let dir = std::path::PathBuf::from(dir);
+                if self.cwd(cx).as_ref() == Some(&dir) {
+                    return;
+                }
+                if let Some(from) = window.window_handle().downcast() {
+                    // Later: switch_folder looks at every window, this one too.
+                    cx.defer(move |cx| windows::switch_folder(dir, from, cx));
+                }
+            }
+            HostEvent::SwitchFolder(dir, true) => {
+                let config = windows::new_config(Some(dir.into()), cx);
+                self.editor.update(cx, |e, _| e.switch_folder(config));
+            }
         }
+    }
+
+    /// Ask Lua to move this window to `dir` once unsaved changes are saved
+    /// or dropped (it may ask which, or open a new window instead).
+    pub fn ask_to_switch(&mut self, dir: &std::path::Path, cx: &mut Context<Self>) {
+        let dir = dir.to_string_lossy().to_string();
+        self.host
+            .update(cx, |h, cx| h.call("_switch_folder", vec![dir.into()], cx));
     }
 
     /// The folder its Neovim is in, once known.

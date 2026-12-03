@@ -102,7 +102,7 @@ The clipboard uses Neovim's own providers (`pbcopy` on macOS, `wl-copy` or
 | `:Gpui layout [{module}]` | open the layout module in use, or switch to another |
 | `:Gpui window` | open another window, with its own Neovim, in the same folder |
 | `:Gpui folder [{dir}]` | open a window in another folder; with no `{dir}`, pick one |
-| `:Gpui recent` | pick a recently used folder to open (the title bar's `project` item does this) |
+| `:Gpui recent` | pick a recently used folder to move this window to (the title bar's `project` item does this): Ctrl+Enter (Cmd+Enter on macOS) opens it in a new window, Shift+Delete or a row's × takes it off the list |
 
 Neovim's own `:restart` (and `ZR`) keeps the window: the new Neovim reopens
 your session, your config runs again, and your layout and plugins' panels

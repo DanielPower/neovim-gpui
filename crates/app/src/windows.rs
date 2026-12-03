@@ -209,21 +209,38 @@ pub fn prompt_open_folder(from: Option<WindowHandle<Workspace>>, cx: &mut App) {
 /// Open a window with its Neovim started in `dir`, or bring the window
 /// already working there to the front.
 pub fn open_folder(dir: PathBuf, from: Option<WindowHandle<Workspace>>, cx: &mut App) {
-    let open_there = workspaces(cx).into_iter().find(|w| {
-        w.read(cx)
-            .ok()
-            .is_some_and(|ws| ws.cwd(cx).is_some_and(|cwd| cwd == dir))
-    });
-    if let Some(handle) = open_there {
-        handle
-            .update(cx, |_, window, _| window.activate_window())
-            .ok();
+    if raise_window_in(&dir, cx) {
         return;
     }
     let bounds = from.and_then(|w| w.update(cx, |_, window, _| window.bounds()).ok());
     let config = new_config(Some(dir), cx);
     let bounds = cascade(bounds, cx);
     open(config, bounds, None, cx);
+}
+
+/// Bring the window working in `dir` to the front, if there is one.
+fn raise_window_in(dir: &std::path::Path, cx: &mut App) -> bool {
+    let open_there = workspaces(cx).into_iter().find(|w| {
+        w.read(cx)
+            .ok()
+            .is_some_and(|ws| ws.cwd(cx).is_some_and(|cwd| cwd == dir))
+    });
+    match open_there {
+        Some(handle) => handle
+            .update(cx, |_, window, _| window.activate_window())
+            .is_ok(),
+        None => false,
+    }
+}
+
+/// Move the window `from` to `dir`: the window already working there comes
+/// to the front instead, if there is one; otherwise `from`'s Lua is asked
+/// to deal with unsaved changes (`_switch_folder`) and confirms the move.
+pub fn switch_folder(dir: PathBuf, from: WindowHandle<Workspace>, cx: &mut App) {
+    if raise_window_in(&dir, cx) {
+        return;
+    }
+    from.update(cx, |ws, _, cx| ws.ask_to_switch(&dir, cx)).ok();
 }
 
 /// Every workspace window, front to back where the platform says.

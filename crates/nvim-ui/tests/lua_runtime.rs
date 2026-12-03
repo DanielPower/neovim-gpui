@@ -2499,6 +2499,19 @@ fn open_folder_asks_the_gui_or_opens_the_folder_given() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// The quick pick a batch of ops showed, once one has.
+fn next_picker(gui: &Gui) -> gui_model::protocol::PickerSpec {
+    let mut spec = None;
+    gui.ops_until(|ops| {
+        spec = ops.iter().find_map(|op| match op {
+            Op::Picker(p) => Some(p.clone()),
+            _ => None,
+        });
+        spec.is_some()
+    });
+    spec.unwrap()
+}
+
 #[test]
 fn the_project_item_lists_recent_folders() {
     let Some(gui) = start() else { return };
@@ -2507,24 +2520,13 @@ fn the_project_item_lists_recent_folders() {
     std::fs::create_dir_all(dir.join("beta")).unwrap();
     let dir = dir.canonicalize().unwrap();
     let (alpha, beta) = (dir.join("alpha"), dir.join("beta"));
-    let picker = |gui: &Gui| {
-        let mut spec = None;
-        gui.ops_until(|ops| {
-            spec = ops.iter().find_map(|op| match op {
-                Op::Picker(p) => Some(p.clone()),
-                _ => None,
-            });
-            spec.is_some()
-        });
-        spec.unwrap()
-    };
 
     // Nothing recent: straight to the system's folder picker.
     gui.lua("require('neovim_gpui').open_recent()");
     gui.ops_until(|ops| ops.contains(&Op::OpenFolder));
 
-    // The folder this window is in isn't offered; the others are, by name
-    // with their path, then "Open Folder…".
+    // The folder this window is in isn't offered; "Open Folder…" comes
+    // first, then the others by name with their path.
     gui.lua(&format!("vim.fn.chdir('{}')", alpha.display()));
     gui.call(
         "_recent_folders",
@@ -2538,16 +2540,34 @@ fn the_project_item_lists_recent_folders() {
         Value::from(2)
     );
     gui.lua("require('neovim_gpui').open_recent()");
-    let spec = picker(&gui);
+    let spec = next_picker(&gui);
     assert_eq!(
         spec.items,
-        vec!["beta".to_string(), "Open Folder\u{2026}".into()]
+        vec!["Open Folder\u{2026}".to_string(), "beta".into()]
     );
-    assert_eq!(spec.details[0], beta.display().to_string());
-    assert_eq!(spec.icons, vec!["folder".to_string(), "folder-open".into()]);
+    assert_eq!(spec.details[1], beta.display().to_string());
+    assert_eq!(spec.icons, vec!["folder-open".to_string(), "folder".into()]);
+    // "Open Folder…" shows whatever is typed, and can't be removed; Ctrl+Enter
+    // opens a folder in a new window.
+    assert_eq!(spec.pinned, vec![true, false]);
+    assert_eq!(spec.removable, vec![false, true]);
+    assert_eq!(spec.alt.as_deref(), Some("new window"));
 
-    // Picking one opens it (or brings its window to the front).
-    gui.call("_picked", vec![spec.id.into(), 1.into()]);
+    // Picking one moves this window there (or brings the window already
+    // there to the front).
+    gui.call("_picked", vec![spec.id.into(), 2.into()]);
+    let ops = gui
+        .ops_until(|ops| ops.iter().any(|o| matches!(o, Op::SwitchFolder { .. })))
+        .concat();
+    assert!(ops.contains(&Op::SwitchFolder {
+        cwd: beta.display().to_string(),
+        confirmed: false,
+    }));
+
+    // Ctrl+Enter opens it in a new window.
+    gui.lua("require('neovim_gpui').open_recent()");
+    let spec = next_picker(&gui);
+    gui.call("_picked", vec![spec.id.into(), 2.into(), true.into()]);
     let ops = gui
         .ops_until(|ops| ops.iter().any(|o| matches!(o, Op::NewWindow { .. })))
         .concat();
@@ -2558,10 +2578,111 @@ fn the_project_item_lists_recent_folders() {
 
     // "Open Folder…" shows the system's picker.
     gui.lua("require('neovim_gpui').open_recent()");
-    let spec = picker(&gui);
-    gui.call("_picked", vec![spec.id.into(), 2.into()]);
+    let spec = next_picker(&gui);
+    gui.call("_picked", vec![spec.id.into(), 1.into()]);
     gui.ops_until(|ops| ops.contains(&Op::OpenFolder));
+
+    // A row's × takes the folder off the list, in every window.
+    gui.lua("require('neovim_gpui').open_recent()");
+    let spec = next_picker(&gui);
+    gui.call("_picker_removed", vec![spec.id.into(), 2.into()]);
+    gui.ops_until(|ops| ops.contains(&Op::ForgetRecentFolder(beta.display().to_string())));
+    assert_eq!(
+        gui.lua("return #require('neovim_gpui').recent_folders()"),
+        Value::from(1)
+    );
+    gui.call("_picked", vec![spec.id.into(), Value::Nil]);
     std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn switching_folders_asks_about_unsaved_changes() {
+    let Some(gui) = start() else { return };
+    let dir = temp_dir().join(format!("gpui-switch-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let dir = dir.canonicalize().unwrap();
+    let to = dir.display().to_string();
+    let confirmed = |gui: &Gui| {
+        gui.ops_until(|ops| {
+            ops.contains(&Op::SwitchFolder {
+                cwd: to.clone(),
+                confirmed: true,
+            })
+        })
+    };
+
+    // Nothing unsaved: straight there.
+    gui.call("_switch_folder", vec![to.clone().into()]);
+    confirmed(&gui);
+
+    // Unsaved changes: save, discard, a new window instead, or cancel.
+    gui.lua("vim.api.nvim_buf_set_lines(0, 0, -1, false, { 'changed' })");
+    gui.call("_switch_folder", vec![to.clone().into()]);
+    let spec = next_picker(&gui);
+    assert_eq!(
+        spec.items,
+        vec![
+            "Save all and switch".to_string(),
+            "Discard and switch".into(),
+            "Open in new window".into(),
+            "Cancel".into(),
+        ]
+    );
+    gui.call("_picked", vec![spec.id.into(), 3.into()]);
+    gui.ops_until(|ops| {
+        ops.contains(&Op::NewWindow {
+            cwd: Some(to.clone()),
+            reuse: true,
+        })
+    });
+
+    gui.call("_switch_folder", vec![to.clone().into()]);
+    let spec = next_picker(&gui);
+    gui.call("_picked", vec![spec.id.into(), 2.into()]);
+    confirmed(&gui);
+
+    // An unnamed buffer can't be saved: no switching.
+    gui.call("_switch_folder", vec![to.clone().into()]);
+    let spec = next_picker(&gui);
+    gui.call("_picked", vec![spec.id.into(), 1.into()]);
+    let ops = gui.ops_for(300);
+    assert!(!ops.iter().any(|o| matches!(o, Op::SwitchFolder { .. })));
+
+    // A file is saved, then the window moves.
+    let file = dir.join("a.txt");
+    gui.lua(&format!("vim.cmd.write('{}')", file.display()));
+    gui.lua("vim.api.nvim_buf_set_lines(0, 0, -1, false, { 'again' })");
+    gui.call("_switch_folder", vec![to.clone().into()]);
+    let spec = next_picker(&gui);
+    gui.call("_picked", vec![spec.id.into(), 1.into()]);
+    confirmed(&gui);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "again\n");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn same_named_folders_get_their_parents() {
+    let Some(gui) = start() else { return };
+    let labels = gui.lua(
+        "return require('neovim_gpui')._folder_labels({ \
+           '/w/projects/app', '/w/tropicbird/x/app', '/w/other/x/app', '/w/solo', '/app' })",
+    );
+    let labels: Vec<String> = labels
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        labels,
+        vec![
+            "app \u{2014} projects",
+            "app \u{2014} tropicbird/x",
+            "app \u{2014} other/x",
+            "solo",
+            "app \u{2014} /",
+        ]
+    );
 }
 
 #[test]

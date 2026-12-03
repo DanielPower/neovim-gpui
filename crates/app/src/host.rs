@@ -45,6 +45,8 @@ pub enum HostEvent {
     NewWindow(Option<String>, bool),
     /// Pick a folder and open a window there.
     OpenFolder,
+    /// Move this window to a folder; `true`: unsaved changes are dealt with.
+    SwitchFolder(String, bool),
 }
 
 impl gpui::EventEmitter<HostEvent> for Host {}
@@ -323,6 +325,10 @@ impl Host {
                 Op::Picker(spec) => cx.emit(HostEvent::Picker(spec)),
                 Op::NewWindow { cwd, reuse } => cx.emit(HostEvent::NewWindow(cwd, reuse)),
                 Op::OpenFolder => cx.emit(HostEvent::OpenFolder),
+                Op::ForgetRecentFolder(path) => crate::recent::forget(&path, cx),
+                Op::SwitchFolder { cwd, confirmed } => {
+                    cx.emit(HostEvent::SwitchFolder(cwd, confirmed))
+                }
                 Op::Status(spec) => {
                     self.layout.register_status(&spec.id);
                     self.status.insert(spec.id.clone(), spec);

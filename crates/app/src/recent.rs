@@ -61,6 +61,13 @@ fn push_front(folders: &mut Vec<PathBuf>, dir: &Path) -> bool {
     true
 }
 
+/// `folders` without `dir`. Returns whether it was there.
+fn remove(folders: &mut Vec<PathBuf>, dir: &Path) -> bool {
+    let before = folders.len();
+    folders.retain(|f| f != dir);
+    folders.len() != before
+}
+
 /// Read the saved list. Call once at startup.
 pub fn load(cx: &mut App) {
     let file = state_file();
@@ -107,9 +114,29 @@ pub fn used(dir: &str, cx: &mut App) {
         return;
     };
     let mut folders = recent.folders.clone();
-    if !push_front(&mut folders, dir) {
-        return;
+    if push_front(&mut folders, dir) {
+        replace(folders, cx);
     }
+}
+
+/// Take `dir` off the list (`gui.forget_recent_folder()`, or its × in the
+/// title bar's list): saved, and every window hears of the new list. It
+/// comes back when it's used again.
+pub fn forget(dir: &str, cx: &mut App) {
+    let Some(recent) = cx.try_global::<Recent>() else {
+        return;
+    };
+    let mut folders = recent.folders.clone();
+    if remove(&mut folders, Path::new(dir)) {
+        replace(folders, cx);
+    }
+}
+
+/// Make `folders` the list: save it and tell every window.
+fn replace(folders: Vec<PathBuf>, cx: &mut App) {
+    let Some(recent) = cx.try_global::<Recent>() else {
+        return;
+    };
     let file = recent.file.clone();
     cx.set_global(Recent {
         folders: folders.clone(),
@@ -192,6 +219,16 @@ mod tests {
         }
         assert_eq!(list.len(), MAX);
         assert_eq!(list[0], Path::new("/d29"));
+    }
+
+    #[test]
+    fn a_forgotten_folder_goes() {
+        let mut list = parse("/a\n/b\n/c\n");
+        assert!(remove(&mut list, Path::new("/b")));
+        assert_eq!(list, parse("/a\n/c"));
+        assert!(!remove(&mut list, Path::new("/b")));
+        assert!(push_front(&mut list, Path::new("/b")));
+        assert_eq!(list, parse("/b\n/a\n/c"));
     }
 
     #[test]
