@@ -489,6 +489,32 @@ fn ctrl_w_reaches_the_docks_and_shortcuts_are_reported() {
     // With a count, it's Neovim's.
     assert_eq!(wincmd("2<C-w>h"), []);
     assert_eq!(gui.lua("return vim.fn.winnr()"), Value::from(1));
+    // From Visual mode, into a split: Visual mode ends, as Neovim's
+    // v_CTRL-W does.
+    gui.lua("vim.api.nvim_buf_set_lines(0, 0, -1, false, { 'a', 'b', 'c' })");
+    assert_eq!(wincmd("Vj<C-w>l"), []);
+    assert_eq!(gui.lua("return vim.fn.winnr()"), Value::from(2));
+    assert_eq!(gui.lua("return vim.fn.mode()"), Value::from("n"));
+    // At the edge, into the dock: the selection stays for the panel.
+    assert_eq!(
+        wincmd("Vj<C-w>l"),
+        [Op::Wincmd {
+            dir: "l".into(),
+            widget: None
+        }]
+    );
+    assert_eq!(gui.lua("return vim.fn.mode()"), Value::from("V"));
+    assert_eq!(gui.lua("return vim.fn.line('v')"), Value::from(1));
+    assert_eq!(gui.lua("return vim.fn.line('.')"), Value::from(2));
+    // And back again from that selection (Escape in the panel leaves it).
+    assert_eq!(
+        wincmd("<C-w><C-l>"),
+        [Op::Wincmd {
+            dir: "l".into(),
+            widget: None
+        }]
+    );
+    assert_eq!(gui.lua("return vim.fn.mode()"), Value::from("V"));
 }
 
 /// The bundled plugins load with no install: the GUI points `require` at them.
@@ -1466,6 +1492,19 @@ fn the_agent_panel_gives_the_agent_editor_context() {
     let sel = ask_agent(&gui, "context selection");
     assert!(sel.contains("#L1-2\ntyped\nchanged"), "{sel}");
     assert!(sel.contains("Selected: lines 1-2 of notes.txt"), "{sel}");
+    // So does one made with keys, then Ctrl+W into the dock (#95): the GUI
+    // focuses the panel and the selection stays.
+    gui.lua("vim.cmd('normal! \\27')");
+    block_on(gui.nvim.input("ggVj<C-w>h")).expect("input");
+    assert!(
+        gui.ops_for(300)
+            .iter()
+            .any(|op| matches!(op, Op::Wincmd { dir, widget: None } if dir == "h"))
+    );
+    gui.call("_focus", vec!["agent".into()]);
+    assert_eq!(gui.lua("return vim.fn.mode()"), Value::from("V"));
+    let sel = ask_agent(&gui, "context selection");
+    assert!(sel.contains("#L1-2\ntyped\nchanged"), "{sel}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

@@ -95,7 +95,8 @@ as shapes, so borders and statuslines join up even with `'linespace'`.
   (Ctrl+Shift+B, Ctrl+Shift+Alt+B and Ctrl+Shift+J on Linux and Windows;
   `:Gpui toggle left|right|bottom` everywhere).
 - Ctrl+W h, j or l at the edge of Neovim's windows moves the keyboard into
-  the dock that way (the bottom dock is below), and Ctrl+W h, k or l moves
+  the dock that way (the bottom dock is below), from Visual mode too, where
+  the selection stays (the agent panel sends it with the prompt), and Ctrl+W h, k or l moves
   it back, as do Esc and Ctrl+W p. That works from the terminal panel
   too, even while you type in it: there Ctrl+W . sends Ctrl+W to the shell,
   and Ctrl+W followed by any other key sends both. If you map `<C-h>` and friends to `<C-w>h`, use

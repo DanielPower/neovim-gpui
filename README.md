@@ -114,7 +114,7 @@ On top of Neovim's keys:
 | | macOS | Linux and Windows |
 | --- | --- | --- |
 | Toggle the left, right, bottom dock | Cmd+B, Cmd+Option+B, Cmd+J | Ctrl+Shift+B, Ctrl+Shift+Alt+B, Ctrl+Shift+J |
-| Move into a dock and back | Ctrl+W h/j/l, then Ctrl+W h/k/l or Esc | the same |
+| Move into a dock and back (Normal or Visual mode) | Ctrl+W h/j/l, then Ctrl+W h/k/l or Esc | the same |
 | See the keys a panel takes | ? in the panel | the same |
 | New window | Cmd+N | Ctrl+Shift+N |
 | Open a folder in a new window | Cmd+O | Ctrl+Shift+O |
