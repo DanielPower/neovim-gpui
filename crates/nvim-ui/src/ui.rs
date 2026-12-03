@@ -383,9 +383,11 @@ pub struct MouseMenu {
 /// the whole text each time. Reads go through `Deref` to the chunks;
 /// changes only through [`push`](Self::push) and [`extend`](Self::extend),
 /// so the counts can't go stale.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default)]
 pub struct MessageText {
     chunks: Vec<StyledChunk>,
+    /// See [`version`](Self::version).
+    version: u64,
     /// Length of the plain text in bytes.
     bytes: usize,
     /// `'\n'`s in the plain text.
@@ -405,6 +407,7 @@ impl MessageText {
     }
 
     pub fn push(&mut self, chunk: StyledChunk) {
+        self.version = next_message_version();
         let text = chunk.text.as_str();
         self.bytes += text.len();
         match text.rfind('\n') {
@@ -416,6 +419,15 @@ impl MessageText {
             None => self.last_line_len += text.len(),
         }
         self.chunks.push(chunk);
+    }
+
+    /// Changes with every chunk added, to a value no other text has had: two
+    /// texts with the same version have the same chunks, whichever messages
+    /// they belong to (a copy keeps its version until it's added to). So a
+    /// frontend can keep what it worked out from a text by its version
+    /// instead of looking at the text again. Empty texts are all 0.
+    pub fn version(&self) -> u64 {
+        self.version
     }
 
     /// Length of the plain text in bytes.
@@ -489,6 +501,23 @@ impl MessageText {
                 }
                 None => false,
             })
+    }
+}
+
+/// The next [`MessageText::version`]: counted across all texts, so a
+/// message that replaces another, or one from a Neovim started again (whose
+/// serials start over), can't share a version with it.
+fn next_message_version() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Texts are equal when their chunks are; the version only tells copies of
+/// the same text apart from different ones cheaply.
+impl PartialEq for MessageText {
+    fn eq(&self, other: &Self) -> bool {
+        self.chunks == other.chunks
     }
 }
 
@@ -628,7 +657,7 @@ pub struct UiState {
     pub showcmd: StyledText,
     pub ruler: StyledText,
     /// `:messages` output, while shown.
-    pub message_history: Option<Vec<(String, StyledText)>>,
+    pub message_history: Option<Vec<(String, MessageText)>>,
     /// Different for each `:messages` shown, so a frontend can keep what it
     /// laid out from `message_history` until it changes.
     pub message_history_serial: u64,
@@ -969,7 +998,12 @@ impl UiState {
             E::MsgRuler { content } => self.ruler = content,
             E::MsgHistoryShow { entries, .. } => {
                 self.message_history_serial += 1;
-                self.message_history = Some(entries);
+                self.message_history = Some(
+                    entries
+                        .into_iter()
+                        .map(|(kind, content)| (kind, content.into()))
+                        .collect(),
+                );
             }
 
             E::TablineUpdate {
@@ -1884,6 +1918,81 @@ mod tests {
         assert_eq!(ui.messages.len(), 2);
         assert_eq!(ui.messages[0].count, 2);
         assert_eq!(ui.messages[1].count, 1);
+    }
+
+    /// Frontends keep a message's layout by its version, so it must change
+    /// whenever the text does, and never come back to one another text had.
+    #[test]
+    fn message_text_version_changes_with_every_chunk() {
+        let mut text = MessageText::new();
+        assert_eq!(text.version(), 0);
+        let mut seen = vec![text.version()];
+        let mut push = |text: &mut MessageText, c| {
+            text.push(c);
+            assert!(text.version() > *seen.last().unwrap(), "{text:?}");
+            seen.push(text.version());
+        };
+        push(&mut text, chunk(0, "a"));
+        // Even a chunk that adds nothing to the plain text.
+        push(&mut text, chunk(1, ""));
+        push(&mut text, chunk(0, "\n"));
+        // A copy has the same chunks and keeps the version, until either
+        // is added to.
+        let mut copy = text.clone();
+        assert_eq!(copy.version(), text.version());
+        push(&mut copy, chunk(0, "b"));
+        push(&mut text, chunk(0, "b"));
+        assert_eq!(copy, text);
+        assert_ne!(copy.version(), text.version());
+        // `extend` adds through `push`, so it changes it too.
+        let before = text.version();
+        text.extend([chunk(0, "c"), chunk(0, "d")]);
+        assert!(text.version() > before);
+        // Another text with the same chunks has its own.
+        let again: MessageText = text.iter().cloned().collect();
+        assert_eq!(again, text);
+        assert_ne!(again.version(), text.version());
+
+        // Every way `UiState` changes a message's text: output appended,
+        // and lines of one command merged.
+        let show = |kind: &str, t: &str, append| RedrawEvent::MsgShow {
+            kind: kind.into(),
+            content: vec![chunk(0, t)],
+            replace_last: false,
+            history: true,
+            append,
+            id: None,
+            trigger: String::new(),
+        };
+        let mut ui = UiState::new();
+        ui.apply(show("shell_out", "line 0\n", false));
+        let v0 = ui.messages[0].content.version();
+        ui.apply(show("shell_out", "line 1\n", true));
+        let v1 = ui.messages[0].content.version();
+        assert!(v1 > v0);
+        ui.apply(RedrawEvent::Flush);
+        ui.apply(show("", "first", false));
+        let v2 = ui.messages[1].content.version();
+        ui.apply(show("", "second", false));
+        assert_eq!(ui.messages.len(), 2);
+        assert!(ui.messages[1].content.version() > v2);
+        // `:messages` entries have versions too, new for each time it's
+        // shown.
+        let history = |ui: &UiState| -> Vec<u64> {
+            let entries = ui.message_history.as_ref().unwrap();
+            entries.iter().map(|(_, c)| c.version()).collect()
+        };
+        let entries = vec![("echo".to_owned(), vec![chunk(0, "hi")])];
+        ui.apply(RedrawEvent::MsgHistoryShow {
+            entries: entries.clone(),
+            prev_cmd: false,
+        });
+        let first = history(&ui);
+        ui.apply(RedrawEvent::MsgHistoryShow {
+            entries,
+            prev_cmd: false,
+        });
+        assert!(history(&ui)[0] > first[0]);
     }
 
     #[test]
