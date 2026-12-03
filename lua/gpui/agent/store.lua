@@ -31,9 +31,25 @@ local function read_json(path)
   return ok and type(data) == "table" and data or nil
 end
 
+-- Make a folder. Another window can make it (or a parent) at the same
+-- moment, and then mkdir() fails with E739 although the folder is there, so
+-- try again rather than raise: an error here would stop whatever saved the
+-- thread, such as the prompt that waits for a new session.
+local function ensure_dir(d)
+  for _ = 1, 5 do
+    if vim.fn.isdirectory(d) == 1 then
+      return true
+    end
+    pcall(vim.fn.mkdir, d, "p")
+  end
+  return vim.fn.isdirectory(d) == 1
+end
+
 -- Write through a temporary file, so another window never reads half a file.
 local function write_json(path, data)
-  vim.fn.mkdir(vim.fn.fnamemodify(path, ":h"), "p")
+  if not ensure_dir(vim.fn.fnamemodify(path, ":h")) then
+    return false
+  end
   local tmp = path .. ".tmp" .. vim.fn.getpid()
   local f = io.open(tmp, "w")
   if not f then

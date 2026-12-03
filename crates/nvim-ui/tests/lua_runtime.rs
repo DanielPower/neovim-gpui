@@ -1163,13 +1163,17 @@ fn the_agent_panel_talks_to_an_acp_agent() {
     let plugin = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
     gui.lua(&format!(
         r#"vim.opt.rtp:append({plugin:?}); vim.cmd.cd({dir:?})
-        require('gpui.agent').setup({{ agents = {{ Fake = {{ cmd = {{ vim.v.progpath, '-l', {fake:?} }} }} }} }})
+        require('gpui.agent').setup({{
+          agents = {{ Fake = {{ cmd = {{ vim.v.progpath, '-l', {fake:?} }} }} }},
+          store = {store:?},
+        }})
         require('neovim_gpui').layout({{ right = {{ 'agent' }} }})
         vim.cmd.edit('notes.txt')
         -- Unsaved text: the agent should read this, not the file on disk.
         vim.api.nvim_buf_set_lines(0, 0, -1, false, {{ 'in the buffer' }})"#,
         dir = dir.to_str().unwrap(),
         fake = format!("{plugin}/plugins/test/agent/fake_agent.lua"),
+        store = dir.join("threads").to_str().unwrap(),
     ));
     let state = "require('gpui.agent')._state()";
     gui.lua("require('gpui.agent').send('hello')");
@@ -1233,6 +1237,38 @@ fn the_agent_panel_talks_to_an_acp_agent() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn a_thread_store_made_by_another_window_meanwhile_doesnt_stop_the_prompt() {
+    let Some(gui) = start() else { return };
+    let dir = temp_dir().join(format!("gpui-agent-race-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let plugin = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+    // Another Neovim makes the thread store's folder between our check and
+    // our mkdir(), which then fails with E739 though the folder is there
+    // (as when two windows, or two tests, start their first threads at once).
+    gui.lua(&format!(
+        r#"vim.opt.rtp:append({plugin:?}); vim.cmd.cd({dir:?})
+        require('gpui.agent').setup({{
+          agents = {{ Fake = {{ cmd = {{ vim.v.progpath, '-l', {fake:?} }} }} }},
+          store = {store:?},
+        }})
+        local mkdir = vim.fn.mkdir
+        rawset(vim.fn, 'mkdir', function(path, ...)
+          rawset(vim.fn, 'mkdir', mkdir)
+          mkdir(path, ...)
+          error('Vim:E739: Cannot create directory ' .. path .. ': file already exists')
+        end)"#,
+        dir = dir.to_str().unwrap(),
+        fake = format!("{plugin}/plugins/test/agent/fake_agent.lua"),
+        store = dir.join("data/agent-threads").to_str().unwrap(),
+    ));
+    assert!(ask_agent(&gui, "context please").contains("<editor-state>"));
+    // And the thread was saved all the same.
+    assert!(dir.join("data/agent-threads/index.json").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Send a prompt to the fake agent and wait for its answer: the text of the
 /// last entry.
 fn ask_agent(gui: &Gui, prompt: &str) -> String {
@@ -1260,7 +1296,10 @@ fn the_agent_panel_gives_the_agent_editor_context() {
     let plugin = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
     gui.lua(&format!(
         r#"vim.opt.rtp:append({plugin:?}); vim.cmd.cd({dir:?})
-        require('gpui.agent').setup({{ agents = {{ Fake = {{ cmd = {{ vim.v.progpath, '-l', {fake:?} }} }} }} }})
+        require('gpui.agent').setup({{
+          agents = {{ Fake = {{ cmd = {{ vim.v.progpath, '-l', {fake:?} }} }} }},
+          store = {store:?},
+        }})
         vim.cmd.edit('other.txt')
         vim.cmd('vsplit notes.txt')
         vim.api.nvim_buf_set_lines(0, 0, -1, false, {{ 'typed', 'more' }})
@@ -1268,6 +1307,7 @@ fn the_agent_panel_gives_the_agent_editor_context() {
         vim.diagnostic.set(ns, 0, {{ {{ lnum = 0, col = 0, message = 'oops', severity = 1, source = 'lint' }} }})"#,
         dir = dir.to_str().unwrap(),
         fake = format!("{plugin}/plugins/test/agent/fake_agent.lua"),
+        store = dir.join("threads").to_str().unwrap(),
     ));
 
     // The first prompt carries a summary of the editor.
