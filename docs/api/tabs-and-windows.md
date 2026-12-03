@@ -14,8 +14,9 @@ leaving an empty tab beside it.
 A tab is named after its file, with the folder added where two different
 buffers would read the same (one buffer open in two splits doesn't count).
 Buffers of `scheme://` URLs are named after the last part of their path
-(or their filetype), never the raw URL, which stays in the tooltip: fugitive's and diffview's views of a file in git show the file's
-name and the revision (`menu.rs  index`, `menu.rs  37fa250`), and
+(or their filetype), never the raw URL, which stays in the tooltip:
+fugitive's and diffview's views of a file in git show the file's name and
+the revision (`menu.rs  index`, `menu.rs  37fa250`), and
 fugitive's status is `Git`. A terminal's tab shows the title its program
 set, or else its command (`sh`, `lazygit`; `env` and `NAME=value` before
 it are skipped), with toggleterm's number after it (`sh #1`). Two that
