@@ -39,6 +39,9 @@ Keys listed below work while the panel has focus; every button's tooltip
 shows its key too, and `?` in a panel lists them all. Outside neovim-gpui
 there's no `gpui` module, so keep the `setup()` calls inside the `if`.
 
+Inside Neovim, `:help neovim-gpui-plugins.txt` has every panel's command,
+subcommands, keys and options (`:help :Problems`, `:help :Terminal`, ...).
+
 ## File tree
 
 <img src="../docs/images/plugin-file-tree.png" alt="The file tree beside the editor" width="560">
@@ -123,9 +126,11 @@ you). Archive takes the worktree off disk and keeps the branch; Delete
 removes both. Set up new worktrees with
 `worktree = { setup = { copy = { ".env" }, run = "npm install" } }`.
 
-Commands: `:AgentPanel` focuses it; `stop`, `agent` (switch agents),
-`review`, `commit [message]`, `merge`, `rename [title]`, `archive` and
-`delete`.
+Commands: `:AgentPanel` focuses it; `new`, `worktree [branch]`, `threads`,
+`switch`, `stop`, `agent` (switch agents), `browse`, `review`,
+`commit [message]`, `merge`, `rename [title]`, `archive` and `delete`. Any
+other text is sent as a prompt, and `:'<,'>AgentPanel` attaches those lines
+to the next one.
 
 ## Terminal
 
@@ -138,7 +143,7 @@ panel is wide and along the top when it's narrow.
 the terminal has focus (so does `:q`). Ctrl+W k (or h, l) leaves it for the
 editor or the dock that way, even while you type; Ctrl+W . sends Ctrl+W to
 the shell. `:Terminal` focuses it,
-`:Terminal new [cmd]` starts another, and `:Terminal close|next|prev`. A
+`:Terminal new [cmd]` starts another, and `:Terminal toggle|close|next|prev`. A
 terminal closes when its process exits, unless `close_on_exit = false`
 (also per terminal: `require("gpui.terminal").new({ cmd = ...,
 close_on_exit = false })`). A click keeps typing going to the shell;
@@ -172,7 +177,7 @@ the panel: servers under their root folders, with restart (`r`), stop
 (`s`), details (`i`) and dismiss (`x`), and below them the LSP log, tailed
 as it grows, with a log level dropdown (`L`) and a button to open the file
 (`O`); `v` switches between the log and details. `:LspStatus` focuses it;
-`:LspStatus restart [name]` and `stop [name]`.
+`:LspStatus toggle|log|details`, `restart [name]` and `stop [name]`.
 
 ## Outline
 
@@ -186,7 +191,7 @@ Keys: `/` filter, `s` sort by name, `W`/`E` collapse and expand
 everything, `r` references, `c` rename (servers only), `F` toggles
 following the cursor, `R` refresh. Locals are left out unless
 `locals = true`; `kinds = { "Class", "Function", ... }` keeps only some
-kinds. `:Outline` focuses it.
+kinds. `:Outline` focuses it; `:Outline show|follow|sort|refresh`.
 
 ## Search
 
@@ -243,7 +248,7 @@ Add it to neotest's setup with
 Keys: `a` run all, `F` the current file, `n` the nearest test, `f` the
 failed ones, `d` debug the nearest (nvim-dap), `x` stop, `w` run on save;
 `R` looks again; on a row `r` runs and `D` debugs it. `:Tests` focuses
-it.
+it; `:Tests all|file|nearest|failed|debug|stop|watch|toggle|reveal`.
 
 ## Tasks
 
@@ -262,7 +267,8 @@ quits are stopped with it. Saving a file the tasks come from
 (`Cargo.toml`, a Makefile or justfile, ...) refreshes the list.
 
 Keys: `r` run, `x` stop, `.` run the last task again, `t` run it in the
-terminal panel, `C` clear the output, `R` refresh. `:Tasks` focuses it.
+terminal panel, `C` clear the output, `R` refresh. `:Tasks` focuses it;
+`:Tasks run|stop|show [name]`, `rerun`, `toggle` and `refresh`.
 
 ## Debug
 
@@ -271,9 +277,11 @@ in place of nvim-dap-ui: a toolbar, configurations and threads, variables
 (`e` sets a value, `w` watches it), watches, the call stack and
 breakpoints. The debug console is a second panel, `debug.console`.
 
-F5 continues, F6 pauses, F10/F11/Shift+F11 step, Shift+F5 stops while the
-panel has focus; `require("gpui.debug").default_keymaps()` maps them
-everywhere, plus F9 for breakpoints. `:DebugPanel` focuses it.
+F5 continues, F6 pauses, F10/F11/Shift+F11 step, Shift+F5 stops and
+Ctrl+Shift+F5 restarts while the panel has focus;
+`require("gpui.debug").default_keymaps()` maps them everywhere, plus F9 for
+breakpoints. `:DebugPanel` focuses it; `:DebugPanel toggle`, `repl` (the
+console), `watch [expr]` and `start`.
 
 ## Markdown preview
 
@@ -281,11 +289,11 @@ everywhere, plus F9 for breakpoints. `:DebugPanel` focuses it.
 
 The current Markdown buffer, rendered as you type and scrolled with the
 editor (`sync = "cursor"` follows the cursor instead; `f` toggles
-following). `p` pins the file shown. `l` (or `:MarkdownPreview link` for
-the link under the cursor) follows a link: relative files open in the
-editor, `#anchors` scroll, web links open in the browser.
+following). `p` pins the file shown. `l` picks one of its links to follow
+(`:MarkdownPreview link` follows the one under the cursor): relative files
+open in the editor, `#anchors` scroll, web links open in the browser.
 `auto_show = true` shows it when you enter a Markdown buffer.
-`:MarkdownPreview` toggles it.
+`:MarkdownPreview` toggles it; `:MarkdownPreview show|hide|pin|follow|links`.
 
 ## Changing a plugin
 

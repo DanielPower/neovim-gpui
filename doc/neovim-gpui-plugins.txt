@@ -1,0 +1,652 @@
+*neovim-gpui-plugins.txt*  The panels that come with neovim-gpui
+
+==============================================================================
+CONTENTS                                        *neovim-gpui-plugins-contents*
+
+  1. Using the panels ................ |neovim-gpui-bundled|
+  2. Explorer ........................ |neovim-gpui-file-tree|
+  3. Source control .................. |neovim-gpui-git-explorer|
+  4. Agent ........................... |neovim-gpui-agent|
+  5. Terminal ........................ |neovim-gpui-terminal|
+  6. Branch picker ................... |neovim-gpui-branch-picker|
+  7. Problems ........................ |neovim-gpui-problems|
+  8. Language servers ................ |neovim-gpui-lsp-status|
+  9. Outline ......................... |neovim-gpui-outline|
+ 10. Search .......................... |neovim-gpui-search|
+ 11. Registers ....................... |neovim-gpui-registers|
+ 12. Undo history .................... |neovim-gpui-undo-history|
+ 13. Tests ........................... |neovim-gpui-tests|
+ 14. Tasks ........................... |neovim-gpui-tasks|
+ 15. Run and debug ................... |neovim-gpui-debug|
+ 16. Markdown preview ................ |neovim-gpui-markdown-preview|
+
+==============================================================================
+1. Using the panels                                      *neovim-gpui-bundled*
+
+The app ships these plugins. Nothing runs, and none of the commands below
+exists, until you call the plugin's setup() and list its panel's id in your
+layout (|neovim-gpui-layout|): >lua
+    if vim.g.neovim_gpui_running then
+      require("gpui.problems").setup({ severity = "warn" })
+      require("neovim_gpui").layout("me.layout")
+    end
+<
+Each section gives the panel's title (its tab), its id for the layout, its
+module, its command, the keys it takes while it has the keyboard, and its
+setup() options with their defaults. An unknown option, or one of the wrong
+type, warns when setup() runs.
+
+`?` in a panel lists its keys, the panel's own first. The keys every panel
+takes (j, k, <CR>, <Esc>, CTRL-W, /, n, q, ...) are in
+|neovim-gpui-dock-keys|. A button's tooltip shows its key too.
+Right-click a row, or press Shift-F10, for its menu.
+
+The pictures, and how each plugin works, are in plugins/README.md:
+https://github.com/DanielPower/neovim-gpui/tree/main/plugins
+
+==============================================================================
+2. Explorer                                            *neovim-gpui-file-tree*
+
+Title: Explorer. Id: `file-tree`. Module: `gpui.file_tree`.
+
+The current directory as a tree of files. Folders load when opened and
+update as files change on disk.
+
+                                                                   *:FileTree*
+:FileTree               Show the Explorer and give it the keyboard.
+:FileTree reveal        Show the Explorer and select the current buffer's
+                        file. The keyboard stays where it is.
+
+Keys ~
+  a             New file (end the name with / for a folder)
+  r             Rename the selected file
+  d             Delete the selected file
+  y             Copy the selected file's path
+  R             Refresh
+  W             Collapse folders
+The menu also has Open to the side.
+
+Options ~
+  hide                  { ".git", ".DS_Store", ".jj" }
+                        Names not shown anywhere in the tree.
+  show_hidden           true    Show other dotfiles.
+  follow_current_file   true    Select the current buffer's file as you
+                                switch buffers.
+  focus_editor_on_open  true    Give the editor the keyboard after opening
+                                a file from the keyboard.
+
+==============================================================================
+3. Source control                                   *neovim-gpui-git-explorer*
+
+Title: Source control. Id: `git-explorer`. Module: `gpui.git_explorer`.
+
+Staged changes and changes, then the current file's history. <CR> on a
+change compares it side by side in diff mode; on a commit, it shows what
+the commit changed in the file.
+
+                                                                *:GitExplorer*
+:GitExplorer            Show the Source control panel and give it the
+                        keyboard. It takes no arguments.
+
+Keys ~
+  s             Stage the selected change
+  u             Unstage the selected staged change
+  X             Discard the selected change
+  A             Stage all
+  U             Unstage all
+  c             Commit the staged changes
+  R             Refresh
+The menu also has Open changes and Open file, and on a commit, Show commit
+and Copy commit hash.
+
+Options ~
+  history_page  100     Commits of the file's history loaded at a time;
+                        more load as you scroll.
+  debounce      150     Wait this long (ms) after a change before asking
+                        git again.
+
+==============================================================================
+4. Agent                                                   *neovim-gpui-agent*
+
+Title: Agent. Id: `agent`. Module: `gpui.agent`.
+
+Chat with a coding agent that speaks the Agent Client Protocol, such as
+Claude Code (through `claude-agent-acp`) or Gemini CLI.
+
+                                                                 *:AgentPanel*
+:AgentPanel             Show the Agent panel and give it the keyboard.
+:AgentPanel new         Start a new thread with the same agent, in the
+                        editor's working directory.
+:AgentPanel worktree [{branch}]
+                        Start a thread in a new git worktree on its own
+                        branch, in a tab page of its own. Asks for what
+                        isn't given.
+:AgentPanel threads     List the project's threads in the panel.
+:AgentPanel switch      Pick a thread from a list.
+:AgentPanel rename [{title}]
+                        Rename the thread; asks without {title}.
+:AgentPanel archive     Put the thread away: it leaves the switcher but
+                        stays in the list of threads. A worktree thread's
+                        worktree comes off disk; its branch stays.
+:AgentPanel delete      Delete the thread for good, after asking: the
+                        session, the saved copy, and a worktree thread's
+                        worktree and branch.
+:AgentPanel review      Show what a worktree thread changed, in a diff
+                        buffer in its tab page.
+:AgentPanel commit [{message}]
+                        Commit a worktree thread's changes; asks for the
+                        message without one.
+:AgentPanel merge       Merge a worktree thread's branch into its base
+                        branch (a plain `git merge`).
+:AgentPanel stop        Stop the agent's turn, its questions and its
+                        shell commands.
+:AgentPanel agent       Switch to another configured agent.
+:AgentPanel browse      List the agents in the ACP Registry, to install.
+:AgentPanel {prompt}    Any other text is sent as a prompt.
+:{range}AgentPanel      Attach those lines to the next prompt.
+
+All of them but switch and review then show the panel with the keyboard.
+
+Keys ~
+  <CR>          Send the prompt
+  <S-CR>        A new line in the prompt
+  <Esc>         Back to the editor
+  CTRL-N        New thread
+  CTRL-T        All threads
+  ALT-A, ALT-R  Allow or reject, while the agent asks permission (Option
+                on macOS)
+
+Options ~
+  agents        { ["Claude Code"] = { cmd = { "claude-agent-acp" } },
+                  Gemini = { cmd = { "gemini", "--experimental-acp" } } }
+                Agents by name: `cmd` is the command line, `env` extra
+                environment. Yours replace these.
+  agent         nil     Which agent to use; nil picks the first one
+                        installed, in `prefer`'s order.
+  prefer        { "Claude Code", "Gemini" }
+  include_file  true    Attach the current file to each prompt.
+  context       true    Tell the agent about the editor with each prompt
+                        (when it changed).
+  terminal      true    Run the agent's shell commands in the panel.
+  tools         true    Give the agent Neovim's tools as an MCP server.
+  mcp_servers   {}      More MCP servers: { name = "x", command = "x-mcp",
+                        args = {}, env = {} } or { type = "http", name,
+                        url, headers }.
+  registry      the ACP Registry's URL
+                        Another registry URL or a local file, or false to
+                        hide it.
+  worktree      { folder = ".worktrees", branch_prefix = "agent/",
+                  setup = { copy = {}, run = nil } }
+                Where worktrees go, what their branches are called, and
+                how a new one is set up: untracked files to copy from the
+                main checkout (paths or globs, such as ".env"), and a
+                shell command to run in it.
+  store         nil     Where threads are kept (default: Neovim's data
+                        folder).
+
+==============================================================================
+5. Terminal                                             *neovim-gpui-terminal*
+
+Title: Terminal. Id: `terminal`. Module: `gpui.terminal`.
+
+Terminals in a dock, as tabs. Each is a Neovim |:terminal|, so its keys go
+to the shell in Terminal mode, and CTRL-\ CTRL-N goes to Normal mode.
+
+                                                                   *:Terminal*
+:Terminal               Show the panel and put the cursor in the terminal,
+                        starting one if there are none.
+:Terminal new [{cmd}]   Start {cmd} (by default the shell) in a new tab
+                        and put the cursor in it.
+:Terminal toggle        Hide the panel when the terminal has the cursor,
+                        else as :Terminal.
+:Terminal close         Kill the selected terminal and close its tab. The
+                        panel hides after the last one.
+:Terminal next          Select the next terminal.
+:Terminal prev          Select the previous terminal.
+
+Keys ~
+  CTRL-`        :Terminal toggle, from any mode, anywhere (`toggle_key`)
+  CTRL-W h, k, l
+                Leave the terminal for the editor or the dock that way,
+                even while you type (|neovim-gpui-CTRL-W|)
+  CTRL-W .      Send CTRL-W to the shell
+
+Options ~
+  shell         nil     The shell to start (a string or a list), by
+                        default 'shell'.
+  toggle_key    "<C-`>" The key for :Terminal toggle, or false for none.
+  start_insert  true    Go to Terminal mode when the cursor enters the
+                        terminal.
+  click_keeps_terminal_mode
+                true    A plain click keeps typing going to the shell;
+                        dragging or double-clicking selects in Normal
+                        mode.
+  close_on_exit true    Close a terminal's tab when its process exits.
+                        Also per terminal: require("gpui.terminal").new({
+                        cmd = ..., close_on_exit = false }).
+  vertical_tabs "auto"  Tabs down the side once the panel is
+                        `vertical_min_width` wide, else along the top;
+                        true or false for always one of them.
+  vertical_min_width
+                560     In pixels.
+
+==============================================================================
+6. Branch picker                                   *neovim-gpui-branch-picker*
+
+Status item: `branch-picker`. Module: `gpui.branch_picker`.
+
+Not a panel: the current Git branch in the status bar, with how far it is
+ahead of or behind its upstream. Click it to switch branches or make a new
+one. It has no command.
+
+Options ~
+  icon                  "git-branch"
+  show_ahead_behind     true
+
+==============================================================================
+7. Problems                                             *neovim-gpui-problems*
+
+Title: Problems. Id: `problems`, and a status item `problems`.
+Module: `gpui.problems`.
+
+The diagnostics of every open buffer, grouped by file. The status item
+counts errors and warnings, and shows or hides the panel.
+
+                                                                   *:Problems*
+:Problems               Show the panel and give it the keyboard.
+:Problems toggle        Show the panel, or hide it if it's showing.
+:Problems current       Show only the current file's problems, or all again.
+:Problems all
+:Problems error
+:Problems warn
+:Problems info          Filter by severity (info includes hints), and give
+                        the panel the keyboard.
+
+Keys ~
+  f             Cycle the severity filter
+  c             Show only the current file's problems
+  W             Collapse all, or expand all
+  a             Quick fix
+  y             Copy the message
+The menu also has Go to problem and Copy with location.
+
+Options ~
+  debounce          100     Wait this long (ms) after diagnostics change
+                            before redrawing.
+  jump_on_select    true    Moving through the problems moves the
+                            editor's cursor to each, keeping the keyboard
+                            in the panel.
+  cursor_debounce   150     Mark the problem under the editor's cursor
+                            this long (ms) after the cursor stops.
+  severity          "all"   The filter at startup: "all", "error", "warn"
+                            or "info".
+  current_file      false   Show only the current file's at startup.
+  status            true    The status item, or false for none.
+
+==============================================================================
+8. Language servers                                   *neovim-gpui-lsp-status*
+
+Title: Language servers. Id: `lsp-status`, and a status item `lsp-status`.
+Module: `gpui.lsp_status`.
+
+Servers under their root folders, and below them the LSP log, tailed as it
+grows. The status item shows a server's progress while it works.
+
+                                                                  *:LspStatus*
+:LspStatus              Show the panel and give it the keyboard.
+:LspStatus toggle       Show the panel, or hide it if it's showing.
+:LspStatus log          Give the panel the keyboard, showing the log.
+:LspStatus details      The same, showing the selected server's details.
+:LspStatus restart [{name}]
+                        Restart the servers called {name}, or without it,
+                        the current buffer's (and the ones it had when they
+                        stopped).
+:LspStatus stop [{name}]
+                        Stop the running servers called {name}, or without
+                        it, the current buffer's.
+
+Keys ~
+  r             Restart the selected server
+  s             Stop it
+  i             Its details
+  x             Dismiss a server that has stopped
+  v             Switch between the log and the details
+  L             Cycle what the LSP log records (in the log)
+  O             Open the log file (in the log)
+
+Options ~
+  status        true    The status item, or false for none.
+  throttle      100     Redraw at most this often (ms) while servers
+                        report progress.
+  split_ratio   0.4     The servers' share of the panel.
+  log_path      nil     The log file, by default
+                        vim.lsp.log.get_filename().
+  log_lines     500     Lines of the log kept in the panel.
+  log_bytes     131072  How much of the log's end is read when the panel
+                        opens.
+  poll          1000    How often (ms) the log and the servers are checked
+                        while the panel shows.
+  log_line_max  2000    Longer lines are cut in the panel.
+
+==============================================================================
+9. Outline                                               *neovim-gpui-outline*
+
+Title: Outline. Id: `outline`. Module: `gpui.outline`.
+
+The current file's symbols, from the language server or, where there's
+none, from Treesitter. Type in the field at the top to filter (fuzzy).
+
+                                                                    *:Outline*
+:Outline                Show the panel and give it the keyboard.
+:Outline focus          The same.
+:Outline show           Show the panel; the keyboard stays where it is.
+:Outline follow         Turn following the cursor on or off.
+:Outline sort           Sort by name, or by position again.
+:Outline refresh        Ask for the symbols again.
+
+Keys ~
+  /             Filter symbols
+  F             Follow the cursor
+  s             Sort by name
+  W             Collapse all
+  E             Expand all
+  r             Find references (language servers only)
+  c             Rename (language servers only)
+  R             Ask for the symbols again
+
+Options ~
+  follow            true        Mark the symbol around the cursor.
+  sort              "position"  Or "name".
+  expand            true        Which symbols start open: true, false, or
+                                a depth.
+  debounce          400         Wait this long (ms) after the text changes
+                                before asking again,
+  follow_debounce   80          and after the cursor moves before marking
+                                its symbol.
+  filter_debounce   40          After a key in the filter field.
+  jump_on_select    false       Moving through the list shows each symbol
+                                in the editor.
+  treesitter        true        Use Treesitter where no server gives
+                                symbols.
+  ignore_filetypes  { "qf", "gitcommit", "gitrebase", "netrw",
+                      "TelescopePrompt" }
+                                Buffers to leave out: the panel keeps
+                                showing the last file.
+  locals            false       Show what's inside functions.
+  kinds             nil         Only these kinds (e.g. { "Class",
+                                "Function" }), or nil for all.
+  center            false       Center the symbol's line after a jump.
+
+==============================================================================
+10. Search                                                *neovim-gpui-search*
+
+Title: Search. Id: `search`. Module: `gpui.search`.
+
+Search and replace in the current directory with ripgrep, as you type.
+
+                                                                     *:Search*
+:Search [{text}]        Show the panel and put the keyboard in its search
+                        field, searching for {text} if given.
+:'<,'>Search            Search for the selected text (in one line), or
+                        else the first line of the range.
+
+`require("gpui.search").open_cursor()` searches the word under the cursor,
+or the selection in Visual mode, for a mapping.
+
+Keys ~
+  /             Go to the search field
+  ALT-C         Match case (Option on macOS)
+  ALT-W         Match whole word
+  ALT-R         Use regular expression
+  r             Replace the line, or in the file
+  x             Dismiss the row
+  R             Replace all
+  <F5>          Search again
+  W             Collapse all, or expand all
+  CTRL-L        Clear the search
+
+Options ~
+  rg                "rg"    The ripgrep executable,
+  rg_args           {}      and arguments added to every search (say
+                            { "--hidden" }).
+  debounce          200     Wait this long (ms) after typing.
+  max_results       10000   Stop after this many matches.
+  page              1000    Matches added at a time; more as you scroll.
+  context           16      Characters shown before a long line's match,
+  max_line          240     and bytes in all.
+  refresh_on_write  true    Search again when a file is saved.
+  typing_pause      0       Redraw the controls only after typing pauses
+                            this long (ms).
+  sort              true    Sort the files by path.
+  preview_on_select true    Moving through the results shows each in the
+                            editor.
+  match_case        false   The toggles at startup.
+  whole_word        false
+  regex             false
+
+==============================================================================
+11. Registers                                          *neovim-gpui-registers*
+
+Title: Registers. Id: `registers`. Module: `gpui.registers`.
+
+Every register that holds something. Select one to edit it below the list:
+macros as keys in Neovim's notation, others as text.
+
+                                                                  *:Registers*
+:Registers              Show the panel and give it the keyboard.
+
+Keys ~
+  p             Paste after the cursor
+  P             Paste before the cursor
+  @             Run (Count times)
+  L             Run on lines: each line of a range or the selection
+  y             Copy to the clipboard
+  X             Clear the register
+  m             Edit as keys or as text
+  u             Revert to what's in the register
+  CTRL-S        Write back to the register
+  R             Read the registers again
+
+Options ~
+  system        true    Show the clipboard registers (+ and *).
+  row_chars     60      Characters of a register shown on its row.
+  edit_chars    20000   Longer registers show only their start in the
+                        editor, read-only.
+
+==============================================================================
+12. Undo history                                    *neovim-gpui-undo-history*
+
+Title: Undo history. Id: `undo-history`. Module: `gpui.undo_history`.
+
+The current buffer's undo tree, with the diff of the selected state.
+
+                                                                *:UndoHistory*
+:UndoHistory            Show the panel. The keyboard stays where it is.
+
+Keys ~
+  <CR>          Go back to the selected state
+  p             Show the diff of the selected state, or hide it
+  d             Diff to now, or the change that made the state
+
+Options ~
+  debounce          300     Wait this long (ms) after a change.
+  stats             true    Count the lines each state added and removed,
+  stats_max_lines   20000   in buffers up to this long,
+  stats_max_states  1000    for the newest this many states.
+  context           3       Lines of context in the diff.
+  preview           true    Show the diff.
+  diff              "current"  What going back to the state would change,
+                            or "change": the change that made it.
+
+==============================================================================
+13. Tests                                                  *neovim-gpui-tests*
+
+Title: Tests. Id: `tests`, and a status item `tests`. Module: `gpui.tests`.
+
+A panel for neotest. Add it to neotest's setup: >lua
+    consumers = { gpui_tests = require("gpui.tests").consumer }
+<
+                                                                      *:Tests*
+:Tests                  Show the panel and give it the keyboard.
+:Tests all              Run all tests.
+:Tests file             Run the current file's.
+:Tests nearest          Run the test nearest the cursor.
+:Tests failed           Run the failed tests again.
+:Tests debug            Debug the nearest test (nvim-dap).
+:Tests stop             Stop.
+:Tests watch            Turn running on save on or off.
+:Tests toggle           Show the panel, or hide it if it's showing.
+:Tests reveal           Show the panel with the nearest test selected.
+
+Keys ~
+  a             Run all tests
+  F             Run the current file
+  n             Run the nearest test
+  f             Run failed tests again
+  d             Debug the nearest test
+  x             Stop
+  w             Run on save
+  r             Run the selected test
+  D             Debug the selected test
+  R             Look again, when no tests were found
+
+Options ~
+  status            true    The status item, once tests have run.
+  diagnostics       "auto"  Failures as diagnostics: "auto" leaves open
+                            buffers to neotest's own, true does all, false
+                            none.
+  follow_cursor     true    Mark the test nearest the cursor.
+  watch             false   Run on save, at startup.
+  attach            true    Find neotest's client when the panel isn't in
+                            neotest's `consumers`.
+  expand_files_max  20      Expand test files when their adapter has at
+                            most this many.
+  max_output        2097152 Largest output read into the panel (bytes).
+
+==============================================================================
+14. Tasks                                                  *neovim-gpui-tasks*
+
+Title: Tasks. Id: `tasks`, and a status item `tasks`. Module: `gpui.tasks`.
+
+The tasks a project defines (cargo, package.json scripts, Makefile targets,
+justfile recipes, .vscode/tasks.json) and your own, with the selected
+task's output.
+
+                                                                      *:Tasks*
+:Tasks                  Show the panel and give it the keyboard.
+:Tasks run [{name}]     Run the task called {name} (or with that id).
+                        Without it, the selected task, or pick one.
+:Tasks stop [{name}]    Stop it, or the selected task.
+:Tasks rerun            Run the last task again, with the same arguments.
+:Tasks toggle           Show the panel, or hide it if it's showing.
+:Tasks refresh          Look for tasks again.
+:Tasks show [{name}]    Show the panel, selecting the task.
+
+Keys ~
+  r             Run the selected task (again)
+  x             Stop
+  .             Run the last task again
+  t             Run in the terminal panel
+  C             Clear the output
+  R             Look for tasks again
+
+Options ~
+  tasks         {}      Your own, shown first: a list, or a map of name to
+                        a command string or { cmd, name, cwd, env, desc,
+                        interactive, prompt }.
+  sources       { cargo = true, npm = true, make = true, just = true,
+                  vscode = true }
+                        Where to look; false turns one off.
+  diagnostics   true    Compiler output as diagnostics.
+  notify        true    Say when a task finishes while the panel is
+                        hidden.
+  status        true    The status item while tasks run and after one
+                        fails.
+  max_lines     10000   Lines of output kept per task.
+  kill_after    3000    SIGKILL whatever is left this long (ms) after
+                        SIGTERM; 0 never does.
+
+==============================================================================
+15. Run and debug                                          *neovim-gpui-debug*
+
+Title: Run and debug. Id: `debug`, and a status item `debug`. The console
+is a second panel, Debug console, id `debug.console`. Module: `gpui.debug`.
+
+A panel for nvim-dap: a toolbar, configurations and threads, variables,
+watches, the call stack and breakpoints.
+
+                                                                 *:DebugPanel*
+:DebugPanel             Show the panel and give it the keyboard.
+:DebugPanel toggle      Show the panel, or hide it if it's showing.
+:DebugPanel repl        Show the debug console and put the cursor in it.
+:DebugPanel console     The same.
+:DebugPanel watch [{expr}]
+                        Watch {expr} (asks without it) and show the panel.
+:DebugPanel start       Start the configuration picked in the panel (or
+                        ask).
+
+Keys ~
+  <F5>          Start debugging, or continue
+  <F6>          Pause
+  <F10>         Step over
+  <F11>         Step into
+  <S-F11>       Step out
+  <C-S-F5>      Restart
+  <S-F5>        Stop
+  a             Add a watch expression
+  e             Set the selected variable's value, or edit the watch
+  w             Watch the selected variable
+  x             Remove the selected watch or breakpoint
+  t             Turn the selected breakpoint on or off
+  X             Remove all breakpoints
+
+`require("gpui.debug").default_keymaps()` maps <F5>, <F6>, <F10>, <F11>,
+<S-F11>, <S-F5> and <C-S-F5> in Normal mode everywhere, and <F9> to toggle
+a breakpoint.
+
+Options ~
+  repl          true    The debug console as a panel of its own.
+  repl_on_start true    Show the console when a session starts.
+  status        true    The status item while a session runs.
+  max_rows      { watch = 8, stack = 10, breakpoints = 10 }
+                        Rows the short lists show before they scroll.
+  watches       {}      Watch expressions to start with.
+  disabled_sign "○"     The sign of a breakpoint turned off in the panel.
+  clear_delay   400     Keep the variables this long (ms) after the
+                        program continues.
+
+==============================================================================
+16. Markdown preview                            *neovim-gpui-markdown-preview*
+
+Title: Markdown preview. Id: `markdown-preview`.
+Module: `gpui.markdown_preview`.
+
+The current Markdown buffer, rendered as you type and scrolled with the
+editor.
+
+                                                            *:MarkdownPreview*
+:MarkdownPreview        Show the panel, or hide it if it's showing. The
+                        keyboard stays where it is.
+:MarkdownPreview toggle The same.
+:MarkdownPreview show   Show the panel.
+:MarkdownPreview hide   Hide it.
+:MarkdownPreview pin    Keep showing this file, or follow the current
+                        buffer again.
+:MarkdownPreview follow Turn scrolling with the editor on or off.
+:MarkdownPreview link   Follow the link under the cursor: relative files
+                        open in the editor, #anchors scroll, web links open
+                        in the browser.
+:MarkdownPreview links  Pick one of the shown file's links and follow it.
+
+Keys ~
+  f             Scroll with the editor
+  p             Keep showing this file
+  l             Go to a link
+
+Options ~
+  debounce      150     Wait this long (ms) after a change.
+  follow        true    Scroll with the editor.
+  sync          "top"   Follow the window's top line, or "cursor".
+  auto_show     false   Show the panel when you enter a Markdown buffer.
+
+ vim:tw=78:ts=8:ft=help:norl:
