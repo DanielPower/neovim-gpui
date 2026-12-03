@@ -662,6 +662,10 @@ local function running(pid)
   return vim.v.shell_error == 0 and not stat:find("Z")
 end
 write(dir .. "/src/lib.rs", { "fn a() {}", "fn b() {}" })
+local function many_cmd(n)
+  return ("i=0; while [ $i -lt %d ]; do seq $((i*200+1)) $((i*200+200)) "
+    .. "| sed 's/.*/src\\/lib.rs:&:1: warning: number &/'; i=$((i+1)); sleep 0.01; done"):format(n)
+end
 vim.cmd.cd(dir)
 panel.setup({
   tasks = {
@@ -671,6 +675,9 @@ panel.setup({
     -- A stdout line printed in two halves, a stderr error between them.
     { name = "interleave", cmd = "printf 'progress '; echo 'src/lib.rs:2:1: error: from stderr' >&2; sleep 0.1; echo 'done'" },
     { name = "flood", cmd = "yes 'a line of output, again and again' | head -c 20000000" },
+    -- Problems in batches of 200, a little apart: 2,000 and 20,000.
+    { name = "many10", cmd = many_cmd(10) },
+    { name = "many100", cmd = many_cmd(100) },
   },
   sources = {},
   kill_after = 300,
@@ -703,6 +710,50 @@ check(sent < 1.5 * 1024 * 1024, "20 MB of output sends a bounded log", sent)
 check(vim.iter(t:log(state.runs["user:flood"].log)):any(function(l)
   return l:find("not shown", 1, true) ~= nil
 end), "and says what it skipped")
+
+-- Many problems: output only marks them changed, and they're sorted at
+-- most five times a second, so a batch costs the same with 20,000
+-- problems listed as with 2,000.
+do
+  local gui = require("neovim_gpui")
+  local Parser = getmetatable(parse.new(pdir)).__index
+  local run, sorted = gui.run, Parser.list
+  local batches, sorts = {}, 0
+  gui.run = function(cmd, opts)
+    local on_output = opts.on_output
+    opts.on_output = function(...)
+      local t0 = vim.uv.hrtime()
+      on_output(...)
+      batches[#batches + 1] = (vim.uv.hrtime() - t0) / 1e6
+    end
+    return run(cmd, opts)
+  end
+  Parser.list = function(...)
+    sorts = sorts + 1
+    return sorted(...)
+  end
+  local function many(n)
+    batches, sorts = {}, 0
+    local t0 = vim.uv.hrtime()
+    vim.cmd("Tasks run user:many" .. n)
+    wait_done("user:many" .. n, 60000)
+    local secs = (vim.uv.hrtime() - t0) / 1e9
+    eq(#state.runs["user:many" .. n].items, n * 200, "every problem listed")
+    check(sorts <= secs / 0.2 + 3, "sorted at most five times a second, not per batch", { sorts, #batches, secs })
+    -- The last 10 batches, when the list is at its longest.
+    local tail = 0
+    for i = #batches - 9, #batches do
+      tail = tail + batches[i]
+    end
+    return tail / 10, #batches, sorts
+  end
+  local small, b1, s1 = many(10)
+  local big, b2, s2 = many(100)
+  print(("many problems: %.2f ms a batch at 2,000 (%d batches, %d sorts), %.2f ms at 20,000 (%d batches, %d sorts)")
+    :format(small, b1, s1, big, b2, s2))
+  check(big < 2 * small + 5, "a batch costs no more with 10 times the problems", { small, big })
+  gui.run, Parser.list = run, sorted
+end
 
 -- No tasks at all.
 vim.cmd.cd(empty)

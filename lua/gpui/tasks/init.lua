@@ -186,12 +186,6 @@ local function publish_now()
   state.diag_bufs = now_bufs
 end
 
-local function publish()
-  diag_timer = diag_timer or uv.new_timer()
-  diag_timer:stop()
-  diag_timer:start(200, 0, vim.schedule_wrap(publish_now))
-end
-
 local function counts(r)
   local e, w = 0, 0
   for _, d in ipairs(r.items or {}) do
@@ -351,6 +345,30 @@ end
 ---------------------------------------------------------------------------
 
 local render
+
+-- Output only marks a run's problems stale: sorting them (and the list
+-- and diagnostics after) happens here, at most five times a second
+-- however fast a build prints, and once more when it finishes.
+local function refresh_items()
+  for _, r in pairs(state.runs) do
+    if r.items_stale then
+      r.items_stale = false
+      r.items = r.parser:list()
+      if state.selected == r.id and widget and widget.visible then
+        errors_model:set(error_items(r))
+        render()
+      end
+    end
+  end
+  publish_now()
+end
+
+local function publish()
+  diag_timer = diag_timer or uv.new_timer()
+  if not diag_timer:is_active() then
+    diag_timer:start(200, 0, vim.schedule_wrap(refresh_items))
+  end
+end
 
 local function selected_task()
   return state.selected and state.by_id[state.selected]
@@ -534,12 +552,8 @@ local function on_output(r, data, stream)
   append(r, table.concat(out))
   if r.parser.changed then
     r.parser.changed = false
-    r.items = r.parser:list()
+    r.items_stale = true
     publish()
-    if state.selected == r.id and widget and widget.visible then
-      errors_model:set(error_items(r))
-      render()
-    end
   end
 end
 
@@ -555,7 +569,7 @@ local function finish(r, code, signal)
   r.code = code
   r.signal = signal
   r.duration = now() - r.started
-  r.items = r.parser:list()
+  r.items, r.items_stale = r.parser:list(), false
   -- The job ended its progress item.
   r.progress = nil
   local e, w = counts(r)
@@ -627,7 +641,7 @@ start = function(task, args)
   r.args = args
   r.log.cwd = task.cwd
   r.log:clear()
-  r.items = {}
+  r.items, r.items_stale = {}, false
   r.parser = parse.new(task.cwd)
   r.line, r.shown = {}, {}
   r.running, r.finished, r.stopped, r.error = true, false, false, nil
@@ -1165,7 +1179,7 @@ function M.clear()
     return
   end
   r.log:clear()
-  r.items = {}
+  r.items, r.items_stale = {}, false
   r.finished, r.code, r.duration, r.error = false, nil, nil, nil
   if r.parser then
     r.parser:clear()
