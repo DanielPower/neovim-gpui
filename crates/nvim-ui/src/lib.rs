@@ -721,6 +721,34 @@ vim.api.nvim_create_autocmd({
 -- Tell the GUI about the current buffer and modified tabs whenever they may
 -- have changed, at most once per event loop turn.
 local pending = false
+-- A floating window (a picker's prompt, an entered hover) never names the
+-- window title: the last non-floating window in the tab does. Remembered as
+-- it's left, since entering a float may happen in the same turn.
+local function is_float(win)
+  return vim.api.nvim_win_get_config(win).relative ~= ""
+end
+local last_normal
+vim.api.nvim_create_autocmd("WinLeave", {
+  group = group,
+  callback = function()
+    local win = vim.api.nvim_get_current_win()
+    if not is_float(win) then last_normal = win end
+  end,
+})
+local function title_win()
+  local win = vim.api.nvim_get_current_win()
+  if not is_float(win) then return win end
+  local tab = vim.api.nvim_get_current_tabpage()
+  if last_normal and vim.api.nvim_win_is_valid(last_normal)
+    and vim.api.nvim_win_get_tabpage(last_normal) == tab then
+    return last_normal
+  end
+  -- Never left one here (a float from the start, or a new tab): the first.
+  for _, w in ipairs(vim.api.nvim_tabpage_list_wins(tab)) do
+    if not is_float(w) then return w end
+  end
+  return win
+end
 local function send_state()
   pending = false
   local modified_tabs = {}
@@ -732,10 +760,11 @@ local function send_state()
       end
     end
   end
-  local buf = vim.api.nvim_get_current_buf()
+  local win = title_win()
+  local buf = vim.api.nvim_win_get_buf(win)
   -- What its tab calls it, for the window title of a buffer that isn't a file.
   local tabs = require("neovim_gpui.tabs")
-  local ok, label = pcall(tabs.name, buf, vim.api.nvim_get_current_win())
+  local ok, label = pcall(tabs.name, buf, win)
   local path_ok, path = pcall(tabs.path, buf)
   vim.rpcnotify(chan, state_method, {
     name = vim.api.nvim_buf_get_name(buf),
@@ -987,7 +1016,8 @@ pub fn decode_view(params: &[Value]) -> Option<(Handle, i64, Option<i64>)> {
 }
 
 /// What the GUI shows about the current buffer outside the grid: the window
-/// title, the "edited" marker, and modified markers in the tabline.
+/// title, the "edited" marker, and modified markers in the tabline. While a
+/// floating window has focus, the buffer is the last non-floating window's.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct BufferState {
     /// Full path of the current buffer, or empty for an unnamed one.
