@@ -1620,6 +1620,62 @@ fn tab_past_the_last_list_goes_to_the_next_stop(cx: &mut TestAppContext) {
     assert_eq!(list(&mut p).as_deref(), Some("a1"));
 }
 
+/// l and Right open a tree's leaf, as in a file tree, but do nothing on
+/// a flat list's row, where opening would run a task or restore a state
+/// (#302). Enter still opens it.
+#[gpui::test]
+fn l_opens_only_in_a_tree(cx: &mut TestAppContext) {
+    let Some(mut p) = start(cx, "l-flat") else {
+        return;
+    };
+    p.lua(
+        r#"local gui = require('neovim_gpui')
+        local flat, tree = gui.list_model(), gui.tree_model()
+        flat:set({ { key = 'a1', text = 'a one' }, { key = 'a2', text = 'a two' } })
+        tree:set({ { key = 't1', text = 'leaf one' }, { key = 't2', text = 'leaf two' } })
+        _G.opened = {}
+        local function on_open(args)
+          table.insert(_G.opened, args.key)
+        end
+        local w = gui.widget({ id = 'lists', title = 'Lists' })
+        w:set(gui.col({
+          gui.list({ model = flat, on_open = on_open }),
+          gui.tree({ model = tree, on_open = on_open }),
+        }))
+        gui.layout({ right = { 'search', 'lists' } })"#,
+    );
+    p.wait("the lists panel", |p| {
+        let host = p.host.clone();
+        p.cx.read(|cx| {
+            host.read(cx)
+                .widgets
+                .get("lists")
+                .is_some_and(|w| w.tree.is_some())
+        })
+    });
+    p.focus_panel("lists");
+    p.lua("require('neovim_gpui').get_widget('lists'):focus({ list = true })");
+    p.wait("the rows", |p| p.stop() == Stop::Rows && p.has_rows());
+    p.keys("g g l right");
+    p.settle(300);
+    assert!(
+        p.lua_true("#_G.opened == 0"),
+        "l and Right opened a flat list's row: {:?}",
+        p.lua("return _G.opened")
+    );
+    p.keys("enter");
+    p.wait("Enter opens it", |p| {
+        p.lua_true("vim.deep_equal(_G.opened, { 'a1' })")
+    });
+    p.lua("require('neovim_gpui').get_widget('lists'):focus({ list = true })");
+    p.wait("the rows again", |p| p.stop() == Stop::Rows);
+    p.keys("g g tab");
+    p.keys("l");
+    p.wait("l opens a tree's leaf", |p| {
+        p.lua_true("vim.deep_equal(_G.opened, { 'a1', 't1' })")
+    });
+}
+
 /// `n` from a toggle lands on the found row in Normal mode, as Enter in
 /// the find field does, so Enter then opens the row (#258).
 #[gpui::test]

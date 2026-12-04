@@ -118,7 +118,8 @@ Title: Source control. Id: `git-explorer`. Module: `gpui.git_explorer`.
 
 Staged changes and changes, then the current file's history. <CR> on a
 change compares it side by side in diff mode; on a commit, it shows what
-the commit changed in the file.
+the commit changed in the file. <CR> gives the editor the keyboard; a
+click opens it too but leaves the keyboard in the panel.
 
                                                                 *:GitExplorer*
 :GitExplorer            Show the Source control panel and give it the

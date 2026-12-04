@@ -127,6 +127,39 @@ end)
 assert(#vim.api.nvim_list_tabpages() == tabs + 1, "a tab per diff")
 assert(vim.wo.diff and #vim.api.nvim_tabpage_list_wins(0) == 2, "b.txt isn't in a diff")
 
+-- A click on a change or a commit opens it and leaves the keyboard in the
+-- panel; Enter gives the editor the keyboard (#303).
+local function current_name()
+  return vim.api.nvim_buf_get_name(0)
+end
+local before = #t:ops("focus_editor")
+t:open(changes, "changes:a.txt", "mouse")
+t:wait(function()
+  return vim.fs.basename(current_name()) == "a.txt" and vim.wo.diff
+end)
+assert(#t:ops("focus_editor") == before, "a click on a change moved the keyboard to the editor")
+t:open(changes, "changes:b.txt", "key")
+t:wait(function()
+  return vim.fs.basename(current_name()) == "b.txt" and vim.wo.diff
+end)
+assert(#t:ops("focus_editor") == before + 1, "Enter on a change gives the editor the keyboard")
+local history
+t:wait(function()
+  history = t:models("git-explorer")[#t:models("git-explorer")]
+  local row = history and t:rows(history)[1]
+  return row and row.key:match("^%x+$") ~= nil
+end)
+local sha = t:rows(history)[1].key
+t:open(history, sha, "mouse")
+t:wait(function()
+  return vim.startswith(current_name(), "git://" .. sha:sub(1, 12))
+end)
+assert(#t:ops("focus_editor") == before + 1, "a click on a commit moved the keyboard to the editor")
+t:open(history, sha, "key")
+t:wait(function()
+  return #t:ops("focus_editor") == before + 2
+end)
+
 -- Unstaging before the first commit (restore --staged can't: no HEAD).
 local fresh = vim.fn.tempname()
 vim.fn.mkdir(fresh, "p")
