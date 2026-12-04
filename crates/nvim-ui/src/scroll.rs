@@ -17,6 +17,12 @@
 //! ask Neovim for, keeping its viewport a few rows ahead so the lines coming into
 //! view are already there. When Neovim's scroll arrives it lands exactly where
 //! the user is, so nothing jumps.
+//!
+//! With 'smoothscroll' and 'wrap', Neovim scrolls by screen rows and redraws
+//! the window instead of sending `grid_scroll`. The scroll helper says so
+//! when it reports our scroll, just before that redraw, so the rows about to
+//! leave are kept then ([`WindowScroll::redraw_scrolls`]) and the redraw is
+//! treated as the move it is.
 
 use std::borrow::Cow;
 
@@ -55,6 +61,21 @@ struct PendingScroll {
     rows: i64,
     /// The rows it pushed out of the region, top to bottom.
     lost: Vec<Line>,
+}
+
+/// Rows Neovim said it was about to scroll by redrawing the window rather
+/// than with `grid_scroll` (see [`WindowScroll::redraw_scrolls`]), kept from
+/// the grid before that redraw so the slide has them to show.
+#[derive(Debug, Clone, Default)]
+struct Redrawn {
+    /// The scrolling region when they were kept.
+    region: (usize, usize),
+    /// Rows Neovim said it scrolled since, net (positive is down).
+    rows: i64,
+    /// The region's first rows, top to bottom: those a scroll down loses.
+    top: Vec<Line>,
+    /// Its last rows, top to bottom: those a scroll up loses.
+    bottom: Vec<Line>,
 }
 
 /// A row kept after it scrolled out of the grid.
@@ -134,6 +155,11 @@ pub struct WindowScroll {
     pub h: HorizontalScroll,
     /// Settle fast: the user has started scrolling the other way.
     hurry: bool,
+    /// Neovim scrolls this window by screen rows, not lines ('smoothscroll'
+    /// with 'wrap'), redrawing it rather than moving its rows.
+    by_rows: bool,
+    /// For such a window: the rows our scroll in this batch loses.
+    redrawn: Option<Redrawn>,
 }
 
 /// How fast a hurried settle goes; see [`WindowScroll::hurry`].
@@ -700,8 +726,11 @@ impl WindowScroll {
         // Stop at the ends rather than go past and spring back: the first
         // line at the top, or the last (as far as `<C-e>` goes). Rows are
         // counted as lines, which folds make generous; Neovim's answer
-        // still catches that.
+        // still catches that. Scrolling by screen rows, a wrapped line is
+        // several, so lines can't tell where the ends are: only Neovim's
+        // answer does.
         let rows = match self.viewport {
+            Some(_) if self.by_rows => rows,
             Some(v) => {
                 let top = v.topline as f32;
                 let last = v.line_count.saturating_sub(1) as f32;
@@ -757,6 +786,48 @@ impl WindowScroll {
         };
     }
 
+    /// Neovim is about to scroll `done` rows for us, as just reported with
+    /// [`WindowScroll::request_done`]. With `by_rows` it scrolls by screen
+    /// rows and redraws the window instead of moving its rows, so keep the
+    /// rows that scroll out now, from `grid` as it is before that redraw.
+    pub(crate) fn redraw_scrolls(&mut self, by_rows: bool, done: i64, grid: &Grid) {
+        self.by_rows = by_rows;
+        let (top, bot) = (self.region.0, self.region.1.min(grid.height));
+        if !by_rows || done == 0 || top >= bot {
+            return;
+        }
+        let kept = self.redrawn.get_or_insert_with(|| Redrawn {
+            region: (top, bot),
+            ..Default::default()
+        });
+        kept.rows += done;
+        // The grid is as it was when the first was kept: what's needed is
+        // the rows the net scroll moves out.
+        let need = (kept.rows.unsigned_abs() as usize).min(bot - top);
+        if kept.rows > 0 && kept.top.len() < need {
+            let rows = top + kept.top.len()..top + need;
+            let lines: Vec<Line> = rows.map(|r| self.kept_row(grid, r)).collect();
+            self.redrawn.as_mut().unwrap().top.extend(lines);
+        } else if kept.rows < 0 && kept.bottom.len() < need {
+            let rows = bot - need..bot - kept.bottom.len();
+            let mut lines: Vec<Line> = rows.map(|r| self.kept_row(grid, r)).collect();
+            let kept = self.redrawn.as_mut().unwrap();
+            lines.append(&mut kept.bottom);
+            kept.bottom = lines;
+        }
+    }
+
+    /// Row `r` of `grid`, kept as it is to show after it scrolls out.
+    fn kept_row(&self, grid: &Grid, r: usize) -> Line {
+        let strip = |s: &Vec<Vec<Cell>>| s.get(r).cloned().unwrap_or_default();
+        Line {
+            cells: grid.row(r).to_vec(),
+            shifted: self.h.shifted,
+            left: strip(&self.h.left),
+            right: strip(&self.h.right),
+        }
+    }
+
     /// The gesture is over: bring Neovim's viewport back from its lookahead
     /// to the nearest row to what's shown, and line the content up with it.
     /// Returns the rows to ask Neovim for, as [`WindowScroll::nudge`] does.
@@ -804,15 +875,7 @@ impl WindowScroll {
         } else {
             bot - shift..bot
         };
-        let strip = |s: &Vec<Vec<Cell>>, r: usize| s.get(r).cloned().unwrap_or_default();
-        let lost = lost_rows
-            .map(|r| Line {
-                cells: grid.row(r).to_vec(),
-                shifted: self.h.shifted,
-                left: strip(&self.h.left, r),
-                right: strip(&self.h.right, r),
-            })
-            .collect();
+        let lost = lost_rows.map(|r| self.kept_row(grid, r)).collect();
         self.pending.push(PendingScroll {
             top,
             bot,
@@ -833,8 +896,9 @@ impl WindowScroll {
             self.stop();
             self.region = region;
         }
-        let pending = std::mem::take(&mut self.pending);
+        let mut pending = std::mem::take(&mut self.pending);
         let delta = std::mem::take(&mut self.pending_delta);
+        let redrawn = self.redrawn.take();
         // Rows we asked for (and Neovim said were coming) land where the user
         // already is; any others (`<C-d>`, a search) slide in.
         let ours = if self.expect != 0 && delta.signum() == self.expect.signum() {
@@ -851,6 +915,25 @@ impl WindowScroll {
                 self.stop();
             }
             return;
+        }
+        if pending.is_empty()
+            && let Some(kept) = redrawn
+            && kept.rows == delta
+            && ours == delta
+        {
+            // Neovim redrew the window for our scroll rather than move its
+            // rows ('smoothscroll'): it's the same move, with the rows kept
+            // before the redraw as the ones that left.
+            let shift = delta.unsigned_abs() as usize;
+            let lost = if delta > 0 { kept.top } else { kept.bottom };
+            if lost.len() == shift && shift < kept.region.1 - kept.region.0 {
+                pending.push(PendingScroll {
+                    top: kept.region.0,
+                    bot: kept.region.1,
+                    rows: delta,
+                    lost,
+                });
+            }
         }
         let whole_region = !pending.is_empty()
             && pending
@@ -1045,6 +1128,19 @@ mod tests {
     /// Neovim says it scrolled `done` of `requested` rows (or columns, with
     /// `sideways`), as it does just before the redraw.
     fn report(ui: &mut UiState, sideways: bool, requested: i64, done: i64, leftcol: i64) {
+        report_rows(ui, sideways, requested, done, leftcol, false);
+    }
+
+    /// As [`report`], for a window that scrolls by screen rows (`by_rows`:
+    /// 'smoothscroll' with 'wrap').
+    fn report_rows(
+        ui: &mut UiState,
+        sideways: bool,
+        requested: i64,
+        done: i64,
+        leftcol: i64,
+        by_rows: bool,
+    ) {
         ui.scrolled(Scrolled {
             win: WIN,
             sideways,
@@ -1054,6 +1150,7 @@ mod tests {
             leftcol,
             max_leftcol: None,
             jump: false,
+            by_rows,
         });
     }
 
@@ -1362,6 +1459,70 @@ mod tests {
         ui.advance_scroll(1.0);
         let s = &ui.scroll[&GRID];
         assert!((s.offset - 2.5).abs() < 1e-6, "offset {}", s.offset);
+    }
+
+    /// Neovim redraws the tall window from topline `from` to `to`, rather
+    /// than moving its rows, as it does with 'smoothscroll' and 'wrap'.
+    fn neovim_redraws(ui: &mut UiState, from: u64, to: u64) {
+        for r in 0..20 {
+            ui.apply(line(r, &(to + r).to_string()));
+        }
+        ui.apply(viewport(to, to as i64 - from as i64));
+        ui.apply(RedrawEvent::Flush);
+    }
+
+    #[test]
+    fn a_scroll_neovim_redraws_keeps_the_lookahead_and_slides() {
+        // #224: a notch asks for 3 rows and 5 of lookahead. Neovim redraws
+        // the window for them instead of sending `grid_scroll`; that must
+        // not make the lookahead the new position.
+        let mut ui = setup_tall();
+        let s = ui.scroll.get_mut(&GRID).unwrap();
+        assert_eq!(s.nudge(3.0, false), 8);
+        report_rows(&mut ui, false, 8, 8, 0, true);
+        neovim_redraws(&mut ui, 0, 8);
+        let s = &ui.scroll[&GRID];
+        // Drawn where it was, with the rows kept before the redraw above.
+        assert_eq!((s.offset, s.target()), (8.0, 5.0));
+        assert_eq!(drawn(&ui)[0], (0.0, "0".into()));
+        ui.advance_scroll(1.0);
+        assert_eq!(drawn(&ui)[0], (0.0, "3".into()));
+        // Once input stops, Neovim comes back by the lookahead: 3 rows in all.
+        let s = ui.scroll.get_mut(&GRID).unwrap();
+        assert_eq!(s.settle(), -5);
+        report_rows(&mut ui, false, -5, -5, 0, true);
+        neovim_redraws(&mut ui, 8, 3);
+        let s = &ui.scroll[&GRID];
+        assert_eq!((s.offset, s.target()), (0.0, 0.0));
+        ui.advance_scroll(1.0);
+        assert!(ui.scroll[&GRID].vertical_idle());
+        assert_eq!(ui.grids[&GRID].row_text(0), "3");
+    }
+
+    #[test]
+    fn a_redraw_that_is_not_only_ours_still_stops() {
+        let mut ui = setup_tall();
+        let s = ui.scroll.get_mut(&GRID).unwrap();
+        assert_eq!(s.nudge(3.0, false), 8);
+        report_rows(&mut ui, false, 8, 8, 0, true);
+        // Two more rows than asked for came with it: not a move to slide.
+        neovim_redraws(&mut ui, 0, 10);
+        assert!(!ui.is_scrolling());
+    }
+
+    #[test]
+    fn scrolling_by_screen_rows_leaves_the_ends_to_neovim() {
+        // Line 1 at the top: one line above, but with 'smoothscroll' and
+        // wrapped lines it may be many rows, so a notch up isn't cut short.
+        let mut ui = setup_tall();
+        ui.apply(viewport(1, 0));
+        ui.apply(RedrawEvent::Flush);
+        assert_eq!(ui.scroll.get_mut(&GRID).unwrap().nudge(-3.0, false), -6);
+        let mut ui = setup_tall();
+        ui.apply(viewport(1, 0));
+        ui.apply(RedrawEvent::Flush);
+        report_rows(&mut ui, false, 0, 0, 0, true);
+        assert_eq!(ui.scroll.get_mut(&GRID).unwrap().nudge(-3.0, false), -8);
     }
 
     #[test]

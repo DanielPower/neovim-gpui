@@ -1126,6 +1126,9 @@ impl UiState {
         };
         if !sc.sideways {
             scroll.request_done(sc.requested, sc.done);
+            if let Some(g) = self.grids.get(grid) {
+                scroll.redraw_scrolls(sc.by_rows, sc.done, g);
+            }
         } else if sc.jump {
             if let Some(g) = self.grids.get(grid) {
                 scroll
