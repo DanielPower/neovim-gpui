@@ -1620,6 +1620,26 @@ fn ctrl_bracket_in_normal_mode_goes_to_the_editor(cx: &mut TestAppContext) {
     assert_eq!(p.mode(), None);
 }
 
+/// Ctrl+[ with a menu open closes it, as Esc does, and the panel keeps
+/// the keyboard (#269).
+#[gpui::test]
+fn ctrl_bracket_closes_a_menu(cx: &mut TestAppContext) {
+    let Some(mut p) = start(cx, "ctrl-bracket-menu") else {
+        return;
+    };
+    p.focus_panel("search");
+    p.click_field("query");
+    p.keys("escape ?");
+    let dock = p.dock.clone();
+    let open = |p: &mut Panels| p.cx.read(|cx| dock.read(cx).state.borrow().menu.is_some());
+    assert!(open(&mut p), "? opens the key help");
+    p.keys("ctrl-[");
+    assert!(!open(&mut p), "Ctrl+[ closed the menu");
+    assert!(!p.in_editor(), "the panel keeps the keyboard");
+    assert!(p.on_field("query"));
+    assert_eq!(p.mode(), Some(PanelMode::Normal));
+}
+
 /// Esc moves the cursor one left, as in Vim, so `cw` after it changes
 /// from the character it was after; Ctrl+O doesn't move it (#261).
 #[gpui::test]

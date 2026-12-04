@@ -7,7 +7,7 @@
 //!   separators and disabled entries; gg/G and Home/End go to the first
 //!   and the last entry.
 //! - Enter or Space picks the keyboard's entry; with none, it does nothing.
-//! - Esc, Ctrl+C or q closes the menu.
+//! - Esc, Ctrl+[, Ctrl+C or q closes the menu.
 //! - Any other key closes the menu and goes on to where the keyboard was
 //!   when it opened.
 
@@ -65,7 +65,7 @@ fn key_action(
             Some(i) => (selected, Action::Pick(i)),
             None => (selected, Action::Stay),
         },
-        "<Esc>" | "<C-c>" | "q" => (selected, Action::Close),
+        "<Esc>" | "<C-[>" | "<C-c>" | "q" => (selected, Action::Close),
         _ => (selected, Action::Pass { after_g: pending_g }),
     }
 }
@@ -506,7 +506,7 @@ mod tests {
 
     #[test]
     fn esc_ctrl_c_or_q_close_and_other_keys_go_on() {
-        for lhs in ["<Esc>", "<C-c>", "q"] {
+        for lhs in ["<Esc>", "<C-[>", "<C-c>", "q"] {
             assert_eq!(keys(Some(0), &[lhs]).1, vec![Action::Close], "{lhs}");
         }
         for lhs in ["x", "a", "<C-j>", "<M-k>", "<F2>", ":"] {

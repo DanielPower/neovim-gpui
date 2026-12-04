@@ -428,7 +428,7 @@ the frame (`renderer/floats.rs`):
   look and move alike: j/k, the arrows, Ctrl+N/P and Tab/Shift+Tab move
   (wrapping, skipping separators and disabled entries), gg/G and
   Home/End jump, Enter or Space picks (nothing, with no entry selected),
-  Esc, Ctrl+C or q closes, and any other key closes the menu and goes on
+  Esc, Ctrl+[, Ctrl+C or q closes, and any other key closes the menu and goes on
   to where the keyboard was. A menu that takes the keyboard gives it back
   there when it closes. Every menu is capped to the window and scrolls
   (below).

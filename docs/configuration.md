@@ -144,7 +144,7 @@ as shapes, so borders and statuslines join up even with `'linespace'`.
 - In a context menu (a dock row's, a buffer tab's, a status item's, or
   Neovim's mouse menu): `j`/`k`, the arrows, Ctrl+N/P or Tab/Shift+Tab
   move, `gg`/`G` or Home/End go to the first or last entry, Enter or Space
-  picks, and Esc, Ctrl+C or `q` closes it. Any other key closes the menu
+  picks, and Esc, Ctrl+[, Ctrl+C or `q` closes it. Any other key closes the menu
   and does what it would have done without it. The keyboard goes back to
   where it was when the menu opened.
 - Map your own keys to the `<Plug>` mappings below and they show in the
