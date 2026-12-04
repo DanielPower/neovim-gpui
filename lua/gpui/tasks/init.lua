@@ -929,6 +929,9 @@ local function refresh()
   state.stale = false
   refresh_rows()
   publish_now()
+  if errors_model then
+    errors_model:set(error_items(state.selected and state.runs[state.selected]))
+  end
   render()
 end
 

@@ -1142,6 +1142,49 @@ do
   vim.fn.delete(b, "rf")
 end
 
+----------------------------------------------------------------------------
+-- The problems list follows :cd to a task of the same name (#362)
+----------------------------------------------------------------------------
+do
+  local a, b = vim.fn.resolve(vim.fn.tempname()), vim.fn.resolve(vim.fn.tempname())
+  write(a .. "/src/main.rs", { "fn main() {}", "" })
+  -- Still running when left: a finished run goes with its folder.
+  write(a .. "/Makefile", { "build:", "\t@echo 'src/main.rs:2:1: error: only in a' >&2; sleep 30" })
+  write(b .. "/Makefile", { "build:", "\t@echo b" })
+  local function go(dir)
+    vim.cmd.cd(dir)
+    t:flush()
+  end
+  local function texts()
+    return vim.tbl_map(function(row)
+      return row.item.text
+    end, t:rows(errors))
+  end
+  vim.cmd.cd(a)
+  panel.setup({ tasks = {} })
+  state, list, errors = panel._state()
+  t:show(ID)
+  t:select(list, "make:build")
+  vim.cmd("Tasks run make:build")
+  local r = state.runs["make:build"]
+  t:wait(function()
+    return #t:rows(errors) == 1
+  end, 3000)
+  local rows = texts()
+  eq(rows, { "only in a" }, "a's problem is listed")
+  go(b)
+  eq(state.selected, "make:build", "b's task of that name is selected")
+  eq(texts(), {}, "none of a's problems in b")
+  go(a)
+  eq(texts(), rows, "a's problems are back in a")
+  vim.cmd("Tasks stop make:build")
+  t:wait(function()
+    return not r.running
+  end, 5000)
+  vim.fn.delete(a, "rf")
+  vim.fn.delete(b, "rf")
+end
+
 -- No tasks at all.
 vim.cmd.cd(empty)
 panel.setup({ tasks = {} })
