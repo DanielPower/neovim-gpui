@@ -148,7 +148,7 @@ gui.col({ gap = 8, pad = 12,
 | `hl` | `"gui.primary"` for the one main action |
 | `pressed` | makes it a toggle: `true` when on, `false` when off. A toggle is a stop for `j`/`k` in the dock's Normal mode, and Enter or Space presses it; a plain button (no `pressed`) isn't ([Focus](widgets.md#focus)) |
 | `disabled` | |
-| `key` | a key that presses it while the widget has focus; shown in the tooltip |
+| `key` | a key that presses it in the dock's Normal mode, but on a text field only a Ctrl, Alt or function key does (a letter is Vim's there); shown in the tooltip |
 | `show_key` | also show `key` after the label, muted (`Allow ⌥A`), for a key that works while the user types in a prompt, where the tooltip and `?` are out of reach |
 
 A button that opens a file can give the editor the keyboard
@@ -252,7 +252,7 @@ For a task the status bar should show, use a
 | `label`, `desc` | the label, and quieter text under it; both are part of what you click |
 | `checked`, `on_change(checked)` | |
 | `disabled`, `tooltip` | |
-| `key` | toggles it while the widget has focus; shown in the tooltip |
+| `key` | toggles it in the dock's Normal mode, as a button's `key`; shown in the tooltip |
 
 ## Sections
 

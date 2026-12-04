@@ -16,8 +16,8 @@ pub(super) struct FindState {
     /// The last text found with `/`, for `n` and `N`.
     pub(super) last: Option<String>,
     /// The field closed: the keyboard goes back to the dock once it's
-    /// drawn.
-    refocus: bool,
+    /// drawn, onto the rows if it found one (`Some(true)`).
+    refocus: Option<bool>,
 }
 
 /// The open find field.
@@ -195,17 +195,19 @@ impl DockView {
             return;
         };
         let text = find.field.read(cx).text.clone();
+        let mut found = false;
         if keep {
             if let Some(last) = repeat_on_enter(&text, self.find.last.as_deref()) {
                 let last = last.to_owned();
-                self.repeat_find(&find.list, &last, true, cx);
+                found = self.repeat_find(&find.list, &last, true, cx);
             } else if !text.is_empty() {
+                found = !find.missing;
                 self.find.last = Some(text);
             }
         } else if let Some(key) = &find.origin {
             self.select_row(&find.list, key, cx);
         }
-        self.find.refocus = true;
+        self.find.refocus = Some(found);
         cx.notify();
     }
 
@@ -225,14 +227,27 @@ impl DockView {
 
     /// Select the next (or previous) row of `list` with `text` after the
     /// selected one, wrapping; with none, say so and leave the selection.
-    fn repeat_find(&mut self, list: &ListInfo, text: &str, forward: bool, cx: &mut Context<Self>) {
+    /// Returns whether there was one.
+    fn repeat_find(
+        &mut self,
+        list: &ListInfo,
+        text: &str,
+        forward: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let current = self.host.read(cx).selection.get(&list.model).cloned();
         match self.search(list, text, current.as_deref(), forward, true, cx) {
-            Some(key) => self.select_row(list, &key, cx),
-            None => self.host.update(cx, |h, cx| {
-                let title = h.widget_title(&list.widget);
-                h.message(title.as_deref(), &no_match(text), cx)
-            }),
+            Some(key) => {
+                self.select_row(list, &key, cx);
+                true
+            }
+            None => {
+                self.host.update(cx, |h, cx| {
+                    let title = h.widget_title(&list.widget);
+                    h.message(title.as_deref(), &no_match(text), cx)
+                });
+                false
+            }
         }
     }
 
@@ -264,10 +279,13 @@ impl DockView {
             handle.focus(window, cx);
         } else if self.find.open.is_some() && !self.find_has_keyboard(window, cx) {
             self.close_find(true, cx);
-            self.find.refocus = false;
+            self.find.refocus = None;
+            // The keyboard went elsewhere: Ctrl+O `/` is over.
+            self.ctrl_o = None;
         }
-        if std::mem::take(&mut self.find.refocus) {
+        if let Some(found) = self.find.refocus.take() {
             self.focus_handle.focus(window, cx);
+            self.end_find(found, window, cx);
         }
     }
 

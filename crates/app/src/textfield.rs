@@ -235,6 +235,14 @@ impl TextField {
         }
     }
 
+    /// `c` and a motion (`cw`, `c$`): delete that text, the cursor where
+    /// it was. Nothing for a key not in [`CHANGE_MOTIONS`].
+    pub fn change(&mut self, key: &str, cx: &mut Context<Self>) {
+        if let Some(range) = vim_change(&self.text, self.cursor(), key) {
+            self.insert(Some(range), "", cx);
+        }
+    }
+
     /// Leaving Insert mode: the cursor goes onto a character, as in Vim,
     /// and a selection goes.
     pub fn leave_insert(&mut self, cx: &mut Context<Self>) {
@@ -878,6 +886,41 @@ pub fn vim_motion(text: &str, at: usize, key: &str) -> Option<usize> {
     Some(to)
 }
 
+/// The motions `c` takes in a field: [`vim_change`] has a span for each.
+pub const CHANGE_MOTIONS: &[&str] = &["w", "e", "b", "0", "^", "$"];
+
+/// The text `c` and a motion change, from the cursor at `at` in `text`:
+/// `cw` to the end of the word (or of the blanks) it's on, as Vim's `cw`;
+/// `ce` to the end of the word `e` goes to; `c$` to the end of the line;
+/// `cb`, `c0` and `c^` back to where `b`, `0` and `^` go. `None` for
+/// another key.
+pub fn vim_change(text: &str, at: usize, key: &str) -> Option<Range<usize>> {
+    let at = vim_clamp(text, at.min(text.len()));
+    // Past the character at `i`.
+    let after = |i: usize| text[i..].chars().next().map_or(i, |c| i + c.len_utf8());
+    let range = match key {
+        "w" => {
+            let Some(c) = text[at..].chars().next().filter(|c| *c != '\n') else {
+                return Some(at..at);
+            };
+            let class = char_class(c);
+            let end = text[at..]
+                .char_indices()
+                .find(|(_, ch)| *ch == '\n' || char_class(*ch) != class)
+                .map_or(text.len(), |(i, _)| at + i);
+            at..end
+        }
+        "e" => at..after(vim_motion(text, at, "e")?),
+        "$" => at..text[at..].find('\n').map_or(text.len(), |i| at + i),
+        "b" | "0" | "^" => {
+            let to = vim_motion(text, at, key)?;
+            to.min(at)..to.max(at)
+        }
+        _ => return None,
+    };
+    Some(range)
+}
+
 /// Draws the text, selection and cursor, and takes the platform's text
 /// input while the field has focus.
 struct TextElement {
@@ -1278,5 +1321,29 @@ mod tests {
         assert_eq!(vim_motion("ab\ncd", 4, "0"), Some(3));
         assert_eq!(vim_motion("ab\ncd", 0, "$"), Some(1));
         assert_eq!(vim_motion("ab\ncd", 1, "l"), Some(1));
+    }
+
+    #[test]
+    fn change_spans_as_in_vim() {
+        let t = "  foo.bar baz";
+        let c = |at, key| vim_change(t, at, key).unwrap();
+        // cw stops at the end of the word, not at the next one.
+        assert_eq!(c(2, "w"), 2..5, "cw on foo");
+        assert_eq!(c(3, "w"), 3..5, "cw inside a word");
+        assert_eq!(c(9, "w"), 9..10, "cw on blanks: the blanks");
+        assert_eq!(c(10, "w"), 10..13, "cw on the last word");
+        assert_eq!(c(4, "e"), 4..6, "ce from a word's end: to the next's");
+        assert_eq!(c(2, "e"), 2..5);
+        assert_eq!(c(6, "$"), 6..13);
+        assert_eq!(c(6, "b"), 5..6);
+        assert_eq!(c(6, "0"), 0..6);
+        assert_eq!(c(6, "^"), 2..6);
+        assert_eq!(c(0, "^"), 0..2, "c^ before the first non-blank");
+        assert_eq!(vim_change(t, 3, "x"), None);
+        assert_eq!(vim_change("", 0, "w"), Some(0..0));
+        // Within the line, in a field of many lines.
+        assert_eq!(vim_change("ab\ncd", 0, "$"), Some(0..2));
+        assert_eq!(vim_change("ab\ncd", 0, "w"), Some(0..2));
+        assert_eq!(vim_change("ab\n\ncd", 3, "w"), Some(3..3));
     }
 }

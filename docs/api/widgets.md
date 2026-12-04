@@ -74,8 +74,9 @@ A widget with the keyboard is in Normal mode or Insert mode, as a Neovim
 window is (`:help neovim-gpui-panel-modes`). In Insert mode a text field
 has the keyboard and keys type into it; in Normal mode the keyboard is on
 one of the widget's stops, and keys are the widget's.
-Esc in a field goes to Normal mode on it; `i`, `a`, `I`, `A`, `cc`, `S` or
-Enter there go back to Insert mode; `j` and `k` move between the stops, top
+Esc in a field goes to Normal mode on it; `i`, `a`, `I`, `A`, `cc`, `S`,
+`c` and a motion (`cw`, `c$`) or Enter there go back to Insert mode; `j`
+and `k` (and Tab and Shift+Tab, off the rows) move between the stops, top
 to bottom; and Esc in Normal mode goes back to the editor. Tab and
 Shift+Tab in a one-line field go to Normal mode on the next or previous
 stop, as `j` and `k` from it would (nothing, with none that way); a
@@ -108,7 +109,11 @@ The stops, in the order of the tree:
   Enter on an entry that's a `gui.section` opens or shuts it.
 
 Plain buttons, a section's actions, a tab bar's and a list's row actions
-aren't stops: they keep their `key`.
+aren't stops: they keep their `key`. A row action's `key` acts only with
+Normal mode on the rows; on a text field a key that types a character is
+Vim's, so a button's, select's or checkbox's letter `key` doesn't act
+there, though a Ctrl, Alt or function key does. The widget's own `keys`
+act on every stop.
 
 The field with `autofocus` is the widget's main field: `/` types in it,
 and the keyboard starts on it the first time the widget gets it.

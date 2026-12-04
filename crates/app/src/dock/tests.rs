@@ -329,6 +329,27 @@ impl Panels {
         matches!(self.stop(), Stop::Field(n) if Some(&n) == want.as_ref())
     }
 
+    /// Whether the keyboard's list has rows.
+    fn has_rows(&mut self) -> bool {
+        let (dock, host) = (self.dock.clone(), self.host.clone());
+        self.cx.read(|cx| {
+            let Some(model) = dock
+                .read(cx)
+                .state
+                .borrow()
+                .keyboard_list()
+                .map(|l| l.model)
+            else {
+                return false;
+            };
+            host.read(cx)
+                .models
+                .trees
+                .get(&model)
+                .is_some_and(|m| !m.visible_rows().is_empty())
+        })
+    }
+
     /// `:Gpui focus {id}`: the panel, in Normal mode.
     fn focus_panel(&mut self, id: &str) {
         self.lua(&format!("vim.cmd('Gpui focus {id}')"));
@@ -1133,4 +1154,230 @@ fn a_prompt_after_the_command_keeps_the_keyboard(cx: &mut TestAppContext) {
     p.wait("back after :s///c", |p| p.mode() == Some(PanelMode::Normal));
     assert!(p.lua_true("vim.fn.getline(1) == 'baz bar' and vim.fn.getline(2) == 'baz'"));
     assert_eq!(p.stop(), stop);
+}
+
+/// On a field in Normal mode, Vim's editing keys don't run the panel's row
+/// actions or its buttons' letter keys: Search's `x` (Dismiss), `r`
+/// (Replace) and `R` (Replace all) do nothing to the results (#237).
+#[gpui::test]
+fn search_row_actions_do_nothing_on_a_field(cx: &mut TestAppContext) {
+    let Some(mut p) = start(cx, "field-x") else {
+        return;
+    };
+    p.lua("require('gpui.search').open({ query = 'foo', replace = 'baz' })");
+    p.wait("results", |p| {
+        p.lua_true("(function() local s = require('gpui.search')._state(); return s.run ~= nil and s.run.status ~= 'running' and #s.run.files > 0 end)()")
+    });
+    // A result selected, then Normal mode on the query.
+    p.lua("require('neovim_gpui').get_widget('search'):focus({ list = true })");
+    p.wait("the results in Normal mode", |p| {
+        p.mode() == Some(PanelMode::Normal) && p.stop() == Stop::Rows
+    });
+    p.keys("g g j");
+    p.keys("/");
+    assert!(p.in_field("query"));
+    p.keys("escape");
+    assert!(p.on_field("query"));
+    // `?` lists neither the row actions nor Replace all here.
+    let dock = p.dock.clone();
+    let help = p.cx.read(|cx| dock.read(cx).help_entries(cx));
+    for key in ["x", "r", "R"] {
+        assert!(
+            !help.iter().any(|e| e.key.as_deref() == Some(key)),
+            "? lists {key} on the field"
+        );
+    }
+    p.keys("x r shift-r");
+    p.settle(300);
+    let unchanged = "vim.deep_equal(vim.fn.getbufline('notes.txt', 1, '$'), { 'foo bar', 'foo' })";
+    assert!(p.lua_true(unchanged), "nothing replaced");
+    assert!(
+        p.lua_true("next(require('gpui.search')._state().dismissed) == nil"),
+        "nothing dismissed"
+    );
+    assert_eq!(p.text("query"), "foo");
+    assert!(p.on_field("query"));
+    assert_eq!(p.mode(), Some(PanelMode::Normal));
+    // On the rows, `x` still dismisses.
+    p.keys("j j j j j j j");
+    assert_eq!(p.stop(), Stop::Rows);
+    p.keys("x");
+    p.wait("dismissed", |p| {
+        p.lua_true("next(require('gpui.search')._state().dismissed) ~= nil")
+    });
+}
+
+/// Registers' `X` (Clear) and `p` (Paste) do nothing on the register's
+/// field in Normal mode (#237).
+#[gpui::test]
+fn registers_clear_does_nothing_on_the_field(cx: &mut TestAppContext) {
+    let Some(mut p) = start(cx, "field-X") else {
+        return;
+    };
+    p.focus_panel("registers");
+    p.wait("the registers", |p| p.has_rows());
+    // Onto a register with "hello" in it.
+    p.keys("/");
+    p.type_text("hello");
+    p.keys("enter");
+    assert_eq!(p.stop(), Stop::Rows);
+    p.click_field("reg:");
+    let (name, _) = p.field("reg:").unwrap();
+    let reg = name.split(':').nth(1).expect("the register").to_string();
+    let had = format!("vim.fn.getreg({reg:?}) == 'hello'");
+    assert!(p.lua_true(&had), "{reg} has hello");
+    p.keys("escape");
+    assert!(p.on_field("reg:"));
+    p.keys("shift-x p");
+    p.settle(300);
+    assert!(p.lua_true(&had), "X cleared {reg}");
+    assert!(
+        p.lua_true("vim.deep_equal(vim.fn.getbufline('notes.txt', 1, '$'), { 'foo bar', 'foo' })"),
+        "p pasted"
+    );
+    assert!(p.on_field("reg:"));
+    assert_eq!(p.mode(), Some(PanelMode::Normal));
+}
+
+/// `c` and a motion on a field changes that text and enters Insert mode;
+/// any other key after `c` cancels it (#237).
+#[gpui::test]
+fn c_and_a_motion_on_a_field(cx: &mut TestAppContext) {
+    let Some(mut p) = start(cx, "cw") else {
+        return;
+    };
+    p.lua("require('gpui.search').open({})");
+    p.wait(":Search in Insert mode", |p| p.in_field("query"));
+    p.type_text("foo bar");
+    p.keys("escape 0");
+    p.keys("c w");
+    assert!(p.in_field("query"), "cw: Insert mode");
+    assert_eq!(p.text("query"), " bar", "cw changes the word");
+    p.type_text("baz");
+    assert_eq!(p.text("query"), "baz bar");
+    p.keys("escape");
+    p.keys("c x");
+    assert_eq!(p.mode(), Some(PanelMode::Normal), "cx cancels");
+    assert_eq!(p.text("query"), "baz bar");
+    // The `x` after `c` is gone too: the next key is a key of its own.
+    p.keys("w c $");
+    assert!(p.in_field("query"), "c$: Insert mode");
+    assert_eq!(p.text("query"), "baz ");
+}
+
+/// Tab and Shift+Tab in Normal mode go to the next or previous stop, as j
+/// and k.
+#[gpui::test]
+fn tab_in_normal_mode_goes_to_the_next_stop(cx: &mut TestAppContext) {
+    let Some(mut p) = start(cx, "normal-tab") else {
+        return;
+    };
+    p.focus_panel("search");
+    assert!(p.on_field("query"));
+    p.keys("tab");
+    assert_eq!(p.on_toggle().as_deref(), Some("case-sensitive"));
+    p.keys("tab");
+    assert_eq!(p.on_toggle().as_deref(), Some("whole-word"));
+    p.keys("shift-tab shift-tab");
+    assert!(p.on_field("query"), "Shift+Tab back");
+    assert_eq!(p.mode(), Some(PanelMode::Normal));
+}
+
+/// `/` from Problems' Current file toggle, then Enter: Normal mode on the
+/// rows, at the found row, where Enter opens it. `?` lists Find from the
+/// toggle too (#238).
+#[gpui::test]
+fn find_from_a_toggle_lands_on_the_rows(cx: &mut TestAppContext) {
+    let Some(mut p) = start(cx, "find-toggle") else {
+        return;
+    };
+    p.lua(
+        r#"require('gpui.problems').setup()
+        require('neovim_gpui').layout({ right = { 'search', 'problems' } })
+        local ns = vim.api.nvim_create_namespace('nvg-test')
+        vim.diagnostic.set(ns, 0, {
+          { lnum = 0, col = 0, message = 'alpha problem', severity = vim.diagnostic.severity.ERROR },
+          { lnum = 1, col = 0, message = 'beta problem', severity = vim.diagnostic.severity.ERROR },
+        })"#,
+    );
+    p.lua("vim.cmd('Gpui focus problems')");
+    p.wait("the problems", |p| {
+        let host = p.host.clone();
+        p.cx.read(|cx| {
+            host.read(cx).widgets.get("problems").is_some_and(|w| {
+                w.tree.as_ref().is_some_and(|t| {
+                    let mut list = false;
+                    t.visit(&mut |el| list |= matches!(el, Element::List { .. }));
+                    list
+                })
+            })
+        })
+    });
+    p.lua("require('neovim_gpui').get_widget('problems'):focus({ list = true })");
+    p.wait("the rows", |p| {
+        p.active() == "problems" && p.stop() == Stop::Rows
+    });
+    p.keys("g g k");
+    assert_eq!(
+        p.on_toggle().as_deref(),
+        Some("file"),
+        "k onto Current file"
+    );
+    let dock = p.dock.clone();
+    let help = p.cx.read(|cx| dock.read(cx).help_entries(cx));
+    assert!(
+        help.iter()
+            .any(|e| e.key.as_deref() == Some("/") && spans_text(&e.label) == "Find"),
+        "? lists Find on a toggle"
+    );
+    // Esc from the find field: back on the toggle.
+    p.keys("/");
+    assert!(p.cx.read(|cx| dock.read(cx).find_open()));
+    p.type_text("beta");
+    p.keys("escape");
+    assert_eq!(p.on_toggle().as_deref(), Some("file"), "Esc: the toggle");
+    // Enter: the rows, at the found row.
+    p.keys("/");
+    p.type_text("beta");
+    p.keys("enter");
+    assert_eq!(p.stop(), Stop::Rows, "Enter: the rows");
+    assert_eq!(p.mode(), Some(PanelMode::Normal));
+    p.keys("enter");
+    p.wait("the problem opened", |p| {
+        p.lua_true("vim.api.nvim_win_get_cursor(0)[1] == 2")
+    });
+    assert!(
+        p.lua_true("not require('gpui.problems')._state().current_file"),
+        "Enter didn't press the toggle"
+    );
+}
+
+/// Ctrl+O `/` from Registers' field (it has no main field: `/` finds a
+/// row): once the find field closes, Insert mode in the field again, and
+/// no Ctrl+O is left over (#238).
+#[gpui::test]
+fn ctrl_o_find_comes_back_to_insert_mode(cx: &mut TestAppContext) {
+    let Some(mut p) = start(cx, "ctrl-o-find") else {
+        return;
+    };
+    p.focus_panel("registers");
+    p.wait("the registers", |p| p.has_rows());
+    p.keys("j");
+    p.click_field("reg:");
+    let dock = p.dock.clone();
+    for close in ["escape", "enter"] {
+        p.keys("ctrl-o /");
+        assert!(
+            p.cx.read(|cx| dock.read(cx).find_open()),
+            "{close}: / finds"
+        );
+        p.keys(close);
+        assert!(p.in_field("reg:"), "{close}: Insert mode in the field");
+        assert_eq!(p.mode(), Some(PanelMode::Insert));
+    }
+    // Normal mode stays Normal mode afterwards.
+    p.keys("escape");
+    assert!(p.on_field("reg:"));
+    p.keys("l");
+    assert_eq!(p.mode(), Some(PanelMode::Normal), "no Ctrl+O left over");
 }

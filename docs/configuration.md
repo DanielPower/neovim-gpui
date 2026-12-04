@@ -116,8 +116,9 @@ as shapes, so borders and statuslines join up even with `'linespace'`.
   into the field, and Esc gets you out. Ctrl+W into a dock, a click on its
   tab and `:Gpui focus` land in Normal mode; `:Search`, `:AgentPanel` and a
   click in a field start Insert mode. On a field in Normal mode, `i`, `a`,
-  `I`, `A`, `cc`, `S` or Enter start Insert mode, `h`/`l`/`w`/`b`/`e`/`0`/`^`/`$`
-  move the cursor and `j`/`k` go to the next stop: a field, a toggle,
+  `I`, `A`, `cc`, `S`, `c` and a motion (`cw`, `c$`) or Enter start Insert
+  mode, `h`/`l`/`w`/`b`/`e`/`0`/`^`/`$` move the cursor and `j`/`k` (or
+  Tab/Shift+Tab) go to the next stop: a field, a toggle,
   checkbox or select (Enter or Space presses it), a list, or an Agent
   panel message; Esc goes back to the editor. In Insert mode Tab and
   Shift+Tab in a one-line field go to Normal mode on the next or previous
@@ -131,7 +132,8 @@ as shapes, so borders and statuslines join up even with `'linespace'`.
   types in the panel's main field (Search's query, Outline's filter). In
   a panel without one, `/` opens a find field at the bottom of the dock: typing selects
   the next row that has the text (smart-case, as `'smartcase'`; rows in
-  closed folders aren't searched), Enter keeps it and Esc goes back, and
+  closed folders aren't searched), Enter keeps it with the keyboard on the
+  rows and Esc goes back to where you were, and
   `n`/`N` then go to the next and previous match, or say so ("Problems:
   No match: …") and leave the selection when no row has it. Enter in an empty field
   finds the last text again, from the selected row on, as Vim's `/<CR>`
