@@ -1708,8 +1708,16 @@ impl Builder<'_> {
             // 'cmdheight' leaves Neovim's message area empty: the strip's
             // text goes in its last row, on the editor's background as
             // Neovim would draw it, a column in. It covers nothing there,
-            // the cursor included.
-            let top = self.area_bottom() - ch;
+            // the cursor included. The global grid's box counts the buffer
+            // tab strips above the row.
+            let top = self
+                .ui
+                .grids
+                .get(&GLOBAL_GRID)
+                .zip(self.grid_box(GLOBAL_GRID))
+                .map_or(self.area_bottom() - ch, |(g, gb)| {
+                    gb.at(g.height.saturating_sub(1) as f32, 0.).y
+                });
             if top < self.offset.y || content + self.m.cell_width > self.area_right() {
                 return;
             }
@@ -2369,14 +2377,16 @@ mod tests {
 
     /// A frame of `ui` as the editor lays it out at `cols`x`rows` with
     /// buffer tab strips `strip` tall (0 for none), and a few pixels to
-    /// spare, under plugins' notifications `inset` tall. Returns the frame,
-    /// the cell height, the strips and the editor's height.
+    /// spare, under plugins' notifications `inset` tall, with message line
+    /// `line`. Returns the frame, the cell height, the strips and the
+    /// editor's height.
     fn frame_of(
         cx: &mut gpui::VisualTestContext,
         ui: &UiState,
         (cols, rows): (u64, u64),
         strip: Pixels,
         inset: Pixels,
+        line: crate::status::MessageLine,
     ) -> (
         crate::renderer::Frame,
         Pixels,
@@ -2407,7 +2417,7 @@ mod tests {
                 messages_inset: inset,
                 cmdline_below: false,
                 message_rows: Default::default(),
-                message_line: Default::default(),
+                message_line: line,
             };
             let fonts = crate::renderer::Fonts {
                 main: &main,
@@ -2447,7 +2457,8 @@ mod tests {
             for strip in [px(0.), px(30.)] {
                 for inset in [px(0.), px(100.)] {
                     let at = format!("{setup}, strips {strip:?}, notifications {inset:?}");
-                    let (frame, ch, strips, height) = frame_of(cx, &ui, (cols, rows), strip, inset);
+                    let (frame, ch, strips, height) =
+                        frame_of(cx, &ui, (cols, rows), strip, inset, Default::default());
                     let top = status_row.map(|row| ch * row as f32 + strips.shift(row as f64));
                     assert_eq!(frame.statusline_top, top, "{at}");
                     // Where the notifications' cards end, as the editor
@@ -2483,5 +2494,44 @@ mod tests {
             truncation_note(101),
             "\u{2026} 101 more lines, press g< to see them"
         );
+    }
+
+    /// #246: with 'cmdheight' 1 or more the message line's text sits in
+    /// Neovim's last message row, the global grid's last row, buffer tab
+    /// strips or not.
+    #[gpui::test]
+    fn the_message_line_sits_in_the_message_row(cx: &mut gpui::TestAppContext) {
+        let (cols, rows) = (60, 12);
+        let cx = cx.add_empty_window();
+        let line = crate::status::MessageLine {
+            mode: "INSERT".into(),
+            ..Default::default()
+        };
+        for setup in ["set cmdheight=1", "set cmdheight=2"] {
+            let Some((ui, _nvim)) = echoed(setup, cols, rows) else {
+                return;
+            };
+            assert!(ui.bottom_rows().1 > 0, "{setup}: no message rows");
+            for strip in [px(0.), px(30.)] {
+                let at = format!("{setup}, strips {strip:?}");
+                let (frame, ch, strips, _) =
+                    frame_of(cx, &ui, (cols, rows), strip, px(0.), line.clone());
+                let last = rows as f64 - 1.;
+                let row = frame
+                    .grid_boxes
+                    .iter()
+                    .find(|b| b.grid == GLOBAL_GRID)
+                    .unwrap_or_else(|| panic!("{at}: no global grid"))
+                    .at(last as f32, 0.)
+                    .y;
+                assert_eq!(row, ch * last as f32 + strips.shift(last), "{at}");
+                let mode = frame.items.iter().find_map(|item| match item {
+                    crate::renderer::Item::Text(at, shaped) if shaped.text == "INSERT" => Some(*at),
+                    _ => None,
+                });
+                let mode = mode.unwrap_or_else(|| panic!("{at}: no message line"));
+                assert_eq!(mode.y, row, "{at}: message line off Neovim's row");
+            }
+        }
     }
 }
