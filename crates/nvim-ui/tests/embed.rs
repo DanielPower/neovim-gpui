@@ -2669,3 +2669,69 @@ fn connecting_fires_ui_enter_once() {
         "UIEnter, UILeave and 'eventignore' after attaching (Neovim {version})"
     );
 }
+
+/// #294: after a window detaches, the next one to attach to the same
+/// server gets its panels and layout too, though the config set them up
+/// for the first one and doesn't again.
+#[cfg(unix)]
+#[test]
+fn reattaching_to_a_server_brings_its_panels_back() {
+    let Some(server) = listen("panels", &[]) else {
+        return;
+    };
+    let addr = server.1.to_str().unwrap();
+    // What each window hears of the panel: its widget op, and the layout.
+    let attach = || {
+        let (nvim, rx) = Neovim::connect(addr).expect("connect");
+        let info = block_on(nvim.get_api_info()).unwrap();
+        block_on(nvim.install_config_hook(info.channel_id)).unwrap();
+        let version = info.version;
+        block_on(nvim.ui_attach_shared(60, 16, &UiOptions::default(), version)).unwrap();
+        (nvim, rx)
+    };
+    let heard = |rx: &async_channel::Receiver<Notification>| {
+        let (mut widget, mut layout) = (false, false);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline && !(widget && layout) {
+            match rx.try_recv() {
+                Ok(n) if n.method == nvim_ui::UI_NOTIFICATION => {
+                    let Some(rmpv::Value::Array(ops)) = n.params.first() else {
+                        continue;
+                    };
+                    for op in ops {
+                        let field = |k: &str| {
+                            op.as_map()
+                                .and_then(|m| m.iter().find(|(key, _)| key.as_str() == Some(k)))
+                                .and_then(|(_, v)| v.as_str())
+                                .map(str::to_owned)
+                        };
+                        match field("op").as_deref() {
+                            Some("widget") if field("id").as_deref() == Some("panel") => {
+                                widget = true
+                            }
+                            Some("layout") => layout = true,
+                            _ => {}
+                        }
+                    }
+                }
+                Ok(_) => {}
+                Err(_) => std::thread::sleep(Duration::from_millis(10)),
+            }
+        }
+        (widget, layout)
+    };
+
+    let (first, rx) = attach();
+    lua(
+        &first,
+        r#"local gui = require("neovim_gpui")
+        gui.widget({ id = "panel", title = "Panel" }):set({ t = "text", text = "hi" })
+        gui.layout({ left = { "panel" } })"#,
+    );
+    assert_eq!(heard(&rx), (true, true), "the first window");
+    first.ui_detach().unwrap();
+    drop((first, rx));
+
+    let (_next, rx) = attach();
+    assert_eq!(heard(&rx), (true, true), "the next window");
+}
