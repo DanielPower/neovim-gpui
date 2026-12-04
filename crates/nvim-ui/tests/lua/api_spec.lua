@@ -940,7 +940,8 @@ test("open_location on the file being edited keeps its unsaved changes (#298)", 
   eq(vim.api.nvim_win_get_cursor(0), { 2, 0 })
   eq(vim.bo[buf].modified, true, "still modified")
   vim.cmd("normal! \15")
-  eq(vim.fs.normalize(vim.api.nvim_buf_get_name(0)), vim.fs.normalize(other), "Ctrl+O goes back")
+  -- Resolved: on macOS the buffer is named /private/var/..., tempname() /var/....
+  eq(vim.uv.fs_realpath(vim.api.nvim_buf_get_name(0)), vim.uv.fs_realpath(other), "Ctrl+O goes back")
   vim.cmd("silent! %bwipeout!")
   vim.fn.delete(path)
   vim.fn.delete(other)
