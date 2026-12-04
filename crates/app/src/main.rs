@@ -28,6 +28,7 @@ mod status;
 mod textfield;
 mod theme;
 mod titlebar;
+mod window_fonts;
 mod windows;
 mod workspace;
 

@@ -219,8 +219,12 @@ pub struct Editor {
     font_refresh: crate::fonts::RefreshOnMiss,
     /// Font size change from zooming, in points.
     zoom: i32,
-    /// The UI font and density from `g:neovim_gpui`.
-    pub ui_settings: crate::theme::UiSettings,
+    /// The UI font and density from `g:neovim_gpui`. Changing it, `zoom` or
+    /// `metrics` needs [`Editor::refresh_fonts`] after.
+    ui_settings: crate::theme::UiSettings,
+    /// The window's fonts and UI sizes, from `metrics`, `ui_settings` and
+    /// `zoom`: see [`Editor::refresh_fonts`].
+    fonts: crate::window_fonts::WindowFonts,
     /// Whether the window has keyboard focus.
     focused: bool,
     /// The cursor blink: when it restarted, and the timer for its next
@@ -400,6 +404,7 @@ impl Editor {
             queued_keys: Vec::new(),
             zoom: 0,
             ui_settings: Default::default(),
+            fonts: crate::window_fonts::WindowFonts::new(&metrics, &Default::default(), 0),
             font_refresh: crate::fonts::RefreshOnMiss::new(fonts_fresh),
             focused: true,
             cursor_on: true,
@@ -646,6 +651,7 @@ impl Editor {
                 settings.size
             );
             self.metrics = Metrics::new(settings, linespace, window.text_system());
+            self.refresh_fonts();
         }
     }
 
@@ -767,6 +773,7 @@ impl Editor {
                     return Flow::Continue;
                 };
                 self.ui_settings = crate::theme::UiSettings::from_config(config);
+                self.refresh_fonts();
                 self.session.config_loaded = true;
                 cx.notify();
                 return Flow::TurnOff(config_disabled_extensions(&note.params));
@@ -819,6 +826,7 @@ impl Editor {
         } else {
             (self.zoom + step as i32).clamp(-20, 60)
         };
+        self.refresh_fonts();
         cx.notify();
     }
 
@@ -924,7 +932,7 @@ impl Editor {
         let at = frame.mouse_menu_at?;
         let origin = self.bounds.get().map_or(at, |b| b.origin + at);
         let chrome = crate::theme::Chrome::from_ui(&self.session.ui);
-        let ui = self.ui_metrics();
+        let ui = self.fonts.ui_metrics;
         let rows = menu
             .items
             .iter()
@@ -937,7 +945,7 @@ impl Editor {
             &self.mouse_menu.keyboard,
             window_height,
         )
-        .font(self.ui_font(), ui.text)
+        .font(self.fonts.ui.clone(), ui.text)
         .pick_on_right_release()
         .on_pick(cx.listener(|this, &i: &usize, _, cx| {
             this.pick_mouse_menu(i);
@@ -1040,71 +1048,17 @@ impl Editor {
         &self.session.ui
     }
 
-    /// The editor's own (monospace) font, with the icon font the grid uses
-    /// first among its fallbacks: for code and data in the UI (see
-    /// docs/design.md).
-    pub fn mono_font(&self) -> gpui::Font {
-        let mut font = self.metrics.font.clone();
-        // Plugins use Nerd Font icons freely; route them to the icon font
-        // the grid uses, which the main font's fallbacks may not include.
-        if let Some(icon) = &self.metrics.icon_font {
-            let mut list = font
-                .fallbacks
-                .as_ref()
-                .map(|f| f.fallback_list().to_vec())
-                .unwrap_or_default();
-            if !list.contains(&icon.family.to_string()) {
-                list.insert(0, icon.family.to_string());
-            }
-            font.fallbacks = Some(gpui::FontFallbacks::from_fonts(list));
-        }
-        font
+    /// The fonts and UI sizes the whole window draws with, as of the
+    /// editor's last font, zoom or UI settings change.
+    pub fn fonts(&self) -> &crate::window_fonts::WindowFonts {
+        &self.fonts
     }
 
-    /// The proportional font for everything around the editor: tabs, docks,
-    /// the status bar, popups. Icons go to the grid's icon font, and anything
-    /// else it lacks to the editor's fonts.
-    pub fn ui_font(&self) -> gpui::Font {
-        let mono = self.mono_font();
-        let mut list = vec![];
-        if let Some(icon) = &self.metrics.icon_font {
-            list.push(icon.family.to_string());
-        }
-        list.push(mono.family.to_string());
-        if let Some(f) = &mono.fallbacks {
-            list.extend(f.fallback_list().iter().cloned());
-        }
-        list.dedup();
-        gpui::Font {
-            family: self.ui_settings.family().into(),
-            features: gpui::FontFeatures::default(),
-            fallbacks: Some(gpui::FontFallbacks::from_fonts(list)),
-            weight: gpui::FontWeight::NORMAL,
-            style: gpui::FontStyle::Normal,
-        }
-    }
-
-    /// The family the grid draws icons in: the bundled icon font, or a Nerd
-    /// Font from 'guifont'.
-    pub fn icon_family(&self) -> Option<gpui::SharedString> {
-        self.metrics.icon_font.as_ref().map(|f| f.family.clone())
-    }
-
-    /// UI sizes for the current zoom and density.
-    pub fn ui_metrics(&self) -> crate::theme::UiMetrics {
-        self.ui_settings.metrics(self.zoom)
-    }
-
-    pub fn mono_font_size(&self) -> Pixels {
-        self.metrics.settings.size
-    }
-
-    pub fn cell_width(&self) -> Pixels {
-        self.metrics.cell_width
-    }
-
-    pub fn cell_height(&self) -> Pixels {
-        self.metrics.cell_height
+    /// Work [`Editor::fonts`] out again after the font, zoom or UI settings
+    /// changed.
+    fn refresh_fonts(&mut self) {
+        self.fonts =
+            crate::window_fonts::WindowFonts::new(&self.metrics, &self.ui_settings, self.zoom);
     }
 
     /// Where each grid was drawn in the last frame, from the editor's
@@ -1483,8 +1437,8 @@ impl Editor {
             cursor_on: self.cursor_on,
             mouse: None,
             scrollbars: self.scrolling.bars.shown().clone(),
-            ui_font: self.ui_font(),
-            ui_metrics: self.ui_metrics(),
+            ui_font: self.fonts.ui.clone(),
+            ui_metrics: self.fonts.ui_metrics,
             float_frames: !self.ui_settings.plain_floats,
             strips: Strips::none(),
             messages_inset: px(0.),
@@ -2028,7 +1982,7 @@ impl Render for Editor {
             tabline_height(
                 &self.session.ui,
                 self.metrics.cell_height,
-                self.ui_metrics(),
+                self.fonts.ui_metrics,
             )
         } else {
             px(0.)
@@ -2038,7 +1992,7 @@ impl Render for Editor {
         // Each row that windows start on gets a band for the buffer tab
         // strips, taken from Neovim's grid.
         let strip_height = if self.session.attached && !self.ui_settings.no_tabs {
-            self.ui_metrics().tab_bar
+            self.fonts.ui_metrics.tab_bar
         } else {
             px(0.)
         };
@@ -2115,8 +2069,8 @@ impl Render for Editor {
             cursor_on,
             mouse: Some(self.local(window.mouse_position())),
             scrollbars,
-            ui_font: self.ui_font(),
-            ui_metrics: self.ui_metrics(),
+            ui_font: self.fonts.ui.clone(),
+            ui_metrics: self.fonts.ui_metrics,
             float_frames: !self.ui_settings.plain_floats,
             strips,
             messages_inset: self.messages.inset().get(),
