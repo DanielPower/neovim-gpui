@@ -574,7 +574,8 @@ end
 -- rest with new_run's fields. The record itself stays (the panel's log view
 -- holds its log, and run() can hold the record across an arguments prompt).
 -- notice: the last run's notification, replaced by the next one's.
--- restart: a run asked for while this one stops (taken by finish).
+-- restart: a run asked for while this one stops or starts (taken by finish,
+-- dropped when it couldn't start).
 local KEEP = { log = true, notice = true, restart = true }
 
 -- A run's fields as it starts. Ones it doesn't set yet (job, progress,
@@ -716,7 +717,10 @@ start = function(task, args)
         append(r, "\27[31m" .. res.error .. "\27[0m\n")
         -- Nothing ran: no time, and no problems (the parser saw nothing,
         -- so the list stays empty). Unlike finish: no end line, notice,
-        -- diagnostics or restart.
+        -- diagnostics or restart. A restart asked for while it started is
+        -- dropped, not kept for the next run to take when it finishes: it
+        -- would most likely fail the same way (#215).
+        r.restart = nil
         end_run(r, { code = -1, duration = 0, error = (res.error:gsub("^Couldn't start [^:]*: ", "")) })
         update_row(task.id)
         render()
