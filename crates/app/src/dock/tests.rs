@@ -2272,3 +2272,50 @@ fn leader_mappings_run_from_a_panel(cx: &mut TestAppContext) {
     p.keys("g t");
     assert_eq!(p.active(), "agent", "the panel's keys as before");
 }
+
+/// With both `?` and `?e` mapped to the app's keys, `?` waits for the `e`,
+/// and when 'timeoutlen' runs out, or a key comes that doesn't go on with
+/// it, the `?` mapping runs, as in Neovim: the held `?` doesn't go to the
+/// panel (whose key help it would open).
+#[gpui::test]
+fn a_mapping_that_starts_a_longer_one_runs_after_the_wait(cx: &mut TestAppContext) {
+    let Some(mut p) = start(cx, "mapping-prefix") else {
+        return;
+    };
+    p.lua(
+        r#"vim.keymap.set("n", "?", "<Plug>(gpui-focus-agent)")
+        vim.keymap.set("n", "?e", "<Plug>(gpui-focus-registers)")
+        require('neovim_gpui')._shortcuts_changed()"#,
+    );
+    p.wait("the shortcuts", |p| {
+        let host = p.host.clone();
+        p.cx.read(|cx| {
+            let s = &host.read(cx).shortcuts;
+            s.contains_key("focus-agent") && s.contains_key("focus-registers")
+        })
+    });
+    let dock = p.dock.clone();
+    let held = |p: &mut Panels| p.cx.read(|cx| dock.read(cx).held.len());
+    let menu = |p: &mut Panels| p.cx.read(|cx| dock.read(cx).state.borrow().menu.is_some());
+
+    p.focus_panel("search");
+    p.keys("?");
+    assert_eq!(held(&mut p), 1, "? waits for ?e");
+    p.cx.executor().advance_clock(Duration::from_millis(1100));
+    p.pump();
+    assert_eq!(held(&mut p), 0, "until 'timeoutlen'");
+    assert!(!menu(&mut p), "the held ? isn't the panel's key help");
+    p.wait("? after 'timeoutlen'", |p| p.active() == "agent");
+
+    // A key that doesn't go on with ?e: ? runs at once, and the key goes on
+    // after it.
+    p.focus_panel("search");
+    p.keys("? j");
+    assert_eq!(held(&mut p), 0, "j doesn't go on with ?e");
+    assert!(!menu(&mut p), "the held ? isn't the panel's key help");
+    p.wait("?, then j", |p| p.active() == "agent");
+
+    p.focus_panel("search");
+    p.keys("? e");
+    p.wait("?e", |p| p.active() == "registers");
+}

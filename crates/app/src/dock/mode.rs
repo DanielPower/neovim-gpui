@@ -1116,12 +1116,43 @@ impl DockView {
             self.press(lhs, k, window, cx);
             return;
         }
-        // Keys that led nowhere: the first goes to the panel, and the rest
-        // may start a mapping again, as in Vim.
-        let first = keys.remove(0);
-        self.press(&first, None, window, cx);
-        let last = keys.pop();
-        for key in keys {
+        self.release(keys, k, window, cx);
+    }
+
+    /// Held keys that won't go on to a longer mapping, because the next
+    /// key doesn't or 'timeoutlen' is up. As in Vim, the longest of their
+    /// starts that is a whole mapping runs (`<Space>` of `<Space>` and
+    /// `<Space>e`); with none, the first key goes to the panel. The rest
+    /// may start a mapping again. `k` is the last key's keystroke.
+    fn release(
+        &mut self,
+        mut keys: Vec<String>,
+        k: Option<&gpui::Keystroke>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if keys.is_empty() {
+            return;
+        }
+        let whole = {
+            let shortcuts = &self.host.read(cx).shortcuts;
+            (1..=keys.len()).rev().find(|&n| {
+                let lhs = keys[..n].concat();
+                shortcuts.values().any(|s| *s == lhs)
+            })
+        };
+        let mut rest = keys.split_off(whole.unwrap_or(1));
+        let k_first = if rest.is_empty() { k } else { None };
+        match whole {
+            Some(_) => {
+                let lhs = keys.concat();
+                self.host
+                    .update(cx, |h, cx| h.call("_shortcut", vec![lhs.into()], cx));
+            }
+            None => self.press(&keys[0], k_first, window, cx),
+        }
+        let last = rest.pop();
+        for key in rest {
             self.press_mapped(&key, None, window, cx);
         }
         if let Some(last) = last {
@@ -1129,7 +1160,8 @@ impl DockView {
         }
     }
 
-    /// Let the held keys go to the panel after 'timeoutlen'.
+    /// Run the held keys' mapping, or let them go to the panel, after
+    /// 'timeoutlen'.
     fn hold_timer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ms) = self.host.read(cx).timeoutlen else {
             return;
@@ -1140,9 +1172,8 @@ impl DockView {
                 .await;
             this.update_in(cx, |this, window, cx| {
                 this.held_timer = None;
-                for key in std::mem::take(&mut this.held) {
-                    this.press(&key, None, window, cx);
-                }
+                let keys = std::mem::take(&mut this.held);
+                this.release(keys, None, window, cx);
                 cx.notify();
             })
             .ok();
