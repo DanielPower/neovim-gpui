@@ -1011,6 +1011,88 @@ do
   gui.run, Parser.list, errors.set = run, sorted, set
 end
 
+----------------------------------------------------------------------------
+-- Killed by a signal is a failure (#361)
+----------------------------------------------------------------------------
+do
+  local here = vim.fn.resolve(vim.fn.tempname())
+  vim.fn.mkdir(here, "p")
+  vim.cmd.cd(here)
+  panel.setup({ tasks = { { name = "crash", cmd = "kill -SEGV $$" } }, sources = {} })
+  state, list, errors = panel._state()
+  t:show(ID)
+  t:show(ID, false)
+  vim.cmd("Tasks run user:crash")
+  wait_done("user:crash")
+  local cr = state.runs["user:crash"]
+  eq({ cr.code, cr.signal }, { 0, 11 }, "libuv says code 0, and the signal")
+  local b = list:get("user:crash").badge
+  eq(b[#b].icon, "circle-x", "a failed badge")
+  eq(b[#b].tooltip, "Killed by signal 11", "saying how")
+  check(t:progress("kill -SEGV $$")[1] and t:progress("kill -SEGV $$")[1].status == "failed", "the progress item failed", t:progress())
+  eq(state.failed_unseen, "user:crash", "a failure dot while the panel is hidden")
+  local notice = t:notices()[#t:notices()]
+  check(notice and notice.text:find("killed by signal 11", 1, true), "a notice says so", notice)
+  eq(notice.level, vim.log.levels.ERROR, "as an error")
+  t:show(ID)
+  t:select(list, "user:crash")
+  check(t:find(ID, function(el)
+    return el.t == "text" and plain(el.text):match("^Killed by signal 11 after ")
+  end), "the header says it was killed")
+  vim.fn.delete(here, "rf")
+end
+
+----------------------------------------------------------------------------
+-- Another folder's task of the same name starts clean (#362)
+----------------------------------------------------------------------------
+do
+  local a, b = vim.fn.resolve(vim.fn.tempname()), vim.fn.resolve(vim.fn.tempname())
+  for _, d in ipairs({ a, b }) do
+    write(d .. "/src/main.rs", { "fn main() {}", "" })
+  end
+  write(a .. "/Makefile", { "build:", "\t@echo 'src/main.rs:2:1: error: in a' >&2; exit 2", "slow:", "\t@echo starting; sleep 1; echo slow done" })
+  write(b .. "/Makefile", { "build:", "\t@echo b", "slow:", "\t@echo b" })
+  local tns = vim.api.nvim_create_namespace("tasks")
+  vim.cmd.cd(a)
+  panel.setup({ tasks = {} })
+  state, list, errors = panel._state()
+  t:show(ID)
+  t:select(list, "make:build")
+  vim.cmd("Tasks run make:build")
+  wait_done("make:build")
+  eq(state.runs["make:build"].code, 2, "a's build failed")
+  eq(#vim.diagnostic.get(nil, { namespace = tns }), 1, "with a problem")
+  vim.cmd("Tasks run make:slow")
+  t:wait(function()
+    return t:log(state.runs["make:slow"].log)[2] == "starting"
+  end, 3000)
+  vim.cmd.cd(b)
+  t:flush()
+  eq(state.root, b, "in b")
+  local br = state.runs["make:build"]
+  check(not (br and br.finished), "b's build hasn't run", br)
+  check(not (state.runs["make:slow"] and state.runs["make:slow"].running), "a's running task isn't b's", state.runs["make:slow"])
+  check(not list:get("make:build").badge, "no badge on b's build", list:get("make:build").badge)
+  check(t:find(ID, function(el)
+    return el.t == "text" and plain(el.text) == "Not run yet"
+  end), "b's build says it hasn't run", t:tree(ID))
+  eq(#vim.diagnostic.get(nil, { namespace = tns }), 0, "a's problems went")
+  eq(state.last, nil, "run again doesn't point at a's run")
+  -- a's slow task carries on, and is there again back in a.
+  t:wait(function()
+    return #vim.tbl_filter(function(r)
+      return r.finished
+    end, state.away) == 1
+  end, 5000)
+  check(not (state.runs["make:slow"] and state.runs["make:slow"].finished), "its end isn't b's", state.runs["make:slow"])
+  vim.cmd.cd(a)
+  t:flush()
+  check(state.runs["make:slow"] and state.runs["make:slow"].finished, "a's slow task's run is back with a")
+  eq(t:log(state.runs["make:slow"].log)[3], "slow done", "with its log")
+  vim.fn.delete(a, "rf")
+  vim.fn.delete(b, "rf")
+end
+
 -- No tasks at all.
 vim.cmd.cd(empty)
 panel.setup({ tasks = {} })

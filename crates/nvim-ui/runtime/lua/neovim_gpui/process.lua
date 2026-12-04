@@ -413,7 +413,8 @@ finish = function(job)
       status, text = verdict.status, verdict.text or text
     end
     if not (status == "success" or status == "failed" or status == "cancel") then
-      status = job.stopped and "cancel" or (res.code == 0 and "success" or "failed")
+      -- Killed by a signal is a failure, though libuv says code 0 (#361).
+      status = job.stopped and "cancel" or ((res.code == 0 and (res.signal or 0) == 0) and "success" or "failed")
     end
     job.task:done(status, text)
   end

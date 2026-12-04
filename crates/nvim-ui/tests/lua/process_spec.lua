@@ -497,6 +497,11 @@ test("a progress item that cancels it, and ends with how it went", function()
   vim.wait(50)
   eq(t:progress("Failing")[1].status, "failed")
   eq(t:progress("Passing")[1].status, "success")
+  -- Killed by a signal: libuv says code 0, but it failed (#361).
+  local res = gui.run({ "sh", "-c", "kill -SEGV $$" }, { task = { title = "Crashing", notify = false } }):wait(3000)
+  eq({ res.code, res.signal }, { 0, 11 }, "code 0 and the signal")
+  vim.wait(50)
+  eq(t:progress("Crashing")[1].status, "failed")
   -- Or by on_exit, for a program that exits 0 when it failed.
   gui.run({ "sh", "-c", "echo 'wrong answer'" }, {
     task = { title = "Wrong", notify = false },

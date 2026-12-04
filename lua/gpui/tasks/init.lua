@@ -54,7 +54,8 @@ local state = {
   skipped = {},
   selected = nil, -- task id
   last = nil, -- id of the task last started
-  runs = {}, -- id -> run state
+  runs = {}, -- id -> run state (of tasks in root)
+  away = {}, -- runs going on in a folder left with :cd, till it's back (#362)
   diag_bufs = {}, -- bufs we set diagnostics in
   stale = true,
   failed_unseen = nil, -- id of a task that failed while the panel was hidden
@@ -132,6 +133,9 @@ local function run_state(id)
     r = {
       log = gui.log_model({ max_lines = config.max_lines, cwd = task and task.cwd or state.root }),
       items = {},
+      -- Task ids don't say which folder: a same-named task elsewhere is
+      -- another task (#362).
+      root = state.root,
     }
     state.runs[id] = r
   end
@@ -188,6 +192,12 @@ local function publish_now()
   state.diag_bufs = now_bufs
 end
 
+-- Whether a run that ended passed: exit code 0, and not killed by a signal
+-- (libuv reports code 0 for one, #361).
+local function passed(r)
+  return r.code == 0 and (r.signal or 0) == 0
+end
+
 local function counts(r)
   local e, w = 0, 0
   for _, d in ipairs(r.items or {}) do
@@ -227,12 +237,15 @@ local function result_badge(r)
   end
   if r.stopped then
     out[#out + 1] = { icon = "circle-stop", hl = "gui.muted", tooltip = "Stopped" }
-  elseif r.code == 0 and w > 0 then
+  elseif passed(r) and w > 0 then
     out[#out + 1] = { icon = "triangle-alert", hl = "gui.warn", tooltip = "Passed with warnings" }
-  elseif r.code == 0 then
+  elseif passed(r) then
     out[#out + 1] = { icon = "circle-check", hl = "gui.ok", tooltip = "Passed" }
   else
-    out[#out + 1] = { icon = "circle-x", hl = "gui.error", tooltip = r.error and ("Couldn't start: " .. r.error) or ("Failed with exit code " .. tostring(r.code)) }
+    local why = r.error and ("Couldn't start: " .. r.error)
+      or ((r.signal or 0) ~= 0 and ("Killed by signal " .. r.signal))
+      or ("Failed with exit code " .. tostring(r.code))
+    out[#out + 1] = { icon = "circle-x", hl = "gui.error", tooltip = why }
   end
   return out
 end
@@ -257,11 +270,11 @@ local function status_word(r)
   if r.stopped then
     return "Stopped after " .. dur
   end
-  if r.code == 0 then
-    return "Finished in " .. dur
-  end
   if r.signal and r.signal ~= 0 then
     return ("Killed by signal %d after %s"):format(r.signal, dur)
+  end
+  if r.code == 0 then
+    return "Finished in " .. dur
   end
   return ("Failed in %s (exit code %d)"):format(dur, r.code or -1)
 end
@@ -576,7 +589,8 @@ end
 -- notice: the last run's notification, replaced by the next one's.
 -- restart: a run asked for while this one stops or starts (taken by finish,
 -- dropped when it couldn't start).
-local KEEP = { log = true, notice = true, restart = true }
+-- root: the folder the task is in (see run_state).
+local KEEP = { log = true, notice = true, restart = true, root = true }
 
 -- A run's fields as it starts. Ones it doesn't set yet (job, progress,
 -- error, code, signal, duration, in_terminal) are nil.
@@ -635,15 +649,17 @@ local function finish(r, code, signal)
   -- does for its own logs, not at the next pause.
   r.log:flush()
   publish_now()
-  local task = state.by_id[r.id]
-  local failed = not r.stopped and code ~= 0
+  -- A run in a folder left with :cd: its task here is another one (#362).
+  local here = state.runs[r.id] == r
+  local task = here and state.by_id[r.id] or nil
+  local failed = here and not r.stopped and not passed(r)
   if failed and not (widget and widget.visible) then
     state.failed_unseen = r.id
-  elseif state.failed_unseen == r.id and not failed then
+  elseif here and state.failed_unseen == r.id and not failed then
     state.failed_unseen = nil
   end
   update_row(r.id)
-  if state.selected == r.id then
+  if here and state.selected == r.id then
     errors_model:set(error_items(r))
   end
   render()
@@ -672,7 +688,9 @@ local function finish(r, code, signal)
   if r.restart then
     local args = r.restart
     r.restart = nil
-    start(state.by_id[r.id], args.args)
+    if here then
+      start(state.by_id[r.id], args.args)
+    end
   end
 end
 
@@ -869,10 +887,33 @@ local function refresh()
     end
   end
   state.tasks, state.by_id, state.skipped = uniq, by_id, skipped
-  -- Keep runs of tasks that still exist (and ones still running).
+  -- Keep runs of tasks that still exist (and ones still running). A run
+  -- in another folder (after :cd) goes, and its problems with it; one
+  -- still running carries on out of sight, and is back with its folder.
   for id, r in pairs(state.runs) do
-    if not by_id[id] and not r.running then
+    if r.root ~= root then
       state.runs[id] = nil
+      if r.running then
+        table.insert(state.away, r)
+      end
+      if state.last == id then
+        state.last = nil
+      end
+      if state.failed_unseen == id then
+        state.failed_unseen = nil
+        update_status()
+      end
+    elseif not by_id[id] and not r.running then
+      state.runs[id] = nil
+    end
+  end
+  for i = #state.away, 1, -1 do
+    local r = state.away[i]
+    if r.root == root then
+      table.remove(state.away, i)
+      if not state.runs[r.id] then
+        state.runs[r.id] = r
+      end
     end
   end
   if state.selected and not by_id[state.selected] then
@@ -969,7 +1010,7 @@ local function output_pane()
   local word = status_word(r)
   local word_hl = "gui.muted"
   if r and r.finished and not r.stopped then
-    word_hl = (r.code == 0) and "gui.muted" or "gui.error"
+    word_hl = passed(r) and "gui.muted" or "gui.error"
   end
   local badge
   if e + w > 0 then
