@@ -359,22 +359,71 @@ pub struct Popupmenu {
 /// popup menu grid.
 const MENU_WIN: Handle = Handle(-1);
 
+/// The `PopUp` menu's entries past the menu grid's `rows`, from all of
+/// its `entries` (see [`crate::POPUP_MENU_NOTIFICATION`]), or none if
+/// they aren't the menu on the grid (`:popup` showed another menu): the
+/// rows must start them, separators in the same places and each row
+/// showing its entry's name, or its start when Neovim cut it short.
+fn menu_rest(rows: &[Option<String>], entries: &[String]) -> Vec<Option<String>> {
+    let shows = |row: &Option<String>, entry: &String| match row {
+        None => entry.is_empty(),
+        Some(row) => {
+            // Less its last character, which may be the one that says it
+            // was cut.
+            let start = row.char_indices().last().map_or("", |(i, _)| &row[..i]);
+            !entry.is_empty() && (row == entry || entry.starts_with(start))
+        }
+    };
+    if entries.len() <= rows.len() || !rows.iter().zip(entries).all(|(r, e)| shows(r, e)) {
+        return Vec::new();
+    }
+    entries[rows.len()..]
+        .iter()
+        .map(|e| (!e.is_empty()).then(|| e.clone()))
+        .collect()
+}
+
 /// Neovim's mouse menu (the `PopUp` menu `'mousemodel'` `popup` shows on a
 /// right click, or any menu `:popup` shows). Even with `ext_popupmenu`
 /// Neovim draws it itself, into a float grid that belongs to no window,
 /// and waits for a key or click on it (`pum_show_popupmenu()`): this is
-/// what that grid shows, so a GUI can draw it its own way and answer it
-/// with a click on the grid or `<Esc>`.
+/// what that grid shows, and the entries past it, so a GUI can draw it its
+/// own way and answer it with a click on the grid, keys, or `<Esc>`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MouseMenu {
     pub grid: GridId,
-    /// The entries, one per grid row, in Neovim's order; `None` is a
-    /// separator. Neovim leaves out the entries that are disabled or have
-    /// nothing for the current mode.
+    /// The entries, one per grid row and then those past the grid, in
+    /// Neovim's order; `None` is a separator. Neovim leaves out the entries
+    /// that are disabled or have nothing for the current mode.
     pub items: Vec<Option<String>>,
     /// Different for each menu shown, so a GUI can tell a new one (after a
     /// right click elsewhere, say) from the one it answered.
     pub serial: u64,
+    /// How many of `items` are rows of the grid; the rest are past them,
+    /// where Neovim's menu, which never scrolls, has no room for them (see
+    /// [`crate::POPUP_MENU_NOTIFICATION`]). A click picks an entry on the
+    /// grid; one past it is picked with [`MouseMenu::pick_keys`].
+    pub rows: usize,
+}
+
+impl MouseMenu {
+    /// The input that picks entry `index` when it's past the grid's rows,
+    /// where no click reaches: sent after a mouse move onto the grid's
+    /// first row, which puts Neovim's selection on entry 0, a key down for
+    /// each entry after it up to `index` (Neovim's menu skips separators,
+    /// as `items` has them) and Enter. The keypad's keys, which Neovim's
+    /// menu reads as Down and Enter, so that a mapping of `<Down>` or
+    /// `<CR>` (which the menu's keys go through) doesn't get in the way.
+    pub fn pick_keys(&self, index: usize) -> String {
+        let downs = self
+            .items
+            .iter()
+            .take(index + 1)
+            .skip(1)
+            .filter(|i| i.is_some())
+            .count();
+        "<kDown>".repeat(downs) + "<kEnter>"
+    }
 }
 
 /// A message's text: its highlighted chunks, which only ever grow, and
@@ -682,6 +731,9 @@ pub struct UiState {
     ext_tabline_disabled: bool,
     /// Counts the mouse menus Neovim has shown (see [`UiState::mouse_menu`]).
     mouse_menu_serial: u64,
+    /// The `PopUp` menu's entries Neovim last said it was about to show
+    /// (see [`UiState::set_popup_menu_entries`]).
+    popup_menu_entries: Vec<String>,
     /// Viewport and smooth-scroll state for each window grid.
     pub scroll: HashMap<GridId, WindowScroll>,
     /// Where the windows of a server we reattached to are, from
@@ -1196,6 +1248,13 @@ impl UiState {
             .map_or(row as f32, |s| s.visual_row(row))
     }
 
+    /// The `PopUp` menu's entries, from a
+    /// [`crate::POPUP_MENU_NOTIFICATION`], for the mouse menu to show
+    /// those past its grid's rows.
+    pub fn set_popup_menu_entries(&mut self, entries: Vec<String>) {
+        self.popup_menu_entries = entries;
+    }
+
     /// The mouse menu Neovim is showing, if any (see [`MouseMenu`]).
     pub fn mouse_menu(&self) -> Option<MouseMenu> {
         // Without `ext_popupmenu`, the completion menu is such a grid too.
@@ -1207,17 +1266,20 @@ impl UiState {
             .iter()
             .find(|(_, p)| matches!(p, Placement::Float { win, .. } if *win == MENU_WIN))?;
         let g = self.grids.get(&grid)?;
-        let items = (0..g.height)
+        let mut items: Vec<_> = (0..g.height)
             .map(|r| {
                 let text = g.row_text(r);
                 let text = text.trim();
                 (!text.is_empty()).then(|| text.to_string())
             })
             .collect();
+        let rows = items.len();
+        items.extend(menu_rest(&items, &self.popup_menu_entries));
         Some(MouseMenu {
             grid,
             items,
             serial: self.mouse_menu_serial,
+            rows,
         })
     }
 
@@ -1554,6 +1616,48 @@ impl UiState {
 mod tests {
     use super::*;
     use crate::redraw::GridLineCell;
+
+    fn menu_items(items: &[Option<&str>]) -> Vec<Option<String>> {
+        items.iter().map(|i| i.map(str::to_string)).collect()
+    }
+
+    #[test]
+    fn mouse_menu_rest_follows_its_grid_rows() {
+        let rows = menu_items(&[Some("Inspect"), None, Some("Paste")]);
+        let entries = |e: &[&str]| e.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            menu_rest(&rows, &entries(&["Inspect", "", "Paste", "", "Item1"])),
+            menu_items(&[None, Some("Item1")])
+        );
+        // A name Neovim cut short.
+        let cut = menu_items(&[Some("Insp>"), None, Some("Paste")]);
+        assert_eq!(
+            menu_rest(&cut, &entries(&["Inspector", "", "Paste", "x"])),
+            menu_items(&[Some("x")])
+        );
+        // Everything showed already.
+        assert!(menu_rest(&rows, &entries(&["Inspect", "", "Paste"])).is_empty());
+        // Another menu than `PopUp`.
+        assert!(menu_rest(&rows, &entries(&["Inspect", "Paste", "", "x"])).is_empty());
+        assert!(menu_rest(&rows, &entries(&["Open", "", "Paste", "x"])).is_empty());
+    }
+
+    #[test]
+    fn mouse_menu_pick_keys_step_over_separators() {
+        let menu = |items| MouseMenu {
+            grid: 4,
+            items: menu_items(items),
+            serial: 1,
+            rows: 1,
+        };
+        let m = menu(&[Some("a"), None, Some("b"), Some("c"), None, Some("d")]);
+        // From entry 0, Neovim's Down skips separators.
+        assert_eq!(m.pick_keys(5), "<kDown>".repeat(3) + "<kEnter>");
+        assert_eq!(m.pick_keys(2), "<kDown><kEnter>");
+        // Even when the first entry is a separator.
+        let m = menu(&[None, Some("a"), Some("b")]);
+        assert_eq!(m.pick_keys(2), "<kDown><kDown><kEnter>");
+    }
 
     fn line(grid: GridId, row: u64, col: u64, text: &str) -> RedrawEvent {
         RedrawEvent::GridLine {

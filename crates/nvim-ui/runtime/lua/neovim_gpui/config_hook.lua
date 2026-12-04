@@ -1,4 +1,4 @@
-local chan, method, zoom_method, platform, state_method, view_method, ui_method, runtime, hover_method, shared, plugins_dir, environment, wheel_method, session_method = ...
+local chan, method, zoom_method, platform, state_method, view_method, ui_method, runtime, hover_method, shared, plugins_dir, environment, wheel_method, session_method, popup_menu_method = ...
 vim.g.neovim_gpui_running = 1
 
 -- This runs again on a Neovim it has run on before: `:connect` back to a
@@ -410,6 +410,16 @@ local function on_enter()
   vim.rpcnotify(chan, method, vim.tbl_isempty(config) and vim.empty_dict() or config, plan.off)
   -- The wheel keys the config mapped, for the GUI's scrolling.
   require("neovim_gpui.wheel").setup(chan, wheel_method, group)
+  -- The PopUp menu's entries, as Neovim is about to show it, for the
+  -- entries its grid has no room for (it never scrolls, and answers no
+  -- request while it waits). Added after the config's own MenuPopup
+  -- autocmds, which may enable and disable entries, so it runs after them.
+  vim.api.nvim_create_autocmd("MenuPopup", {
+    group = group,
+    callback = function(args)
+      vim.rpcnotify(chan, popup_menu_method, require("neovim_gpui.popup_menu").entries(args.match))
+    end,
+  })
   wait_for_extensions(plan.off)
 end
 -- A session loaded while Neovim starts (`-S`, or `source Session.vim` at

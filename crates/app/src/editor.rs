@@ -1062,6 +1062,7 @@ impl Editor {
             GuiNotification::Wheel(maps) => self.session.ui.wheel_maps = maps,
             GuiNotification::Zoom(step) => self.zoom(step, cx),
             GuiNotification::SessionLoaded => self.sizing.session_loaded(),
+            GuiNotification::PopupMenu(entries) => self.session.ui.set_popup_menu_entries(entries),
         }
         Flow::Continue
     }
@@ -1111,8 +1112,9 @@ impl Editor {
         (!self.mouse_menu.answered).then_some(menu)
     }
 
-    /// Run a mouse menu entry: a click on its row of Neovim's menu grid,
-    /// which Neovim is waiting for.
+    /// Run a mouse menu entry, which Neovim is waiting for: a click on its
+    /// row of Neovim's menu grid or, for one past the grid's rows (#253),
+    /// the keys that move Neovim's menu to it and pick it.
     fn pick_mouse_menu(&mut self, index: usize) {
         let Some(menu) = self.open_mouse_menu() else {
             return;
@@ -1121,7 +1123,14 @@ impl Editor {
             return;
         }
         self.mouse_menu.answered = true;
-        self.send(|nvim| nvim.send_mouse("left", "press", "", menu.grid, index as u64, 0));
+        if index < menu.rows {
+            self.send(|nvim| nvim.send_mouse("left", "press", "", menu.grid, index as u64, 0));
+        } else {
+            self.send(|nvim| {
+                nvim.send_mouse("move", "", "", menu.grid, 0, 0)?;
+                nvim.send_input(&menu.pick_keys(index))
+            });
+        }
     }
 
     /// Close the mouse menu without running anything. Returns whether it

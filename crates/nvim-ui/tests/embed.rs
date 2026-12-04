@@ -81,6 +81,14 @@ fn drain(
                 let (win, leftcol, max) = nvim_ui::decode_view(&n.params).expect("view params");
                 ui.window_view(win, leftcol, max);
             }
+            Ok(n) if n.method == nvim_ui::POPUP_MENU_NOTIFICATION => {
+                let Ok(nvim_ui::GuiNotification::PopupMenu(entries)) =
+                    nvim_ui::GuiNotification::decode(&n.method, n.params)
+                else {
+                    panic!("popup menu params");
+                };
+                ui.set_popup_menu_entries(entries);
+            }
             Ok(_) => {}
             Err(_) => std::thread::sleep(Duration::from_millis(2)),
         }
@@ -1191,6 +1199,108 @@ fn mouse_menu_is_read_from_its_grid_and_answered_with_a_click() {
     assert_ne!(ui.mouse_menu().unwrap().serial, menu.serial);
     nvim.send_input("<Esc>").unwrap();
     pump(&mut ui, &|ui| ui.mouse_menu().is_none());
+}
+
+/// A `PopUp` menu longer than the screen (#253): Neovim's grid shows only
+/// its first entries and never scrolls, so the config hook sends them all
+/// as Neovim is about to show it, and one past the grid is picked with a
+/// move onto the grid and keys, past mappings of the keys Neovim's menu
+/// reads. A short menu has nothing past its grid.
+#[test]
+fn long_mouse_menu_entries_past_the_grid_can_be_picked() {
+    let Some((nvim, rx)) = spawn() else { return };
+    let info = block_on(nvim.get_api_info()).expect("api info");
+    block_on(nvim.install_config_hook(info.channel_id)).expect("hook");
+    block_on(nvim.ui_attach(60, 15, &UiOptions::default())).expect("ui_attach");
+    let mut ui = nvim_ui::ui::UiState::new();
+    let mut pending = Vec::new();
+    let mut pump = |ui: &mut nvim_ui::ui::UiState, done: &dyn Fn(&nvim_ui::ui::UiState) -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
+            drain(&rx, ui, &mut pending, 20);
+            if done(ui) {
+                return;
+            }
+        }
+        panic!("timed out; mouse menu: {:?}", ui.mouse_menu());
+    };
+    pump(&mut ui, &|ui| ui.grids.contains_key(&2));
+    block_on(nvim.command("set mousemodel=popup_setpos")).expect("mousemodel");
+    let picked = || {
+        let v = block_on(nvim.exec_lua("return vim.g.picked", Vec::new())).expect("picked");
+        v.as_str().map(str::to_string)
+    };
+
+    // The default menu fits.
+    nvim.send_mouse("right", "press", "", 2, 3, 5).unwrap();
+    pump(&mut ui, &|ui| {
+        ui.mouse_menu().is_some_and(|m| m.items.len() > 3)
+    });
+    let menu = ui.mouse_menu().unwrap();
+    assert_eq!(menu.rows, menu.items.len());
+    nvim.send_input("<Esc>").unwrap();
+    pump(&mut ui, &|ui| ui.mouse_menu().is_none());
+
+    block_on(nvim.command(
+        "for i in range(1, 60) | exe 'amenu PopUp.Item'.i.' :let g:picked = \"'.i.'\"<CR>' | endfor",
+    ))
+    .expect("amenu");
+    block_on(nvim.command("amenu disable PopUp.Item2")).expect("disable");
+    block_on(nvim.command("amenu PopUp.-sep60- <Nop>")).expect("separator");
+    block_on(nvim.command("amenu PopUp.Last :let g:picked = 'last'<CR>")).expect("last");
+    // Mapped as a user might: the picking keys must get past these.
+    for map in [
+        "nnoremap <CR> <Nop>",
+        "nnoremap <Down> <Nop>",
+        "nnoremap j <Nop>",
+    ] {
+        block_on(nvim.command(map)).expect("map");
+    }
+
+    macro_rules! open {
+        () => {{
+            nvim.send_mouse("right", "press", "", 2, 3, 5).unwrap();
+            pump(&mut ui, &|ui| {
+                ui.mouse_menu().is_some_and(|m| m.items.len() > 3)
+            });
+            ui.mouse_menu().unwrap()
+        }};
+    }
+    macro_rules! pick {
+        ($menu:expr, $index:expr) => {{
+            nvim.send_mouse("move", "", "", $menu.grid, 0, 0).unwrap();
+            nvim.send_input(&$menu.pick_keys($index)).unwrap();
+            pump(&mut ui, &|ui| ui.mouse_menu().is_none());
+        }};
+    }
+
+    let menu = open!();
+    assert!(menu.rows < 15, "{:?}", menu.items);
+    let names: Vec<_> = menu.items.iter().map(|i| i.as_deref()).collect();
+    assert_eq!(names.len(), 6 + 59 + 2, "{names:?}");
+    assert_eq!(names[6], Some("Item1"));
+    assert_eq!(names[7], Some("Item3"), "disabled entries are left out");
+    assert_eq!(names[names.len() - 2], None);
+    assert_eq!(names[names.len() - 1], Some("Last"));
+
+    // The last entry, as End and Enter pick it.
+    pick!(menu, menu.items.len() - 1);
+    assert_eq!(picked().as_deref(), Some("last"));
+
+    // The first one past the grid.
+    let menu = open!();
+    let item = menu.items[menu.rows].clone().unwrap();
+    pick!(menu, menu.rows);
+    assert_eq!(picked().map(|n| format!("Item{n}")), Some(item));
+
+    // One on the grid is still a click on its row.
+    let menu = open!();
+    let row = menu.rows - 1;
+    let item = menu.items[row].clone().unwrap();
+    nvim.send_mouse("left", "press", "", menu.grid, row as u64, 0)
+        .unwrap();
+    pump(&mut ui, &|ui| ui.mouse_menu().is_none());
+    assert_eq!(picked().map(|n| format!("Item{n}")), Some(item));
 }
 
 /// The mouse's back and forward buttons, as the app sends them (#194),
