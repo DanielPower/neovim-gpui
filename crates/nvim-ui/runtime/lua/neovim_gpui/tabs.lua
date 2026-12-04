@@ -658,7 +658,8 @@ end
 
 -- Take `buf` out of `win`'s list. If the window was showing it, show the
 -- tab used before it; with no tabs left, close the window (or, if it's the
--- last one, show an empty buffer).
+-- last editor split in its tab page, close the tab page, or in the last tab
+-- page show an empty buffer).
 local function remove(win, buf)
   local l = M.list(win)
   local i = index_of(l, buf)
@@ -687,8 +688,20 @@ local function remove(win, buf)
     api.nvim_win_set_buf(win, next_buf)
     return
   end
-  local splits = vim.tbl_filter(is_split, api.nvim_tabpage_list_wins(api.nvim_win_get_tabpage(win)))
-  if #splits > 1 then
+  -- Only editor splits count: closing the last one beside a side panel or
+  -- the quickfix list would leave that filling the screen.
+  local editors = vim.tbl_filter(function(w)
+    if w == win then
+      return true
+    end
+    if not is_split(w) then
+      return false
+    end
+    local b = api.nvim_win_get_buf(w)
+    local bt = vim.bo[b].buftype
+    return bt ~= "quickfix" and bt ~= "prompt" and not sidebar(b, w)
+  end, api.nvim_tabpage_list_wins(api.nvim_win_get_tabpage(win)))
+  if #editors > 1 then
     api.nvim_win_close(win, true)
   elseif #api.nvim_list_tabpages() > 1 then
     vim.cmd("tabclose " .. api.nvim_tabpage_get_number(api.nvim_win_get_tabpage(win)))
@@ -712,9 +725,10 @@ local function drop_if_unused(buf, force)
 end
 
 --- Close the tab of `buf` (default: the current buffer) in `win` (default:
---- the current window). Unsaved changes to a buffer no other tab shows ask
---- whether to save first, and so does a terminal running something: a
---- shell with a program running in it, or a program that hasn't exited.
+--- the current window). When closing it deletes the buffer (no other tab
+--- shows it, and tabs_close isn't "hide"), unsaved changes ask whether to
+--- save first, and so does a terminal running something: a shell with a
+--- program running in it, or a program that hasn't exited.
 function M.close(buf, win)
   win = win or api.nvim_get_current_win()
   buf = buf or api.nvim_win_get_buf(win)
@@ -724,7 +738,10 @@ function M.close(buf, win)
     schedule_sync()
   end
   local bt = vim.bo[buf].buftype
-  if vim.bo[buf].modified and (bt == "" or bt == "acwrite") and not listed_elsewhere(buf, win) then
+  -- Only when closing the tab deletes the buffer: a hidden one keeps its
+  -- changes, so there's nothing to ask.
+  local deletes = config().tabs_close ~= "hide" and not listed_elsewhere(buf, win)
+  if vim.bo[buf].modified and (bt == "" or bt == "acwrite") and deletes then
     local name = title(buf)
     -- The same dialog as closing the window with unsaved changes (Neovim's
     -- confirm(), drawn as the command palette with its keys as hints).
@@ -760,8 +777,7 @@ function M.close(buf, win)
       end
     end)
   elseif bt == "terminal" then
-    -- Only when closing the tab deletes the buffer.
-    if config().tabs_close == "hide" or listed_elsewhere(buf, win) then
+    if not deletes then
       return finish(true)
     end
     require("neovim_gpui").confirm_stop_terminal(buf, function()
