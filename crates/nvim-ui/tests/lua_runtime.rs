@@ -3723,23 +3723,89 @@ fn open_folder_asks_the_gui_or_opens_the_folder_given() {
     let completions = gui.lua("return vim.fn.getcompletion('Gpui folder su', 'cmdline')");
     assert_eq!(completions, Value::Array(vec!["sub dir/".into()]));
 
-    // No picker on this system: the quick pick asks for the path instead.
-    gui.call("_open_folder_failed", vec!["no portal".into()]);
-    let mut spec = None;
-    gui.ops_until(|ops| {
-        spec = ops.iter().find_map(|op| match op {
-            Op::Picker(p) => Some(p.clone()),
-            _ => None,
-        });
-        spec.is_some()
-    });
-    let spec = spec.unwrap();
-    assert!(spec.input);
-    assert_eq!(spec.prompt.as_deref(), Some("Open folder"));
-    gui.call("_picked", vec![spec.id.into(), "sub dir".into()]);
+    // No picker on this system: Neovim's own prompt asks for the path, so
+    // Tab completes folders (#306). It starts at the current folder.
+    // Scheduled: the prompt waits for keys, and so would this call.
+    gui.lua("vim.schedule(function() require('neovim_gpui')._open_folder_failed('no portal') end)");
+    // The editor gets the keyboard before the prompt waits for it, in case
+    // a panel had it.
+    gui.ops_until(|ops| ops.iter().any(|op| matches!(op, Op::FocusEditor)));
+    wait_for_prompt(&gui);
+    // The prompt ends with ": ", or it runs into the default on the
+    // command line.
+    assert_eq!(
+        gui.lua("return vim.fn.getcmdprompt()"),
+        Value::from("Open folder: ")
+    );
+    block_on(gui.nvim.input("su<Tab><CR>")).expect("input");
     let ops = gui.ops_until(|ops| new_window(ops).is_some()).concat();
+    assert!(!ops.iter().any(|op| matches!(op, Op::Picker(_))));
     assert_eq!(new_window(&ops), Some(Some(sub.display().to_string())));
     std::fs::remove_dir_all(&dir).ok();
+}
+
+/// vim.ui.input() with completion is Neovim's own prompt, where Tab
+/// completes (#306); without, it's the quick pick. Save as, when closing
+/// the tab of an unnamed buffer, completes files.
+#[test]
+fn ui_input_with_completion_is_neovims_own_prompt() {
+    let Some(gui) = start() else { return };
+    let dir = temp_dir().join(format!("gpui-input-completion-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("notes")).unwrap();
+    let dir = dir.canonicalize().unwrap();
+    gui.lua(&format!("vim.fn.chdir('{}')", dir.display()));
+
+    // Scheduled: the prompt waits for keys, and so would this call.
+    gui.lua(
+        "vim.schedule(function() vim.ui.input({ prompt = 'Path: ', completion = 'file' }, function(s) vim.g.answer = s end) end)",
+    );
+    wait_for_prompt(&gui);
+    block_on(gui.nvim.input("no<Tab>a.txt<CR>")).expect("input");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while gui.lua("return vim.g.answer") != Value::from("notes/a.txt") {
+        assert!(
+            Instant::now() < deadline,
+            "answer: {}",
+            gui.lua("return vim.g.answer")
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    // Without completion: the quick pick, as before.
+    gui.lua("vim.ui.input({ prompt = 'Name: ' }, function(s) vim.g.answer = s end)");
+    let spec = next_picker(&gui);
+    assert!(spec.input);
+    gui.call("_picked", vec![spec.id.into(), "x".into()]);
+    assert_eq!(gui.lua("return vim.g.answer"), Value::from("x"));
+
+    // Save as: Save in the dialog, then a file name completed with Tab.
+    gui.lua("vim.cmd('enew') vim.api.nvim_buf_set_lines(0, 0, -1, false, { 'hello' })");
+    gui.lua("require('neovim_gpui.tabs').close()");
+    wait_for_prompt(&gui);
+    block_on(gui.nvim.input("S")).expect("save");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while gui.lua("return vim.fn.getcmdprompt()") != Value::from("Save as: ") {
+        assert!(Instant::now() < deadline, "no Save as prompt");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    block_on(gui.nvim.input("no<Tab>b.txt<CR>")).expect("name");
+    let saved = dir.join("notes/b.txt");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !saved.exists() {
+        assert!(Instant::now() < deadline, "not saved");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Wait until Neovim asks for something (a prompt from a scheduled
+/// callback): keys sent before then would run as Normal mode commands.
+fn wait_for_prompt(gui: &Gui) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while gui.lua("return vim.api.nvim_get_mode().mode") == Value::from("n") {
+        assert!(Instant::now() < deadline, "no prompt");
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 /// The quick pick a batch of ops showed, once one has.
