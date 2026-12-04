@@ -24,8 +24,8 @@ jobs:
       fail-fast: false
       matrix:
         # macOS runners are scarce: pull requests and pushes to main run Linux
-        # only. The daily release builds and starts macOS, so it is the macOS
-        # check; run this workflow by hand to check a branch on macOS.
+        # only. The daily release builds, starts and tests macOS, so it is the
+        # macOS check; run this workflow by hand to check a branch on macOS.
         os: ${{ github.event_name == 'workflow_dispatch' && fromJSON('["ubuntu-latest", "macos-latest"]') || fromJSON('["ubuntu-latest"]') }}
     runs-on: ${{ matrix.os }}
     steps:
