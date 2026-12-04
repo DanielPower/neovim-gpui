@@ -23,7 +23,10 @@ B.__index = B
 ---   on_line(line): each whole line. Returning true stops the push it came
 ---     from: the rest of that chunk is dropped (gui.run's job stopped).
 ---   on_partial(piece, buf): after a push that leaves a line unfinished,
----     with what that push added to it; buf:partial() has the line so far.
+---     with the part of the chunk after its last newline; buf:partial()
+---     has the line so far. Past max the piece is still passed though it
+---     isn't kept, so pieces shown as they come can add up to more than
+---     partial() holds.
 ---   max: bytes at which a line is cut (nil: no cap).
 function B.new(opts)
   opts = opts or {}
