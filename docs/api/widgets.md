@@ -78,12 +78,15 @@ window is (`:help neovim-gpui-panel-modes`). In Insert mode a text field
 has the keyboard and keys type into it; in Normal mode the keyboard is on
 one of the widget's stops, and keys are the widget's.
 Esc in a field goes to Normal mode on it; `i`, `a`, `I`, `A`, `cc`, `S`,
-`c` and a motion (`cw`, `c$`) or Enter there go back to Insert mode; `j`
-and `k` (and Tab and Shift+Tab, off the rows) move between the stops, top
-to bottom; and Esc in Normal mode goes back to the editor. Tab and
-Shift+Tab in a one-line field go to Normal mode on the next or previous
-stop, as `j` and `k` from it would (nothing, with none that way); a
-multiline field doesn't take them.
+`c` and a motion (`cw`, `c$`) or Enter there go back to Insert mode;
+`h`, `j`, `k` and `l` move to the nearest stop that way as they're laid
+out (`j` below, `k` above, `h` and `l` on the same row; on a field `h`
+and `l` move in the text first, leaving it at the start or end of the
+line; on a list's rows `j` and `k` move by row); Tab and Shift+Tab (off
+the rows) move between the stops in order, top to bottom; and Esc in
+Normal mode goes back to the editor. Tab and Shift+Tab in a one-line
+field go to Normal mode on the next or previous stop (nothing, with none
+that way); a multiline field doesn't take them.
 
 `:` in Normal mode (Ctrl+O `:` from Insert mode) opens Neovim's command
 line with the keyboard. When its command has run (and anything it asks,

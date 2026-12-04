@@ -174,6 +174,7 @@ pub fn tabs(t: Tabs, ctx: &Ctx, path: &str) -> AnyElement {
         .min_h_0()
         .min_w_0()
         .children(body_children);
+    let body = crate::elements::note_places(body, ctx, path, t.body.children.iter().enumerate());
 
     let fire = |handler: Option<HandlerId>, key: &str| {
         let host = ctx.entity.clone();
@@ -461,6 +462,7 @@ pub fn split(s: Split, ctx: &Ctx, path: &str) -> AnyElement {
         d.style().flex_basis = Some(px(0.).into());
         if let Some(child) = s.body.children.get(i) {
             d = d.child(element(child, ctx, &format!("{path}.{i}")));
+            d = crate::elements::note_places(d, ctx, path, std::iter::once((i, child)));
         }
         d
     };

@@ -708,6 +708,12 @@ pub fn element(el: &Element, ctx: &Ctx, path: &str) -> AnyElement {
                     })
                     .collect();
                 let d = surface(container(c, row), c.surface.as_deref(), chrome).children(children);
+                // A scrolling column's children are where its handle says.
+                let d = if scrolls {
+                    d
+                } else {
+                    note_places(d, ctx, path, c.children.iter().enumerate())
+                };
                 match handle {
                     Some(handle) => {
                         let d = d.id(SharedString::from(id)).overflow_y_scroll();
@@ -1293,7 +1299,12 @@ fn section(
             .map(|(i, c)| element(c, ctx, &format!("{path}.{i}")))
             .collect();
         out = out
-            .child(container(body, false).flex_1().min_h_0().children(children))
+            .child(note_places(
+                container(body, false).flex_1().min_h_0().children(children),
+                ctx,
+                path,
+                body.children.iter().enumerate(),
+            ))
             .when(body.grow, |d| d.flex_1().min_h_0());
     } else {
         out = out.flex_none();
@@ -1357,6 +1368,37 @@ fn keyboard_entry(el: AnyElement, chrome: Chrome) -> AnyElement {
         )
         .child(el)
         .into_any_element()
+}
+
+/// While the dock has the keyboard, note where each of a container's
+/// children that's a stop is drawn, by its path (`{path}.{i}`), for hjkl,
+/// which go by the layout (#376). Every container that can hold a stop
+/// (a column or row, a section's body, tabs, a split) calls it, but not a
+/// scrolling column, whose handle has where its children are.
+pub fn note_places<'e>(
+    d: gpui::Div,
+    ctx: &Ctx,
+    path: &str,
+    children: impl Iterator<Item = (usize, &'e Element)>,
+) -> gpui::Div {
+    if !ctx.state.borrow().focused {
+        return d;
+    }
+    let paths: Vec<Option<String>> = children
+        .map(|(i, child)| crate::dock::stop_kind(child).then(|| format!("{path}.{i}")))
+        .collect();
+    if paths.iter().all(Option::is_none) {
+        return d;
+    }
+    let state = ctx.state.clone();
+    d.on_children_prepainted(move |bounds, _, _| {
+        let mut state = state.borrow_mut();
+        for (path, bounds) in paths.iter().zip(bounds) {
+            if let Some(path) = path {
+                state.place_bounds.insert(path.clone(), bounds);
+            }
+        }
+    })
 }
 
 /// Whether the keyboard is on the stop at `path` (Normal mode on a

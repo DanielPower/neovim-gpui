@@ -6,8 +6,11 @@
 //! select, or an entry of a scrolling column (the Agent panel's messages).
 //! Esc in a field goes to Normal mode on that field; `i`, `a`, `I`, `A`,
 //! `cc`, `S`, `c` and a motion or Enter there go back to Insert; Enter or
-//! Space on a toggle presses it; j/k (and Tab, Shift+Tab off the rows) move
-//! between the stops in tree order; `/` goes to the main field (the
+//! Space on a toggle presses it; h/j/k/l (and the arrows) move to the
+//! nearest stop on that side as the stops are laid out ([`nearest`]), and
+//! Tab, Shift+Tab off the rows step through them in tree order; on a field
+//! h and l move in its text and leave it only at the start or end of the
+//! line; `/` goes to the main field (the
 //! `autofocus` one) in Insert mode. Row actions act only on the rows, and
 //! on a field a typed character is Vim's, not a button's. In Insert mode only Vim's Insert-mode keys act, Ctrl+O runs
 //! one Normal-mode key, Tab and Shift+Tab in a one-line field go to Normal
@@ -96,7 +99,7 @@ pub enum Want {
     List,
 }
 
-/// One place j and k move between, in tree order.
+/// One place hjkl and Tab move between.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Place {
     /// A text field, by [`input_name`].
@@ -123,8 +126,8 @@ pub(super) enum FieldAction {
     Change,
     /// Any other key after `c`: nothing.
     Cancel,
-    /// To the next (`true`) or previous stop.
-    Step(bool),
+    /// To another stop.
+    Step(Move),
     /// A motion in the text, or not the field's key.
     Motion,
 }
@@ -138,8 +141,8 @@ pub(super) fn field_action(lhs: &str, pending: Pending) -> FieldAction {
             _ => FieldAction::Cancel,
         };
     }
-    if let Some(down) = step_key(lhs) {
-        return FieldAction::Step(down);
+    if let Some(to) = step_key(lhs).filter(|m| !m.sideways()) {
+        return FieldAction::Step(to);
     }
     match lhs {
         "i" | "<CR>" => FieldAction::Insert(None),
@@ -185,15 +188,15 @@ pub(super) enum StopAction {
     /// Press the toggle, tick the checkbox, choose in the select (or
     /// open or close a section entry).
     Activate,
-    /// To the next (`true`) or previous stop.
-    Step(bool),
+    /// To another stop.
+    Step(Move),
     /// Not the stop's key.
     Pass,
 }
 
 pub(super) fn stop_action(lhs: &str) -> StopAction {
     match (step_key(lhs), lhs) {
-        (Some(down), _) => StopAction::Step(down),
+        (Some(to), _) => StopAction::Step(to),
         (None, "<CR>" | "<Space>") => StopAction::Activate,
         _ => StopAction::Pass,
     }
@@ -209,12 +212,145 @@ pub(super) fn tab_step(lhs: &str) -> Option<bool> {
     }
 }
 
-/// j and k (and the arrows, and Tab and Shift+Tab): down (`true`) or up.
-fn step_key(lhs: &str) -> Option<bool> {
-    match lhs {
-        "j" | "<Down>" | "<Tab>" => Some(true),
-        "k" | "<Up>" | "<S-Tab>" => Some(false),
-        _ => None,
+/// A way to move from one stop to another.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Move {
+    /// Tab (`true`) or Shift+Tab: the next or previous stop in tree order.
+    Tab(bool),
+    /// h, j, k, l and the arrows: the nearest stop that way, as laid out.
+    Dir(Dir),
+}
+
+impl Move {
+    /// Whether it's h or l (or Left, Right), which a field's text and a
+    /// tree's rows take first.
+    pub(super) fn sideways(self) -> bool {
+        matches!(self, Move::Dir(Dir::Left | Dir::Right))
+    }
+
+    /// Whether it goes down or on (onto a list's first row) rather than up
+    /// or back (its last).
+    pub(super) fn forward(self) -> bool {
+        !matches!(self, Move::Tab(false) | Move::Dir(Dir::Up))
+    }
+}
+
+/// A direction for hjkl.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Dir {
+    Left,
+    Down,
+    Up,
+    Right,
+}
+
+/// h, j, k and l (and the arrows), and Tab and Shift+Tab.
+pub(super) fn step_key(lhs: &str) -> Option<Move> {
+    Some(match lhs {
+        "h" | "<Left>" => Move::Dir(Dir::Left),
+        "j" | "<Down>" => Move::Dir(Dir::Down),
+        "k" | "<Up>" => Move::Dir(Dir::Up),
+        "l" | "<Right>" => Move::Dir(Dir::Right),
+        "<Tab>" => Move::Tab(true),
+        "<S-Tab>" => Move::Tab(false),
+        _ => return None,
+    })
+}
+
+/// How far two edges may overlap and still count as one beside the other:
+/// borders that touch, a row whose items differ in height by a pixel.
+const SLACK: f32 = 4.;
+
+/// The stop hjkl go to from `from` (where the current stop is drawn), as
+/// an index into `places` (where each candidate is drawn), or `None` when
+/// there's nothing that way (#376).
+///
+/// For j: the candidates are the stops wholly below the current one, their
+/// top at or under its bottom (less [`SLACK`]). The *next row* is the
+/// nearest of them (the smallest top) and every other one whose top is
+/// above that one's middle, so a tall neighbour (a list beside a column of
+/// buttons) can't pull in what's further down. In that row, j goes to the
+/// one overlapping the current stop's width the most; with none
+/// overlapping, the one horizontally nearest; on a tie, the leftmost.
+/// k is the same upwards.
+///
+/// For l: the candidates are the stops on the same row (overlapping the
+/// current stop's height) wholly to its right, their left at or past its
+/// right (less [`SLACK`]). The *next column* is the nearest of them and
+/// every other one whose left is before that one's middle; in it, l goes
+/// to the one overlapping the current stop's height the most, on a tie the
+/// topmost. h is the same leftwards. Either way, a tall or wide stop only
+/// counts where it starts, so it doesn't trap the keyboard.
+pub(super) fn nearest(from: Rect, dir: Dir, places: &[Rect]) -> Option<usize> {
+    // Turn the layout so the move is "down": `t` and `b` are along the
+    // move, `l` and `r` across it.
+    let turn = |r: &Rect| match dir {
+        Dir::Down => *r,
+        Dir::Up => Rect {
+            t: -r.b,
+            b: -r.t,
+            l: r.l,
+            r: r.r,
+        },
+        Dir::Right => Rect {
+            t: r.l,
+            b: r.r,
+            l: r.t,
+            r: r.b,
+        },
+        Dir::Left => Rect {
+            t: -r.r,
+            b: -r.l,
+            l: r.t,
+            r: r.b,
+        },
+    };
+    let from = turn(&from);
+    let sideways = matches!(dir, Dir::Left | Dir::Right);
+    let across = |r: &Rect| (r.r.min(from.r) - r.l.max(from.l)).max(0.);
+    let miss = |r: &Rect| (r.l - from.r).max(from.l - r.r).max(0.);
+    let candidates: Vec<(usize, Rect)> = places
+        .iter()
+        .map(turn)
+        .enumerate()
+        .filter(|(_, r)| r.t >= from.b - SLACK)
+        // h and l stay on the row.
+        .filter(|(_, r)| !sideways || across(r) > 0.)
+        .collect();
+    let first = candidates
+        .iter()
+        .map(|(_, r)| r)
+        .min_by(|a, b| a.t.total_cmp(&b.t))?;
+    let middle = (first.t + first.b) / 2.;
+    candidates
+        .iter()
+        .filter(|(_, r)| r.t <= first.t || r.t < middle)
+        .min_by(|(_, a), (_, b)| {
+            across(b)
+                .total_cmp(&across(a))
+                .then(miss(a).total_cmp(&miss(b)))
+                .then(a.l.total_cmp(&b.l))
+        })
+        .map(|(i, _)| *i)
+}
+
+/// Where a stop is drawn: its left, top, right and bottom edges.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Rect {
+    pub l: f32,
+    pub t: f32,
+    pub r: f32,
+    pub b: f32,
+}
+
+impl From<gpui::Bounds<gpui::Pixels>> for Rect {
+    fn from(b: gpui::Bounds<gpui::Pixels>) -> Self {
+        Rect {
+            l: b.left().into(),
+            t: b.top().into(),
+            r: b.right().into(),
+            b: b.bottom().into(),
+        }
     }
 }
 
@@ -239,20 +375,32 @@ pub(super) type Collapsed<'a> = dyn Fn(Option<&str>, &[Span], bool) -> bool + 'a
 /// toggles, checkboxes and selects, and each entry of a scrolling column
 /// that has none of those in it. Plain buttons, a section's actions and a
 /// tab bar's aren't places. `collapsed` says whether a section is shut.
-pub(super) fn tree_places(tree: &Element, widget: &str, collapsed: &Collapsed) -> Vec<Place> {
+/// Each comes with its element's path, which the dock notes where it's
+/// drawn by.
+pub(super) fn tree_places(
+    tree: &Element,
+    widget: &str,
+    collapsed: &Collapsed,
+) -> Vec<(String, Place)> {
     let mut out = Vec::new();
     walk(tree, "root", widget, collapsed, &mut out);
     out
 }
 
-fn walk(el: &Element, path: &str, widget: &str, collapsed: &Collapsed, out: &mut Vec<Place>) {
-    let children = |out: &mut Vec<Place>, list: &[Element], entries: bool| {
+fn walk(
+    el: &Element,
+    path: &str,
+    widget: &str,
+    collapsed: &Collapsed,
+    out: &mut Vec<(String, Place)>,
+) {
+    let children = |out: &mut Vec<(String, Place)>, list: &[Element], entries: bool| {
         for (i, child) in list.iter().enumerate() {
             let path = format!("{path}.{i}");
             let mut inner = Vec::new();
             walk(child, &path, widget, collapsed, &mut inner);
             if entries && inner.is_empty() && !matches!(child, Element::Spacer | Element::Divider) {
-                out.push(Place::Entry(path));
+                out.push((path.clone(), Place::Entry(path)));
             } else {
                 out.extend(inner);
             }
@@ -275,8 +423,10 @@ fn walk(el: &Element, path: &str, widget: &str, collapsed: &Collapsed, out: &mut
         Element::Tabs { body, .. } | Element::Split { body, .. } => {
             children(out, &body.children, false)
         }
-        Element::Input { key, .. } => out.push(Place::Field(input_name(widget, key))),
-        Element::List { model, .. } => out.push(Place::List(*model)),
+        Element::Input { key, .. } => {
+            out.push((path.to_string(), Place::Field(input_name(widget, key))))
+        }
+        Element::List { model, .. } => out.push((path.to_string(), Place::List(*model))),
         Element::Button {
             toggle: true,
             on_click: Some(_),
@@ -287,15 +437,34 @@ fn walk(el: &Element, path: &str, widget: &str, collapsed: &Collapsed, out: &mut
             on_change: Some(_),
             disabled: false,
             ..
-        } => out.push(Place::Control(path.to_string())),
+        } => out.push((path.to_string(), Place::Control(path.to_string()))),
         Element::Select {
             on_change: Some(_),
             disabled: false,
             items,
             ..
-        } if !items.is_empty() => out.push(Place::Control(path.to_string())),
+        } if !items.is_empty() => out.push((path.to_string(), Place::Control(path.to_string()))),
         _ => {}
     }
+    // A leaf stop is of a kind the dock notes the bounds of, for hjkl.
+    debug_assert!(
+        out.last().is_none_or(|(p, _)| p != path) || stop_kind(el),
+        "{path} is a stop of a kind whose bounds aren't noted"
+    );
+}
+
+/// Whether an element is of a kind that can be a stop (the leaves
+/// [`tree_places`] gives, whatever their state): the dock notes where
+/// these are drawn, for hjkl.
+pub(crate) fn stop_kind(el: &Element) -> bool {
+    matches!(
+        el,
+        Element::Input { .. }
+            | Element::List { .. }
+            | Element::Button { toggle: true, .. }
+            | Element::Checkbox { .. }
+            | Element::Select { .. }
+    )
 }
 
 /// The element at a path [`tree_places`] gave.
@@ -598,15 +767,29 @@ impl DockView {
                 self.enter_insert(name, None, window, cx)
             }
             FieldAction::Cancel => true,
-            // To the stop below or above; with none, they scroll what the
-            // widget shows (the Agent panel's thread, when it's empty).
-            FieldAction::Step(down) => {
-                if !self.step(&Stop::Field(name.to_string()), down, cx) {
+            // To the stop below or above; with none, j and k scroll what
+            // the widget shows (the Agent panel's thread, when it's empty).
+            FieldAction::Step(to) => {
+                if !self.step(&Stop::Field(name.to_string()), to, cx)
+                    && matches!(to, Move::Dir(Dir::Down | Dir::Up))
+                {
                     self.md_key(lhs, pending, cx);
                 }
                 true
             }
-            FieldAction::Motion => field.update(cx, |f, cx| f.normal_motion(lhs, cx)),
+            FieldAction::Motion => {
+                let before = field.read(cx).cursor();
+                let known = field.update(cx, |f, cx| f.normal_motion(lhs, cx));
+                // h and l at the start or end of the line: to the stop on
+                // that side, if there's one (#376), but not on a repeat.
+                if let Some(to) = step_key(lhs).filter(|m| m.sideways())
+                    && !self.repeat
+                    && field.read(cx).cursor() == before
+                {
+                    self.step(&Stop::Field(name.to_string()), to, cx);
+                }
+                known
+            }
         }
     }
 
@@ -617,9 +800,10 @@ impl DockView {
             return false;
         };
         match stop_action(lhs) {
-            StopAction::Step(down) => {
-                // The last entry has nothing under it: stay.
-                self.step(stop, down, cx);
+            StopAction::Step(to) => {
+                // Nothing that way (the last entry has nothing under it):
+                // stay.
+                self.step(stop, to, cx);
                 true
             }
             StopAction::Activate => self.activate(path, cx),
@@ -731,9 +915,10 @@ impl DockView {
         true
     }
 
-    /// The stops j and k move between, top to bottom: the fields drawn,
-    /// the lists with rows, and the toggles and entries.
-    fn places(&self, cx: &gpui::App) -> Vec<Place> {
+    /// The stops hjkl and Tab move between, in tree order: the fields
+    /// drawn, the lists with rows, and the toggles and entries, each with
+    /// its element's path.
+    fn places(&self, cx: &gpui::App) -> Vec<(String, Place)> {
         let host = self.host.read(cx);
         let Some(widget) = host.layout.active(self.side) else {
             return Vec::new();
@@ -747,7 +932,7 @@ impl DockView {
             crate::elements::section_collapsed(host, widget, &name, default)
         };
         let mut places = tree_places(tree, widget, &collapsed);
-        places.retain(|p| match p {
+        places.retain(|(_, p)| match p {
             Place::Field(name) => state.inputs.contains_key(name),
             Place::List(model) => {
                 state.lists.iter().any(|l| l.model == *model)
@@ -762,24 +947,85 @@ impl DockView {
         places
     }
 
-    /// j (`forward`) or k off a stop (`from`; `Rows` is off the end of
-    /// the keyboard's list): to the next or previous one. Returns whether
-    /// there was one.
-    pub(super) fn step(&mut self, from: &Stop, forward: bool, cx: &mut Context<Self>) -> bool {
+    /// Off a stop (`from`; `Rows` is off the end of the keyboard's list):
+    /// Tab to the next or previous one in tree order, hjkl to the nearest
+    /// one that way as they're drawn ([`nearest`]). Returns whether there
+    /// was one.
+    pub(super) fn step(&mut self, from: &Stop, to: Move, cx: &mut Context<Self>) -> bool {
         let places = self.places(cx);
-        let from = match from {
-            Stop::Field(name) => Place::Field(name.clone()),
+        let rows = match from {
             Stop::Rows => match self.state.borrow().keyboard_list() {
-                Some(list) => Place::List(list.model),
+                Some(list) => Some(list.model),
                 None => return false,
             },
+            _ => None,
+        };
+        let from = match from {
+            Stop::Field(name) => Place::Field(name.clone()),
+            Stop::Rows => Place::List(rows.unwrap_or_default()),
             Stop::Control(path) => Place::Control(path.clone()),
             Stop::Entry(path) => Place::Entry(path.clone()),
         };
-        match next_place(&places, &from, forward).cloned() {
-            Some(place) => self.go_to(place, forward, cx),
+        let place = match to {
+            Move::Dir(dir) => self.nearest_place(&places, &from, rows, dir, cx),
+            Move::Tab(forward) => {
+                let order: Vec<Place> = places.into_iter().map(|(_, p)| p).collect();
+                next_place(&order, &from, forward).cloned()
+            }
+        };
+        match place {
+            Some(place) => self.go_to(place, to.forward(), cx),
             None => false,
         }
+    }
+
+    /// The place hjkl go to from `from` (on the rows of the list `rows`),
+    /// by where the places were last drawn. Off the rows sideways, from
+    /// the selected row rather than the whole list. A place not drawn
+    /// isn't a candidate; with the current one not drawn, j and k go in
+    /// tree order, and h and l nowhere.
+    fn nearest_place(
+        &self,
+        places: &[(String, Place)],
+        from: &Place,
+        rows: Option<u64>,
+        dir: Dir,
+        cx: &gpui::App,
+    ) -> Option<Place> {
+        let state = self.state.borrow();
+        let widget = self.active_widget(cx)?;
+        let drawn = |path: &str| {
+            let bounds = state.place_bounds.get(path).copied().or_else(|| {
+                // A scrolling column's child: where its handle laid it out,
+                // moved as far as it's scrolled.
+                let (col, ix) = path.rsplit_once('.')?;
+                let handle = state.follow.get(&format!("{widget}:{col}"))?;
+                let b = handle.bounds_for_item(ix.parse().ok()?)?;
+                Some(gpui::Bounds::new(b.origin + handle.offset(), b.size))
+            });
+            bounds.map(Rect::from)
+        };
+        let row = rows
+            .filter(|_| matches!(dir, Dir::Left | Dir::Right))
+            .and_then(|model| state.row_bounds.get(&model).copied().map(Rect::from));
+        let Some(at) = places
+            .iter()
+            .find(|(_, p)| p == from)
+            .and_then(|(path, _)| row.or_else(|| drawn(path)))
+        else {
+            let order: Vec<Place> = places.iter().map(|(_, p)| p.clone()).collect();
+            return match dir {
+                Dir::Down | Dir::Up => next_place(&order, from, dir == Dir::Down).cloned(),
+                Dir::Left | Dir::Right => None,
+            };
+        };
+        let others: Vec<(&Place, Rect)> = places
+            .iter()
+            .filter(|(_, p)| p != from)
+            .filter_map(|(path, p)| Some((p, drawn(path)?)))
+            .collect();
+        let rects: Vec<Rect> = others.iter().map(|(_, r)| *r).collect();
+        nearest(at, dir, &rects).map(|i| others[i].0.clone())
     }
 
     /// j or k with nothing to move in or scroll (a widget of checkboxes,
@@ -792,10 +1038,11 @@ impl DockView {
         } else {
             places.pop()
         };
-        place.is_some_and(|p| self.go_to(p, forward, cx))
+        place.is_some_and(|(_, p)| self.go_to(p, forward, cx))
     }
 
-    /// Normal mode onto a place, j (`forward`) or k having moved there.
+    /// Normal mode onto a place, moving down or on (`forward`, onto a
+    /// list's first row if none is selected) or up or back (its last).
     fn go_to(&mut self, place: Place, forward: bool, cx: &mut Context<Self>) -> bool {
         match place {
             Place::Field(name) => self.set_stop(Stop::Field(name), cx),
@@ -1025,12 +1272,12 @@ impl DockView {
     }
 
     /// Tab (`forward`) or Shift+Tab in a one-line field: Normal mode on
-    /// the next or previous stop, as j and k from the field. With none,
-    /// Insert mode goes on.
+    /// the next or previous stop in tree order, as in Normal mode. With
+    /// none, Insert mode goes on.
     fn tab_out(&mut self, name: &str, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
         // Look before leaving Insert mode: with no stop that way, Tab does
         // nothing, and the field keeps the keyboard.
-        let places = self.places(cx);
+        let places: Vec<Place> = self.places(cx).into_iter().map(|(_, p)| p).collect();
         let Some(place) = next_place(&places, &Place::Field(name.to_string()), forward).cloned()
         else {
             return;
@@ -1307,6 +1554,9 @@ mod tests {
         tree_places(&Element::decode(&tree), "w", &|_, _, default| {
             collapsed || default
         })
+        .into_iter()
+        .map(|(_, p)| p)
+        .collect()
     }
 
     fn field(key: &str) -> Place {
@@ -1328,10 +1578,13 @@ mod tests {
             ("I", Insert(Some(false))),
             ("S", ClearInsert),
             ("c", WaitC),
-            ("j", Step(true)),
-            ("<Down>", Step(true)),
-            ("k", Step(false)),
-            ("<Up>", Step(false)),
+            ("j", Step(Move::Dir(Dir::Down))),
+            ("<Down>", Step(Move::Dir(Dir::Down))),
+            ("k", Step(Move::Dir(Dir::Up))),
+            ("<Up>", Step(Move::Dir(Dir::Up))),
+            // h and l move in the text first (#376).
+            ("h", Motion),
+            ("<Right>", Motion),
             ("w", Motion),
             ("$", Motion),
             ("g", Motion),
@@ -1350,9 +1603,12 @@ mod tests {
         for lhs in ["x", "j", "<Tab>", "i", "<Esc>", "R"] {
             assert_eq!(field_action(lhs, Pending::C), Cancel, "c{lhs}");
         }
-        // Tab and Shift+Tab go to the next or previous stop, as j and k.
-        assert_eq!(field_action("<Tab>", Pending::None), Step(true));
-        assert_eq!(field_action("<S-Tab>", Pending::None), Step(false));
+        // Tab and Shift+Tab go to the next or previous stop in tree order.
+        assert_eq!(field_action("<Tab>", Pending::None), Step(Move::Tab(true)));
+        assert_eq!(
+            field_action("<S-Tab>", Pending::None),
+            Step(Move::Tab(false))
+        );
     }
 
     #[test]
@@ -1389,12 +1645,14 @@ mod tests {
         for (lhs, want) in [
             ("<CR>", Activate),
             ("<Space>", Activate),
-            ("<Tab>", Step(true)),
-            ("<S-Tab>", Step(false)),
-            ("j", Step(true)),
-            ("<Down>", Step(true)),
-            ("k", Step(false)),
-            ("<Up>", Step(false)),
+            ("<Tab>", Step(Move::Tab(true))),
+            ("<S-Tab>", Step(Move::Tab(false))),
+            ("j", Step(Move::Dir(Dir::Down))),
+            ("<Down>", Step(Move::Dir(Dir::Down))),
+            ("k", Step(Move::Dir(Dir::Up))),
+            ("<Up>", Step(Move::Dir(Dir::Up))),
+            ("h", Step(Move::Dir(Dir::Left))),
+            ("<Right>", Step(Move::Dir(Dir::Right))),
             ("<C-d>", Pass),
             ("x", Pass),
         ] {
@@ -1583,6 +1841,109 @@ mod tests {
             [control("root.0.0"), Place::List(9)]
         );
         assert_eq!(places(tree, true), []);
+    }
+
+    fn rect(l: f32, t: f32, r: f32, b: f32) -> Rect {
+        Rect { l, t, r, b }
+    }
+
+    /// Search's top: the query with three toggles to its right, then
+    /// Replace under it (Replace all isn't a stop), then two fields.
+    fn search_layout() -> Vec<Rect> {
+        vec![
+            rect(4., 4., 200., 30.),   // 0 query
+            rect(204., 6., 226., 28.), // 1 match case
+            rect(230., 6., 252., 28.), // 2 whole word
+            rect(256., 6., 278., 28.), // 3 regex
+            rect(4., 34., 252., 60.),  // 4 replace
+            rect(4., 64., 278., 90.),  // 5 include
+            rect(4., 94., 278., 120.), // 6 exclude
+        ]
+    }
+
+    #[test]
+    fn hjkl_go_by_the_layout() {
+        let l = search_layout();
+        let go = |from: usize, dir: Dir| {
+            let others: Vec<usize> = (0..l.len()).filter(|i| *i != from).collect();
+            let rects: Vec<Rect> = others.iter().map(|i| l[*i]).collect();
+            nearest(l[from], dir, &rects).map(|i| others[i])
+        };
+        assert_eq!(go(0, Dir::Down), Some(4), "j: the query to Replace");
+        assert_eq!(go(0, Dir::Right), Some(1), "l: the query to Match case");
+        assert_eq!(go(1, Dir::Right), Some(2));
+        assert_eq!(go(3, Dir::Right), None, "l: nothing right of Regex");
+        assert_eq!(go(0, Dir::Left), None, "h: nothing left of the query");
+        assert_eq!(go(0, Dir::Up), None, "k: nothing above");
+        assert_eq!(go(2, Dir::Left), Some(1));
+        assert_eq!(go(1, Dir::Left), Some(0));
+        // Whole word sits over Replace's right end; Regex over nothing.
+        assert_eq!(go(2, Dir::Down), Some(4));
+        assert_eq!(
+            go(3, Dir::Down),
+            Some(4),
+            "the nearest below, though to the left"
+        );
+        assert_eq!(go(4, Dir::Up), Some(0), "k: the widest overlap");
+        assert_eq!(go(4, Dir::Down), Some(5));
+        assert_eq!(go(6, Dir::Down), None);
+        assert_eq!(go(4, Dir::Right), None, "Replace all isn't a stop");
+    }
+
+    #[test]
+    fn a_tall_stop_does_not_trap_the_keyboard() {
+        // A tall list on the left; a column of toggles on its right, then a
+        // field across the bottom.
+        let l = [
+            rect(0., 0., 100., 300.),   // 0 list
+            rect(110., 0., 130., 20.),  // 1
+            rect(110., 30., 130., 50.), // 2
+            rect(110., 60., 130., 80.), // 3
+            rect(0., 310., 130., 330.), // 4 field
+        ];
+        let go = |from: usize, dir: Dir| {
+            let others: Vec<usize> = (0..l.len()).filter(|i| *i != from).collect();
+            let rects: Vec<Rect> = others.iter().map(|i| l[*i]).collect();
+            nearest(l[from], dir, &rects).map(|i| others[i])
+        };
+        assert_eq!(
+            go(1, Dir::Down),
+            Some(2),
+            "down the column, not into the list"
+        );
+        assert_eq!(go(2, Dir::Down), Some(3));
+        assert_eq!(go(3, Dir::Down), Some(4));
+        assert_eq!(go(2, Dir::Left), Some(0), "h: the list beside");
+        assert_eq!(go(0, Dir::Right), Some(1), "l: the topmost beside it");
+        assert_eq!(go(0, Dir::Down), Some(4));
+        assert_eq!(go(4, Dir::Up), Some(0), "k: the widest overlap");
+        // From a row of the list, l goes to the toggle on that row.
+        assert_eq!(
+            nearest(rect(0., 32., 100., 48.), Dir::Right, &l[1..4]),
+            Some(1)
+        );
+        // Nothing on the row: stay.
+        assert_eq!(
+            nearest(rect(0., 200., 100., 220.), Dir::Right, &l[1..4]),
+            None
+        );
+    }
+
+    #[test]
+    fn a_row_of_mixed_heights_is_one_row() {
+        // Under a field: a 26px field and a 22px toggle beside it, centred,
+        // then another row.
+        let l = [
+            rect(0., 0., 200., 26.),    // 0 the field above
+            rect(0., 30., 150., 56.),   // 1 field
+            rect(160., 32., 182., 54.), // 2 toggle, 2px lower
+            rect(0., 60., 200., 86.),   // 3 the next row
+        ];
+        let below = |from: Rect| nearest(from, Dir::Down, &l[1..]).map(|i| i + 1);
+        assert_eq!(below(l[0]), Some(1));
+        // From above the toggle, j goes to it, not to the field 2px higher.
+        assert_eq!(below(rect(160., 0., 182., 22.)), Some(2));
+        assert_eq!(nearest(l[1], Dir::Right, &l[2..]), Some(0));
     }
 
     #[test]

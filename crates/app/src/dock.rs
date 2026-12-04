@@ -30,6 +30,7 @@ mod mode;
 mod tests;
 
 pub use mode::PanelMode;
+pub(crate) use mode::stop_kind;
 use mode::{Cmdline, CtrlO, Pending, Stop, Want};
 
 /// What a dock asks of the window.
@@ -135,6 +136,9 @@ pub struct DockState {
     /// Where that stop was drawn, for a select's menu opened with the
     /// keyboard.
     pub stop_bounds: Option<gpui::Bounds<Pixels>>,
+    /// Where each stop was drawn, by its element's path, while the dock
+    /// has the keyboard: for hjkl, which go by the layout (#376).
+    pub place_bounds: HashMap<String, gpui::Bounds<Pixels>>,
     /// Where each list's selected row was drawn, by model, for a menu
     /// opened from the keyboard.
     row_bounds: HashMap<u64, gpui::Bounds<Pixels>>,
@@ -282,6 +286,10 @@ pub struct DockView {
     ctrl_o: Option<CtrlO>,
     /// The first key of a two-key command (`gt`, `cc`, `<C-w>l`).
     pending: Pending,
+    /// The key being handled is the key held down, repeating: h and l
+    /// move in a field's text and a flat list's rows don't leave them on
+    /// a repeat, so holding l doesn't run on past the field (#376).
+    repeat: bool,
     /// The keys so far of one of the user's keys for the app's docks and
     /// panels that's more than one key long (`<Space>` of `<Space>e`),
     /// and the 'timeoutlen' timer that lets them go to the panel.
@@ -1531,6 +1539,7 @@ impl DockView {
             stops: HashMap::new(),
             ctrl_o: None,
             pending: Pending::None,
+            repeat: false,
             held: Vec::new(),
             held_timer: None,
             cmdline: None,
@@ -1917,9 +1926,11 @@ impl DockView {
             _ => lhs,
         };
         cx.stop_propagation();
+        self.repeat = event.is_held;
         if self.state.borrow().menu.is_none() || self.menu_key(&lhs, window, cx) {
             self.press_mapped(&lhs, Some(k), window, cx);
         }
+        self.repeat = false;
         // After Ctrl+O, Insert mode comes back once the key is done.
         self.end_ctrl_o(window, cx);
     }
@@ -2216,7 +2227,11 @@ impl DockView {
                 entries.push(entry("Insert at the start", "I", None));
                 entries.push(entry("Clear and insert", "cc", Some("S")));
                 entries.push(entry("Change to a motion", "cw/ce/cb/c0/c$", Some("c")));
-                entries.push(entry("Move in the text", "h/l w/b/e 0/$", Some("l")));
+                entries.push(entry(
+                    "Move in the text, or off its ends",
+                    "h/l w/b/e 0/$",
+                    Some("l"),
+                ));
             }
             Stop::Control(_) => {
                 entries.push(entry("Toggle or choose", "<CR>/<Space>", Some("<CR>")));
@@ -2236,16 +2251,21 @@ impl DockView {
             Stop::Rows => {}
         }
         if off_rows {
-            entries.push(entry("Next/previous stop", "j/k", Some("j")));
+            // On a field h and l are the text's first (#376).
+            if matches!(stop, Stop::Field(_)) {
+                entries.push(entry("Stop below/above", "j/k", Some("j")));
+            } else {
+                entries.push(entry("Nearest stop that way", "h/j/k/l", Some("j")));
+            }
             // From Insert mode too, in a one-line field.
             let typing_too = matches!(&stop, Stop::Field(name) if state
                 .inputs
                 .get(name)
                 .is_some_and(|f| !f.read(cx).multiline));
             let label = if typing_too {
-                "Next/previous stop, from Insert mode too"
+                "Next/previous stop in order, from Insert mode too"
             } else {
-                "Next/previous stop"
+                "Next/previous stop in order"
             };
             entries.push(entry(label, "<Tab>/<S-Tab>", Some("<Tab>")));
         }
@@ -2424,12 +2444,12 @@ impl DockView {
         // stop. Shift+Tab: the stop before, as k off the first row.
         if lhs == "<Tab>" {
             if !self.next_list(cx) {
-                self.step(&Stop::Rows, true, cx);
+                self.step(&Stop::Rows, mode::Move::Tab(true), cx);
             }
             return;
         }
         if lhs == "<S-Tab>" {
-            self.step(&Stop::Rows, false, cx);
+            self.step(&Stop::Rows, mode::Move::Tab(false), cx);
             return;
         }
         let list = self.state.borrow().keyboard_list().cloned();
@@ -2468,7 +2488,10 @@ impl DockView {
             "k" | "<Up>" => current == Some(0),
             _ => false,
         };
-        if edge && self.step(&Stop::Rows, matches!(lhs, "j" | "<Down>"), cx) {
+        if edge
+            && let Some(to) = mode::step_key(lhs)
+            && self.step(&Stop::Rows, to, cx)
+        {
             return;
         }
         let host = self.host.read(cx);
@@ -2507,6 +2530,19 @@ impl DockView {
         let expandable = m.item(&key).is_some_and(|i| i.has_children);
         let expanded = m.is_expanded(&key);
         let parent = m.parent(&key).map(str::to_string);
+        // A flat list's row has no use for h and l, nor a tree's top row
+        // with nothing to close for h: to the stop on that side (#376).
+        let out = match lhs {
+            "h" | "<Left>" => !list.tree || !(expandable && expanded) && parent.is_none(),
+            "l" | "<Right>" => !list.tree,
+            _ => false,
+        };
+        if out && let Some(to) = mode::step_key(lhs) {
+            if !self.repeat {
+                self.step(&Stop::Rows, to, cx);
+            }
+            return;
+        }
         match lhs {
             "<CR>" | "o" if expandable => toggle(&host_entity, model, &key, cx),
             "<CR>" | "o" => open(&host_entity, &list, &key, Via::Key, cx),
@@ -2862,6 +2898,7 @@ impl Render for DockView {
             state.focused = focused;
             state.rows_focused = rows_focused;
             state.stop_bounds = None;
+            state.place_bounds.clear();
             state.keyboard_at = keyboard_at;
         }
         self.report_focus(focused, cx);

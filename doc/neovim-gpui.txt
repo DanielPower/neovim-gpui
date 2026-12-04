@@ -296,12 +296,18 @@ first time). A panel's own commands for typing start in Insert mode in its
 main field: |:Search|, |:AgentPanel|. A click in a field starts Insert
 mode there.
 
-Normal mode is on one of the panel's stops, and j and k go from each to
-the next, top to bottom: its fields, its toggles, checkboxes and selects
-(Search's Match case, Whole word and Regex), its lists, and the Agent
-panel's messages. Plain buttons (Replace all, Refresh) aren't stops: use
-their keys. <Tab> and <S-Tab> go from stop to stop as j and k do, but on
-the rows <Tab> goes to the panel's next list, when there's one after it.
+Normal mode is on one of the panel's stops: its fields, its toggles,
+checkboxes and selects (Search's Match case, Whole word and Regex), its
+lists, and the Agent panel's messages. Plain buttons (Replace all,
+Refresh) aren't stops: use their keys. h, j, k and l (and the arrows) go
+by the layout: j to the nearest stop below, k above, h and l to the
+nearest on the same row to the left or right (from Search's query, j is
+Replace and l is Match case). With nothing that way they stay. A tall or
+wide stop counts only where it starts, so it doesn't trap the keyboard.
+<Tab> and <S-Tab> go from stop to stop in order, top to bottom; on the
+rows <Tab> goes to the panel's next list, when there's one after it. On
+the rows j and k move by row, and leave the list off its first or last
+row; h and l leave a flat list (in a tree they open and close rows).
 
 A list's row actions (Search's x and r, Registers' p) act on the selected
 row only while Normal mode is on the rows. On a field, a key that types a
@@ -317,21 +323,26 @@ In Normal mode on a field:
   cc, S                  Clear the field, Insert mode.
   cw, ce, cb, c0, c^, c$ Change the text to the motion, Insert mode, as
                          in Vim. Any other key after c cancels it.
-  h, l, w, b, e, 0, ^, $ Move the cursor, as in Vim.
-  j, k, <Tab>, <S-Tab>   The next or previous stop. With none, j and k
-                         scroll what the panel shows.
+  h, l, w, b, e, 0, ^, $ Move the cursor, as in Vim. h at the start of
+                         the line and l at the end go to the stop on
+                         that side (on a fresh press: holding l
+                         stops at the end of the text).
+  j, k                   The stop below or above. With none, they scroll
+                         what the panel shows.
+  <Tab>, <S-Tab>         The next or previous stop in order.
   <Esc>, CTRL-[          Back to the editor.
 
 In Normal mode on a toggle, checkbox or select (it has the accent edge):
 
   <CR>, <Space>          Press the toggle, tick the checkbox, pick the
                          next choice, or open a dropdown's menu.
-  j, k, <Tab>, <S-Tab>   The next or previous stop.
+  h, j, k, l             The nearest stop that way.
+  <Tab>, <S-Tab>         The next or previous stop in order.
 
 In Normal mode on an Agent panel message (it has the selected row's look):
 
   j, k, <Tab>, <S-Tab>   The next or previous message; j from the last
-                         goes to the prompt.
+                         goes to the prompt, as does <Tab>.
   CTRL-D, CTRL-U, gg, G  Scroll the thread.
   <CR>                   Open or shut a "Thinking" section.
 
@@ -345,10 +356,10 @@ In Insert mode only Vim's Insert-mode keys act:
   <BS>, <Del>, CTRL-H    Delete a character.
   Arrows, <Home>, <End>  Move in the text. <Up> and <Down> walk Search's
                          history.
-  <Tab>, <S-Tab>         Normal mode on the next or previous stop, as j
-                         and k from the field (from Search's query, Match
-                         case). With none that way, nothing. A field of
-                         many lines (the Agent prompt) doesn't take them.
+  <Tab>, <S-Tab>         Normal mode on the next or previous stop in
+                         order (from Search's query, Match case). With
+                         none that way, nothing. A field of many lines
+                         (the Agent prompt) doesn't take them.
   CTRL-O {key}           Run one Normal-mode key, then back to Insert
                          mode: CTRL-O gt, CTRL-O ?. In the field CTRL-O
                          left, unless the key went to another field.
