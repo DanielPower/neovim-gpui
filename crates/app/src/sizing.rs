@@ -171,6 +171,18 @@ impl Sizing {
         if !ready {
             return None;
         }
+        // Nothing is in flight while the first resize is pending, so the
+        // one sent here carries `keep_proportions` itself and no follow-up
+        // from `answered` (which never keeps them) can stand in for it.
+        // The only requests in `resizes` come from here, past this point,
+        // or from `answered` after one of those; `new_session` clears the
+        // request in flight together with this state. Attaching (the `-S`
+        // hold, #202, and the start size, #210) sizes Neovim through
+        // `nvim_ui_attach`, and external grids through
+        // `nvim_ui_try_resize_grid`, neither of which goes through here.
+        if matches!(self.first_resize, FirstResize::Pending { .. }) {
+            debug_assert!(self.resizes.in_flight.is_none());
+        }
         let session = self.first_resize == FirstResize::Pending { session: true };
         self.first_resize = FirstResize::Done;
         if size == self.requested {

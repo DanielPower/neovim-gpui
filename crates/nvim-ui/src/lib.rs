@@ -1167,6 +1167,15 @@ impl Neovim {
         width: u64,
         height: u64,
     ) -> Result<(), RpcError> {
+        // The order matters. `arm` must read the layout before the resize,
+        // since Neovim gives the whole difference to the last window as it
+        // resizes and the old sizes are gone after. It also sets the
+        // VimResized autocmd that scales the current tab page inside the
+        // resize request, before Neovim redraws. `finish` must come after
+        // the resize is answered: it drops that autocmd so a later resize
+        // can't fire it, scales the current tab page if VimResized didn't
+        // fire, and leaves the other tab pages to TabEnter. Each request is
+        // awaited, so Neovim gets them in this order.
         const PROPORTIONS: &str = "require('neovim_gpui.proportions')";
         let armed = self
             .exec_lua(&format!("{PROPORTIONS}.arm()"), Vec::new())
