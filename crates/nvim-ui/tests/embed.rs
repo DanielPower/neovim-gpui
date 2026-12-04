@@ -1445,6 +1445,47 @@ fn reattaching_to_a_server_draws_its_windows() {
         .expect("the float is placed");
     assert_eq!(text(float), "floating");
     assert_eq!(float.origin(), (3.0, 10.0));
+    assert!(
+        !messages(&next).contains(nvim_ui::STALE_GRIDS_WARNING),
+        "no other UI, nothing to warn of"
+    );
+}
+
+/// What `:messages` shows.
+#[cfg(unix)]
+fn messages(nvim: &Neovim) -> String {
+    let out = block_on(nvim.exec_lua("return vim.fn.execute('messages')", vec![])).unwrap();
+    out.as_str().unwrap_or_default().to_string()
+}
+
+/// #109: attaching to a Neovim older than 0.13 that another UI is still
+/// attached to can't have it redraw its windows, so say text may be missing.
+#[cfg(unix)]
+#[test]
+fn reattaching_beside_another_ui_warns_on_old_neovim() {
+    let Some(server) = listen("beside", &[]) else {
+        return;
+    };
+    let addr = server.1.to_str().unwrap();
+    let (other, _orx) = Neovim::connect(addr).expect("connect");
+    block_on(other.ui_attach(60, 16, &UiOptions::default())).unwrap();
+
+    let (next, _rx) = Neovim::connect(addr).expect("connect again");
+    let version = block_on(next.get_api_info()).unwrap().version;
+    block_on(next.ui_attach_shared(60, 16, &UiOptions::default(), version)).unwrap();
+    let old = version
+        < nvim_ui::Version {
+            major: 0,
+            minor: 13,
+            patch: 0,
+        };
+    // The other UI gets it too: say whose it is.
+    assert!(nvim_ui::STALE_GRIDS_WARNING.starts_with("neovim-gpui: "));
+    assert_eq!(
+        messages(&next).contains(nvim_ui::STALE_GRIDS_WARNING),
+        old,
+        "Neovim {version}"
+    );
 }
 
 /// `:connect` to an address nothing listens at (#99): Neovim has already
