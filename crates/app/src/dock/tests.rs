@@ -1,0 +1,566 @@
+//! The dock's modes against the bundled panels in a real `nvim --embed`:
+//! keys go through GPUI as they do from the keyboard, and the panels'
+//! trees and handlers are their own. Skipped when there's no `nvim`.
+
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use futures::executor::block_on;
+use gpui::{
+    AnyWindowHandle, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, Styled as _, TestAppContext, VisualTestContext,
+    WeakEntity, Window, div, px,
+};
+use gui_model::layout::Side;
+use gui_model::protocol::FocusTo;
+use nvim_ui::{Neovim, Notification, SpawnConfig, UiOptions};
+use rmpv::Value;
+
+use super::mode::widget_of as widget_of_name;
+use super::{DockEvent, DockView, PanelMode, Stop};
+use crate::host::{Host, HostEvent};
+use crate::textfield::TextField;
+
+const REPO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+
+/// Stands in for the workspace: the dock beside an "editor" that takes the
+/// keyboard on Esc in Normal mode, noting the dock's mode each time it
+/// draws, as the status bar's mode item does.
+struct Root {
+    dock: Entity<DockView>,
+    editor: FocusHandle,
+    modes: Rc<RefCell<Vec<Option<PanelMode>>>>,
+}
+
+impl Render for Root {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let mode = self.dock.read(cx).mode(window, cx);
+        self.modes.borrow_mut().push(mode);
+        div()
+            .size_full()
+            .flex()
+            .child(div().track_focus(&self.editor).w(px(200.)).h_full())
+            .child(div().w(px(400.)).h_full().child(self.dock.clone()))
+    }
+}
+
+struct Panels {
+    nvim: Neovim,
+    rx: async_channel::Receiver<Notification>,
+    host: Entity<Host>,
+    dock: Entity<DockView>,
+    editor: FocusHandle,
+    modes: Rc<RefCell<Vec<Option<PanelMode>>>>,
+    focus: Rc<RefCell<Vec<(String, FocusTo)>>>,
+    cx: VisualTestContext,
+    dir: PathBuf,
+}
+
+impl Drop for Panels {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// Neovim with Search, Outline, Registers and the Agent panel in the right
+/// dock, in that order, and a window drawing that dock.
+fn start(cx: &mut TestAppContext, name: &str) -> Option<Panels> {
+    let config = SpawnConfig {
+        args: ["--clean", "-n"].map(Into::into).to_vec(),
+        ..Default::default()
+    };
+    let (nvim, rx) = match Neovim::spawn(&config) {
+        Ok(pair) => pair,
+        Err(err) => {
+            eprintln!("skipping: {err}");
+            return None;
+        }
+    };
+    let info = block_on(nvim.get_api_info()).expect("api info");
+    block_on(nvim.install_config_hook(info.channel_id)).expect("hook");
+    block_on(nvim.ui_attach(80, 24, &UiOptions::default())).expect("ui_attach");
+    let dir = std::env::temp_dir().join(format!("nvg-modes-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("notes.txt"), "foo bar\nfoo\n").unwrap();
+    let code = format!(
+        r#"vim.opt.rtp:append({REPO:?}); vim.cmd.cd({dir:?})
+        require('gpui.search').setup()
+        require('gpui.outline').setup()
+        require('gpui.registers').setup()
+        require('gpui.agent').setup({{
+          agents = {{ Fake = {{ cmd = {{ vim.v.progpath, '-l', {fake:?} }} }} }},
+          store = {store:?},
+        }})
+        require('neovim_gpui').layout({{ right = {{ 'search', 'outline', 'registers', 'agent' }} }})
+        vim.fn.setreg('a', 'hello')
+        vim.cmd.edit('notes.txt')"#,
+        dir = dir.to_str().unwrap(),
+        fake = format!("{REPO}/plugins/test/agent/fake_agent.lua"),
+        store = dir.join("threads").to_str().unwrap(),
+    );
+    block_on(nvim.exec_lua(&code, vec![])).expect("setup");
+
+    let host = cx.new(|_| {
+        let chrome = crate::theme::Chrome::from_ui(&nvim_ui::ui::UiState::new());
+        Host::with_layout_file(WeakEntity::new_invalid(), chrome, None)
+    });
+    // The workspace's part: a plugin's widget:focus() reaches the dock.
+    let focus = Rc::new(RefCell::new(Vec::new()));
+    cx.update(|cx| {
+        let focus = focus.clone();
+        cx.subscribe(&host, move |_, event: &HostEvent, _| {
+            if let HostEvent::Focus(id, to) = event {
+                focus.borrow_mut().push((id.clone(), to.clone()));
+            }
+        })
+        .detach();
+    });
+    let modes = Rc::new(RefCell::new(Vec::new()));
+    let window = cx.add_window({
+        let (host, modes) = (host.clone(), modes.clone());
+        move |window, cx| {
+            let dock = cx.new(|cx| DockView::new(Side::Right, host, window, cx));
+            cx.subscribe_in(
+                &dock,
+                window,
+                |this: &mut Root, _, event, window, cx| match event {
+                    DockEvent::FocusEditor => this.editor.focus(window, cx),
+                },
+            )
+            .detach();
+            Root {
+                dock,
+                editor: cx.focus_handle(),
+                modes,
+            }
+        }
+    });
+    let any: AnyWindowHandle = window.into();
+    let root = window.root(cx).unwrap();
+    let (dock, editor) = cx.read(|cx| {
+        let r = root.read(cx);
+        (r.dock.clone(), r.editor.clone())
+    });
+    let mut p = Panels {
+        nvim,
+        rx,
+        host,
+        dock,
+        editor,
+        modes,
+        focus,
+        cx: VisualTestContext::from_window(any, cx),
+        dir,
+    };
+    // Start in the editor, with every panel drawn once.
+    let editor = p.editor.clone();
+    p.cx.update(|window, cx| editor.focus(window, cx));
+    p.wait("the panels", |p| {
+        p.cx.read(|cx| {
+            let h = p.host.read(cx);
+            ["search", "outline", "registers", "agent"]
+                .iter()
+                .all(|id| h.widgets.get(*id).is_some_and(|w| w.tree.is_some()))
+        })
+    });
+    Some(p)
+}
+
+impl Panels {
+    fn lua(&self, code: &str) -> Value {
+        block_on(self.nvim.exec_lua(code, vec![])).expect(code)
+    }
+
+    /// One round: the window's calls into Lua, Lua's ops into the window,
+    /// and the focus a plugin asked for.
+    fn pump(&mut self) {
+        let host = self.host.clone();
+        let calls = self
+            .cx
+            .read(|cx| std::mem::take(&mut *host.read(cx).test_calls.borrow_mut()));
+        for (function, args) in calls {
+            let mut all = vec![Value::from(function.as_str())];
+            all.extend(args);
+            block_on(self.nvim.exec_lua(
+                "local f = ...; return require('neovim_gpui')[f](select(2, ...))",
+                all,
+            ))
+            .unwrap_or_else(|e| panic!("{function}: {e:?}"));
+        }
+        while let Ok(n) = self.rx.try_recv() {
+            if n.method == nvim_ui::UI_NOTIFICATION
+                && let Some(Value::Array(raw)) = n.params.first()
+            {
+                let raw = raw.clone();
+                self.cx
+                    .update(|_, cx| host.update(cx, |h, cx| h.apply_ops(&raw, cx)));
+            }
+        }
+        let wanted: Vec<_> = self.focus.borrow_mut().drain(..).collect();
+        let dock = self.dock.clone();
+        for (id, to) in wanted {
+            self.cx
+                .update(|window, cx| dock.update(cx, |d, cx| d.take_focus(&id, to, window, cx)));
+        }
+        self.cx.run_until_parked();
+    }
+
+    /// Pump until `done`, for up to ten seconds.
+    fn wait(&mut self, what: &str, mut done: impl FnMut(&mut Self) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            self.pump();
+            if done(self) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Pump for a while, for what Lua does later (a search's results).
+    fn settle(&mut self, ms: u64) {
+        let deadline = Instant::now() + Duration::from_millis(ms);
+        while Instant::now() < deadline {
+            self.pump();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn keys(&mut self, keys: &str) {
+        self.cx.simulate_keystrokes(keys);
+        self.pump();
+    }
+
+    fn type_text(&mut self, text: &str) {
+        self.cx.simulate_input(text);
+        self.pump();
+    }
+
+    fn active(&mut self) -> String {
+        let host = self.host.clone();
+        self.cx.read(|cx| {
+            host.read(cx)
+                .layout
+                .active(Side::Right)
+                .unwrap_or_default()
+                .to_string()
+        })
+    }
+
+    fn mode(&mut self) -> Option<PanelMode> {
+        let dock = self.dock.clone();
+        self.cx.update(|window, cx| dock.read(cx).mode(window, cx))
+    }
+
+    /// The mode the root noted the last time it drew.
+    fn drawn_mode(&self) -> Option<PanelMode> {
+        self.modes.borrow().last().copied().flatten()
+    }
+
+    fn stop(&mut self) -> Stop {
+        let dock = self.dock.clone();
+        self.cx.read(|cx| dock.read(cx).stop(cx))
+    }
+
+    /// The active widget's field whose key starts with `key`.
+    fn field(&mut self, key: &str) -> Option<(String, Entity<TextField>)> {
+        let widget = self.active();
+        let dock = self.dock.clone();
+        self.cx.read(|cx| {
+            dock.read(cx)
+                .state
+                .borrow()
+                .inputs
+                .iter()
+                .find(|(name, _)| {
+                    widget_of_name(name) == widget && name[widget.len() + 1..].starts_with(key)
+                })
+                .map(|(n, f)| (n.clone(), f.clone()))
+        })
+    }
+
+    fn text(&mut self, key: &str) -> String {
+        let (_, f) = self.field(key).expect(key);
+        self.cx.read(|cx| f.read(cx).text.clone())
+    }
+
+    fn cursor(&mut self, key: &str) -> usize {
+        let (_, f) = self.field(key).expect(key);
+        self.cx.read(|cx| f.read(cx).cursor())
+    }
+
+    /// Whether the field whose key starts with `key` has the keyboard.
+    fn in_field(&mut self, key: &str) -> bool {
+        let Some((_, f)) = self.field(key) else {
+            return false;
+        };
+        self.cx
+            .update(|window, cx| f.read(cx).focus_handle.is_focused(window))
+    }
+
+    fn on_field(&mut self, key: &str) -> bool {
+        let want = self.field(key).map(|(n, _)| n);
+        matches!(self.stop(), Stop::Field(n) if Some(&n) == want.as_ref())
+    }
+
+    /// `:Gpui focus {id}`: the panel, in Normal mode.
+    fn focus_panel(&mut self, id: &str) {
+        self.lua(&format!("vim.cmd('Gpui focus {id}')"));
+        self.wait(&format!("{id} in Normal mode"), |p| {
+            p.active() == id && p.mode() == Some(PanelMode::Normal)
+        });
+    }
+
+    /// A click in the field: Insert mode there.
+    fn click_field(&mut self, key: &str) {
+        self.wait(&format!("the {key} field"), |p| p.field(key).is_some());
+        let (_, f) = self.field(key).unwrap();
+        let handle = self.cx.read(|cx| f.read(cx).focus_handle.clone());
+        self.cx.update(|window, cx| handle.focus(window, cx));
+        self.pump();
+        assert_eq!(self.mode(), Some(PanelMode::Insert), "clicked into {key}");
+    }
+
+    fn lua_true(&self, cond: &str) -> bool {
+        self.lua(&format!("return {cond}")) == Value::Boolean(true)
+    }
+}
+
+/// Esc from every panel's field goes to Normal mode on it, where gt moves
+/// to the dock's next tab (Daniel's report, #181).
+#[gpui::test]
+fn esc_then_gt_from_every_panels_field(cx: &mut TestAppContext) {
+    let Some(mut p) = start(cx, "esc-gt") else {
+        return;
+    };
+    let panels = [
+        ("search", "query"),
+        ("outline", "filter"),
+        ("registers", "reg:"),
+        ("agent", "prompt-"),
+    ];
+    for (i, (id, key)) in panels.iter().enumerate() {
+        p.focus_panel(id);
+        if *id == "registers" {
+            // Its field edits the selected register.
+            p.keys("j");
+        }
+        p.click_field(key);
+        assert_eq!(
+            p.drawn_mode(),
+            Some(PanelMode::Insert),
+            "{id}: drawn as Insert"
+        );
+        p.keys("escape");
+        assert_eq!(
+            p.mode(),
+            Some(PanelMode::Normal),
+            "{id}: Esc goes to Normal mode"
+        );
+        assert!(p.on_field(key), "{id}: on the field it left");
+        assert_eq!(
+            p.drawn_mode(),
+            Some(PanelMode::Normal),
+            "{id}: the mode item redrew"
+        );
+        p.keys("g t");
+        let next = panels[(i + 1) % panels.len()].0;
+        assert_eq!(p.active(), next, "{id}: gt after Esc");
+        assert_eq!(
+            p.mode(),
+            Some(PanelMode::Normal),
+            "{id}: gt keeps Normal mode"
+        );
+    }
+    // Esc in Normal mode: the editor, and the mode item says so.
+    p.keys("escape");
+    assert_eq!(p.mode(), None);
+    assert_eq!(p.drawn_mode(), None, "the mode item is the editor's again");
+}
+
+/// Results arriving after Esc don't take the keyboard back to the field.
+#[gpui::test]
+fn search_results_after_esc_stay_in_normal_mode(cx: &mut TestAppContext) {
+    let Some(mut p) = start(cx, "results") else {
+        return;
+    };
+    p.lua("require('gpui.search').open({})");
+    p.wait(":Search in Insert mode", |p| p.in_field("query"));
+    p.type_text("foo");
+    // Before the search (it waits for typing to stop) has answered.
+    p.keys("escape");
+    assert_eq!(p.mode(), Some(PanelMode::Normal));
+    p.wait("results", |p| {
+        p.lua_true("(function() local s = require('gpui.search')._state(); return s.run ~= nil and s.run.status ~= 'running' and #s.run.files > 0 end)()")
+    });
+    p.settle(200);
+    assert_eq!(
+        p.mode(),
+        Some(PanelMode::Normal),
+        "results took the keyboard"
+    );
+    assert!(p.on_field("query"));
+    assert!(!p.in_field("query"));
+}
+
+/// Normal mode on a field: Vim's motions and ways into Insert mode, j/k to
+/// the next field, and `/` to the main field.
+#[gpui::test]
+fn normal_mode_on_a_field(cx: &mut TestAppContext) {
+    let Some(mut p) = start(cx, "normal") else {
+        return;
+    };
+    // The first time, Normal mode starts on the main field.
+    p.focus_panel("search");
+    assert!(p.on_field("query"));
+    p.keys("i");
+    assert!(p.in_field("query"));
+    p.type_text("foo bar");
+    p.keys("escape");
+    // Off the end, onto the last character, as in Vim.
+    assert_eq!(p.cursor("query"), 6);
+    for (key, at) in [
+        ("0", 0),
+        ("w", 4),
+        ("b", 0),
+        ("e", 2),
+        ("$", 6),
+        ("h", 5),
+        ("^", 0),
+        ("l", 1),
+    ] {
+        p.keys(key);
+        assert_eq!(p.cursor("query"), at, "{key}");
+        assert_eq!(p.mode(), Some(PanelMode::Normal), "{key}");
+    }
+    p.keys("a");
+    assert!(p.in_field("query"));
+    assert_eq!(p.cursor("query"), 7, "a: at the end");
+    p.keys("escape");
+    p.keys("shift-i");
+    assert_eq!(p.cursor("query"), 0, "I: at the start");
+    p.keys("escape");
+    p.keys("shift-a");
+    assert_eq!(p.cursor("query"), 7, "A: at the end");
+    p.keys("escape");
+    p.keys("enter");
+    assert!(p.in_field("query"), "Enter on a field: Insert mode");
+    p.keys("ctrl-[");
+    assert_eq!(p.mode(), Some(PanelMode::Normal), "Ctrl+[ leaves too");
+    p.keys("c c");
+    assert!(p.in_field("query"), "cc: Insert mode");
+    assert_eq!(p.text("query"), "", "cc clears");
+    p.type_text("baz");
+    p.keys("ctrl-c");
+    assert_eq!(p.mode(), Some(PanelMode::Normal), "Ctrl+C leaves too");
+    p.keys("shift-s");
+    assert_eq!(p.text("query"), "", "S clears");
+    assert!(p.in_field("query"));
+    p.type_text("foo");
+    p.keys("escape");
+    // j and k: the next field down, and back.
+    p.keys("j");
+    assert!(p.on_field("replace"), "j to the next field");
+    p.keys("k");
+    assert!(p.on_field("query"), "k back");
+
+    // `/` from anywhere: Insert mode in the main field, its text selected.
+    p.keys("j j");
+    p.keys("/");
+    assert!(p.in_field("query"), "/ to Search's query");
+    let (_, f) = p.field("query").unwrap();
+    let selected = p.cx.read(|cx| f.read(cx).selection());
+    assert_eq!(selected, 0..3, "/ selects the query, so typing replaces it");
+    p.keys("escape");
+    p.focus_panel("outline");
+    p.keys("/");
+    assert!(p.in_field("filter"), "/ to Outline's filter");
+    p.type_text("mix");
+    p.keys("escape");
+    // widget:focus_input(key) does the same for the field it names.
+    p.lua("require('neovim_gpui').get_widget('outline'):focus_input('filter')");
+    p.wait("focus_input", |p| p.in_field("filter"));
+    let (_, f) = p.field("filter").unwrap();
+    let selected = p.cx.read(|cx| f.read(cx).selection());
+    assert_eq!(selected, 0..3, "focus_input selects the field's text");
+    p.keys("escape");
+    // Registers has no main field: `/` finds a row.
+    p.focus_panel("registers");
+    assert_eq!(p.stop(), Stop::Rows);
+    p.keys("/");
+    let dock = p.dock.clone();
+    assert!(p.cx.read(|cx| dock.read(cx).find_open()), "/ finds a row");
+}
+
+/// In Insert mode keys type: the panel's keys work only in Normal mode,
+/// with Ctrl+O for one of them.
+#[gpui::test]
+fn insert_mode_types_the_panels_keys(cx: &mut TestAppContext) {
+    let Some(mut p) = start(cx, "insert") else {
+        return;
+    };
+    p.lua("require('gpui.search').open({})");
+    p.wait(":Search in Insert mode", |p| p.in_field("query"));
+    p.type_text("gt?q");
+    assert_eq!(p.text("query"), "gt?q", "typed, not run");
+    assert_eq!(p.active(), "search");
+    assert_eq!(p.mode(), Some(PanelMode::Insert));
+    // Ctrl+O runs one Normal-mode key, then Insert mode comes back: here in
+    // the next panel's main field.
+    p.keys("ctrl-o g t");
+    p.wait("Insert mode in Outline's filter", |p| {
+        p.active() == "outline" && p.in_field("filter")
+    });
+    assert_eq!(
+        p.drawn_mode(),
+        Some(PanelMode::Insert),
+        "the mode item redrew"
+    );
+
+    // The Agent panel's Ctrl+N (new thread) doesn't run from its prompt.
+    p.lua("vim.cmd('AgentPanel')");
+    p.wait("the Agent prompt", |p| {
+        p.active() == "agent" && p.in_field("prompt-")
+    });
+    let thread = p.lua("return require('gpui.agent')._state().thread");
+    p.keys("ctrl-n");
+    p.settle(100);
+    assert_eq!(
+        p.lua("return require('gpui.agent')._state().thread"),
+        thread
+    );
+    assert!(p.in_field("prompt-"), "Ctrl+N in Insert mode");
+}
+
+/// Alt+A allows a pending permission request from the Agent prompt, in
+/// Insert mode: the one exception to the rule.
+#[gpui::test]
+fn alt_a_allows_from_the_agent_prompt(cx: &mut TestAppContext) {
+    let Some(mut p) = start(cx, "alt-a") else {
+        return;
+    };
+    p.lua("require('gpui.agent').send('please edit')");
+    let state = "require('gpui.agent')._state()";
+    p.wait("a permission request", |p| {
+        p.lua_true(&format!(
+            "vim.iter({state}.entries):any(function(e) return e.kind == 'permission' and not e.answered end)"
+        ))
+    });
+    p.lua("vim.cmd('AgentPanel')");
+    p.wait("the Agent prompt", |p| {
+        p.active() == "agent" && p.in_field("prompt-")
+    });
+    p.keys("alt-a");
+    p.wait("the edit", |p| {
+        p.lua_true(&format!("{state}.status == 'idle'"))
+    });
+    assert_eq!(
+        std::fs::read_to_string(p.dir.join("notes.txt")).unwrap(),
+        "edited by agent\n"
+    );
+    assert!(p.in_field("prompt-"), "still typing");
+}

@@ -32,7 +32,7 @@ assert(t:find("my-plugin.panel", { t = "text", text = "Day 1" }))
 | `t:type(id, key, text, submit)` | type in a `gui.input` (by its `key`): `on_change`, and `on_submit` if `submit` |
 | `t:key(id, lhs)` | press a key in the widget (its `keys`, a button's `key`, or a row action's `key` on the selected row); returns whether anything took it |
 | `t:focus(id)` | move the keyboard into a widget as the user would (`on_blur` for the one that had it, `on_focus` for this one); `nil` gives it back to the editor |
-| `t.focused`, `t.focused_input` | the widget with the keyboard, and the input `key` that `widget:focus_input` asked for |
+| `t.focused`, `t.focused_input`, `t.focus_to` | the widget with the keyboard, the input `key` that `widget:focus_input` asked for, and where the last `widget:focus()` put it: `"normal"`, `"list"`, `"insert"` (the main field) or `"input"` |
 | `t:select(model, key)`, `t:open(model, key, via)` | select or open a list or tree item (`via`: `"key"` by default, `"click"` or `"double_click"`) |
 | `t:expand(model, key, expanded)` | open (or close, with `false`) a tree node as the user would |
 | `t:rows(model)`, `t:outline(model)` | the visible rows (`{ key, depth, item }`), or their keys indented two spaces a level |

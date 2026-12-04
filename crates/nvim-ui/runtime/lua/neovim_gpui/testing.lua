@@ -168,6 +168,9 @@ function T:_take(op)
     -- `input`), which hears on_focus.
     self:focus(op.id)
     self.focused_input = op.input
+    -- Which mode and where: "normal", "list" (Normal mode on the rows),
+    -- "insert" (the main field) or "input" (focused_input).
+    self.focus_to = op.input and "input" or op.insert and "insert" or op.list and "list" or "normal"
   elseif op.op == "focus_editor" then
     self:focus(nil)
   elseif op.op == "status" then
@@ -383,8 +386,9 @@ end
 
 --- Move the keyboard into a widget (on_blur for the one that had it,
 --- on_focus for this one), or with nil back to the editor. t.focused is
---- the widget with the keyboard, and t.focused_input the key of the text
---- field widget:focus_input() asked for.
+--- the widget with the keyboard, t.focused_input the key of the text
+--- field widget:focus_input() asked for, and t.focus_to where the last
+--- widget:focus() put it: "normal", "list", "insert" or "input".
 function T:focus(widget)
   local before = self.focused
   if before == widget then

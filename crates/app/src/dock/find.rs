@@ -91,6 +91,11 @@ fn find_row(
 }
 
 impl DockView {
+    /// Whether the find field is open.
+    pub(super) fn find_open(&self) -> bool {
+        self.find.open.is_some()
+    }
+
     /// Whether the find field has the keyboard (it takes its own keys).
     pub(super) fn find_has_keyboard(&self, window: &Window, cx: &App) -> bool {
         self.find

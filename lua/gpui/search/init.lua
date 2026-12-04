@@ -71,9 +71,6 @@ local state = {
   -- so the value is taken even if it's the one sent last time.
   gen = 0,
   values = {},
-  -- The query field takes the keyboard when the panel gets it. Enter in
-  -- the field turns this off, so the keyboard can move to the results.
-  autofocus = true,
   run = nil, -- the current search, see start()
   limit = 0, -- matches the tree may show (grows on scroll)
   shown_files = 0, -- run.files[1..shown_files] are in the tree
@@ -1353,15 +1350,6 @@ local function collapse_or_expand()
   render()
 end
 
--- Back to the query field.
-local function focus_query()
-  state.autofocus = true
-  render()
-  if widget then
-    widget:focus()
-  end
-end
-
 -- Enter in a field: search now, and move the keyboard to the results.
 local function to_results()
   local run = state.run
@@ -1370,7 +1358,6 @@ local function to_results()
   if not run then
     return
   end
-  state.autofocus = false
   local rows = visible_rows()
   if rows[2] then
     tree:reveal(rows[2].key)
@@ -1378,7 +1365,7 @@ local function to_results()
     state.reveal_first = true
   end
   render()
-  widget:focus()
+  widget:focus({ list = true })
 end
 
 local function field(name, props)
@@ -1388,9 +1375,6 @@ local function field(name, props)
   props.on_change = function(text)
     typed_at = vim.uv.now()
     state[name] = text
-    if name == "query" then
-      state.autofocus = true
-    end
     if name == "replace" then
       if state.regex and text ~= "" and state.run and state.run.shown then
         local paths = {}
@@ -1652,7 +1636,7 @@ draw = function()
       gap = 4,
       gui.row({
         gap = 4,
-        field("query", { placeholder = "Search", grow = true, mono = true, autofocus = state.autofocus }),
+        field("query", { placeholder = "Search", grow = true, mono = true, autofocus = true }),
         gui.button({ icon = "case-sensitive", tooltip = "Match case", pressed = state.case, key = "<M-c>", on_click = set_toggle("case") }),
         gui.button({ icon = "whole-word", tooltip = "Match whole word", pressed = state.word, key = "<M-w>", on_click = set_toggle("word") }),
         gui.button({ icon = "regex", tooltip = "Use regular expression", pressed = state.regex, key = "<M-r>", on_click = set_toggle("regex") }),
@@ -1737,10 +1721,10 @@ function M.open(opts)
     state.gen = state.gen + 1
     state.values = { query = state.query, replace = state.replace, include = state.include, exclude = state.exclude }
   end
-  state.autofocus = true
   start(false)
   render()
-  widget:focus()
+  -- Typing goes on in the query, as from Telescope's prompt.
+  widget:focus({ insert = true })
 end
 
 --- The visual selection (its first line) in visual mode, else the word
@@ -1764,7 +1748,6 @@ function M.clear()
   state.query, state.replace = "", ""
   state.gen = state.gen + 1
   state.values = { query = "", replace = "", include = state.include, exclude = state.exclude }
-  state.autofocus = true
   start(true)
   render()
 end
@@ -1805,7 +1788,6 @@ function M.setup(opts)
     id = "search",
     title = "Search",
     icon = "search",
-    keys = { ["/"] = { focus_query, desc = "Go to the search field" } },
   })
   render()
 

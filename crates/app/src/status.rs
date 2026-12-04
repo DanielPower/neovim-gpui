@@ -127,6 +127,26 @@ pub fn mode_label(ui: &UiState) -> (String, String) {
     (label, rest)
 }
 
+/// The mode pill's label, its rest and its kind: a panel's own mode
+/// (`NORMAL` or `INSERT`, in Neovim's words) while it has the keyboard,
+/// else Neovim's ([`mode_label`]).
+pub fn mode_pill(ui: &UiState, panel: Option<ModeKind>) -> (String, String, ModeKind) {
+    match panel {
+        Some(kind) if !ui.ext_messages_disabled => {
+            let label = if kind == ModeKind::Insert {
+                "INSERT"
+            } else {
+                "NORMAL"
+            };
+            (label.to_string(), String::new(), kind)
+        }
+        _ => {
+            let (label, rest) = mode_label(ui);
+            (label, rest, mode_kind(ui))
+        }
+    }
+}
+
 /// Drop the padding Neovim adds for its own fixed-width columns, and
 /// anything that's only spaces.
 fn trim(chunks: &[StyledChunk]) -> Vec<StyledChunk> {
@@ -166,6 +186,25 @@ mod tests {
         ui.mode = mode.into();
         ui.showmode = vec![chunk(showmode)];
         ui
+    }
+
+    #[test]
+    fn a_panel_shows_its_own_mode() {
+        // Neovim is in insert mode, but a panel has the keyboard.
+        let ui = ui_with("insert", "-- INSERT --");
+        assert_eq!(
+            mode_pill(&ui, Some(ModeKind::Normal)),
+            ("NORMAL".into(), "".into(), ModeKind::Normal)
+        );
+        assert_eq!(
+            mode_pill(&ui, Some(ModeKind::Insert)),
+            ("INSERT".into(), "".into(), ModeKind::Insert)
+        );
+        // Back in the editor: Neovim's own.
+        assert_eq!(
+            mode_pill(&ui, None),
+            ("INSERT".into(), "".into(), ModeKind::Insert)
+        );
     }
 
     #[test]

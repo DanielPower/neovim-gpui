@@ -910,6 +910,8 @@ local function render()
         key = "filter",
         value = state.filter_value,
         placeholder = "Filter symbols",
+        -- The main field: `/` types in it.
+        autofocus = true,
         grow = true,
         mono = true,
         clear_on_submit = false,
@@ -1366,9 +1368,6 @@ function M.setup(opts)
       R = { function()
         M.refresh(true)
       end, desc = "Ask for the symbols again" },
-      ["/"] = { function()
-        widget:focus_input("filter")
-      end, desc = "Go to the filter field" },
       W = { function()
         M.collapse_all()
       end, desc = "Collapse all" },

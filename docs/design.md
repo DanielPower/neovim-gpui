@@ -196,7 +196,12 @@ The keyboard's location must always be visible.
   current one on `selection_bg`; there is never a row of tabs above the
   buffer tabs. With `tabs = false`, the tabline is back and the current tab
   page has the accent top edge.
-- **Text fields:** `border_strong` hairline, `accent` when focused.
+- **Text fields:** `border_strong` hairline, `accent` when focused (Insert
+  mode), with a 2px `accent` bar cursor. In Normal mode, the field the
+  keyboard is on looks like a focused selected row (`selection_bg`,
+  `selection_fg`, `accent_line` hairline) with a block cursor (`accent` at
+  half alpha, under the text) on the character at the cursor. The mode's
+  name is the status bar's mode item, never text in the panel.
 - **A dock's find field** (`/` in a list): a text field across the bottom
   of the dock, inset like the rows, with a `muted` `/` before the text, both
   in the editor's font (it's typed, like the command line). When no row

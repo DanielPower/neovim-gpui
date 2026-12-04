@@ -3257,6 +3257,7 @@ dependencies = [
  "anyhow",
  "async-channel",
  "env_logger",
+ "futures",
  "gpui",
  "gpui_platform",
  "gui-model",

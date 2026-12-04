@@ -438,7 +438,7 @@ fn gpui_command_focuses_widgets() {
         [
             Op::Focus {
                 id: "files".into(),
-                input: None
+                to: gui_model::protocol::FocusTo::Normal
             },
             Op::Dock {
                 action: "toggle".into(),

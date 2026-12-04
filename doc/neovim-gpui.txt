@@ -162,6 +162,8 @@ CTRL-W to the shell.
 
 In a dock                                             *neovim-gpui-dock-keys*
 
+These are Normal mode's keys (|neovim-gpui-panel-modes|).
+
   <Esc>                  Back to the editor.
   CTRL-W h, k or l       Back to the editor, or from the bottom dock to the
                          side dock that way.
@@ -173,7 +175,12 @@ In a dock                                             *neovim-gpui-dock-keys*
                          The same.
   gt, gT                 The same.
   Shift-F10              The selected row's menu.
-  /                      Find a row in the list: typing selects the next
+  j, k                   The next or previous row; off the first or last,
+                         the field or list above or below.
+  /                      Insert mode in the panel's main field (Search's
+                         query, Outline's filter), its text selected.
+                         In a panel without one:
+                         Find a row in the list: typing selects the next
                          row with the text (smart-case, as 'smartcase'),
                          <CR> keeps it, <Esc> goes back. <CR> with the
                          field empty finds the last text again.
@@ -181,7 +188,53 @@ In a dock                                             *neovim-gpui-dock-keys*
                          "{panel}: No match: {text}" when no row has it.
   ?                      The keys the dock takes now, the panel's first.
 
-A panel that uses q, /, n or N itself keeps it (Outline's / filters).
+A panel that uses q, /, n or N itself keeps it.
+
+Modes in a dock                                     *neovim-gpui-panel-modes*
+
+A panel is in Normal or Insert mode, as a Neovim window is. The status
+bar's mode item shows the mode of the panel with the keyboard, in
+Neovim's words and colours; a field in Normal mode has a block cursor and
+the selected row's look, and in Insert mode a bar cursor and an accent
+edge.
+
+A panel's keys work in Normal mode. In Insert mode they don't: keys type
+into the field, and Esc gets you out.
+
+CTRL-W into a dock, a click on its tab and |:Gpui| focus start in Normal
+mode, on the field or row that had the keyboard last (the main field the
+first time). A panel's own commands for typing start in Insert mode in its
+main field: |:Search|, |:AgentPanel|. A click in a field starts Insert
+mode there.
+
+In Normal mode on a field:
+
+  i, <CR>                Insert mode, the cursor where it was.
+  a, A                   Insert mode at the end.
+  I                      Insert mode at the start.
+  cc, S                  Clear the field, Insert mode.
+  h, l, w, b, e, 0, ^, $ Move the cursor, as in Vim.
+  j, k                   The next or previous field or list. With none
+                         (the Agent prompt), scroll the thread.
+  <Esc>                  Back to the editor.
+
+In Insert mode only Vim's Insert-mode keys act:
+
+  <Esc>, CTRL-[, CTRL-C  Normal mode on the field. CTRL-C with text
+                         selected copies it (Linux, Windows).
+  <CR>                   Submit: search, send, apply. Shift-<CR> or
+                         Alt-<CR> adds a line in a field of many lines.
+  CTRL-W, CTRL-U         Delete the word, or the line, before the cursor.
+  <BS>, <Del>, CTRL-H    Delete a character.
+  Arrows, <Home>, <End>  Move in the text. <Up> and <Down> walk Search's
+                         history.
+  CTRL-O {key}           Run one Normal-mode key, then back to Insert
+                         mode: CTRL-O gt, CTRL-O ?.
+
+The one exception: while the Agent panel asks for permission, Alt-A
+allows and Alt-R rejects from its prompt too. The window's own keys work
+everywhere: your mappings to `<Plug>(gpui-toggle-*)`, `<Plug>(gpui-focus-*)`
+and the terminal's toggle key (CTRL-`), and the OS's shortcuts (Cmd-Q).
 
 In a context menu                                     *neovim-gpui-menu-keys*
 

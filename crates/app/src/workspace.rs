@@ -256,6 +256,17 @@ impl Workspace {
         }
     }
 
+    /// The mode of the dock that has the keyboard, if one does.
+    fn panel_mode(&self, window: &Window, cx: &App) -> Option<status::ModeKind> {
+        self.docks
+            .iter()
+            .find_map(|d| d.read(cx).mode(window, cx))
+            .map(|m| match m {
+                crate::dock::PanelMode::Normal => status::ModeKind::Normal,
+                crate::dock::PanelMode::Insert => status::ModeKind::Insert,
+            })
+    }
+
     fn focus_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let handle = self.editor.read(cx).focus_handle();
         handle.focus(window, cx);
@@ -525,19 +536,11 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match event {
-            HostEvent::Focus(id, input) => {
+            HostEvent::Focus(id, to) => {
                 let side = self.host.read(cx).layout.side_of(id);
                 if let Some(side) = side {
                     let dock = self.dock_view(side).clone();
-                    let handle = dock.read(cx).focus_handle.clone();
-                    // A text field goes once the dock has drawn it; the
-                    // dock's own focus is the list's, not the field's.
-                    dock.update(cx, |d, cx| {
-                        d.want_field = input.as_ref().map(|key| crate::dock::input_name(id, key));
-                        d.in_list = false;
-                        cx.notify();
-                    });
-                    handle.focus(window, cx);
+                    dock.update(cx, |d, cx| d.take_focus(id, to.clone(), window, cx));
                 }
             }
             HostEvent::FocusEditor => {
@@ -1088,6 +1091,7 @@ impl Workspace {
         editor: &Editor,
         host: &Host,
         chrome: Chrome,
+        panel_mode: Option<status::ModeKind>,
     ) -> Option<AnyElement> {
         let ui = editor.ui();
         let mono = editor.mono_font();
@@ -1186,11 +1190,12 @@ impl Workspace {
             let row = self.tabpages(editor, host, chrome)?;
             (row, None, None)
         } else if id == "mode" {
-            let (label, rest) = status::mode_label(ui);
+            // A panel with the keyboard shows its own mode.
+            let (label, rest, kind) = status::mode_pill(ui, panel_mode);
             if label.is_empty() && rest.is_empty() {
                 return None;
             }
-            let bg = match status::mode_kind(ui) {
+            let bg = match kind {
                 status::ModeKind::Insert => chrome.ok,
                 status::ModeKind::Visual => chrome.warn,
                 status::ModeKind::Replace => chrome.error,
@@ -1450,12 +1455,13 @@ impl Workspace {
         let host = self.host.read(cx);
         let metrics = editor.ui_metrics();
         let top = bar == Bar::Top;
+        let panel_mode = self.panel_mode(window, cx);
         let [left_zone, center_zone, right_zone] = Align::of(bar);
         let zone = |align: Align| -> Vec<AnyElement> {
             host.layout
                 .status(align)
                 .into_iter()
-                .filter_map(|id| self.status_item(id, editor, host, chrome))
+                .filter_map(|id| self.status_item(id, editor, host, chrome, panel_mode))
                 .collect()
         };
         let (left, center, right) = (zone(left_zone), zone(center_zone), zone(right_zone));

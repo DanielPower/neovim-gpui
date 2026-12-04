@@ -782,8 +782,9 @@ end
 --- A text field. Props: key (keeps its text across re-renders), value (a
 --- new value replaces what's typed), placeholder, multiline (wraps; Enter
 --- submits, Shift+Enter adds a line), on_change(text), on_submit(text) (the
---- field clears), autofocus (takes the keyboard when the dock gets focus;
---- Escape gives it back to the editor), grow, mono (the typed text is in
+--- field clears), autofocus (the widget's main field: `/` and
+--- widget:focus({ insert = true }) type in it, and the keyboard starts on it
+--- the first time the widget gets it), grow, mono (the typed text is in
 --- the editor's font: keys, code), clear_on_submit (default true; false
 --- keeps the text after on_submit).
 M.input = element("input")
@@ -1105,23 +1106,27 @@ function Widget:show()
   end
 end
 
---- Show the widget and give it keyboard focus. In a widget that shows a
---- Neovim window (gui.buffer), the cursor goes into the window, unless
---- opts.view = false: then the widget's lists and keys get the keyboard.
+--- Show the widget and give it keyboard focus, in Normal mode on the field
+--- or row that had it last. opts.insert = true: Insert mode in its main
+--- field (the autofocus one), for a command that starts typing, as
+--- :Search does. opts.list = true: Normal mode on its list's rows. In a
+--- widget that shows a Neovim window (gui.buffer), the cursor goes into the
+--- window, unless opts.view = false: then the widget's lists and keys get
+--- the keyboard.
 function Widget:focus(opts)
+  opts = opts or {}
   -- A widget showing a Neovim window: the keyboard goes there.
   local key = next(self._wanted or {})
-  if key and not (opts and opts.view == false) then
+  if key and opts.view ~= false then
     return self:focus_view(key)
   end
   if placed(self) then
-    M._send({ op = "focus", id = self.id })
+    M._send({ op = "focus", id = self.id, insert = opts.insert or nil, list = opts.list or nil })
   end
 end
 
 --- Show the widget and put the keyboard in its text field (gui.input) with
---- this key, as a widget key such as "/" for a filter field might. Its text
---- is selected, so typing replaces it.
+--- this key, in Insert mode. Its text is selected, so typing replaces it.
 function Widget:focus_input(key)
   if placed(self) then
     M._send({ op = "focus", id = self.id, input = tostring(key) })

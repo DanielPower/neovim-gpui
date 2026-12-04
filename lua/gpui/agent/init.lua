@@ -1666,7 +1666,8 @@ local function start_worktree_thread(opts)
     end)
   end
   if widget then
-    widget:focus()
+    -- A new thread: type its first prompt.
+    widget:focus({ insert = true })
   end
   return T
 end
@@ -2998,6 +2999,11 @@ function M.setup(opts)
   require("gpui.panel_command")("AgentPanel", {
     title = "Agent",
     widget = widget,
+    -- :AgentPanel starts typing a prompt (Insert mode); :Gpui focus agent
+    -- lands in Normal mode.
+    focus = function()
+      widget:focus({ insert = true })
+    end,
     -- :'<,'>AgentPanel: send these lines with the next prompt.
     bare = function(a)
       if a.range > 0 then
@@ -3010,7 +3016,7 @@ function M.setup(opts)
     -- Anything else is a prompt to send.
     fallback = function(a)
       M.send(a.args)
-      widget:focus()
+      widget:focus({ insert = true })
     end,
     range = true,
     desc = "Focus the agent panel (new, worktree, threads, switch, rename, archive, delete, review, commit, merge, "

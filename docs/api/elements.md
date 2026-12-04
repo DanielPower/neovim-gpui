@@ -198,12 +198,12 @@ gui.col({ gap = 8, pad = 8, grow = true,
 
 | Prop | `gui.input{}` |
 | --- | --- |
-| `key` | keeps what's typed across renders; `w:focus_input(key)` focuses it |
+| `key` | keeps what's typed across renders; `w:focus_input(key)` types in it (Insert mode) |
 | `value` | a new value replaces what's typed |
 | `placeholder` | |
 | `on_change(text)`, `on_submit(text)` | Enter submits, and the field clears unless `clear_on_submit = false` |
 | `multiline` | wraps; Enter submits and Shift+Enter adds a line |
-| `autofocus` | takes the keyboard when the dock gets focus; Escape goes back to the editor |
+| `autofocus` | the widget's main field: `/` and `w:focus({ insert = true })` type in it, and the keyboard starts on it the first time the widget gets it. Esc in any field goes to Normal mode on it ([Focus](widgets.md#focus)) |
 | `mono` | the typed text in the editor's font, for keys and code |
 | `history` | earlier entries, oldest first: Up and Down walk them in a one-line field, and Down past the newest brings back what was typed |
 | `grow` | |

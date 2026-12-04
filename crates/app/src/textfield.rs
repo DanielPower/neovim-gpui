@@ -61,6 +61,9 @@ pub struct TextField {
     /// Let Ctrl chords it doesn't use go on to what it's in (a widget's
     /// field: to the widget's keys) instead of stopping them.
     pub pass_chords: bool,
+    /// Its dock is in Normal mode with the keyboard on this field: drawn
+    /// like a selected row, with a block cursor.
+    pub normal: bool,
     selected: Range<usize>,
     reversed: bool,
     marked: Option<Range<usize>>,
@@ -92,6 +95,7 @@ impl TextField {
             font: None,
             clear_on_submit: true,
             pass_chords: false,
+            normal: false,
             selected: 0..0,
             reversed: false,
             marked: None,
@@ -160,7 +164,14 @@ impl TextField {
         cx.notify();
     }
 
-    fn cursor(&self) -> usize {
+    /// The selected range (empty: the cursor).
+    #[cfg(test)]
+    pub fn selection(&self) -> Range<usize> {
+        self.selected.clone()
+    }
+
+    /// Where the cursor is, as a byte offset into the text.
+    pub fn cursor(&self) -> usize {
         if self.reversed {
             self.selected.start
         } else {
@@ -193,6 +204,42 @@ impl TextField {
         } else {
             self.move_to(offset, cx);
         }
+    }
+
+    /// Empty the field, telling the owner (`cc` and `S`).
+    pub fn clear(&mut self, cx: &mut Context<Self>) {
+        self.insert(Some(0..self.text.len()), "", cx);
+    }
+
+    /// Put the cursor where Insert mode starts: `None` where it is, else
+    /// the start (`false`) or end (`true`) of its line.
+    pub fn insert_at(&mut self, end: Option<bool>, cx: &mut Context<Self>) {
+        let cursor = self.cursor();
+        let to = match end {
+            None => cursor,
+            Some(false) => self.line_start(cursor),
+            Some(true) => self.line_end(cursor),
+        };
+        self.move_to(to, cx);
+    }
+
+    /// A Normal-mode motion (`h`, `w`, `$`, ...) of the cursor. Returns
+    /// whether `key` is one.
+    pub fn normal_motion(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        match vim_motion(&self.text, self.cursor(), key) {
+            Some(to) => {
+                self.move_to(to, cx);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Leaving Insert mode: the cursor goes onto a character, as in Vim,
+    /// and a selection goes.
+    pub fn leave_insert(&mut self, cx: &mut Context<Self>) {
+        let at = vim_clamp(&self.text, self.cursor());
+        self.move_to(at, cx);
     }
 
     fn prev_boundary(&self, offset: usize) -> usize {
@@ -368,12 +415,18 @@ impl TextField {
                 }
                 true
             }
+            // Esc, Ctrl+[ and Ctrl+C (with nothing selected to copy) leave,
+            // as they leave Insert mode.
             "escape" => {
-                if self.selected.is_empty() {
-                    cx.emit(FieldEvent::Cancelled);
-                } else {
-                    self.move_to(cursor, cx);
-                }
+                cx.emit(FieldEvent::Cancelled);
+                true
+            }
+            "[" if m.control && !m.platform && !m.alt => {
+                cx.emit(FieldEvent::Cancelled);
+                true
+            }
+            "c" if m.control && !m.platform && !m.alt && (!sec || self.selected.is_empty()) => {
+                cx.emit(FieldEvent::Cancelled);
                 true
             }
             "a" if sec => {
@@ -672,6 +725,7 @@ impl Render for TextField {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let chrome = self.chrome;
         let focused = self.focus_handle.is_focused(window);
+        let normal = self.normal && !focused;
         div()
             .id("text-field")
             .track_focus(&self.focus_handle)
@@ -684,10 +738,17 @@ impl Render for TextField {
             .w_full()
             .text_color(chrome.panel_fg)
             .when(!self.bare, |d| frame(d, chrome, border(chrome, focused)))
+            // Normal mode on the field: the look of a selected row.
+            .when(normal && !self.bare, |d| {
+                d.bg(chrome.selection_bg)
+                    .border_color(chrome.accent_line)
+                    .text_color(chrome.selection_fg)
+            })
             .when(self.multiline, |d| d.max_h(px(240.)).overflow_y_scroll())
             .child(TextElement {
                 field: cx.entity(),
                 focused,
+                normal,
             })
     }
 }
@@ -712,11 +773,112 @@ pub fn frame<E: Styled>(d: E, chrome: Chrome, border: Hsla) -> E {
         .bg(chrome.raised_bg)
 }
 
+/// What a character is to Vim's word motions: blank, a word character,
+/// or punctuation.
+fn char_class(c: char) -> u8 {
+    if c.is_whitespace() {
+        0
+    } else if c.is_alphanumeric() || c == '_' {
+        1
+    } else {
+        2
+    }
+}
+
+/// Where the cursor may rest in Normal mode: on a character of its line,
+/// not past the end (unless the line is empty).
+fn vim_clamp(text: &str, at: usize) -> usize {
+    let start = text[..at].rfind('\n').map_or(0, |i| i + 1);
+    let end = text[at..].find('\n').map_or(text.len(), |i| at + i);
+    if at < end || end == start {
+        return at.min(end);
+    }
+    text[start..end]
+        .char_indices()
+        .last()
+        .map_or(start, |(i, _)| start + i)
+}
+
+/// Where a Normal-mode motion takes the cursor at `at` in `text`: h/l
+/// within the line, w/b/e by Vim's words, 0/^/$ to the line's start,
+/// first non-blank and last character. `None` when `key` isn't a motion.
+pub fn vim_motion(text: &str, at: usize, key: &str) -> Option<usize> {
+    let at = vim_clamp(text, at.min(text.len()));
+    let start = text[..at].rfind('\n').map_or(0, |i| i + 1);
+    let end = text[at..].find('\n').map_or(text.len(), |i| at + i);
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let ix = chars
+        .iter()
+        .position(|(i, _)| *i >= at)
+        .unwrap_or(chars.len());
+    let off = |i: usize| chars.get(i).map_or(text.len(), |(o, _)| *o);
+    let class = |i: usize| chars.get(i).map_or(0, |(_, c)| char_class(*c));
+    let to = match key {
+        "h" | "<Left>" => text[start..at]
+            .char_indices()
+            .last()
+            .map_or(at, |(i, _)| start + i),
+        "l" | "<Right>" => {
+            let next = off(ix + 1);
+            if next < end { next } else { at }
+        }
+        "0" | "<Home>" => start,
+        "^" => text[start..end]
+            .char_indices()
+            .find(|(_, c)| !c.is_whitespace())
+            .map_or(start, |(i, _)| start + i),
+        "$" | "<End>" => vim_clamp(text, end),
+        "w" => {
+            let mut i = ix;
+            let c = class(i);
+            if c != 0 {
+                while i < chars.len() && class(i) == c {
+                    i += 1;
+                }
+            }
+            while i < chars.len() && class(i) == 0 {
+                i += 1;
+            }
+            vim_clamp(text, off(i))
+        }
+        "b" => {
+            let mut i = ix;
+            while i > 0 && class(i - 1) == 0 {
+                i -= 1;
+            }
+            if i > 0 {
+                let c = class(i - 1);
+                while i > 0 && class(i - 1) == c {
+                    i -= 1;
+                }
+            }
+            off(i)
+        }
+        "e" => {
+            let mut i = ix + 1;
+            while i < chars.len() && class(i) == 0 {
+                i += 1;
+            }
+            if i < chars.len() {
+                let c = class(i);
+                while i + 1 < chars.len() && class(i + 1) == c {
+                    i += 1;
+                }
+            }
+            off(i.min(chars.len().saturating_sub(1)))
+        }
+        _ => return None,
+    };
+    Some(to)
+}
+
 /// Draws the text, selection and cursor, and takes the platform's text
 /// input while the field has focus.
 struct TextElement {
     field: Entity<TextField>,
     focused: bool,
+    /// Normal mode on the field: a block cursor instead of a bar.
+    normal: bool,
 }
 
 /// The width of the text cursor's bar.
@@ -725,6 +887,8 @@ const CURSOR_WIDTH: Pixels = px(2.);
 struct Prepaint {
     selection: Vec<Bounds<Pixels>>,
     cursor: Option<Bounds<Pixels>>,
+    /// Normal mode's block cursor, drawn under the text.
+    block: Option<Bounds<Pixels>>,
     /// How far the text is moved right: a placeholder clears the cursor
     /// bar in front of it.
     text_x: Pixels,
@@ -936,6 +1100,26 @@ impl Element for TextElement {
                 }
             }
         }
+        // In Normal mode: a block over the character at the cursor (a
+        // narrow one past the end or in an empty field).
+        let block = self
+            .normal
+            .then(|| {
+                let at = if placeholder { 0 } else { cursor };
+                let p = if placeholder {
+                    point(px(0.), px(0.))
+                } else {
+                    field.position_of(at)?
+                };
+                let next = field.next_boundary(at);
+                let width = (!placeholder && next > at && !field.text[at..next].contains('\n'))
+                    .then(|| field.position_of(next))
+                    .flatten()
+                    .filter(|q| q.y == p.y && q.x > p.x)
+                    .map_or(line_height * 0.5, |q| q.x - p.x);
+                Some(Bounds::new(bounds.origin + p, size(width, line_height)))
+            })
+            .flatten();
         let cursor = (self.focused && selected.is_empty())
             .then(|| {
                 let p = if placeholder {
@@ -958,6 +1142,7 @@ impl Element for TextElement {
         Prepaint {
             selection,
             cursor,
+            block,
             text_x,
         }
     }
@@ -985,6 +1170,15 @@ impl Element for TextElement {
                 rect,
                 Hsla {
                     a: 0.35,
+                    ..chrome.accent
+                },
+            ));
+        }
+        if let Some(block) = prepaint.block.take() {
+            window.paint_quad(fill(
+                block,
+                Hsla {
+                    a: 0.5,
                     ..chrome.accent
                 },
             ));
@@ -1042,5 +1236,41 @@ mod tests {
         field.update(&mut cx, |f, _| f.selected = 1..5);
         cx.simulate_keystrokes("ctrl-h");
         assert_eq!(field.read_with(&cx, |f, _| f.text.clone()), "far");
+    }
+
+    #[test]
+    fn normal_mode_rests_on_a_character() {
+        assert_eq!(vim_clamp("foo", 3), 2);
+        assert_eq!(vim_clamp("foo", 1), 1);
+        assert_eq!(vim_clamp("", 0), 0);
+        // The end of a line that isn't the last: its last character.
+        assert_eq!(vim_clamp("ab\ncd", 2), 1);
+        assert_eq!(vim_clamp("ab\n\ncd", 3), 3, "an empty line");
+        assert_eq!(vim_clamp("café", 5), 3, "a character, not a byte");
+    }
+
+    #[test]
+    fn motions_as_in_vim() {
+        let t = "  foo.bar baz";
+        let m = |at, key| vim_motion(t, at, key).unwrap();
+        assert_eq!(m(5, "0"), 0);
+        assert_eq!(m(5, "^"), 2);
+        assert_eq!(m(5, "$"), 12);
+        assert_eq!(m(2, "w"), 5, "word to punctuation");
+        assert_eq!(m(5, "w"), 6, "punctuation to word");
+        assert_eq!(m(6, "w"), 10, "over blanks");
+        assert_eq!(m(10, "w"), 12, "not past the end");
+        assert_eq!(m(10, "b"), 6);
+        assert_eq!(m(6, "b"), 5);
+        assert_eq!(m(2, "e"), 4);
+        assert_eq!(m(4, "e"), 5);
+        assert_eq!(m(0, "h"), 0, "h stops at the start");
+        assert_eq!(m(12, "l"), 12, "l stops on the last character");
+        assert_eq!(m(3, "l"), 4);
+        assert_eq!(vim_motion(t, 3, "x"), None);
+        // Within the line, in a field of many lines.
+        assert_eq!(vim_motion("ab\ncd", 4, "0"), Some(3));
+        assert_eq!(vim_motion("ab\ncd", 0, "$"), Some(1));
+        assert_eq!(vim_motion("ab\ncd", 1, "l"), Some(1));
     }
 }
