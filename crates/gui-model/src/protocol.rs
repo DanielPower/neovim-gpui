@@ -477,6 +477,22 @@ pub enum Element {
     Unknown(String),
 }
 
+/// Where the keyboard goes in a widget that's given it ([`Op::Focus`]).
+#[derive(Debug, Clone, PartialEq)]
+pub enum FocusTo {
+    /// Normal mode, on the field or row that had the keyboard last
+    /// (`widget:focus()`).
+    Normal,
+    /// Normal mode, on the widget's list (`widget:focus({ list = true })`).
+    List,
+    /// Insert mode in the widget's main field, its `autofocus` one
+    /// (`widget:focus({ insert = true })`); Normal mode when it has none.
+    Main,
+    /// Insert mode in the text field with this key
+    /// (`widget:focus_input(key)`).
+    Field(String),
+}
+
 /// One tab of a [`Element::Tabs`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct TabItem {
@@ -937,11 +953,10 @@ pub enum Op {
     Show(String),
     /// Close the widget's dock, if it's the tab showing there.
     Hide(String),
-    /// Give a widget the keyboard: its dock, or with `input` the text field
-    /// with that key.
+    /// Give a widget the keyboard, in the mode and place `to` says.
     Focus {
         id: String,
-        input: Option<String>,
+        to: FocusTo,
     },
     /// Give the editor keyboard focus back.
     FocusEditor,
@@ -1069,7 +1084,12 @@ impl Op {
             "hide" => Op::Hide(id()?),
             "focus" => Op::Focus {
                 id: id()?,
-                input: get_key(v, "input"),
+                to: match get_key(v, "input") {
+                    Some(key) => FocusTo::Field(key),
+                    None if get_bool(v, "insert") => FocusTo::Main,
+                    None if get_bool(v, "list") => FocusTo::List,
+                    None => FocusTo::Normal,
+                },
             },
             "focus_editor" => Op::FocusEditor,
             "wincmd" => Op::Wincmd {

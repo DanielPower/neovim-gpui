@@ -434,8 +434,11 @@ function M.setup(opts)
       end,
     })
   end
+  -- Through a <Plug>, so the app knows the key and it works from the
+  -- other panels too, even while typing in one.
+  vim.keymap.set({ "n", "i", "t", "x" }, "<Plug>(gpui-terminal-toggle)", M.toggle, { desc = "Toggle the terminal panel" })
   if config.toggle_key then
-    vim.keymap.set({ "n", "i", "t", "x" }, config.toggle_key, M.toggle, { desc = "Toggle the terminal panel" })
+    vim.keymap.set({ "n", "i", "t", "x" }, config.toggle_key, "<Plug>(gpui-terminal-toggle)", { desc = "Toggle the terminal panel" })
   end
   require("gpui.panel_command")("Terminal", {
     widget = widget,

@@ -25,6 +25,12 @@ use crate::input::keystroke_to_nvim;
 use crate::textfield::{FieldEvent, TextField};
 
 mod find;
+mod mode;
+#[cfg(test)]
+mod tests;
+
+pub use mode::PanelMode;
+use mode::{Stop, Want};
 
 /// What a dock asks of the window.
 pub enum DockEvent {
@@ -102,6 +108,9 @@ pub struct DockState {
     /// Whether the dock has the keyboard (its own focus, or the cursor in a
     /// Neovim window it shows), for focused vs unfocused selections.
     pub focused: bool,
+    /// Whether the keyboard is on the rows (Normal mode, not on a field),
+    /// so the selected row is drawn as where the keyboard is.
+    pub rows_focused: bool,
     scroll: HashMap<u64, UniformListScrollHandle>,
     /// Lists whose rows can differ in height (an item wraps), which GPUI's
     /// `list` measures, by model.
@@ -242,18 +251,23 @@ pub struct DockView {
     state: Rc<RefCell<DockState>>,
     field_handlers: Rc<RefCell<HashMap<String, FieldHandlers>>>,
     field_subscriptions: HashMap<String, gpui::Subscription>,
-    /// The text field that takes focus when the dock gets it.
-    autofocus: Option<Entity<TextField>>,
+    /// The active widget's main field (its `autofocus` one), by
+    /// [`input_name`]: where `/` and `widget:focus({ insert = true })` go,
+    /// and where Normal mode starts the first time.
+    main_field: Option<String>,
     /// What the text fields were last synced for: the active widget,
     /// `Host::trees_changed`, the colours and the editor's font.
     fields_synced: Option<(String, u64, crate::theme::Chrome, Option<gpui::Font>)>,
-    /// A text field to give the keyboard once it's drawn
-    /// (`widget:focus_input(key)`), by [`input_name`].
-    pub want_field: Option<String>,
-    /// The keyboard left the widget's text field for its list (Down or Tab
-    /// from the field, a click on a row), so `autofocus` doesn't take it
-    /// back until the keyboard leaves the dock.
-    pub in_list: bool,
+    /// Where the keyboard goes once the widget is drawn (`mode.rs`).
+    want: Option<Want>,
+    /// Where Normal mode is in each widget, by widget id: a field or the
+    /// rows. A widget with none starts on its main field.
+    stops: HashMap<String, Stop>,
+    /// Ctrl+O in a field: the next Normal-mode key runs, then Insert mode
+    /// comes back.
+    ctrl_o: bool,
+    /// `c` was pressed on a field in Normal mode: `cc` clears it.
+    pending_c: bool,
     /// The editor's [`Editor::external_redraw_key`] when this dock last
     /// drew a Neovim window.
     editor_seen: Option<u64>,
@@ -991,7 +1005,7 @@ fn row(
     // focused selection, so the keyboard's place is clear.
     let focused = {
         let state = state.borrow();
-        state.focused && state.keyboard_list().is_none_or(|l| l.model == model)
+        state.rows_focused && state.keyboard_list().is_none_or(|l| l.model == model)
     };
     // On a selected row, text is kept readable on the selection's fill:
     // `desc` and muted chunks especially.
@@ -1343,9 +1357,8 @@ fn row(
         );
         el = el.on_click(move |e: &gpui::ClickEvent, window, cx| {
             if let Some(dock) = dock.upgrade() {
-                // The keyboard goes to the list, even in a widget whose
-                // text field usually takes it.
-                dock.update(cx, |d, _| d.in_list = true);
+                // The keyboard goes to the rows, in Normal mode.
+                dock.update(cx, |d, cx| d.stop_on_rows(cx));
                 let handle = dock.read(cx).focus_handle.clone();
                 handle.focus(window, cx);
             }
@@ -1458,19 +1471,12 @@ impl DockView {
             .detach();
         }
         let focus_handle = cx.focus_handle();
-        // A widget with a text field to type in hands it the keyboard.
-        cx.on_focus(&focus_handle, window, |this: &mut Self, window, cx| {
-            if let Some(field) = this.autofocus.as_ref().filter(|_| !this.in_list) {
-                let handle = field.read(cx).focus_handle.clone();
-                handle.focus(window, cx);
-            }
-        })
-        .detach();
-        // Once the keyboard leaves the dock, the field gets it back next
-        // time.
+        // Once the keyboard leaves the dock, half-typed Normal-mode keys
+        // are forgotten.
         cx.on_focus_out(&focus_handle, window, |this: &mut Self, _, _, _| {
-            this.in_list = false;
-            this.want_field = None;
+            this.want = None;
+            this.ctrl_o = false;
+            this.pending_c = false;
         })
         .detach();
         DockView {
@@ -1480,10 +1486,12 @@ impl DockView {
             state: Rc::default(),
             field_handlers: Rc::default(),
             field_subscriptions: HashMap::new(),
-            autofocus: None,
+            main_field: None,
             fields_synced: None,
-            want_field: None,
-            in_list: false,
+            want: None,
+            stops: HashMap::new(),
+            ctrl_o: false,
+            pending_c: false,
             editor_seen: None,
             focus_reported: None,
             pending_wincmd: false,
@@ -1522,11 +1530,11 @@ impl DockView {
     }
 
     /// Make sure the active widget's text fields exist and match its tree.
-    fn sync_fields(&mut self, cx: &mut Context<Self>) {
+    fn sync_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let host = self.host.read(cx);
         let chrome = host.chrome;
         let Some(widget) = host.layout.active(self.side).map(str::to_string) else {
-            self.autofocus = None;
+            self.main_field = None;
             self.fields_synced = None;
             return;
         };
@@ -1572,7 +1580,7 @@ impl DockView {
                 }
             });
         }
-        self.autofocus = None;
+        self.main_field = None;
         // Fields the widget no longer has go.
         let prefix = input_name(&widget, "");
         let keep: std::collections::HashSet<String> = found.iter().map(|f| f.0.clone()).collect();
@@ -1608,25 +1616,30 @@ impl DockView {
                     let handlers = self.field_handlers.clone();
                     let host = self.host.clone();
                     let sub_name = name.clone();
-                    let sub = cx.subscribe(&f, move |_, _, event: &FieldEvent, cx| {
-                        let h = handlers
-                            .borrow()
-                            .get(&sub_name)
-                            .copied()
-                            .unwrap_or_default();
-                        let (handler, text) = match event {
-                            FieldEvent::Changed(t) => (h.on_change, t),
-                            FieldEvent::Submitted(t) => (h.on_submit, t),
-                            FieldEvent::Cancelled => {
-                                cx.emit(DockEvent::FocusEditor);
-                                return;
+                    let sub = cx.subscribe_in(
+                        &f,
+                        window,
+                        move |this, _, event: &FieldEvent, window, cx| {
+                            let h = handlers
+                                .borrow()
+                                .get(&sub_name)
+                                .copied()
+                                .unwrap_or_default();
+                            let (handler, text) = match event {
+                                FieldEvent::Changed(t) => (h.on_change, t),
+                                FieldEvent::Submitted(t) => (h.on_submit, t),
+                                // Esc: Normal mode, on this field.
+                                FieldEvent::Cancelled => {
+                                    this.enter_normal(&sub_name, window, cx);
+                                    return;
+                                }
+                            };
+                            if let Some(handler) = handler {
+                                let text = text.clone();
+                                host.update(cx, |h, cx| h.fire(handler, text.into(), cx));
                             }
-                        };
-                        if let Some(handler) = handler {
-                            let text = text.clone();
-                            host.update(cx, |h, cx| h.fire(handler, text.into(), cx));
-                        }
-                    });
+                        },
+                    );
                     self.field_subscriptions.insert(name.clone(), sub);
                     self.state
                         .borrow_mut()
@@ -1649,8 +1662,8 @@ impl DockView {
                     f.last_value = value;
                 }
             });
-            if autofocus && self.autofocus.is_none() {
-                self.autofocus = Some(field);
+            if autofocus && self.main_field.is_none() {
+                self.main_field = Some(name);
             }
         }
     }
@@ -1812,65 +1825,6 @@ impl DockView {
         }
     }
 
-    /// A key a text field in the widget didn't use. Ctrl and Alt chords go
-    /// to the widget's keys and its buttons' when it declares them (the
-    /// rest of the Ctrl chords stop here, Alt ones are left to type); Down
-    /// or Tab in a one-line field moves the keyboard to the widget's list.
-    fn field_key(&mut self, k: &gpui::Keystroke, window: &mut Window, cx: &mut Context<Self>) {
-        let m = k.modifiers;
-        if (m.control || m.alt) && !m.platform {
-            if let Some(lhs) = keystroke_to_nvim(k, true)
-                && self.widget_key(&lhs, cx)
-            {
-                cx.stop_propagation();
-            } else if m.control && !crate::input::is_shortcut(k) {
-                cx.stop_propagation();
-            }
-            return;
-        }
-        if m.modified() || !matches!(k.key.as_str(), "down" | "tab") {
-            return;
-        }
-        let one_line = self.state.borrow().inputs.values().any(|f| {
-            let f = f.read(cx);
-            f.focus_handle.is_focused(window) && !f.multiline
-        });
-        let has_rows = {
-            let host = self.host.read(cx);
-            self.state.borrow().lists.iter().any(|l| {
-                host.models
-                    .trees
-                    .get(&l.model)
-                    .is_some_and(|m| !m.visible_rows().is_empty())
-            })
-        };
-        if !one_line || !has_rows {
-            return;
-        }
-        cx.stop_propagation();
-        self.in_list = true;
-        self.focus_handle.focus(window, cx);
-        // Select the keyboard's list's first row, if it has no selection.
-        let list = self.state.borrow().keyboard_list().cloned();
-        if let Some(list) = list {
-            let first = {
-                let host = self.host.read(cx);
-                (!host.selection.contains_key(&list.model))
-                    .then(|| {
-                        host.models
-                            .trees
-                            .get(&list.model)
-                            .and_then(|m| m.visible_rows().first().map(|r| r.key.clone()))
-                    })
-                    .flatten()
-            };
-            if let Some(key) = first {
-                select(&self.host, &list, &key, cx);
-            }
-        }
-        cx.notify();
-    }
-
     /// Keys while the dock has focus.
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &event.keystroke;
@@ -1878,9 +1832,9 @@ impl DockView {
         if self.find_has_keyboard(window, cx) {
             return;
         }
-        // A text field in the widget has the keyboard.
+        // A text field in the widget has the keyboard: Insert mode.
         if !self.focus_handle.is_focused(window) {
-            self.field_key(k, window, cx);
+            self.insert_key(k, window, cx);
             return;
         }
         let plain = keystroke_to_nvim(k, false).or_else(|| {
@@ -1899,19 +1853,34 @@ impl DockView {
             (None, None) => return,
         };
         cx.stop_propagation();
-        if self.state.borrow().menu.is_some() && !self.menu_key(&lhs, cx) {
-            return;
+        if self.state.borrow().menu.is_none() || self.menu_key(&lhs, window, cx) {
+            self.press(&lhs, Some(k), window, cx);
         }
-        self.press(&lhs, Some(k), cx);
+        // After Ctrl+O, Insert mode comes back once the key is done.
+        self.end_ctrl_o(window, cx);
     }
 
     /// A key pressed while the dock has the keyboard (and no menu is open),
     /// or picked from the key help (`k` is `None` then).
-    fn press(&mut self, lhs: &str, k: Option<&gpui::Keystroke>, cx: &mut Context<Self>) {
+    fn press(
+        &mut self,
+        lhs: &str,
+        k: Option<&gpui::Keystroke>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // The second key of `<C-w>l` or `gt`.
         if self.prefix_key(lhs, cx) {
+            self.pending_c = false;
             return;
         }
+        // On a text field: its Normal-mode keys (motions, `i`, `cc`, j/k).
+        if let Stop::Field(name) = self.stop(cx)
+            && self.field_normal_key(lhs, &name, window, cx)
+        {
+            return;
+        }
+        self.pending_c = false;
         // The widget's own keys first, then its buttons', selects' and row
         // actions'.
         if self.widget_key(lhs, cx) {
@@ -1923,7 +1892,11 @@ impl DockView {
         }
         // Then the dock's own: back to the editor, switching tabs, menus,
         // the key help.
-        if self.dock_key(lhs, cx) {
+        if self.dock_key(lhs, window, cx) {
+            return;
+        }
+        // The user's keys for the app's docks and panels.
+        if self.app_key(lhs, cx) {
             return;
         }
         // An app shortcut (Cmd+B) the widget didn't take: on to the
@@ -1932,7 +1905,12 @@ impl DockView {
             cx.propagate();
             return;
         }
-        self.list_key(lhs, cx);
+        match self.stop(cx) {
+            Stop::Rows => self.list_key(lhs, cx),
+            // On a field, the scrolling keys still scroll what the widget
+            // shows (the Agent panel's thread above its prompt).
+            Stop::Field(_) => self.md_key(lhs, cx),
+        }
     }
 
     /// The second key of a dock command: `<C-w>` and a direction, `gt` and
@@ -1953,7 +1931,7 @@ impl DockView {
 
     /// Keys every dock has, after the widget's own. Returns whether the key
     /// was one.
-    fn dock_key(&mut self, lhs: &str, cx: &mut Context<Self>) -> bool {
+    fn dock_key(&mut self, lhs: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         match lhs {
             "<Esc>" => cx.emit(DockEvent::FocusEditor),
             "<C-w>" => self.pending_wincmd = true,
@@ -1968,7 +1946,8 @@ impl DockView {
                 let side = self.side;
                 self.host.update(cx, |h, cx| h.wincmd(Some(side), "c", cx));
             }
-            "/" => return self.open_find(cx),
+            // The main field, in Insert mode; with none, find a row.
+            "/" => return self.slash(window, cx) || self.open_find(cx),
             "n" | "N" => return self.find_next(lhs == "n", cx),
             _ => return false,
         }
@@ -2000,7 +1979,6 @@ impl DockView {
         }]
         .to_string();
         let side = self.side;
-        self.in_list = false;
         self.host.update(cx, |h, cx| {
             h.activate_in(side, &next, cx);
             h.call("_focus", vec![next.into()], cx);
@@ -2142,8 +2120,21 @@ impl DockView {
                 });
             }
         }
-        // Then the dock's own.
-        if let Some(list) = state.keyboard_list() {
+        // Then the dock's own: a field's in Normal mode, or the rows'.
+        let on_field = matches!(self.stop(cx), Stop::Field(_));
+        if on_field {
+            entries.push(entry("Insert mode", "i", None));
+            entries.push(entry("Insert at the end", "a", None));
+            entries.push(entry("Insert at the start", "I", None));
+            entries.push(entry("Clear and insert", "cc", Some("S")));
+            entries.push(entry("Move in the text", "h/l w/b/e 0/$", Some("l")));
+            entries.push(entry("Next/previous field or list", "j/k", Some("j")));
+        }
+        let main = self.main_field.is_some() && !self.takes_key("/", cx);
+        if main {
+            entries.push(entry("Type in the main field", "/", None));
+        }
+        if let Some(list) = state.keyboard_list().filter(|_| !on_field) {
             entries.push(entry("Move down", "j", None));
             entries.push(entry("Move up", "k", None));
             entries.push(entry("Open", "<CR>", None));
@@ -2157,7 +2148,7 @@ impl DockView {
             if state.lists.len() > 1 {
                 entries.push(entry("Next list", "<Tab>", None));
             }
-            if !self.takes_key("/", cx) {
+            if !main && !self.takes_key("/", cx) {
                 entries.push(entry("Find", "/", None));
             }
             if self.find.last.is_some() && !self.takes_key("n", cx) {
@@ -2220,7 +2211,7 @@ impl DockView {
     }
 
     /// Do what a menu entry does: call its handler, or press its key.
-    fn pick(&mut self, entry: MenuEntry, cx: &mut Context<Self>) {
+    fn pick(&mut self, entry: MenuEntry, window: &mut Window, cx: &mut Context<Self>) {
         if let Some((handler, args)) = entry.fire {
             self.host.update(cx, |h, cx| h.fire(handler, args, cx));
         } else if let Some(lhs) = entry.press {
@@ -2231,7 +2222,7 @@ impl DockView {
                 }
                 None => {
                     self.state.borrow_mut().pending_g = false;
-                    self.press(&lhs, None, cx);
+                    self.press(&lhs, None, window, cx);
                 }
             }
         }
@@ -2240,7 +2231,7 @@ impl DockView {
     /// Keys while a menu is open: move, pick, close
     /// (see [`context_menu`]). Returns whether the key goes on to the
     /// dock.
-    fn menu_key(&mut self, lhs: &str, cx: &mut Context<Self>) -> bool {
+    fn menu_key(&mut self, lhs: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let mut state = self.state.borrow_mut();
         let Some(menu) = state.menu.as_mut() else {
             return true;
@@ -2257,13 +2248,13 @@ impl DockView {
         drop(state);
         cx.notify();
         if let Some(entry) = entry {
-            self.pick(entry, cx);
+            self.pick(entry, window, cx);
         }
         match action {
             context_menu::Action::Pass { after_g } => {
                 // The `g` the menu held back goes first (`gt`).
                 if after_g {
-                    self.press("g", None, cx);
+                    self.press("g", None, window, cx);
                 }
                 true
             }
@@ -2331,6 +2322,20 @@ impl DockView {
             .and_then(|k| rows.iter().position(|r| &r.key == k));
         let last = rows.len() - 1;
         let page = 15;
+        // j off the last row, k off the first: to the field or list beyond.
+        let edge = match lhs {
+            "j" | "<Down>" => current == Some(last),
+            "k" | "<Up>" => current == Some(0),
+            _ => false,
+        };
+        if edge && self.step(&Stop::Rows, matches!(lhs, "j" | "<Down>"), cx) {
+            return;
+        }
+        let host = self.host.read(cx);
+        let Some(m) = host.models.trees.get(&model) else {
+            return;
+        };
+        let rows = m.visible_rows();
         let pending_g = std::mem::take(&mut self.state.borrow_mut().pending_g);
         let target = match lhs {
             "j" | "<Down>" | "<C-n>" => Some(current.map_or(0, |c| (c + 1).min(last))),
@@ -2459,7 +2464,7 @@ impl DockView {
             window.viewport_size().height,
         )
         .empty("Nothing to do here")
-        .on_pick(cx.listener(|this, &i: &usize, _, cx| {
+        .on_pick(cx.listener(|this, &i: &usize, window, cx| {
             let entry = this
                 .state
                 .borrow_mut()
@@ -2467,7 +2472,8 @@ impl DockView {
                 .take()
                 .and_then(|m| m.entries.get(i).cloned());
             if let Some(entry) = entry {
-                this.pick(entry, cx);
+                this.pick(entry, window, cx);
+                this.end_ctrl_o(window, cx);
             }
             cx.notify();
         }))
@@ -2606,34 +2612,10 @@ impl Render for DockView {
                 .is_focused(window)
                 .then(|| name.clone())
         });
-        self.sync_fields(cx);
+        self.sync_fields(window, cx);
         self.take_menu_reply(cx);
         self.sync_find_focus(window, cx);
-        // The keyboard was in a field that's gone (the widget changed views)
-        // or on the dock itself: it goes to the field that asks for it.
-        let lost = focused_field
-            .as_ref()
-            .is_some_and(|name| !self.state.borrow().inputs.contains_key(name));
-        let wanted = self
-            .want_field
-            .as_ref()
-            .and_then(|name| self.state.borrow().inputs.get(name).cloned());
-        if let Some(field) = wanted {
-            // widget:focus_input(key), now that the field is drawn, with
-            // its text selected so typing replaces it.
-            self.want_field = None;
-            self.in_list = false;
-            field.update(cx, |f, cx| f.select_all(cx));
-            let handle = field.read(cx).focus_handle.clone();
-            handle.focus(window, cx);
-        } else if (lost || (self.focus_handle.is_focused(window) && !self.in_list))
-            && let Some(field) = &self.autofocus
-        {
-            let handle = field.read(cx).focus_handle.clone();
-            handle.focus(window, cx);
-        } else if lost {
-            self.focus_handle.focus(window, cx);
-        }
+        self.sync_mode(focused_field, window, cx);
         let focused = self.focus_handle.contains_focused(window, cx) || {
             // Or the cursor is in a Neovim window this dock shows (a
             // terminal): the editor has the keyboard, but it types here.
@@ -2654,7 +2636,15 @@ impl Render for DockView {
                     found
                 })
         };
-        self.state.borrow_mut().focused = focused;
+        let rows_focused = focused && self.mode(window, cx) != Some(PanelMode::Insert) && {
+            // In Normal mode on a field, the rows' selection is quiet.
+            !self.focus_handle.is_focused(window) || self.stop(cx) == Stop::Rows
+        };
+        {
+            let mut state = self.state.borrow_mut();
+            state.focused = focused;
+            state.rows_focused = rows_focused;
+        }
         self.report_focus(focused, cx);
         let tab_bar = self.tab_bar(focused, cx);
         let menu = self.context_menu(window, cx);

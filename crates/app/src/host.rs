@@ -33,9 +33,9 @@ pub struct WidgetState {
 
 /// Something the window should do after the host changed.
 pub enum HostEvent {
-    /// Give a widget keyboard focus (its dock, or one of its text fields
-    /// by key).
-    Focus(String, Option<String>),
+    /// Give a widget keyboard focus, in Normal mode or in one of its text
+    /// fields.
+    Focus(String, gui_model::protocol::FocusTo),
     /// Give the editor keyboard focus.
     FocusEditor,
     /// Show a quick pick.
@@ -54,6 +54,10 @@ impl gpui::EventEmitter<HostEvent> for Host {}
 pub struct Host {
     pub layout: Layout,
     layout_path: Option<PathBuf>,
+    /// Tests without an editor: the calls to the Lua runtime, for the test
+    /// to make.
+    #[cfg(test)]
+    pub test_calls: std::cell::RefCell<Vec<(String, Vec<Value>)>>,
     pub widgets: HashMap<String, WidgetState>,
     pub status: HashMap<String, StatusSpec>,
     pub theme: HashMap<String, Style>,
@@ -116,7 +120,16 @@ pub struct Host {
 
 impl Host {
     pub fn new(editor: WeakEntity<Editor>, chrome: Chrome) -> Self {
-        let layout_path = layout_file();
+        Self::with_layout_file(editor, chrome, layout_file())
+    }
+
+    /// A host that keeps its layout in `layout_path` (`None`: nowhere, for
+    /// tests).
+    pub fn with_layout_file(
+        editor: WeakEntity<Editor>,
+        chrome: Chrome,
+        layout_path: Option<PathBuf>,
+    ) -> Self {
         let saved = layout_path.as_deref().map(Saved::load).unwrap_or_default();
         let mut layout = Layout::new(saved);
         for id in status::BUILTIN {
@@ -154,6 +167,8 @@ impl Host {
             tab_page_names: HashMap::new(),
             editor,
             visible: HashSet::new(),
+            #[cfg(test)]
+            test_calls: Default::default(),
         }
     }
 
@@ -165,6 +180,11 @@ impl Host {
     pub fn call(&self, function: &str, args: Vec<Value>, cx: &mut Context<Self>) {
         if let Some(editor) = self.editor.upgrade() {
             editor.read(cx).call_runtime(function, args);
+        } else {
+            #[cfg(test)]
+            self.test_calls
+                .borrow_mut()
+                .push((function.to_string(), args));
         }
     }
 
@@ -286,10 +306,10 @@ impl Host {
                         layout_changed = true;
                     }
                 }
-                Op::Focus { id, input } => {
+                Op::Focus { id, to } => {
                     self.layout.activate(&id);
                     layout_changed = true;
-                    cx.emit(HostEvent::Focus(id, input));
+                    cx.emit(HostEvent::Focus(id, to));
                 }
                 Op::Tabs {
                     current,

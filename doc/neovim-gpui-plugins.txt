@@ -51,7 +51,9 @@ to search for, so `:Search toggle` searches for "toggle".
 
 `?` in a panel lists its keys, the panel's own first. The keys every panel
 takes (j, k, <CR>, <Esc>, CTRL-W, /, n, q, ...) are in
-|neovim-gpui-dock-keys|. A button's tooltip shows its key too.
+|neovim-gpui-dock-keys|. A button's tooltip shows its key too. The keys
+below work in Normal mode: while you type in a panel's field (Insert mode)
+keys type, and <Esc> or CTRL-O {key} runs them (|neovim-gpui-panel-modes|).
 Right-click a row, or press Shift-F10, for its menu.
 
                                                 *neovim-gpui-shared-options*
@@ -145,7 +147,8 @@ Chat with a coding agent that speaks the Agent Client Protocol, such as
 Claude Code (through `claude-agent-acp`) or Gemini CLI.
 
                                                                  *:AgentPanel*
-:AgentPanel             Show the Agent panel and give it the keyboard.
+:AgentPanel             Show the Agent panel, typing in its prompt
+                        (Insert mode).
 :AgentPanel new         Start a new thread with the same agent, in the
                         editor's working directory.
 :AgentPanel worktree [{branch}]
@@ -181,11 +184,13 @@ All of them but switch and review then show the panel with the keyboard.
 Keys ~
   <CR>          Send the prompt
   <S-CR>        A new line in the prompt
-  <Esc>         Back to the editor
+  <Esc>         From the prompt, Normal mode; again, back to the editor
+  j, k          From the prompt in Normal mode, scroll the thread
   CTRL-N        New thread
   CTRL-T        All threads
   ALT-A, ALT-R  Allow or reject, while the agent asks permission (Option
-                on macOS)
+                on macOS). These two work while you type in the prompt
+                too.
 
 Options ~
   agents        { ["Claude Code"] = { cmd = { "claude-agent-acp" } },
@@ -380,7 +385,7 @@ none, from Treesitter. Type in the field at the top to filter (fuzzy).
 :Outline refresh        Ask for the symbols again.
 
 Keys ~
-  /             Go to the filter field
+  /             Filter symbols: type in the filter field
   F             Follow the cursor
   s             Sort by name
   W             Collapse all
@@ -420,8 +425,9 @@ Title: Search. Id: `search`. Module: `gpui.search`.
 Search and replace in the current directory with ripgrep, as you type.
 
                                                                      *:Search*
-:Search [{text}]        Show the panel and put the keyboard in its search
-                        field, searching for {text} if given. Unlike the
+:Search [{text}]        Show the panel and type in its search field
+                        (Insert mode), searching for {text} if given.
+                        Unlike the
                         other panels, it takes no toggle or close: any
                         {text} is searched for.
 :'<,'>Search            Search for the selected text (in one line), or
@@ -431,8 +437,8 @@ Search and replace in the current directory with ripgrep, as you type.
 or the selection in Visual mode, for a mapping.
 
 Keys ~
-  /             Go to the search field
-  ALT-C         Match case (Option on macOS)
+  /             Type in the search field
+  ALT-C         Match case (Option on macOS; CTRL-O ALT-C while typing)
   ALT-W         Match whole word
   ALT-R         Use regular expression
   r             Replace the line, or in the file

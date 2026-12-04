@@ -110,16 +110,28 @@ as shapes, so borders and statuslines join up even with `'linespace'`.
   Ctrl+W to the shell, and Ctrl+W followed by any other key sends both. If
   you map `<C-h>` and friends to `<C-w>h`, use
   `require("neovim_gpui").wincmd("h")` instead to keep the docks in reach.
+- A panel is in Normal or Insert mode, as a Neovim window is, and the
+  status bar's mode item shows the mode of the panel with the keyboard. A
+  panel's keys work in Normal mode. In Insert mode they don't: keys type
+  into the field, and Esc gets you out. Ctrl+W into a dock, a click on its
+  tab and `:Gpui focus` land in Normal mode; `:Search`, `:AgentPanel` and a
+  click in a field start Insert mode. On a field in Normal mode, `i`, `a`,
+  `I`, `A`, `cc`, `S` or Enter start Insert mode, `h`/`l`/`w`/`b`/`e`/`0`/`$`
+  move the cursor and `j`/`k` go to the next field or list; Esc goes back
+  to the editor. In Insert mode Ctrl+O runs one Normal-mode key (Ctrl+O
+  `gt`), and the Agent panel's Alt+A and Alt+R still answer its permission
+  prompt. `:help neovim-gpui-panel-modes` has the whole list.
 - In a dock: `?` lists the keys that work there, `gt`/`gT` (or
   Ctrl+Tab/Ctrl+Shift+Tab, Ctrl+PageDown/PageUp) switch its tabs, Shift+F10
-  opens the selected row's menu, and `q` or Ctrl+W c closes the dock. In a
-  list, `/` opens a find field at the bottom of the dock: typing selects
+  opens the selected row's menu, and `q` or Ctrl+W c closes the dock. `/`
+  types in the panel's main field (Search's query, Outline's filter). In
+  a panel without one, `/` opens a find field at the bottom of the dock: typing selects
   the next row that has the text (smart-case, as `'smartcase'`; rows in
   closed folders aren't searched), Enter keeps it and Esc goes back, and
   `n`/`N` then go to the next and previous match, or say so ("Problems:
   No match: …") and leave the selection when no row has it. Enter in an empty field
   finds the last text again, from the selected row on, as Vim's `/<CR>`
-  does. A panel that uses `q`, `/`, `n` or `N` itself (Outline's `/` filters) keeps its own.
+  does. A panel that uses `q`, `/`, `n` or `N` itself keeps its own.
 - In a context menu (a dock row's, a buffer tab's, a status item's, or
   Neovim's mouse menu): `j`/`k`, the arrows, Ctrl+N/P or Tab/Shift+Tab
   move, `gg`/`G` or Home/End go to the first or last entry, Enter or Space

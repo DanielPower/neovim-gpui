@@ -34,4 +34,5 @@ image.workspace = true
 unicode-segmentation.workspace = true
 
 [dev-dependencies]
+futures.workspace = true
 gpui = { workspace = true, features = ["test-support"] }

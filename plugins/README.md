@@ -84,7 +84,9 @@ Chat with a coding agent that speaks the
 Code (through `claude-agent-acp`) or Gemini CLI. Answers stream in as
 Markdown, with the agent's thinking, plan and tool calls inline, and
 buttons to open the files they touch or see an edit as a diff. Enter
-sends, Shift+Enter adds a line, Escape goes back to the editor.
+sends, Shift+Enter adds a line, Escape goes to Normal mode, where the
+panel's keys work and `j`/`k` scroll the thread, and a second Escape goes
+back to the editor.
 
 **Agents.** `:AgentPanel browse` (or the download button) lists the agents
 in the [ACP Registry](https://agentclientprotocol.com/registry); one click

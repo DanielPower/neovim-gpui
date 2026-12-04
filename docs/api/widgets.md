@@ -59,7 +59,7 @@ another of its tabs is a blur.
 | `w:show()` | open its dock on this tab (if the layout has it: otherwise the user gets a one-time notice to add it) |
 | `w:hide()` | close its dock, if this is the tab showing |
 | `w:focus(opts)` | show it and give it the keyboard (see below) |
-| `w:focus_input(key)` | put the keyboard in the text field with that `key`, its text selected (a filter field's `/` key) |
+| `w:focus_input(key)` | put the keyboard in the text field with that `key`, in Insert mode with its text selected |
 | `w:remove()` | remove it |
 | `w.visible`, `w.focused` | whether it shows, and whether it has the keyboard |
 
@@ -70,14 +70,32 @@ and updating several models in one function costs one message.
 
 ## Focus
 
-`w:focus()` gives the keyboard to the field with `autofocus`, if there is
-one, else to the widget's lists and keys. In a widget that shows a Neovim
-window, the cursor goes into the window instead; `w:focus({ view = false })`
-gives the lists the keyboard anyway.
+A widget with the keyboard is in Normal mode or Insert mode, as a Neovim
+window is (`:help neovim-gpui-panel-modes`). In Insert mode a text field
+has the keyboard and keys type into it; in Normal mode the keyboard is on
+one of the widget's fields or on its rows, and keys are the widget's.
+Esc in a field goes to Normal mode on it; `i`, `a`, `I`, `A`, `cc`, `S` or
+Enter there go back to Insert mode; `j` and `k` move between the fields and
+lists, top to bottom; and Esc in Normal mode goes back to the editor.
 
-From a one-line text field, Down or Tab moves to the widget's list, as does
-a click on a row. Escape goes back to the editor, and so does
-`gui.focus_editor()`, which a panel usually wants after opening a file from
+The field with `autofocus` is the widget's main field: `/` types in it,
+and the keyboard starts on it the first time the widget gets it.
+
+- `w:focus()` gives the widget the keyboard in Normal mode, on the field or
+  row that had it last. A widget that already has it keeps it where it is.
+- `w:focus({ insert = true })` puts it in the main field in Insert mode
+  (Normal mode if there's none), for a command that starts typing, as
+  `:Search` does.
+- `w:focus({ list = true })`: Normal mode on the rows, say after Enter in
+  a search field.
+- `w:focus_input(key)`: Insert mode in the field with that `key`, its text selected.
+
+In a widget that shows a Neovim window, the cursor goes into the window
+instead; `w:focus({ view = false })` gives the lists the keyboard anyway.
+
+A click on a row gives the rows the keyboard in Normal mode, and a click in
+a field starts Insert mode there. `gui.focus_editor()` gives the keyboard
+back to the editor, which a panel usually wants after opening a file from
 the keyboard:
 
 ```lua
@@ -100,12 +118,22 @@ come first, then its buttons', then list movement (`j`, `k`, `gg`, ...), so
 don't take those in a widget with a list. The dock also takes `?`, `gt`,
 `gT`, `<C-w>`, Shift+F10, Esc and `q` (close the dock), and with a list `/`
 (find a row) and `n`/`N`, after the widget's keys: a widget that takes one
-of them gets it instead.
+of them gets it instead. With a main field, `/` types in it instead of
+finding a row.
 
-Ctrl and Alt chords also work while a text field in the widget has the
-keyboard, unless the field uses them itself (Ctrl+H, Ctrl+U, Ctrl+W, Ctrl+arrows).
-Cmd chords (Super, and Ctrl+Shift on Linux) that the widget doesn't take
-run Neovim's mapping for them, so shortcuts work wherever the keyboard is.
+A widget's keys work in Normal mode only, its Ctrl and Alt chords too.
+While a text field has the keyboard (Insert mode) keys type, and only the
+field's own keys act (Enter, Ctrl+W, Ctrl+U, Ctrl+H, the arrows; Esc, Ctrl+[ and
+Ctrl+C go to Normal mode); Ctrl+O runs one Normal-mode key. The one
+exception is a button with `show_key`, whose key shows beside its label:
+it works from the widget's fields too, as the Agent panel's Alt+A and Alt+R
+do while it asks permission. Keep `show_key` for a key the user needs while
+typing.
+
+Keys the user mapped to the app's `<Plug>(gpui-…)` mappings work in a dock
+in both modes, as do Cmd chords (Super, and Ctrl+Shift on Linux) that the
+widget doesn't take: they run Neovim's mapping for them, so shortcuts work
+wherever the keyboard is.
 
 ## Docks
 
