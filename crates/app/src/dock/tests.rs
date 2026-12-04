@@ -1420,12 +1420,14 @@ fn closing_a_focused_dock_gives_the_editor_the_keyboard(cx: &mut TestAppContext)
             ":Gpui close",
             "widget:hide()",
             "q",
+            "Ctrl+W c",
         ];
         for how in closes {
             p.focus_panel("search");
             match how {
                 "the toggle shortcut" => toggle(&mut p),
                 "q" => p.keys("q"),
+                "Ctrl+W c" => p.keys("ctrl-w c"),
                 "widget:hide()" => {
                     p.lua("require('neovim_gpui').get_widget('search'):hide()");
                 }
@@ -1472,6 +1474,65 @@ fn tab_and_shift_tab_leave_the_rows(cx: &mut TestAppContext) {
     assert_eq!(p.on_toggle().as_deref(), Some("file"), "Shift+Tab again");
 }
 
+/// With two lists and a stop after them, Tab on the first list's rows goes
+/// to the second list, and Tab on the last list's rows goes on to the next
+/// stop rather than round to the first list (#257).
+#[gpui::test]
+fn tab_past_the_last_list_goes_to_the_next_stop(cx: &mut TestAppContext) {
+    let Some(mut p) = start(cx, "lists-tab") else {
+        return;
+    };
+    p.lua(
+        r#"local gui = require('neovim_gpui')
+        local first, second = gui.list_model(), gui.list_model()
+        first:set({ { key = 'a1', text = 'a one' }, { key = 'a2', text = 'a two' } })
+        second:set({ { key = 'b1', text = 'b one' }, { key = 'b2', text = 'b two' } })
+        local w = gui.widget({ id = 'lists', title = 'Lists' })
+        w:set(gui.col({
+          gui.list({ model = first }),
+          gui.list({ model = second }),
+          gui.checkbox({ label = 'After', checked = false, on_change = function() end }),
+        }))
+        gui.layout({ right = { 'search', 'lists' } })"#,
+    );
+    p.wait("the lists panel", |p| {
+        let host = p.host.clone();
+        p.cx.read(|cx| {
+            host.read(cx)
+                .widgets
+                .get("lists")
+                .is_some_and(|w| w.tree.is_some())
+        })
+    });
+    p.focus_panel("lists");
+    p.lua("require('neovim_gpui').get_widget('lists'):focus({ list = true })");
+    p.wait("the rows", |p| p.stop() == Stop::Rows && p.has_rows());
+    // The keyboard's list, by its first row's key.
+    let list = |p: &mut Panels| {
+        let (dock, host) = (p.dock.clone(), p.host.clone());
+        p.cx.read(|cx| {
+            let model = dock.read(cx).state.borrow().keyboard_list()?.model;
+            let m = host.read(cx).models.trees.get(&model)?;
+            Some(m.visible_rows().first()?.key.clone())
+        })
+    };
+    assert_eq!(list(&mut p).as_deref(), Some("a1"), "on the first list");
+    p.keys("tab");
+    assert_eq!(p.stop(), Stop::Rows, "Tab: the second list's rows");
+    assert_eq!(list(&mut p).as_deref(), Some("b1"), "Tab: the second list");
+    p.keys("tab");
+    assert!(
+        matches!(p.stop_element(), Some((Element::Checkbox { .. }, true))),
+        "Tab past the last list: the checkbox, not the first list again"
+    );
+    p.keys("shift-tab");
+    assert_eq!(p.stop(), Stop::Rows, "Shift+Tab: back to the rows");
+    assert_eq!(list(&mut p).as_deref(), Some("b1"));
+    p.keys("shift-tab");
+    assert_eq!(p.stop(), Stop::Rows, "Shift+Tab: the first list's rows");
+    assert_eq!(list(&mut p).as_deref(), Some("a1"));
+}
+
 /// `n` from a toggle lands on the found row in Normal mode, as Enter in
 /// the find field does, so Enter then opens the row (#258).
 #[gpui::test]
@@ -1492,6 +1553,15 @@ fn n_from_a_toggle_lands_on_the_rows(cx: &mut TestAppContext) {
     );
     p.keys("n");
     assert_eq!(p.stop(), Stop::Rows, "n: the rows");
+    // N does the same, backwards.
+    p.keys("g g k");
+    assert_eq!(
+        p.on_toggle().as_deref(),
+        Some("file"),
+        "k onto Current file again"
+    );
+    p.keys("N");
+    assert_eq!(p.stop(), Stop::Rows, "N: the rows");
     p.keys("enter");
     p.wait("the problem opened", |p| {
         p.lua_true("vim.api.nvim_win_get_cursor(0)[1] == 2")

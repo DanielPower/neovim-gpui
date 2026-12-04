@@ -3886,6 +3886,14 @@ fn a_restored_session_is_scaled_in_proportion() {
     run_spec("crates/nvim-ui/tests/lua/proportions_spec.lua");
 }
 
+/// The `PopUp` menu's entries, as the GUI lists those past Neovim's menu
+/// grid: enabled for the mode, and sent after the config's own
+/// `MenuPopup` handlers (#253).
+#[test]
+fn the_popup_menu_entries_follow_the_menu_neovim_shows() {
+    run_spec("crates/nvim-ui/tests/lua/popup_menu_spec.lua");
+}
+
 /// Messages say where they come from: `gui.message` and `gpui.message`
 /// (#128).
 #[test]
