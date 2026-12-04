@@ -1,10 +1,10 @@
 name: Release
 
-# Pushing a version tag (v0.1.0) builds every platform and publishes a GitHub
-# release with the builds attached; so does the Bump version workflow, which
-# calls this one with the tag it made. Running it by hand (Actions > Release
-# > Run workflow) builds the same files as workflow artifacts, without a
-# release.
+# Pushing a version tag (v0.1.0) builds every platform, runs the tests on
+# macOS and publishes a GitHub release with the builds attached; so does the
+# Bump version workflow, which calls this one with the tag it made. Running it
+# by hand (Actions > Release > Run workflow) builds the same files as
+# workflow artifacts and runs the macOS tests, without a release.
 on:
   push:
     tags: ["v*"]
@@ -166,6 +166,35 @@ jobs:
             -c "call timer_start(3000, {-> execute('qa!')})" 2>&1 | tee smoke.log
           grep -q "attached to Neovim" smoke.log
           echo "The app started, attached to Neovim and exited cleanly"
+
+  # CI runs on Linux only (macOS only when started by hand), so the daily
+  # release runs the tests on macOS. Publishing doesn't wait for this job: a
+  # failure shows as a failed job in that day's run without holding the
+  # release back.
+  test-macos:
+    name: macos-tests
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
+
+      - name: Install Neovim
+        run: brew install neovim ripgrep
+
+      # rustup reads rust-toolchain.toml and installs the pinned toolchain.
+      - name: Show toolchain
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          nvim --version | head -1
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Test
+        run: cargo test --workspace
 
   release:
     name: Publish release

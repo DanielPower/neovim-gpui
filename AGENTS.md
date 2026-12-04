@@ -74,7 +74,13 @@ Releases are cut once a day, at 09:30 UTC (06:00 Newfoundland standard time,
 version workflow raises the minor version in `crates/app/Cargo.toml`,
 commits it to `main` (so pull before your next push), tags it and runs the
 Release workflow, which builds every platform, starts each build against a
-real Neovim, and publishes a GitHub release with checksums. Days with no new
+real Neovim, and publishes a GitHub release with checksums.
+
+CI runs on Linux only for pull requests and pushes to `main`. The Release
+workflow is the macOS check: besides the build it runs clippy and the tests
+on macOS, in a job publishing doesn't wait for, so a failure there shows in
+that day's Release run without holding the release back. To check a branch
+on macOS, run CI by hand (Actions > CI > Run workflow). Days with no new
 commits (the workflow's own version bumps don't count) make no release. To
 release straight away, or for a patch, major or exact version, run Bump
 version by hand (Actions > Bump version > Run workflow). Pushing a `v*` tag
