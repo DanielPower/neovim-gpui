@@ -871,8 +871,8 @@ pub fn build_frame(
     let offset = point(px(0.), layout.tabline_height);
     let mut boxes = grid_boxes(ui, fonts, offset, layout.area, &layout.strips);
     // The mouse menu's grid is left out: neither drawn nor hit.
-    let mouse_menu_at = ui.mouse_menu().and_then(|menu| {
-        let at = boxes.iter().position(|b| b.grid == menu.grid)?;
+    let mouse_menu_at = ui.mouse_menu_grid().and_then(|grid| {
+        let at = boxes.iter().position(|b| b.grid == grid)?;
         Some(boxes.remove(at).origin)
     });
     let mut b = Builder {

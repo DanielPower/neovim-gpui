@@ -258,6 +258,10 @@ pub const RUNTIME: &[(&str, &str)] = &[
         include_str!("../runtime/lua/neovim_gpui/wheel.lua"),
     ),
     (
+        "neovim_gpui.popup_menu",
+        include_str!("../runtime/lua/neovim_gpui/popup_menu.lua"),
+    ),
+    (
         "neovim_gpui.win",
         include_str!("../runtime/lua/neovim_gpui/win.lua"),
     ),
@@ -439,6 +443,17 @@ pub const WHEEL_NOTIFICATION: &str = "neovim_gpui.wheel";
 /// real size is known.
 /// See [`Neovim::ui_try_resize_keeping_proportions`].
 pub const SESSION_NOTIFICATION: &str = "neovim_gpui.session_loaded";
+
+/// Notification with the entries of the `PopUp` menu, sent as Neovim is
+/// about to show it (`MenuPopup`): one string per entry that's enabled for
+/// the mode, `""` for a separator, in the order Neovim's menu lists them
+/// (`pum_show_popupmenu()`). Neovim's menu grid shows only as many as fit
+/// on the screen and never scrolls, nor does Neovim answer requests while
+/// its menu waits, so this is how the GUI learns the rest (#253). See
+/// [`ui::UiState::mouse_menu`]. The list is empty when it can't be sure
+/// to match the menu (`neovim_gpui/popup_menu.lua`): a `MenuPopup`
+/// handler added since may still change it, or it has a submenu.
+pub const POPUP_MENU_NOTIFICATION: &str = "neovim_gpui.popup_menu";
 
 /// The config hook, run with its arguments as `...` before the user's config
 /// is sourced. See [`Neovim::install_config_hook`].
@@ -1084,6 +1099,7 @@ impl Neovim {
                     .unwrap_or(Value::Nil),
                 WHEEL_NOTIFICATION.into(),
                 SESSION_NOTIFICATION.into(),
+                POPUP_MENU_NOTIFICATION.into(),
             ],
         )
         .await
