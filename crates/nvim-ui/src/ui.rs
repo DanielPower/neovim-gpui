@@ -1968,6 +1968,62 @@ mod tests {
         assert_eq!(flags(&ui), [false; 4]);
     }
 
+    /// #280: a resize keeps the rows' `wrap` flags only when the width is
+    /// the same: at another width each row breaks somewhere else.
+    #[test]
+    fn resize_keeps_wrap_flags_only_at_the_same_width() {
+        let mut ui = state_with_grid(3, 4);
+        let wrapped = |row| match line(2, row, 0, "aaa") {
+            RedrawEvent::GridLine {
+                grid,
+                row,
+                col_start,
+                cells,
+                ..
+            } => RedrawEvent::GridLine {
+                grid,
+                row,
+                col_start,
+                cells,
+                wrap: true,
+            },
+            _ => unreachable!(),
+        };
+        let flags = |ui: &UiState| {
+            let g = &ui.grids[&2];
+            (0..g.height).map(|r| g.wraps(r)).collect::<Vec<_>>()
+        };
+        ui.apply(wrapped(0));
+        ui.apply(wrapped(2));
+        // Taller, then shorter: the kept rows keep their flags.
+        ui.apply(RedrawEvent::GridResize {
+            grid: 2,
+            width: 3,
+            height: 5,
+        });
+        assert_eq!(flags(&ui), [true, false, true, false, false]);
+        ui.apply(RedrawEvent::GridResize {
+            grid: 2,
+            width: 3,
+            height: 2,
+        });
+        assert_eq!(flags(&ui), [true, false]);
+        // Wider or narrower: none are kept.
+        ui.apply(RedrawEvent::GridResize {
+            grid: 2,
+            width: 4,
+            height: 2,
+        });
+        assert_eq!(flags(&ui), [false, false]);
+        ui.apply(wrapped(0));
+        ui.apply(RedrawEvent::GridResize {
+            grid: 2,
+            width: 2,
+            height: 2,
+        });
+        assert_eq!(flags(&ui), [false, false]);
+    }
+
     #[test]
     fn scroll_up_and_down_move_the_region() {
         let mut ui = state_with_grid(3, 4);

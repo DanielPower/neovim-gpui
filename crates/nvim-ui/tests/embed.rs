@@ -2670,6 +2670,42 @@ fn connecting_fires_ui_enter_once() {
     );
 }
 
+/// #295: when the helper UI that has a server before Neovim 0.13 redraw
+/// its windows can't connect, `:connect` still attaches, and
+/// 'eventignore' is put back as it was straight away, not after the
+/// timeout Neovim keeps in case our own connection drops.
+#[cfg(unix)]
+#[test]
+fn a_failed_helper_ui_puts_eventignore_back() {
+    let Some(server) = listen("helper-fails", &["--cmd", "set eventignore=FileType"]) else {
+        return;
+    };
+    // Connect through a link to the socket, then remove the link: our
+    // connection stays, and the helper's, to the same address, fails.
+    let link = server.1.with_file_name("link.sock");
+    let _ = std::fs::remove_file(&link);
+    std::os::unix::fs::symlink(&server.1, &link).unwrap();
+    let (nvim, _rx) = Neovim::connect(link.to_str().unwrap()).expect("connect");
+    std::fs::remove_file(&link).unwrap();
+    let info = block_on(nvim.get_api_info()).unwrap();
+    let version = info.version;
+    if (version.major, version.minor) >= (0, 13) {
+        eprintln!("skipping: Neovim {version} draws a new UI's windows without a helper");
+        return;
+    }
+    block_on(nvim.install_config_hook(info.channel_id)).unwrap();
+    block_on(nvim.ui_attach_shared(60, 16, &UiOptions::default(), version))
+        .expect("attached, though the helper failed");
+    assert_eq!(
+        lua(
+            &nvim,
+            "return { vim.o.eventignore, #vim.api.nvim_list_uis() }"
+        ),
+        rmpv::Value::Array(vec!["FileType".into(), 1.into()]),
+        "'eventignore' put back, and only our UI attached"
+    );
+}
+
 /// #294: after a window detaches, the next one to attach to the same
 /// server gets its panels and layout too, though the config set them up
 /// for the first one and doesn't again.

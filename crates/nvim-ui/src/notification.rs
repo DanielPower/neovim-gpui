@@ -320,6 +320,30 @@ mod tests {
         );
     }
 
+    /// #277: the runtime sends 'pumborder' after the entries (`""` where
+    /// Neovim has none). Without it, as a runtime from before #277 sent,
+    /// the notification is ignored rather than read with a guessed border,
+    /// and so is a border that isn't a string.
+    #[test]
+    fn popup_menu_without_its_border() {
+        let entries = || Value::Array(vec!["Inspect".into()]);
+        assert_eq!(
+            decode(POPUP_MENU_NOTIFICATION, vec![entries()]),
+            Err(NotGui::Malformed)
+        );
+        assert_eq!(
+            decode(POPUP_MENU_NOTIFICATION, vec![entries(), Value::Nil]),
+            Err(NotGui::Malformed)
+        );
+        assert_eq!(
+            decode(POPUP_MENU_NOTIFICATION, vec![entries(), "".into()]),
+            Ok(GuiNotification::PopupMenu {
+                entries: vec!["Inspect".into()],
+                border: "".into(),
+            })
+        );
+    }
+
     #[test]
     fn unknown() {
         assert_eq!(decode("redraw", vec![]), Err(NotGui::Unknown));

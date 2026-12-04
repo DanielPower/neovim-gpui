@@ -2023,3 +2023,187 @@ fn going_back_to_the_same_neovim_tells_lua_what_is_shown_again(cx: &mut TestAppC
         p.lua_true(state)
     });
 }
+
+/// A widget whose own `keys` map `<Esc>` gets Ctrl+[ too, and keeps the
+/// keyboard: the dock reads Ctrl+[ as Esc before the widget's keys (#288).
+#[gpui::test]
+fn ctrl_bracket_reaches_a_widgets_esc_key(cx: &mut TestAppContext) {
+    let Some(mut p) = start(cx, "ctrl-bracket-widget-esc") else {
+        return;
+    };
+    p.lua(
+        r#"local gui = require('neovim_gpui')
+        vim.g.escs = 0
+        gui.widget({
+          id = 'test.esc',
+          title = 'Esc',
+          keys = { ['<Esc>'] = function() vim.g.escs = vim.g.escs + 1 end },
+          render = function()
+            return gui.col({ grow = true, gui.text('Esc is mine') })
+          end,
+        })
+        gui.layout({ right = { 'search', 'test.esc' } })"#,
+    );
+    p.focus_panel("test.esc");
+    for (key, escs) in [("escape", 1), ("ctrl-[", 2)] {
+        p.keys(key);
+        p.wait(&format!("{key}: the widget's Esc"), |p| {
+            p.lua_true(&format!("vim.g.escs == {escs}"))
+        });
+        assert!(!p.in_editor(), "{key}: the panel keeps the keyboard");
+        assert_eq!(p.active(), "test.esc");
+        assert_eq!(p.mode(), Some(PanelMode::Normal), "{key}");
+    }
+}
+
+/// Ctrl+O and a two-key command: Insert mode comes back after the second
+/// key, not the first. `<C-w>l` from the right dock has no dock that way,
+/// so the keyboard stays; `g` then Esc is Esc after Ctrl+O, back to
+/// Insert mode rather than to the editor (#279).
+#[gpui::test]
+fn ctrl_o_two_key_commands_come_back_to_insert_mode(cx: &mut TestAppContext) {
+    let Some(mut p) = start(cx, "ctrl-o-two-keys") else {
+        return;
+    };
+    p.focus_panel("search");
+    p.click_field("query");
+    p.type_text("ab");
+    p.keys("ctrl-o ctrl-w");
+    assert!(
+        !p.in_field("query"),
+        "Ctrl+O <C-w>: Normal mode until the direction"
+    );
+    p.keys("l");
+    assert!(
+        !p.in_editor(),
+        "<C-w>l: no dock that way, the keyboard stays"
+    );
+    assert!(p.in_field("query"), "<C-w>l: Insert mode in the query");
+    assert_eq!(p.mode(), Some(PanelMode::Insert));
+
+    p.keys("ctrl-o g");
+    assert!(
+        !p.in_field("query"),
+        "Ctrl+O g: Normal mode until the next key"
+    );
+    p.keys("escape");
+    assert!(!p.in_editor(), "g Esc: the panel keeps the keyboard");
+    assert!(p.in_field("query"), "g Esc: Insert mode in the query");
+    assert_eq!(p.mode(), Some(PanelMode::Insert));
+    p.type_text("c");
+    assert_eq!(p.text("query"), "abc", "typing goes on at the end");
+}
+
+/// #295 with #296: going back to the Neovim a failed `:connect` left keeps
+/// the docks, and the attach has its Lua send everything again. The re-sent
+/// `set`, `layout` and the rest leave the kept docks as the user had them:
+/// the selected row, the nodes the user opened and closed, the current
+/// item and the active tab, with the workspace's `Host::attached` (#313)
+/// after it.
+#[gpui::test]
+fn kept_docks_survive_the_resend_after_a_failed_connect(cx: &mut TestAppContext) {
+    let Some(mut p) = start(cx, "failed-connect-resend") else {
+        return;
+    };
+    p.lua(
+        r#"local gui = require('neovim_gpui')
+        _G.tree = gui.tree_model()
+        tree:set({
+          { key = 'a', text = 'a', children = { { key = 'a1', text = 'a1' }, { key = 'a2', text = 'a2' } } },
+          { key = 'b', text = 'b', expanded = true, children = { { key = 'b1', text = 'b1' } } },
+          { key = 'c', text = 'c' },
+        })
+        gui.widget({
+          id = 'test.tree',
+          title = 'Tree',
+          render = function()
+            return gui.col({ grow = true, gui.tree({ model = tree }) })
+          end,
+        })
+        gui.layout({ right = { 'search', 'test.tree', 'outline' } })"#,
+    );
+    p.focus_panel("test.tree");
+    p.wait("the tree's rows", |p| p.has_rows());
+    p.lua("require('neovim_gpui').get_widget('test.tree'):focus({ list = true })");
+    p.wait("the rows", |p| p.stop() == Stop::Rows);
+    // Open a, close b, and select a2; c is the current item.
+    let selected = |p: &mut Panels| {
+        p.lua("return tree:selected()")
+            .as_str()
+            .unwrap_or_default()
+            .to_owned()
+    };
+    if selected(&mut p).is_empty() {
+        p.keys("j");
+    }
+    assert_eq!(selected(&mut p), "a");
+    p.keys("l j j j h k");
+    p.lua("tree:set_current('c')");
+    let host = p.host.clone();
+    p.wait("the current item", |p| {
+        p.cx.read(|cx| {
+            host.read(cx)
+                .models
+                .trees
+                .values()
+                .any(|m| m.current.as_deref() == Some("c"))
+        })
+    });
+    let model = p.cx.read(|cx| {
+        let h = host.read(cx);
+        *h.models
+            .trees
+            .keys()
+            .find(|id| {
+                h.models.trees[*id]
+                    .visible_rows()
+                    .iter()
+                    .any(|r| r.key == "a1")
+            })
+            .expect("the tree's model")
+    });
+    let shown = |p: &mut Panels| {
+        p.cx.read(|cx| {
+            let h = host.read(cx);
+            let m = &h.models.trees[&model];
+            let rows: Vec<String> = m.visible_rows().iter().map(|r| r.key.clone()).collect();
+            (
+                rows,
+                h.selection.get(&model).cloned(),
+                m.current.clone(),
+                h.layout.active(Side::Right).map(str::to_owned),
+                h.layout.widgets(Side::Right).len(),
+            )
+        })
+    };
+    let before = shown(&mut p);
+    assert_eq!(
+        before,
+        (
+            ["a", "a1", "a2", "b", "c"].map(String::from).to_vec(),
+            Some("a2".to_owned()),
+            Some("c".to_owned()),
+            Some("test.tree".to_owned()),
+            3,
+        ),
+        "as the user left it"
+    );
+    assert!(p.lua_true("tree:selected() == 'a2'"), "Lua was told");
+
+    // Back to the same Neovim: the docks stay (no `reset_session`), and the
+    // attach runs the config hook again, whose `_setup` sends it all again.
+    let version = |p: &mut Panels| p.cx.read(|cx| host.read(cx).models.trees[&model].version);
+    let was = version(&mut p);
+    let channel = block_on(p.nvim.get_api_info())
+        .expect("api info")
+        .channel_id;
+    block_on(p.nvim.install_config_hook(channel)).expect("hook");
+    // Then the workspace's part on the attach (#313).
+    p.cx.update(|_, cx| host.update(cx, |h, cx| h.attached(cx)));
+    p.wait("the resend", |p| version(p) > was);
+    p.settle(300);
+    assert_eq!(shown(&mut p), before, "the same after the resend");
+    assert_eq!(p.active(), "test.tree");
+    assert_eq!(p.stop(), Stop::Rows, "the keyboard still on the rows");
+    assert!(p.lua_true("tree:selected() == 'a2'"), "Lua's selection too");
+}

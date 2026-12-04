@@ -3138,6 +3138,75 @@ mod title_tests {
         }
         std::fs::remove_dir_all(&dir).ok();
     }
+
+    /// #289 with `:connect` to another Neovim: the title item keeps the
+    /// last title, not a blank one, until the new Neovim is attached, and
+    /// shows its buffer on the frame after, though its buffer state came
+    /// before the attach finished.
+    #[gpui::test]
+    fn the_title_item_follows_a_connect_to_another_neovim(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("nvg-title-connect-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let shown = Rc::new(RefCell::new(Vec::new()));
+        let window = cx.add_window({
+            let shown = shown.clone();
+            move |window, cx| {
+                let prestart = Prestart::never(window, cx);
+                let config = SpawnConfig::default();
+                let editor = cx.new(|cx| {
+                    let mut editor =
+                        Editor::new(config, size(px(0.), px(0.)), Some(prestart), window, cx);
+                    editor.session.attached = true;
+                    editor
+                });
+                TitleBar { editor, shown }
+            }
+        });
+        let editor = window
+            .root(cx)
+            .unwrap()
+            .read_with(cx, |t, _| t.editor.clone());
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        let item = || shown.borrow().last().cloned().flatten().unwrap_or_default();
+        let note = state(&dir.join("first.txt"), &dir);
+        cx.update(|_, cx| editor.update(cx, |e, cx| e.on_notification(note, false, cx)));
+        cx.run_until_parked();
+        let first = item();
+        assert!(
+            first.starts_with("first.txt"),
+            "the title item showed {first:?}"
+        );
+
+        // `:connect` to another Neovim: a new session, not attached yet.
+        cx.update(|_, cx| {
+            editor.update(cx, |e, cx| {
+                e.next_session(false, cx);
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(item(), first, "the title item keeps the last title");
+        // The new Neovim's buffer state, then the end of its attach.
+        let note = state(&dir.join("other.txt"), &dir);
+        cx.update(|_, cx| editor.update(cx, |e, cx| e.on_notification(note, false, cx)));
+        cx.update(|_, cx| {
+            editor.update(cx, |e, cx| {
+                e.attached();
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        let other = item();
+        assert!(
+            other.starts_with("other.txt"),
+            "the title item showed {other:?}"
+        );
+        assert_eq!(
+            cx.window_title().unwrap_or_default(),
+            other,
+            "the window's title"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }
 
 #[cfg(test)]
