@@ -228,7 +228,8 @@ end
 ```
 
 For now the panels come back only on the first `:connect`: after the window
-detaches, connecting again shows no docks, even though `layout()` runs.
+detaches, connecting again shows no docks, even though `layout()` runs
+([#294](https://github.com/DanielPower/neovim-gpui/issues/294)).
 
 `:connect` takes the path of a Unix socket (`nvim --listen /tmp/nvim.sock`),
 not a `host:port`.
