@@ -51,9 +51,12 @@ pub enum GuiNotification {
     /// A session was loaded while Neovim was starting. See
     /// [`SESSION_NOTIFICATION`].
     SessionLoaded,
-    /// The `PopUp` menu's entries, as Neovim is about to show it. See
-    /// [`POPUP_MENU_NOTIFICATION`].
-    PopupMenu(Vec<String>),
+    /// The `PopUp` menu's entries, as Neovim is about to show it, and
+    /// `'pumborder'`. See [`POPUP_MENU_NOTIFICATION`].
+    PopupMenu {
+        entries: Vec<String>,
+        border: String,
+    },
 }
 
 /// Why [`GuiNotification::decode`] gave nothing.
@@ -102,12 +105,16 @@ impl GuiNotification {
             },
             WHEEL_NOTIFICATION => WheelMaps::decode(&params).map(Self::Wheel),
             SESSION_NOTIFICATION => Some(Self::SessionLoaded),
-            POPUP_MENU_NOTIFICATION => match params.first() {
-                Some(Value::Array(entries)) => entries
+            POPUP_MENU_NOTIFICATION => match (params.first(), params.get(1)) {
+                (Some(Value::Array(entries)), Some(Value::String(border))) => entries
                     .iter()
                     .map(|e| e.as_str().map(str::to_string))
                     .collect::<Option<_>>()
-                    .map(Self::PopupMenu),
+                    .zip(border.as_str())
+                    .map(|(entries, border)| Self::PopupMenu {
+                        entries,
+                        border: border.to_string(),
+                    }),
                 _ => None,
             },
             _ => return Err(NotGui::Unknown),
@@ -298,14 +305,17 @@ mod tests {
     fn popup_menu() {
         let entries = Value::Array(vec!["Inspect".into(), "".into()]);
         assert_eq!(
-            decode(POPUP_MENU_NOTIFICATION, vec![entries]),
-            Ok(GuiNotification::PopupMenu(vec![
-                "Inspect".into(),
-                "".into()
-            ]))
+            decode(POPUP_MENU_NOTIFICATION, vec![entries, "rounded".into()]),
+            Ok(GuiNotification::PopupMenu {
+                entries: vec!["Inspect".into(), "".into()],
+                border: "rounded".into(),
+            })
         );
         assert_eq!(
-            decode(POPUP_MENU_NOTIFICATION, vec![Value::Array(vec![1.into()])]),
+            decode(
+                POPUP_MENU_NOTIFICATION,
+                vec![Value::Array(vec![1.into()]), "".into()]
+            ),
             Err(NotGui::Malformed)
         );
     }
