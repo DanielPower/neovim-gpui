@@ -521,51 +521,56 @@ end
 -- and parse whole lines, each stream's apart (so a stderr line never joins
 -- a half-printed stdout one). A line that starts with "{" waits until it's
 -- whole, as it may be cargo's JSON, shown as its rendered text instead.
-local function on_output(r, data, stream)
-  stream = stream or "stdout"
-  local held = r.line[stream] or ""
-  if held ~= "" and not data:find("\n", 1, true) then
-    -- More of a line that's begun: kept in pieces until it ends, so a long
-    -- one (a progress bar) isn't copied again with each chunk.
-    local more = r.more[stream] or {}
-    r.more[stream] = more
-    more[#more + 1] = data
-    if (r.shown[stream] or 0) > 0 then
-      r.shown[stream] = r.shown[stream] + #data
-      append(r, data)
-    end
-    return
+--
+-- Each stream has a line buffer (neovim_gpui.linebuf) that keeps the line
+-- not yet ended; what to show is decided here. What a chunk shows goes in
+-- r.out and is appended at once, after the chunk.
+local function stream_buf(r, stream)
+  local buf = r.bufs[stream]
+  if buf then
+    return buf
   end
-  local text = held .. table.concat(r.more[stream] or {}) .. data
-  r.more[stream] = nil
-  local shown = r.shown[stream] or 0
-  local out = {}
-  local from = 1
-  while true do
-    local nl = text:find("\n", from, true)
-    if not nl then
-      break
-    end
-    local line = text:sub(from, nl - 1)
-    if shown > 0 then
-      out[#out + 1] = line:sub(shown + 1) .. "\n"
-      r.parser:feed(line, stream)
-    else
-      local display = r.parser:feed(line, stream)
-      if display ~= false then
-        out[#out + 1] = display:sub(-1) == "\n" and display or (display .. "\n")
+  -- How much of the unfinished line is shown (0: none yet, or it's held),
+  -- and whether the next partial piece begins a line.
+  local shown, fresh = 0, true
+  buf = require("neovim_gpui.linebuf").new({
+    on_line = function(line)
+      local out = r.out
+      if shown > 0 then
+        out[#out + 1] = line:sub(shown + 1) .. "\n"
+        r.parser:feed(line, stream)
+      else
+        local display = r.parser:feed(line, stream)
+        if display ~= false then
+          out[#out + 1] = display:sub(-1) == "\n" and display or (display .. "\n")
+        end
       end
-    end
-    shown = 0
-    from = nl + 1
+      shown, fresh = 0, true
+    end,
+    on_partial = function(piece)
+      if fresh then
+        -- Whether a line shows as it comes is decided by its first piece.
+        fresh = false
+        if parse.strip_ansi(piece):match("^{") then
+          return
+        end
+      elseif shown == 0 then
+        return
+      end
+      r.out[#r.out + 1] = piece
+      shown = shown + #piece
+    end,
+  })
+  r.bufs[stream] = buf
+  return buf
+end
+
+local function show_out(r)
+  local out = r.out
+  if #out > 0 then
+    append(r, #out == 1 and out[1] or table.concat(out))
+    r.out = {}
   end
-  local rest = text:sub(from)
-  if rest ~= "" and not parse.strip_ansi(rest):match("^{") then
-    out[#out + 1] = rest:sub(shown + 1)
-    shown = #rest
-  end
-  r.line[stream], r.shown[stream] = rest, shown
-  append(r, table.concat(out))
   if r.parser.changed then
     r.parser.changed = false
     r.items_stale = true
@@ -573,10 +578,16 @@ local function on_output(r, data, stream)
   end
 end
 
+local function on_output(r, data, stream)
+  stream_buf(r, stream or "stdout"):push(data)
+  show_out(r)
+end
+
 local function finish(r, code, signal)
-  for stream, rest in pairs(r.line) do
-    if rest ~= "" then
-      on_output(r, "\n", stream)
+  for _, buf in pairs(r.bufs) do
+    if buf:pending() then
+      buf:flush()
+      show_out(r)
     end
   end
   r.running = false
@@ -659,7 +670,7 @@ start = function(task, args)
   r.log:clear()
   r.items, r.items_stale = {}, false
   r.parser = parse.new(task.cwd)
-  r.line, r.more, r.shown = {}, {}, {}
+  r.bufs, r.out = {}, {}
   r.running, r.finished, r.stopped, r.error = true, false, false, nil
   r.in_terminal = nil
   r.code, r.signal, r.duration = nil, nil, nil
