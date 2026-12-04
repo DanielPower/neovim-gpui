@@ -2147,12 +2147,25 @@ impl DockView {
         let stop = self.stop(cx);
         let off_rows = !matches!(stop, Stop::Rows);
         match &stop {
-            Stop::Field(_) => {
+            Stop::Field(name) => {
                 entries.push(entry("Insert mode", "i", None));
                 entries.push(entry("Insert at the end", "a", None));
                 entries.push(entry("Insert at the start", "I", None));
                 entries.push(entry("Clear and insert", "cc", Some("S")));
                 entries.push(entry("Move in the text", "h/l w/b/e 0/$", Some("l")));
+                // Insert mode's way out to the next stop, in a one-line
+                // field; picked here, it's j.
+                let one_line = state
+                    .inputs
+                    .get(name)
+                    .is_some_and(|f| !f.read(cx).multiline);
+                if one_line {
+                    entries.push(entry(
+                        "From Insert mode: next/previous stop",
+                        "<Tab>/<S-Tab>",
+                        Some("j"),
+                    ));
+                }
             }
             Stop::Control(_) => {
                 entries.push(entry("Toggle or choose", "<CR>/<Space>", Some("<CR>")));

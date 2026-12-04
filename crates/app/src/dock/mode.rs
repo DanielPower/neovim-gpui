@@ -8,7 +8,8 @@
 //! `cc`, `S` or Enter there go back to Insert; Enter or Space on a toggle
 //! presses it; j/k move between the stops in tree order; `/` goes to the
 //! main field (the `autofocus` one) in Insert mode. In Insert mode only Vim's Insert-mode keys act, Ctrl+O runs
-//! one Normal-mode key, and buttons that show their key (`show_key`, the
+//! one Normal-mode key, Tab and Shift+Tab in a one-line field go to Normal
+//! mode on the next or previous stop, and buttons that show their key (`show_key`, the
 //! Agent panel's Alt+A and Alt+R) still work.
 
 use gpui::{Context, Window};
@@ -127,6 +128,16 @@ pub(super) fn stop_action(lhs: &str) -> StopAction {
         (Some(down), _) => StopAction::Step(down),
         (None, "<CR>" | "<Space>") => StopAction::Activate,
         _ => StopAction::Pass,
+    }
+}
+
+/// Tab and Shift+Tab in a one-line field (Insert mode): Normal mode on the
+/// next (`true`) or previous stop.
+pub(super) fn tab_step(lhs: &str) -> Option<bool> {
+    match lhs {
+        "<Tab>" => Some(true),
+        "<S-Tab>" => Some(false),
+        _ => None,
     }
 }
 
@@ -796,16 +807,18 @@ impl DockView {
     ) {
         let m = k.modifiers;
         if m.control && !m.alt && !m.shift && !m.platform && k.key == "o" {
-            let name = self.state.borrow().inputs.iter().find_map(|(n, f)| {
-                f.read(cx)
-                    .focus_handle
-                    .is_focused(window)
-                    .then(|| n.clone())
-            });
-            if let Some(name) = name {
+            if let Some((name, _)) = self.typing_field(window, cx) {
                 self.enter_normal(&name, window, cx);
                 self.ctrl_o = true;
             }
+            cx.stop_propagation();
+            return;
+        }
+        if !(m.control || m.alt || m.platform)
+            && let Some(forward) = keystroke_to_nvim(k, true).as_deref().and_then(tab_step)
+            && let Some((name, false)) = self.typing_field(window, cx)
+        {
+            self.tab_out(&name, forward, window, cx);
             cx.stop_propagation();
             return;
         }
@@ -822,6 +835,32 @@ impl DockView {
         if m.control && !crate::input::is_shortcut(k) {
             cx.stop_propagation();
         }
+    }
+
+    /// The field with the keyboard (Insert mode), and whether it's of many
+    /// lines.
+    fn typing_field(&self, window: &Window, cx: &gpui::App) -> Option<(String, bool)> {
+        self.state.borrow().inputs.iter().find_map(|(n, f)| {
+            let f = f.read(cx);
+            f.focus_handle
+                .is_focused(window)
+                .then(|| (n.clone(), f.multiline))
+        })
+    }
+
+    /// Tab (`forward`) or Shift+Tab in a one-line field: Normal mode on
+    /// the next or previous stop, as j and k from the field. With none,
+    /// Insert mode goes on.
+    fn tab_out(&mut self, name: &str, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // Look before leaving Insert mode: with no stop that way, Tab does
+        // nothing, and the field keeps the keyboard.
+        let places = self.places(cx);
+        let Some(place) = next_place(&places, &Place::Field(name.to_string()), forward).cloned()
+        else {
+            return;
+        };
+        self.enter_normal(name, window, cx);
+        self.go_to(place, forward, cx);
     }
 
     /// A button that shows its key beside its label (`show_key`), which
@@ -973,6 +1012,14 @@ mod tests {
         ] {
             assert_eq!(stop_action(lhs), want, "{lhs}");
         }
+    }
+
+    #[test]
+    fn tab_keys() {
+        assert_eq!(tab_step("<Tab>"), Some(true));
+        assert_eq!(tab_step("<S-Tab>"), Some(false));
+        assert_eq!(tab_step("<C-Tab>"), None);
+        assert_eq!(tab_step("j"), None);
     }
 
     #[test]

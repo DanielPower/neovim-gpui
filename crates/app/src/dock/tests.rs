@@ -843,3 +843,92 @@ fn space_expands_a_row(cx: &mut TestAppContext) {
         row(p).is_some_and(|(k, _, o)| k == file && o == open)
     });
 }
+
+/// Tab and Shift+Tab in a one-line field: Normal mode on the next or
+/// previous stop, as j and k from the field, drawn as the keyboard's, with
+/// its keys in `?`. With no stop that way, Insert mode goes on (#220).
+#[gpui::test]
+fn tab_from_a_one_line_field_goes_to_the_next_stop(cx: &mut TestAppContext) {
+    let Some(mut p) = start(cx, "tab") else {
+        return;
+    };
+    let help = |p: &mut Panels| {
+        let dock = p.dock.clone();
+        p.cx.read(|cx| dock.read(cx).help_entries(cx))
+    };
+    p.lua("require('gpui.search').open({})");
+    p.wait(":Search in Insert mode", |p| p.in_field("query"));
+    p.type_text("foo");
+    // No stop above the query: still typing.
+    p.keys("shift-tab");
+    assert!(p.in_field("query"), "Shift+Tab with no stop above");
+    assert_eq!(p.text("query"), "foo");
+    p.keys("tab");
+    assert_eq!(
+        p.on_toggle().as_deref(),
+        Some("case-sensitive"),
+        "Tab to Match case"
+    );
+    assert_eq!(p.mode(), Some(PanelMode::Normal));
+    assert_eq!(
+        p.drawn_mode(),
+        Some(PanelMode::Normal),
+        "the mode item says NORMAL"
+    );
+    assert!(
+        help(&mut p)
+            .iter()
+            .any(|e| spans_text(&e.label) == "Toggle or choose"),
+        "? lists the toggle's keys"
+    );
+    assert_eq!(p.text("query"), "foo", "Tab didn't type");
+    // `?` on a one-line field names Tab.
+    p.keys("k");
+    assert!(p.on_field("query"));
+    assert!(
+        help(&mut p)
+            .iter()
+            .any(|e| e.key.as_deref() == Some("<Tab>/<S-Tab>")),
+        "? lists Tab on a one-line field"
+    );
+    p.keys("j");
+
+    // Shift+Tab from the replace field: back past Replace all, a plain
+    // button, onto Regex.
+    p.keys("j j j");
+    assert!(p.on_field("replace"));
+    p.keys("i");
+    assert!(p.in_field("replace"));
+    p.keys("shift-tab");
+    assert_eq!(
+        p.on_toggle().as_deref(),
+        Some("regex"),
+        "Shift+Tab to Regex"
+    );
+    assert_eq!(p.mode(), Some(PanelMode::Normal));
+
+    // Outline's filter: Tab to Follow cursor, the next stop, as j.
+    p.focus_panel("outline");
+    p.keys("/");
+    assert!(p.in_field("filter"));
+    p.keys("tab");
+    assert_eq!(
+        p.on_toggle().as_deref(),
+        Some("crosshair"),
+        "Tab to Follow cursor"
+    );
+    assert_eq!(p.mode(), Some(PanelMode::Normal));
+    assert_eq!(p.drawn_mode(), Some(PanelMode::Normal));
+
+    // The Agent prompt, of many lines, keeps Tab as it was.
+    p.lua("vim.cmd('AgentPanel')");
+    p.wait("the Agent prompt", |p| {
+        p.active() == "agent" && p.in_field("prompt-")
+    });
+    p.type_text("hi");
+    p.keys("tab");
+    p.keys("shift-tab");
+    assert!(p.in_field("prompt-"), "Tab in the Agent prompt");
+    assert_eq!(p.text("prompt-"), "hi\t\t", "Tab types there, as before");
+    assert_eq!(p.mode(), Some(PanelMode::Insert));
+}
