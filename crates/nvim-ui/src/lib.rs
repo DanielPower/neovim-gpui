@@ -201,6 +201,30 @@ const QUIT_WITHOUT_UI_LUA: &str = include_str!("../runtime/lua/neovim_gpui/quit_
 /// there.
 pub const QUIT_WITHOUT_UI_AFTER: Duration = Duration::from_secs(30);
 
+/// See [`Neovim::unsaved_buffers`].
+const UNSAVED_BUFFERS_LUA: &str = include_str!("../runtime/lua/neovim_gpui/unsaved_buffers.lua");
+
+/// Why a plain `:connect` to `addr` stays with the Neovim it came from, or
+/// `None` if it goes ahead (#350). Neovim has already detached us, but the
+/// app stops a Neovim it owns (embedded, or the one `:restart` started)
+/// when it lets go of it, so leaving one with `unsaved` changes would lose
+/// them. Call only for a Neovim the app owns: a server we only connected to
+/// keeps running. `unsaved` is `None` once that Neovim is exiting
+/// (`:connect!` stops it), and then nothing stays.
+pub fn connect_refusal(addr: &str, unsaved: Option<&[String]>) -> Option<String> {
+    let unsaved = unsaved.filter(|u| !u.is_empty())?;
+    const NAMED: usize = 3;
+    let mut names = unsaved[..unsaved.len().min(NAMED)].join(", ");
+    if unsaved.len() > NAMED {
+        names.push_str(&format!(" and {} more", unsaved.len() - NAMED));
+    }
+    Some(format!(
+        "Not connecting to {addr}: leaving would stop this Neovim, which has \
+         unsaved changes ({names}). Write them (:wall), or use :connect! to \
+         stop it anyway."
+    ))
+}
+
 /// Run by [`Neovim::ui_attach_shared`] right after attaching. Setting a
 /// float's config to itself has Neovim place it again; the windows in the
 /// layout have no such trick, so their positions come back instead.
@@ -872,6 +896,41 @@ impl Neovim {
         Ok(addr.as_str().unwrap_or_default().to_owned())
     }
 
+    /// A plain `:connect` to `addr` from a Neovim the app owns, whose own
+    /// server is at `back`: if leaving would lose its unsaved changes, a
+    /// connection back to it and why the window stays there (see
+    /// [`connect_refusal`]). `None` goes ahead, as when it can't be asked:
+    /// `:connect!` has stopped it.
+    #[cfg(unix)]
+    pub async fn refuse_connect(
+        back: &str,
+        addr: &str,
+    ) -> Option<(Self, async_channel::Receiver<Notification>, String)> {
+        let (home, rx) = Self::connect(back).ok()?;
+        let unsaved = match home.unsaved_buffers().await {
+            Ok(unsaved) => unsaved,
+            Err(err) => {
+                log::info!("could not ask the Neovim we left about unsaved changes: {err}");
+                return None;
+            }
+        };
+        let message = connect_refusal(addr, unsaved.as_deref())?;
+        Some((home, rx, message))
+    }
+
+    /// The buffers `:qall` wouldn't abandon (modified, and written to a
+    /// file), by name, for [`connect_refusal`]. `None` once the Neovim is
+    /// exiting, as after `:connect!`.
+    pub async fn unsaved_buffers(&self) -> Result<Option<Vec<String>>, RpcError> {
+        let names = self.exec_lua(UNSAVED_BUFFERS_LUA, vec![]).await?;
+        Ok(names.as_array().map(|names| {
+            names
+                .iter()
+                .filter_map(|n| n.as_str().map(str::to_owned))
+                .collect()
+        }))
+    }
+
     /// This is a new connection to the Neovim `old` was connected to (after
     /// `:connect` closed `old`'s channel): take over what `old` held of it,
     /// so letting go of `old` doesn't stop it, and letting go of this does
@@ -1434,6 +1493,22 @@ fn parse_api_info(info: &Value) -> Option<ApiInfo> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plain_connect_stays_only_for_unsaved_changes() {
+        let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        // Nothing unsaved, or exiting (`:connect!`): go ahead.
+        assert_eq!(connect_refusal("/s", Some(&[])), None);
+        assert_eq!(connect_refusal("/s", None), None);
+        let why = connect_refusal("/s", Some(&names(&["a.txt"]))).unwrap();
+        assert!(why.starts_with("Not connecting to /s:"), "{why}");
+        assert!(
+            why.contains("(a.txt)") && why.contains(":connect!"),
+            "{why}"
+        );
+        let why = connect_refusal("/s", Some(&names(&["a", "b", "c", "d", "e"]))).unwrap();
+        assert!(why.contains("(a, b, c and 2 more)"), "{why}");
+    }
 
     #[test]
     fn disabled_extensions_come_from_the_lua() {
