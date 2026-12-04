@@ -93,6 +93,24 @@ local function check_layout()
   end
 end
 
+-- With buffer tabs on, the app takes Neovim's tabline, so the `tabpages`
+-- item is the only place tab pages show. The built-in default lists it; a
+-- layout of the user's replaces that, and one without it hides a second tab
+-- page with no sign (gt switches the whole screen, :tabnew seems to do
+-- nothing). The layout still decides: this only says why.
+local function check_tabpages()
+  local config = vim.g.neovim_gpui
+  config = type(config) == "table" and config or {}
+  if config.tabs == false then return end
+  -- ext_tabline off: Neovim draws its own tabline ('tabline', bufferline.nvim).
+  if vim.tbl_contains(require("neovim_gpui")._ext_plan(config).off, "ext_tabline") then return end
+  local info = require("neovim_gpui")._layout_health()
+  if not info.set or info.tabpages then return end
+  health.warn("Tab pages won't show: buffer tabs are on and your layout has no tabpages item.", {
+    'Add "tabpages" to a titlebar or status zone, e.g. titlebar = { left = { "tabpages" } }, or set tabs = false in g:neovim_gpui: see :help neovim-gpui-layout',
+  })
+end
+
 local function check_neovim()
   health.start("Neovim")
   local v = vim.version()
@@ -295,6 +313,7 @@ function M.check()
   check_environment()
   check_config()
   check_layout()
+  check_tabpages()
   check_font()
   check_shortcuts()
   check_plugins()

@@ -1648,14 +1648,21 @@ function M._ext_plan(config)
 end
 
 --- For :checkhealth: whether a layout is set (and its module), the widget
---- ids it lists, and which of those no plugin has made.
+--- ids it lists, which of those no plugin has made, and whether its bars
+--- list the `tabpages` item.
 function M._layout_health()
   local listed = vim.tbl_keys(current.widgets)
   table.sort(listed)
   local missing = vim.tbl_filter(function(id)
     return widgets[id] == nil
   end, listed)
-  return { set = current.set == true, module = current.module, listed = listed, missing = missing }
+  return {
+    set = current.set == true,
+    module = current.module,
+    listed = listed,
+    missing = missing,
+    tabpages = (current.items or {}).tabpages == true,
+  }
 end
 
 -- An entry's id: a string, or anything with an `id` (a widget, a status
@@ -1776,7 +1783,16 @@ local function watch(files)
 end
 
 local function apply(op, widgets, module)
-  current = { module = module, widgets = widgets, set = true }
+  -- The status items the bars list, for :checkhealth.
+  local items = {}
+  for _, bar in ipairs({ "status", "titlebar" }) do
+    for _, list in pairs(op[bar] or {}) do
+      for _, id in ipairs(list) do
+        items[id] = true
+      end
+    end
+  end
+  current = { module = module, widgets = widgets, items = items, set = true }
   unplaced_told = {}
   if error_notice then
     error_notice:close()

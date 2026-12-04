@@ -4193,7 +4193,10 @@ fn temp_dir() -> std::path::PathBuf {
 #[test]
 fn health_suggests_the_widget_id_a_layout_meant() {
     let Some(gui) = start() else { return };
-    gui.lua("require('neovim_gpui').layout({ left = { 'file_tree', 'nothing-like-it' } })");
+    gui.lua(
+        "require('neovim_gpui').layout({ left = { 'file_tree', 'nothing-like-it' }, \
+         titlebar = { left = { 'tabpages' } } })",
+    );
     gui.lua("vim.cmd('checkhealth neovim_gpui')");
     let text = gui.lua("return table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), '\\n')");
     let text = text.as_str().unwrap();
@@ -4208,6 +4211,68 @@ fn health_suggests_the_widget_id_a_layout_meant() {
     let layout = text.split("Layout ~").nth(1).unwrap();
     let layout = layout.split("Font ~").next().unwrap();
     assert!(!layout.contains("WARNING"), "{text}");
+}
+
+/// `:checkhealth neovim_gpui` warns when buffer tabs take the tabline and
+/// the layout lists no `tabpages` item, so tab pages can't show (#86).
+#[test]
+fn health_warns_when_a_layout_hides_tab_pages() {
+    let Some(gui) = start() else { return };
+    let warning = "Tab pages won't show: buffer tabs are on and your layout has no tabpages item.";
+    let health = |config: &str, layout: Option<&str>| {
+        let set = layout.map_or(String::new(), |l| {
+            format!("require('neovim_gpui').layout({l})")
+        });
+        let text = gui.lua(&format!(
+            "pcall(vim.cmd, 'bwipeout') vim.g.neovim_gpui = {config} {set} \
+             vim.cmd('checkhealth neovim_gpui') \
+             return table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), '\\n')"
+        ));
+        text.as_str().unwrap().to_string()
+    };
+    // The built-in default lists tabpages.
+    let text = health("nil", None);
+    assert!(!text.contains(warning), "{text}");
+
+    // A layout of one's own without it hides them.
+    let text = health(
+        "nil",
+        Some("{ left = { 'files' }, status = { left = { 'mode' } } }"),
+    );
+    let line = text
+        .lines()
+        .find(|l| l.contains(warning))
+        .unwrap_or_else(|| panic!("{text}"));
+    assert!(line.contains("WARNING"), "{line}");
+    assert!(
+        text.contains(r#"Add "tabpages" to a titlebar or status zone"#),
+        "{text}"
+    );
+    assert!(text.contains("set tabs = false"), "{text}");
+    // Under Layout.
+    let layout = text.split("Layout ~").nth(1).unwrap();
+    let layout = layout.split("Font ~").next().unwrap();
+    assert!(layout.contains(warning), "{text}");
+
+    // Buffer tabs off: Neovim's tabline shows them.
+    let text = health("{ tabs = false }", Some("{ left = { 'files' } }"));
+    assert!(!text.contains(warning), "{text}");
+    // ext_tabline off: Neovim draws its own tabline.
+    let text = health("{ ext_tabline = false }", Some("{ left = { 'files' } }"));
+    assert!(!text.contains(warning), "{text}");
+
+    // tabpages in any zone of either bar.
+    for zone in [
+        "titlebar = { left = { 'tabpages' } }",
+        "titlebar = { center = { 'title', 'tabpages' } }",
+        "titlebar = { right = { 'tabpages' } }",
+        "status = { left = { 'tabpages' } }",
+        "status = { center = { 'tabpages' } }",
+        "status = { right = { 'mode', 'tabpages' } }",
+    ] {
+        let text = health("nil", Some(&format!("{{ left = {{ 'files' }}, {zone} }}")));
+        assert!(!text.contains(warning), "{zone}: {text}");
+    }
 }
 
 /// A dock's own message (`n` with no match) says which panel it's from,
