@@ -1148,6 +1148,64 @@ fn mouse_menu_is_read_from_its_grid_and_answered_with_a_click() {
     pump(&mut ui, &|ui| ui.mouse_menu().is_none());
 }
 
+/// The mouse's back and forward buttons, as the app sends them (#194),
+/// reach `<X1Mouse>` and `<X2Mouse>` mappings, press and release alike.
+#[test]
+fn side_buttons_reach_x1_and_x2_mappings() {
+    let Some((nvim, rx)) = spawn() else { return };
+    block_on(nvim.ui_attach(60, 15, &UiOptions::default())).expect("ui_attach");
+    let mut ui = nvim_ui::ui::UiState::new();
+    let mut pending = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !ui.grids.contains_key(&2) {
+        assert!(Instant::now() < deadline, "no window grid");
+        drain(&rx, &mut ui, &mut pending, 20);
+    }
+    block_on(nvim.command(
+        "let g:side = [] | \
+         nnoremap <X1Mouse> <Cmd>call add(g:side, 'back')<CR> | \
+         nnoremap <X2Mouse> <Cmd>call add(g:side, 'forward')<CR>",
+    ))
+    .expect("mappings");
+    let side = || {
+        let value = block_on(nvim.exec_lua("return vim.g.side", vec![])).unwrap();
+        value
+            .as_array()
+            .unwrap_or(&Vec::new())
+            .iter()
+            .filter_map(|v| v.as_str().map(str::to_owned))
+            .collect::<Vec<_>>()
+    };
+    let wait_for = |want: &[&str]| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let got = side();
+            if got == want {
+                return;
+            }
+            assert!(Instant::now() < deadline, "side buttons: {got:?}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    for button in ["x1", "x2"] {
+        nvim.send_mouse(button, "press", "", 2, 3, 5).unwrap();
+        nvim.send_mouse(button, "release", "", 2, 3, 5).unwrap();
+    }
+    wait_for(&["back", "forward"]);
+
+    // Unmapped, they do nothing: no error, no mode change.
+    for lhs in ["<X1Mouse>", "<X2Mouse>"] {
+        block_on(nvim.command(&format!("nunmap {lhs}"))).expect("unmap");
+    }
+    for button in ["x1", "x2"] {
+        nvim.send_mouse(button, "press", "", 2, 3, 5).unwrap();
+        nvim.send_mouse(button, "release", "", 2, 3, 5).unwrap();
+    }
+    let mode = block_on(nvim.exec_lua("return vim.api.nvim_get_mode().mode", vec![])).unwrap();
+    assert_eq!(mode.as_str(), Some("n"));
+    assert_eq!(side(), ["back", "forward"]);
+}
+
 /// Started without a terminal (`nohup`, `setsid`, a script), the app fills in
 /// what's missing from the login shell, but what it was started with reaches
 /// Neovim as it was. The test runs itself again with stdin and stdout off the

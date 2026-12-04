@@ -148,6 +148,13 @@ as shapes, so borders and statuslines join up even with `'linespace'`.
   vim.keymap.set("n", "<leader>e", "<Plug>(gpui-focus-file-tree)")
   ```
 - Cmd+= / Cmd+- / Cmd+0 zoom (Ctrl on Linux and Windows).
+- The mouse's back and forward buttons reach Neovim as `<X1Mouse>` and
+  `<X2Mouse>`. Nothing is mapped to them; to walk the jumplist:
+
+  ```lua
+  vim.keymap.set("n", "<X1Mouse>", "<C-o>")
+  vim.keymap.set("n", "<X2Mouse>", "<C-i>")
+  ```
 - Cmd+N opens another window, Cmd+O opens a folder in a new window
   (Ctrl+Shift+N and Ctrl+Shift+O on Linux and Windows).
 - Shortcuts work wherever the keyboard is: a Cmd chord pressed in a panel
