@@ -203,8 +203,16 @@ These are Normal mode's keys (|neovim-gpui-panel-modes|).
   n, N                   The next or previous match after a find, or
                          "{panel}: No match: {text}" when no row has it.
   ?                      The keys the dock takes now, the panel's first.
+  :                      Neovim's command line, from any stop. Once the
+                         command has run, or <Esc> or CTRL-C cancelled
+                         it, the keyboard is back on the stop, in Normal
+                         mode: as Vim returns you to the window you
+                         typed : in. Unless the command moved it
+                         (|:Gpui| focus, |:Search|, :wincmd, a plugin's
+                         widget:focus()): that move wins. A command that
+                         closes the panel's dock leaves it in the editor.
 
-A panel that uses q, /, n or N itself keeps it.
+A panel that uses q, /, n, N or : itself keeps it.
 
 Modes in a dock                                     *neovim-gpui-panel-modes*
 
@@ -268,7 +276,10 @@ In Insert mode only Vim's Insert-mode keys act:
                          case). With none that way, nothing. A field of
                          many lines (the Agent prompt) doesn't take them.
   CTRL-O {key}           Run one Normal-mode key, then back to Insert
-                         mode: CTRL-O gt, CTRL-O ?.
+                         mode: CTRL-O gt, CTRL-O ?. From the end of the
+                         text, back at the end, as Vim's |i_CTRL-O|.
+  CTRL-O :               Run one command line, then back to Insert mode
+                         in the field (|neovim-gpui-dock-keys|). : types.
 
 The one exception: while the Agent panel asks for permission, Alt-A
 allows and Alt-R rejects from its prompt too. The window's own keys work

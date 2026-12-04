@@ -121,11 +121,13 @@ as shapes, so borders and statuslines join up even with `'linespace'`.
   checkbox or select (Enter or Space presses it), a list, or an Agent
   panel message; Esc goes back to the editor. In Insert mode Tab and
   Shift+Tab in a one-line field go to Normal mode on the next or previous
-  stop, Ctrl+O runs one Normal-mode key (Ctrl+O `gt`), and the Agent
+  stop, Ctrl+O runs one Normal-mode key (Ctrl+O `gt`, Ctrl+O `:`), and the Agent
   panel's Alt+A and Alt+R still answer its permission prompt. `:help neovim-gpui-panel-modes` has the whole list.
 - In a dock: `?` lists the keys that work there, `gt`/`gT` (or
   Ctrl+Tab/Ctrl+Shift+Tab, Ctrl+PageDown/PageUp) switch its tabs, Shift+F10
-  opens the selected row's menu, and `q` or Ctrl+W c closes the dock. `/`
+  opens the selected row's menu, `:` opens Neovim's command line and
+  comes back to the panel after the command (unless the command moved
+  the keyboard or closed the dock), and `q` or Ctrl+W c closes the dock. `/`
   types in the panel's main field (Search's query, Outline's filter). In
   a panel without one, `/` opens a find field at the bottom of the dock: typing selects
   the next row that has the text (smart-case, as `'smartcase'`; rows in
@@ -133,7 +135,7 @@ as shapes, so borders and statuslines join up even with `'linespace'`.
   `n`/`N` then go to the next and previous match, or say so ("Problems:
   No match: …") and leave the selection when no row has it. Enter in an empty field
   finds the last text again, from the selected row on, as Vim's `/<CR>`
-  does. A panel that uses `q`, `/`, `n` or `N` itself keeps its own.
+  does. A panel that uses `q`, `/`, `n`, `N` or `:` itself keeps its own.
 - In a context menu (a dock row's, a buffer tab's, a status item's, or
   Neovim's mouse menu): `j`/`k`, the arrows, Ctrl+N/P or Tab/Shift+Tab
   move, `gg`/`G` or Home/End go to the first or last entry, Enter or Space

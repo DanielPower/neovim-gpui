@@ -276,6 +276,12 @@ impl TextField {
         self.text[..offset].rfind('\n').map_or(0, |i| i + 1)
     }
 
+    /// Whether the cursor is at the end of its line, after the last
+    /// character (Insert mode).
+    pub fn at_line_end(&self) -> bool {
+        self.cursor() == self.line_end(self.cursor())
+    }
+
     fn line_end(&self, offset: usize) -> usize {
         self.text[offset..]
             .find('\n')

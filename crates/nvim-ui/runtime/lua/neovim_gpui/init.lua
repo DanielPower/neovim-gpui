@@ -102,9 +102,17 @@ local function flush()
   end
 end
 
+-- The ops that move the keyboard. Each one sent counts in focus_moves, so
+-- M._cmdline can tell whether a command moved it.
+local moves_focus = { focus = true, focus_editor = true, wincmd = true, focus_dock = true }
+local focus_moves = 0
+
 --- Queue an operation for the GUI. Internal, but plugins extending the GUI
 --- protocol may use it.
 function M._send(op)
+  if moves_focus[op.op] then
+    focus_moves = focus_moves + 1
+  end
   queue[#queue + 1] = op
   if not flush_scheduled then
     flush_scheduled = true
@@ -2833,6 +2841,53 @@ function M._unnotify(id)
     notices[id] = nil
   end
 end
+
+-- `:` in a panel's Normal mode (M._cmdline): the panel, the window the
+-- cursor was in and focus_moves then, until the command line closes.
+local cmdline_from
+
+--- `:` in a widget's Normal mode: open the command line, the keyboard in
+--- the editor's. Once its command has run (or it was cancelled), the
+--- window hears `cmdline_done`, and gives the keyboard back to the widget
+--- unless the command moved it: an op that moves the keyboard, or another
+--- window for the cursor. Ops go in order, so the command's own come first.
+--- From Insert or Terminal mode in the editor, CTRL-\ CTRL-O runs the
+--- command line and comes back to that mode.
+function M._cmdline(id)
+  local m = vim.api.nvim_get_mode()
+  if m.blocking then
+    return
+  end
+  local mode = m.mode
+  local keys
+  if mode:find("^no") or not mode:find("^[niRt]") then
+    -- Operator-pending, Visual, Select: CTRL-\ CTRL-N ends it first.
+    keys = "\28\14:"
+  elseif mode:find("^n") then
+    keys = ":"
+  else
+    keys = "\28\15:"
+  end
+  cmdline_from = { id = id, win = vim.api.nvim_get_current_win(), moves = focus_moves }
+  vim.api.nvim_feedkeys(keys, "n", false)
+end
+
+vim.api.nvim_create_autocmd("CmdlineLeave", {
+  group = vim.api.nvim_create_augroup("neovim_gpui.cmdline", { clear = true }),
+  callback = function()
+    local from = cmdline_from
+    -- A command line in that one (`input()`, CTRL-R =) isn't it.
+    if not from or vim.v.event.cmdlevel ~= 1 then
+      return
+    end
+    cmdline_from = nil
+    -- The command runs after CmdlineLeave: look once it has.
+    vim.schedule(function()
+      local moved = focus_moves ~= from.moves or vim.api.nvim_get_current_win() ~= from.win
+      M._send({ op = "cmdline_done", id = from.id, moved = moved })
+    end)
+  end,
+})
 
 --- The keyboard came into a widget or left it.
 function M._focused(widget_id, focused)
