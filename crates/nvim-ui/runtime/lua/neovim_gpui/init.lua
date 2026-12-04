@@ -3458,6 +3458,22 @@ local function resend_model(m)
   if m._current then
     change(m, { k = "current", key = m._current })
   end
+  -- The selected row (#297): the window chose it and told us, so the new
+  -- one has to be told. A reveal selects it, unless a node the user closed
+  -- hides it: that stays closed.
+  local selected = m:selected()
+  if selected then
+    local path, hidden = {}, false
+    local at = m:parent(selected)
+    while at do
+      hidden = hidden or not m._expanded[at]
+      table.insert(path, 1, at)
+      at = m:parent(at)
+    end
+    if not hidden then
+      change(m, { k = "reveal", key = selected, path = path })
+    end
+  end
 end
 
 -- A new window (`:connect` to a server another window drew, #294) knows
