@@ -286,6 +286,56 @@ t:open(tree, past, "key")
 eq(api.nvim_win_get_cursor(0)[1], 20, "clamped to the last line")
 vim.diagnostic.reset(ns2, b2)
 
+-- Going to problems adds one jump per browse, from where the editor was
+-- before it (#278): Ctrl+O comes back there, not to each row passed.
+local function jumps()
+  t:flush()
+  return vim.tbl_map(function(j)
+    return { j.bufnr, j.lnum }
+  end, vim.fn.getjumplist()[1])
+end
+local b2_key
+for _, r in ipairs(t:rows(tree)) do
+  if r.item.kind == "diag" and r.item.buf == b2 then
+    b2_key = r.key
+  end
+end
+t:focus(nil)
+-- In the same file.
+api.nvim_win_set_buf(0, b1)
+api.nvim_win_set_cursor(0, { 3, 0 })
+vim.cmd("clearjumps")
+t:focus(ID)
+t:select(tree, err_key)
+t:select(tree, warn_key)
+t:open(tree, warn_key, "key")
+eq(jumps(), { { b1, 3 } }, "one jump in the same file")
+vim.cmd([[execute "normal! \<C-o>"]])
+eq(api.nvim_win_get_cursor(0), { 3, 0 }, "Ctrl+O comes back in the same file")
+-- Through other files.
+api.nvim_win_set_buf(0, b2)
+api.nvim_win_set_cursor(0, { 3, 0 })
+vim.cmd("clearjumps")
+t:focus(ID)
+t:select(tree, err_key)
+t:select(tree, b2_key)
+t:select(tree, warn_key)
+t:open(tree, warn_key, "key")
+eq(t.focused, nil, "Enter gave the editor the keyboard")
+eq(api.nvim_win_get_cursor(0), { 20, 4 })
+eq(jumps(), { { b2, 3 } }, "one jump, at the pre-browse spot")
+vim.cmd([[execute "normal! \<C-o>"]])
+eq({ api.nvim_get_current_buf(), api.nvim_win_get_cursor(0)[1] }, { b2, 3 }, "Ctrl+O comes back")
+-- A new browse (the keyboard was in the editor) adds its own jump.
+api.nvim_win_set_cursor(0, { 7, 0 })
+t:focus(ID)
+t:select(tree, err_key)
+t:select(tree, warn_key)
+eq(vim.tbl_filter(function(j)
+  return j[1] == b2 and j[2] == 7
+end, jumps()), { { b2, 7 } }, "the next browse's start is in the jumplist")
+t:focus(nil)
+
 -- Copy.
 t:action(tree, err_key, "copy")
 eq(vim.fn.getreg('"'), "mismatched types\nexpected `Pixels`, found `f32`")

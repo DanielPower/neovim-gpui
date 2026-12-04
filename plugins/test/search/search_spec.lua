@@ -191,6 +191,30 @@ eq(api.nvim_win_get_cursor(0), { 3, 0 }, "at the match")
 eq(t:current(tree), "m\31a.lua\0313", "marked current")
 t:open(tree, "m\31b.txt\0311", "key")
 
+-- One jump per browse, from where the editor was before it (#278): Ctrl+O
+-- comes back there, not to each result passed, in this file or others.
+local had = t.focused
+t:focus(nil)
+vim.cmd.edit("a.lua")
+local a_buf = api.nvim_get_current_buf()
+api.nvim_win_set_cursor(0, { 2, 0 })
+vim.cmd("clearjumps")
+t:focus(ID)
+t:select(tree, "m\31a.lua\0311")
+t:select(tree, "m\31a.lua\0313")
+t:select(tree, "m\31b.txt\0311") -- loaded: switches buffer
+t:select(tree, "m\31sub/c.md\0311") -- not loaded: :edit
+t:open(tree, "m\31a.lua\0313", "key")
+t:flush()
+eq(t.focused, nil, "Enter gave the editor the keyboard")
+eq(api.nvim_win_get_cursor(0), { 3, 0 })
+eq(vim.tbl_map(function(j)
+  return { j.bufnr, j.lnum }
+end, vim.fn.getjumplist()[1]), { { a_buf, 2 } }, "one jump, at the pre-browse spot")
+vim.cmd([[execute "normal! \<C-o>"]])
+eq({ api.nvim_get_current_buf(), api.nvim_win_get_cursor(0)[1] }, { a_buf, 2 }, "Ctrl+O comes back")
+t:focus(had)
+
 ----------------------------------------------------------------------------
 -- Match case, whole word, regex
 ----------------------------------------------------------------------------

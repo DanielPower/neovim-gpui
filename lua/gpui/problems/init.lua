@@ -49,6 +49,9 @@ local state = {
   files = {}, -- keys of the file rows, in order
   lsp_clients = 0,
   spots = {}, -- buf -> { { d, key } } of the problems in the tree
+  -- The jump back to where the editor was is in the jumplist for this
+  -- browse (cleared when the keyboard leaves the panel).
+  marked = false,
 }
 
 -- How each severity looks.
@@ -305,8 +308,15 @@ local function jump(item, focus)
     return
   end
   api.nvim_set_current_win(win)
+  -- One jump per browse, from where the editor was before it, so Ctrl+O
+  -- comes back there and not to each row passed with jump_on_select.
+  if d and not state.marked then
+    state.marked = true
+    vim.cmd("normal! m'")
+  end
   if api.nvim_win_get_buf(win) ~= item.buf then
-    api.nvim_win_set_buf(win, item.buf)
+    -- keepjumps: switching buffers records a jump, and the browse has one.
+    vim.cmd("keepjumps buffer " .. item.buf)
   end
   if d then
     local last = api.nvim_buf_line_count(item.buf)
@@ -742,6 +752,9 @@ function M.setup(opts)
     end,
     on_hide = function()
       update_status()
+    end,
+    on_blur = function()
+      state.marked = false
     end,
   })
   if config.status then
