@@ -202,3 +202,114 @@ fn card(host_entity: &Entity<Host>, n: &Notice, cx: &App) -> AnyElement {
         .when(n.actions.is_empty(), |d| d.font_weight(FontWeight::NORMAL))
         .into_any_element()
 }
+
+#[cfg(test)]
+mod tests {
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+
+    use gpui::{
+        AppContext as _, Context, Entity, IntoElement, Modifiers, MouseButton, Pixels, Render,
+        TestAppContext, WeakEntity, Window, div, point, prelude::*, px,
+    };
+    use gui_model::protocol::Notice;
+
+    use crate::host::Host;
+
+    const EDITOR_WIDTH: Pixels = px(600.);
+    const EDITOR_HEIGHT: Pixels = px(400.);
+
+    /// Stands in for the workspace's editor area: the cards over it,
+    /// `bottom` up from its bottom, noting the clicks that reach it.
+    struct Root {
+        host: Entity<Host>,
+        bottom: Pixels,
+        inset: Rc<Cell<Pixels>>,
+        clicks: Rc<RefCell<Vec<gpui::Point<Pixels>>>>,
+    }
+
+    impl Render for Root {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let clicks = self.clicks.clone();
+            div()
+                .relative()
+                .w(EDITOR_WIDTH)
+                .h(EDITOR_HEIGHT)
+                .on_mouse_down(MouseButton::Left, move |e, _, _| {
+                    clicks.borrow_mut().push(e.position)
+                })
+                .children(super::overlay(
+                    &self.host,
+                    self.inset.clone(),
+                    self.bottom,
+                    cx,
+                ))
+        }
+    }
+
+    /// Whether a click at `y`, in the middle of the cards' column, reaches
+    /// the editor under them rather than a card.
+    fn reaches_the_editor(
+        cx: &mut gpui::VisualTestContext,
+        clicks: &Rc<RefCell<Vec<gpui::Point<Pixels>>>>,
+        y: Pixels,
+    ) -> bool {
+        let x = EDITOR_WIDTH - super::MARGIN - super::WIDTH / 2.;
+        let before = clicks.borrow().len();
+        cx.simulate_click(point(x, y), Modifiers::default());
+        clicks.borrow().len() > before
+    }
+
+    /// #235: the cards start `bottom` up from the editor's bottom (above
+    /// the statusline under the windows, as `Editor::notices_bottom` works
+    /// it out), not `MARGIN` up over the statusline.
+    #[gpui::test]
+    fn the_cards_start_bottom_up_from_the_editor_bottom(cx: &mut TestAppContext) {
+        let host = cx.new(|_| {
+            let chrome = crate::theme::Chrome::from_ui(&nvim_ui::ui::UiState::new());
+            Host::with_layout_file(WeakEntity::new_invalid(), chrome, None)
+        });
+        host.update(cx, |h, _| {
+            h.notices.push(Notice {
+                id: 1,
+                text: "Saved".into(),
+                level: 2,
+                actions: Vec::new(),
+                timeout: None,
+            })
+        });
+        for bottom in [super::MARGIN, px(100.)] {
+            let clicks = Rc::new(RefCell::new(Vec::new()));
+            let inset = Rc::new(Cell::new(px(0.)));
+            let (_, cx) = cx.add_window_view({
+                let (host, clicks, inset) = (host.clone(), clicks.clone(), inset.clone());
+                move |_, _| Root {
+                    host,
+                    bottom,
+                    inset,
+                    clicks,
+                }
+            });
+            cx.run_until_parked();
+            let card = inset.get() - px(8.);
+            assert!(card > px(8.), "{bottom:?}: no card drawn ({card:?})");
+            let edge = EDITOR_HEIGHT - bottom;
+            assert!(
+                !reaches_the_editor(cx, &clicks, edge - px(2.)),
+                "{bottom:?}: no card just above {edge:?}"
+            );
+            assert!(
+                !reaches_the_editor(cx, &clicks, edge - card + px(2.)),
+                "{bottom:?}: no card at its top"
+            );
+            assert!(
+                reaches_the_editor(cx, &clicks, edge + px(2.)),
+                "{bottom:?}: a card below {edge:?}"
+            );
+            assert!(
+                reaches_the_editor(cx, &clicks, edge - card - px(2.)),
+                "{bottom:?}: a card above its top"
+            );
+        }
+    }
+}
