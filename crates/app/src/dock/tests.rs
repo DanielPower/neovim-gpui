@@ -804,3 +804,42 @@ fn checkbox_and_dropdown_stops(cx: &mut TestAppContext) {
     ));
     assert_eq!(p.mode(), Some(PanelMode::Normal));
 }
+
+/// Space on a tree row opens or shuts it: a plain space comes as the
+/// character it types, and the dock reads it as `<Space>`.
+#[gpui::test]
+fn space_expands_a_row(cx: &mut TestAppContext) {
+    let Some(mut p) = start(cx, "space") else {
+        return;
+    };
+    p.lua("require('gpui.search').open({ query = 'foo' })");
+    p.wait("results", |p| {
+        p.lua_true("(function() local s = require('gpui.search')._state(); return s.run ~= nil and s.run.status ~= 'running' and #s.run.files > 0 end)()")
+    });
+    p.lua("require('neovim_gpui').get_widget('search'):focus({ list = true })");
+    p.wait("the results in Normal mode", |p| {
+        p.mode() == Some(PanelMode::Normal) && p.stop() == Stop::Rows
+    });
+    p.keys("g g");
+    let row = |p: &mut Panels| {
+        let (dock, host) = (p.dock.clone(), p.host.clone());
+        p.cx.read(|cx| {
+            let model = dock.read(cx).state.borrow().keyboard_list()?.model;
+            let h = host.read(cx);
+            let key = h.selection.get(&model)?.clone();
+            let m = h.models.trees.get(&model)?;
+            Some((key.clone(), m.item(&key)?.has_children, m.is_expanded(&key)))
+        })
+    };
+    p.settle(300);
+    let (file, folder, open) = row(&mut p).expect("a selected row");
+    assert!(folder, "{file} has matches under it");
+    p.keys("space");
+    p.wait("Space toggles it", |p| {
+        row(p).is_some_and(|(k, _, o)| k == file && o != open)
+    });
+    p.keys("space");
+    p.wait("and back", |p| {
+        row(p).is_some_and(|(k, _, o)| k == file && o == open)
+    });
+}

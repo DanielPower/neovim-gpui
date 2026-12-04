@@ -125,8 +125,7 @@ pub(super) enum StopAction {
 pub(super) fn stop_action(lhs: &str) -> StopAction {
     match (step_key(lhs), lhs) {
         (Some(down), _) => StopAction::Step(down),
-        // A plain space comes as the character it types.
-        (None, "<CR>" | "<Space>" | " ") => StopAction::Activate,
+        (None, "<CR>" | "<Space>") => StopAction::Activate,
         _ => StopAction::Pass,
     }
 }
@@ -965,7 +964,6 @@ mod tests {
         for (lhs, want) in [
             ("<CR>", Activate),
             ("<Space>", Activate),
-            (" ", Activate),
             ("j", Step(true)),
             ("<Down>", Step(true)),
             ("k", Step(false)),

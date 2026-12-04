@@ -1858,6 +1858,13 @@ impl DockView {
             (Some(m), None) => m,
             (None, None) => return,
         };
+        // A plain space comes as the character it types: here it's the
+        // key, as lists, entries and toggles name it.
+        let lhs = if lhs == " " {
+            "<Space>".to_string()
+        } else {
+            lhs
+        };
         cx.stop_propagation();
         if self.state.borrow().menu.is_none() || self.menu_key(&lhs, window, cx) {
             self.press(&lhs, Some(k), window, cx);
