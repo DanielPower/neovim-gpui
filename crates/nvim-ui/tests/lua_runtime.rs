@@ -431,7 +431,7 @@ fn gpui_command_focuses_widgets() {
         .ops_until(|ops| ops.iter().any(|op| matches!(op, Op::Dock { .. })))
         .concat()
         .into_iter()
-        .filter(|op| !matches!(op, Op::Shortcuts(_)))
+        .filter(|op| !matches!(op, Op::Shortcuts { .. }))
         .collect();
     assert_eq!(
         ops,
@@ -509,16 +509,22 @@ fn ctrl_w_reaches_the_docks_and_shortcuts_are_reported() {
     );
     let ops = gui
         .ops_until(|ops| {
-            ops.iter()
-                .any(|op| matches!(op, Op::Shortcuts(k) if k.contains_key("focus-files")))
+            ops.iter().any(
+                |op| matches!(op, Op::Shortcuts { keys, .. } if keys.contains_key("focus-files")),
+            )
         })
         .concat();
-    let Some(Op::Shortcuts(keys)) = ops.iter().rev().find(|op| matches!(op, Op::Shortcuts(_)))
+    let Some(Op::Shortcuts { keys, timeoutlen }) = ops
+        .iter()
+        .rev()
+        .find(|op| matches!(op, Op::Shortcuts { .. }))
     else {
         unreachable!()
     };
     assert_eq!(keys["focus-files"], "<Space>e");
     assert_eq!(keys["toggle-bottom"], "<Space>b");
+    // How long a panel waits for the `e` of <Space>e (#335).
+    assert_eq!(*timeoutlen, Some(1000));
     let wincmd = |keys: &str| {
         block_on(gui.nvim.input(keys)).expect("input");
         gui.ops_for(300)

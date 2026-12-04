@@ -282,6 +282,11 @@ pub struct DockView {
     ctrl_o: Option<CtrlO>,
     /// The first key of a two-key command (`gt`, `cc`, `<C-w>l`).
     pending: Pending,
+    /// The keys so far of one of the user's keys for the app's docks and
+    /// panels that's more than one key long (`<Space>` of `<Space>e`),
+    /// and the 'timeoutlen' timer that lets them go to the panel.
+    held: Vec<String>,
+    held_timer: Option<gpui::Task<()>>,
     /// The command line `:` opened, until its command has run.
     cmdline: Option<Cmdline>,
     /// The editor's [`Editor::external_redraw_key`] when this dock last
@@ -1509,6 +1514,8 @@ impl DockView {
             this.want = None;
             this.ctrl_o = None;
             this.pending = Pending::None;
+            this.held.clear();
+            this.held_timer = None;
         })
         .detach();
         DockView {
@@ -1524,6 +1531,8 @@ impl DockView {
             stops: HashMap::new(),
             ctrl_o: None,
             pending: Pending::None,
+            held: Vec::new(),
+            held_timer: None,
             cmdline: None,
             editor_seen: None,
             focus_reported: None,
@@ -1909,7 +1918,7 @@ impl DockView {
         };
         cx.stop_propagation();
         if self.state.borrow().menu.is_none() || self.menu_key(&lhs, window, cx) {
-            self.press(&lhs, Some(k), window, cx);
+            self.press_mapped(&lhs, Some(k), window, cx);
         }
         // After Ctrl+O, Insert mode comes back once the key is done.
         self.end_ctrl_o(window, cx);

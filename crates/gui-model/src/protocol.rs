@@ -984,8 +984,13 @@ pub enum Op {
     /// Moves the keyboard: `moves_focus` in the runtime's init.lua lists it.
     FocusDock(crate::layout::Side),
     /// The keys the user mapped to the docks' and widgets' commands, by
-    /// action (`toggle-left`, `focus-file-tree`), for tooltips.
-    Shortcuts(HashMap<String, String>),
+    /// action (`toggle-left`, `focus-file-tree`), for tooltips, and
+    /// 'timeoutlen' (`None` with 'notimeout'): how long a panel waits for
+    /// the rest of one of more than one key.
+    Shortcuts {
+        keys: HashMap<String, String>,
+        timeoutlen: Option<u64>,
+    },
     Status(StatusSpec),
     Unstatus(String),
     Dock {
@@ -1130,13 +1135,18 @@ impl Op {
                 side: crate::layout::Side::parse(get(v, "side")?.as_str()?)?,
             },
             "focus_dock" => Op::FocusDock(crate::layout::Side::parse(get(v, "side")?.as_str()?)?),
-            "shortcuts" => Op::Shortcuts(match get(v, "keys") {
-                Some(Value::Map(keys)) => keys
-                    .iter()
-                    .filter_map(|(k, v)| Some((k.as_str()?.to_string(), v.as_str()?.to_string())))
-                    .collect(),
-                _ => HashMap::new(),
-            }),
+            "shortcuts" => Op::Shortcuts {
+                keys: match get(v, "keys") {
+                    Some(Value::Map(keys)) => keys
+                        .iter()
+                        .filter_map(|(k, v)| {
+                            Some((k.as_str()?.to_string(), v.as_str()?.to_string()))
+                        })
+                        .collect(),
+                    _ => HashMap::new(),
+                },
+                timeoutlen: get(v, "timeoutlen").and_then(Value::as_u64),
+            },
             "layout" => Op::Layout(crate::layout::Composition::from_value(v)),
             "tabs" => Op::Tabs {
                 current: get(v, "current").and_then(Value::as_u64).unwrap_or(0),
