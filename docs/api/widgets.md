@@ -39,7 +39,7 @@ its dock. Name a panel after your plugin (`my-plugin`, or
 | `id` | unique and stable, e.g. `"my-plugin.panel"` |
 | `title`, `icon` | the dock tab |
 | `render()` | returns the element tree |
-| `keys` | `{ [lhs] = function() end }`, keys while the widget has focus (Neovim notation: `"r"`, `"<C-r>"`, `"<CR>"`). An entry can be `{ function() end, desc = "Rename" }`: the desc lists it in the key help |
+| `keys` | `{ [lhs] = function() end }`, keys while the widget has the keyboard in Normal mode (Neovim notation: `"r"`, `"<C-r>"`, `"<CR>"`). An entry can be `{ function() end, desc = "Rename" }`: the desc lists it in the key help |
 | `badge`, `badge_hl` | a count (a number or short text) or a dot (`true`) on its dock tab, and its colour |
 | `on_show()`, `on_hide()` | its tab became visible or hidden: skip expensive updates while hidden |
 | `on_focus(w)`, `on_blur(w)` | the keyboard came into the widget or left it |
