@@ -4445,6 +4445,52 @@ fn a_mistyped_bar_item_warns_and_health_flags_it() {
     );
 }
 
+/// `:checkhealth neovim_gpui` reports a layout table `layout()` rejected,
+/// and which layout is in use instead, until one applies (#329).
+#[test]
+fn health_reports_a_rejected_layout() {
+    let Some(gui) = start() else { return };
+    let health = |set: &str| {
+        let text = gui.lua(&format!(
+            "pcall(vim.cmd, 'bwipeout') {set} \
+             vim.cmd('checkhealth neovim_gpui') \
+             return table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), '\\n')"
+        ));
+        let text = text.as_str().unwrap().to_string();
+        let layout = text
+            .split("Layout ~")
+            .nth(1)
+            .unwrap_or_else(|| panic!("{text}"));
+        layout.split(" ~\n").next().unwrap().to_string()
+    };
+    let bad = "require('neovim_gpui').layout({ left = 'file-tree', bottom = { 'terminal' } })";
+    let text = health(bad);
+    let line = text
+        .lines()
+        .find(|l| l.contains("The layout was rejected"))
+        .unwrap_or_else(|| panic!("{text}"));
+    assert!(line.contains("ERROR"), "{line}");
+    assert!(
+        line.contains(r#"left should be a list, not "file-tree""#),
+        "{line}"
+    );
+    assert!(text.contains("The built-in default is in use"), "{text}");
+    assert!(!text.contains("No layout"), "{text}");
+
+    // One that applies clears it.
+    let text = health("require('neovim_gpui').layout({ bottom = { 'files' } })");
+    assert!(!text.contains("rejected"), "{text}");
+    assert!(text.contains("Layout set from a table."), "{text}");
+
+    // Rejected after one applied: that one stays in use.
+    let text = health(bad);
+    assert!(text.contains("The layout was rejected"), "{text}");
+    assert!(
+        text.contains("The last layout that worked is in use"),
+        "{text}"
+    );
+}
+
 /// `:checkhealth neovim_gpui` warns when buffer tabs take the tabline and
 /// the layout lists no `tabpages` item, so tab pages can't show (#86).
 #[test]

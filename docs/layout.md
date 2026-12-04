@@ -112,7 +112,8 @@ or timers when such a module loads, or each save adds another.
 Installed plugins aren't reloaded; `require` keeps giving the same ones.
 
 A mistake keeps the last layout that worked and shows a notice with what
-went wrong, and an Open button to the line. Fix it and save again.
+went wrong, and an Open button to the line. `:checkhealth neovim_gpui`
+reports it too, until a layout applies. Fix it and save again.
 
 `:Gpui layout` opens the module in use. `:Gpui layout {module}` (or
 `layout("other.module")`) switches to another, which makes a layout
