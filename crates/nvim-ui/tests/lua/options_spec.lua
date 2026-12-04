@@ -196,6 +196,18 @@ for cell in readme:gmatch("\n| %[[^%]]+%]%([^)]*%) | `gpui%.[%w_]+` |[^|]*|([^|]
 end
 table.sort(items)
 eq(options.BUNDLED_ITEMS, items, "BUNDLED_ITEMS is the README's status items, sorted")
+-- ... and the ids the bundled plugins' code makes (#326).
+local made = {}
+for _, file in ipairs(vim.fn.glob(root .. "/lua/gpui/**/*.lua", false, true)) do
+  local src = table.concat(vim.fn.readfile(file), "\n")
+  eq(src:find("status_item%(%s*[^{%s]"), nil, file .. " makes its status item with a literal { id = ... }")
+  for id in src:gmatch("status_item%(%s*{%s*id%s*=%s*\"([^\"]+)\"") do
+    made[id] = true
+  end
+end
+made = vim.tbl_keys(made)
+table.sort(made)
+eq(options.BUNDLED_ITEMS, made, "BUNDLED_ITEMS is the ids lua/gpui/ passes to gui.status_item")
 local builtin = {}
 local in_builtin = false
 for line in io.lines(root .. "/docs/layout.md") do

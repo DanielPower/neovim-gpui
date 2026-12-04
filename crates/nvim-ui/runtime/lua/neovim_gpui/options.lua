@@ -47,7 +47,10 @@ M.BUNDLED_WIDGETS = {
 
 -- The built-in status and title bar items (docs/layout.md), and the
 -- bundled plugins' (plugins/README.md): what a bar's ids are checked
--- against for a near miss.
+-- against for a near miss. BUILTIN_ITEMS is Rust's status::BUILTIN plus
+-- the two items this runtime's Lua makes (progress, project), and
+-- BUNDLED_ITEMS the ids lua/gpui/ passes to gui.status_item: tests in
+-- crates/app/src/status.rs and options_spec.lua keep them so (#326).
 M.BUILTIN_ITEMS = {
   "mode",
   "showcmd",
