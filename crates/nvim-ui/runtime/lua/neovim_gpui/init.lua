@@ -16,6 +16,9 @@ local chan, ui_method
 -- Instead of a channel: a function that takes each batch of ops (see
 -- neovim_gpui.testing).
 local transport
+-- The window has gone (M._detach): ops are dropped until one attaches,
+-- whose M._setup sends what it needs again.
+local detached = false
 local queue = {}
 local flush_scheduled = false
 -- Text changes merged in this turn: [change] = { pieces }, joined at the
@@ -112,6 +115,9 @@ local focus_moves = 0
 --- Queue an operation for the GUI. Internal, but plugins extending the GUI
 --- protocol may use it.
 function M._send(op)
+  if detached then
+    return
+  end
   if moves_focus[op.op] then
     focus_moves = focus_moves + 1
   end
@@ -3666,6 +3672,7 @@ function M._setup(channel, method, opts)
   vim.ui.select, vim.ui.input = select, input
   chan, ui_method = channel, method
   transport = opts and opts.transport
+  detached = false
   if next(widgets) or next(status_items) or next(models) or next(notices) or current.op then
     resend()
   end
@@ -3694,6 +3701,20 @@ function M._setup(channel, method, opts)
   require("neovim_gpui.progress")._setup()
   require("neovim_gpui.process")._setup()
   project_item()
+end
+
+-- The window on `chan` has gone (#332): stop sending to it, and give
+-- Neovim's own vim.ui.select and vim.ui.input back (unless something has
+-- replaced ours since). The next window's M._setup sets it all up again.
+function M._detach()
+  chan, transport, detached = nil, nil, true
+  queue, merged = {}, {}
+  if vim.ui.select == select then
+    vim.ui.select = builtin_select
+  end
+  if vim.ui.input == input then
+    vim.ui.input = builtin_input
+  end
 end
 
 return M

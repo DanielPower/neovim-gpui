@@ -9,6 +9,11 @@ vim.g.neovim_gpui_running = 1
 local group = vim.api.nvim_create_augroup("neovim_gpui_hook", { clear = true })
 local hook = package.loaded["neovim_gpui._hook"] or {}
 package.loaded["neovim_gpui._hook"] = hook
+-- Whether the window on `chan` is still there (see the UILeave below).
+local attached = true
+local function notify(...)
+  if attached then vim.rpcnotify(chan, ...) end
+end
 
 -- Hover docs, signature help and diagnostic floats all open through
 -- vim.lsp.util.open_floating_preview. Tell the GUI which windows those are,
@@ -25,7 +30,7 @@ local function hover_scale()
 end
 hook.hover_scale = hover_scale
 hook.report_hover = function(win, scale)
-  vim.rpcnotify(chan, hover_method, win, scale)
+  notify(hover_method, win, scale)
 end
 local function wrap_util(util)
   local open = util.open_floating_preview
@@ -94,7 +99,7 @@ gui._environment = environment
 gui._setup(chan, ui_method)
 require("neovim_gpui.pum")._setup(function(win)
   local scale = hover_scale()
-  if scale then vim.rpcnotify(chan, hover_method, win, scale) end
+  if scale then notify(hover_method, win, scale) end
 end)
 local sides = { left = true, right = true, bottom = true }
 local usage = "usage: :Gpui toggle|open|close left|right|bottom, :Gpui focus {panel}|left|right|bottom, "
@@ -186,7 +191,7 @@ local function send_view()
   local key = leftcol .. ":" .. max
   if sent_view[win] ~= key then
     sent_view[win] = key
-    vim.rpcnotify(chan, view_method, win, leftcol, max)
+    notify(view_method, win, leftcol, max)
   end
 end
 vim.api.nvim_create_autocmd({
@@ -228,7 +233,7 @@ local function send_state()
   local tabs = require("neovim_gpui.tabs")
   local ok, label = pcall(tabs.name, buf, win)
   local path_ok, path = pcall(tabs.path, buf)
-  vim.rpcnotify(chan, state_method, {
+  notify(state_method, {
     name = vim.api.nvim_buf_get_name(buf),
     label = ok and type(label) == "string" and label or "",
     path = path_ok and type(path) == "string" and path or "",
@@ -294,7 +299,7 @@ local function default_mappings()
     end
   end
   local function zoom(step)
-    return function() vim.rpcnotify(chan, zoom_method, step) end
+    return function() notify(zoom_method, step) end
   end
   local all = { "n", "v", "i", "c", "t" }
   -- <C-w> and a direction carries on into the docks at the edge of
@@ -407,7 +412,7 @@ local function on_enter()
       .. " For noice.nvim, set native_ui = false. See :help neovim-gpui-noice",
       vim.log.levels.WARN)
   end
-  vim.rpcnotify(chan, method, vim.tbl_isempty(config) and vim.empty_dict() or config, plan.off)
+  notify(method, vim.tbl_isempty(config) and vim.empty_dict() or config, plan.off)
   -- The wheel keys the config mapped, for the GUI's scrolling.
   require("neovim_gpui.wheel").setup(chan, wheel_method, group)
   -- The PopUp menu's entries, as Neovim is about to show it, for the
@@ -430,7 +435,7 @@ if vim.v.vim_did_enter == 0 then
   local function tell()
     if not told then
       told = true
-      vim.rpcnotify(chan, session_method)
+      notify(session_method)
     end
   end
   vim.api.nvim_create_autocmd("SessionLoadPost", { group = group, once = true, callback = tell })
@@ -442,6 +447,24 @@ if vim.v.vim_did_enter == 0 then
     end,
   })
 end
+
+-- The window has gone (closed, `:detach`, `:connect`, or its channel closed):
+-- leave the server as it was before it came (#332). Stop sending to the
+-- channel, put back what was replaced, and unset g:neovim_gpui_running. A
+-- window that attaches later runs this hook again, which sets it all up.
+vim.api.nvim_create_autocmd("UILeave", {
+  group = group,
+  callback = function()
+    if vim.v.event.chan ~= chan then return end
+    attached = false
+    vim.api.nvim_clear_autocmds({ group = group })
+    require("neovim_gpui.wheel").stop()
+    -- Completion docs floats placed where the window drew the menu.
+    pcall(vim.api.nvim_del_augroup_by_name, "neovim_gpui.pum")
+    gui._detach()
+    vim.g.neovim_gpui_running = nil
+  end,
+})
 
 if vim.v.vim_did_enter == 1 then
   -- A server that was already running (`:connect`): its startup is over.

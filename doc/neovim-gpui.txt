@@ -136,7 +136,9 @@ are in |neovim-gpui-plugins.txt|.
 |:restart| keeps the window. After |:connect|, closing the window detaches
 and leaves the server running; connecting again brings its panels and
 layout back. A |:connect| that fails leaves the window
-with the Neovim it had, and shows why as an error message.
+with the Neovim it had, and shows why as an error message. Once the window
+has gone, |g:neovim_gpui_running| is unset and `vim.ui.select` and
+`vim.ui.input` are Neovim's own again.
 
 A server started with `nvim --listen` ran your config before the app set
 |g:neovim_gpui_running|, so a config that checks it sets up no layout or

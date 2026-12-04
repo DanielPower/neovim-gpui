@@ -2158,6 +2158,9 @@ fn connect(_addr: &str) -> std::io::Result<(Neovim, async_channel::Receiver<Noti
 /// channel to the Neovim it came from is closed by then, so a socket that
 /// never answers mustn't leave the window waiting for good.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+// A restarted Neovim we left for `:connect` mustn't quit before we can go
+// back to it (#333).
+const _: () = assert!(CONNECT_TIMEOUT.as_secs() * 2 <= nvim_ui::QUIT_WITHOUT_UI_AFTER.as_secs());
 
 /// `:connect`: reach the Neovim at `addr` and attach to it, before the
 /// window lets go of the one it has.

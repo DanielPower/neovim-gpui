@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Duration;
 
 use rmpv::Value;
 
@@ -193,6 +194,12 @@ impl SpawnConfig {
 /// Has a server we own quit once no UI is attached. See
 /// [`Neovim::own_server`].
 const QUIT_WITHOUT_UI_LUA: &str = include_str!("../runtime/lua/neovim_gpui/quit_without_ui.lua");
+
+/// How long a server we own waits with no UI attached before it quits (see
+/// [`Neovim::own_server`]). `:connect` detaches us from it, and we go back if
+/// nothing answers at the address (#333), so this is longer than we wait
+/// there.
+pub const QUIT_WITHOUT_UI_AFTER: Duration = Duration::from_secs(30);
 
 /// Run by [`Neovim::ui_attach_shared`] right after attaching. Setting a
 /// float's config to itself has Neovim place it again; the windows in the
@@ -891,10 +898,12 @@ impl Neovim {
     /// Stop the server when we let go of it, as an embedded Neovim stops when
     /// its pipe closes: for a server that exists only for us, like the one
     /// `:restart` starts in place of the one we embedded. It also quits by
-    /// itself once no UI is attached, in case we go away without saying so.
+    /// itself once no UI has been attached for [`QUIT_WITHOUT_UI_AFTER`], in
+    /// case we go away without saying so.
     pub fn own_server(&self) -> Result<(), RpcError> {
         self.owns_server.store(true, Ordering::Relaxed);
-        self.notify_lua(QUIT_WITHOUT_UI_LUA, vec![])
+        let after = QUIT_WITHOUT_UI_AFTER.as_millis() as u64;
+        self.notify_lua(QUIT_WITHOUT_UI_LUA, vec![after.into()])
     }
 
     /// A server someone else started, which we only connected to (`:connect`):
