@@ -16,7 +16,9 @@ use nvim_ui::redraw::{HlId, StyledChunk, styled_plain};
 use nvim_ui::ui::{Cell, GLOBAL_GRID, MessageText, PopupmenuAnchor, UiState};
 
 use super::{Builder, Item, TabHit, color, is_wide_char};
-use crate::theme::{RADIUS_PALETTE, RADIUS_POPOVER, RADIUS_ROW, RADIUS_SM, UiMetrics, alpha, mix};
+use crate::theme::{
+    RADIUS_PALETTE, RADIUS_POPOVER, RADIUS_ROW, RADIUS_SM, SPACE_1, UiMetrics, alpha, mix,
+};
 
 /// Space between a panel's border and its text.
 const PAD_X: Pixels = px(12.);
@@ -31,6 +33,24 @@ const ICON_FILE: &str = "file";
 const ICON_FOLDER: &str = "folder";
 const ICON_CLOSE: &str = "x";
 const ICON_ADD: &str = "plus";
+
+/// How far up from the editor's bottom edge the toasts' stack starts.
+/// `under` is where it would start for what else is at the bottom right
+/// (`MARGIN`, the plugins' notifications, the message line). When there's
+/// a statusline under the windows (the global one, or the bottom window's),
+/// the stack starts no lower than `SPACE_1` above it, so the statusline's
+/// right end (a plugin's position, filetype and encoding) stays readable.
+/// `bottom_rows` is [`UiState::bottom_rows`]: the rows under the windows and
+/// the blank message rows at their end. Without a statusline (all of them
+/// blank, or none) the stack stays where it was.
+fn toasts_offset(bottom_rows: (usize, usize), cell_height: Pixels, under: Pixels) -> Pixels {
+    let (below, message) = bottom_rows;
+    if below > message {
+        under.max(cell_height * below as f32 + SPACE_1)
+    } else {
+        under
+    }
+}
 
 /// Whether the tabline should show, following 'showtabline'.
 pub fn tabline_visible(ui: &UiState) -> bool {
@@ -1511,7 +1531,12 @@ impl Builder<'_> {
         let max_w = (self.area_right() * 0.6).clamp(px(240.), px(720.));
         let max_cols =
             ((max_w / self.m.cell_width).floor() as usize).min(self.cols.saturating_sub(8).max(10));
-        let mut y = self.area_bottom() - MARGIN - self.messages_inset - self.message_line_room;
+        let mut y = self.area_bottom()
+            - toasts_offset(
+                self.ui.bottom_rows(),
+                self.m.cell_height,
+                MARGIN + self.messages_inset + self.message_line_room,
+            );
         let in_cmdline = ui.active_cmdline().is_some();
 
         let shown: Vec<_> = ui
@@ -2260,5 +2285,152 @@ mod tests {
             prev_cmd: false,
         });
         assert_eq!(history(&ui), ["new"]);
+    }
+
+    #[test]
+    fn toasts_start_above_a_statusline_under_the_windows() {
+        let ch = px(20.);
+        // No windows yet, or a window reaching the bottom ('laststatus' 0,
+        // 'cmdheight' 0): where the rest of the corner puts them.
+        assert_eq!(toasts_offset((0, 0), ch, MARGIN), MARGIN);
+        // 'laststatus' 0 with 'cmdheight' 1 or 2: only blank message rows
+        // under the window, so nothing to keep clear.
+        assert_eq!(toasts_offset((1, 1), ch, MARGIN), MARGIN);
+        assert_eq!(toasts_offset((2, 2), ch, MARGIN), MARGIN);
+        // A statusline at the very bottom ('cmdheight' 0): above it.
+        assert_eq!(toasts_offset((1, 0), ch, MARGIN), ch + SPACE_1);
+        // A statusline over one message row: above both.
+        assert_eq!(toasts_offset((2, 1), ch, MARGIN), ch * 2. + SPACE_1);
+        // Notifications or the message line already higher: they decide.
+        assert_eq!(toasts_offset((1, 0), ch, px(200.)), px(200.));
+    }
+
+    /// Neovim with `setup`, attached at `cols`x`rows` and fed into a
+    /// `UiState`, with "hello toast" echoed. `None` without `nvim`.
+    fn echoed(setup: &str, cols: u64, rows: u64) -> Option<(UiState, nvim_ui::Neovim)> {
+        use futures::executor::block_on;
+        use nvim_ui::redraw::RedrawEvent;
+        use std::time::{Duration, Instant};
+        let config = nvim_ui::SpawnConfig {
+            args: ["--clean", "-n"].map(Into::into).to_vec(),
+            ..Default::default()
+        };
+        let (nvim, rx) = match nvim_ui::Neovim::spawn(&config) {
+            Ok(pair) => pair,
+            Err(err) => {
+                eprintln!("skipping: {err}");
+                return None;
+            }
+        };
+        block_on(nvim.ui_attach(cols, rows, &nvim_ui::UiOptions::default())).expect("attach");
+        block_on(nvim.command(setup)).expect("setup");
+        block_on(nvim.command("echo 'hello toast'")).expect("echo");
+        let mut ui = UiState::new();
+        let mut pending: Vec<RedrawEvent> = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        // Until the echo has come, and a moment more for the rest.
+        let mut settle = None;
+        while settle.is_none_or(|t| Instant::now() < t) {
+            assert!(Instant::now() < deadline, "no message");
+            match rx.try_recv() {
+                Ok(n) if n.method == "redraw" => {
+                    pending.extend(n.redraw);
+                    if let Some(end) = pending.iter().rposition(|e| *e == RedrawEvent::Flush) {
+                        let rest = pending.split_off(end + 1);
+                        for e in std::mem::replace(&mut pending, rest) {
+                            ui.apply(e);
+                        }
+                    }
+                }
+                Ok(_) => {}
+                Err(_) => std::thread::sleep(Duration::from_millis(5)),
+            }
+            if settle.is_none() && !ui.messages.is_empty() {
+                settle = Some(Instant::now() + Duration::from_millis(200));
+            }
+        }
+        Some((ui, nvim))
+    }
+
+    /// The toasts' bounds in a frame of `ui`, and the cell height.
+    fn toast_bounds(
+        cx: &mut gpui::VisualTestContext,
+        ui: &UiState,
+        cols: u64,
+        rows: u64,
+    ) -> (Vec<Bounds<Pixels>>, Pixels) {
+        cx.update(|window, _| {
+            let settings = crate::renderer::FontSettings::from_guifont("monospace:h14").unwrap();
+            let main = crate::renderer::Metrics::new(settings, 0, window.text_system());
+            let area = size(
+                main.cell_width * cols as f32,
+                main.cell_height * rows as f32,
+            );
+            let layout = crate::renderer::Layout {
+                tabline_height: px(0.),
+                area,
+                mouse: None,
+                focused: true,
+                cursor_on: true,
+                scrollbars: Default::default(),
+                ui_font: gpui::font("Inter"),
+                ui_metrics: UiMetrics::new(crate::theme::UI_TEXT, false),
+                float_frames: true,
+                strips: Default::default(),
+                messages_inset: px(0.),
+                cmdline_below: false,
+                message_rows: Default::default(),
+                message_line: Default::default(),
+            };
+            let fonts = crate::renderer::Fonts {
+                main: &main,
+                hover: &[],
+            };
+            let frame = crate::renderer::build_frame(ui, &fonts, &layout, None, window);
+            let toasts = frame.message_hits.iter().map(|(b, _)| *b).collect();
+            (toasts, main.cell_height)
+        })
+    }
+
+    /// #132: a toast sits above the statusline under the windows (the
+    /// global one, or the bottom window's), not over its right end, and
+    /// stays where it was without one.
+    #[gpui::test]
+    fn toasts_leave_the_bottom_statusline_readable(cx: &mut gpui::TestAppContext) {
+        let (cols, rows) = (60, 12);
+        let cx = cx.add_empty_window();
+        // The statusline's row, or `None` for none.
+        for (setup, status_row) in [
+            ("set laststatus=3 cmdheight=0", Some(11)),
+            ("set laststatus=3 cmdheight=1 | vsplit", Some(10)),
+            ("set laststatus=2 cmdheight=1 | split", Some(10)),
+            ("set laststatus=2 cmdheight=2", Some(9)),
+            ("set laststatus=0 cmdheight=1", None),
+            ("set laststatus=1 cmdheight=0", None),
+        ] {
+            let Some((ui, _nvim)) = echoed(setup, cols, rows) else {
+                return;
+            };
+            assert_eq!(
+                ui.bottom_rows().0 > ui.bottom_rows().1,
+                status_row.is_some(),
+                "{setup}: {:?}",
+                ui.bottom_rows()
+            );
+            let (toasts, ch) = toast_bounds(cx, &ui, cols, rows);
+            assert!(!toasts.is_empty(), "{setup}: no toast");
+            let lowest = toasts.iter().map(|b| b.bottom()).fold(px(0.), Pixels::max);
+            match status_row {
+                Some(row) => {
+                    let top = ch * row as f32;
+                    assert!(
+                        lowest <= top,
+                        "{setup}: toast to {lowest:?}, statusline from {top:?}"
+                    );
+                    assert_eq!(lowest, top - SPACE_1, "{setup}: just above it");
+                }
+                None => assert_eq!(lowest, ch * rows as f32 - MARGIN, "{setup}: unmoved"),
+            }
+        }
     }
 }
