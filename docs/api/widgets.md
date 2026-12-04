@@ -88,8 +88,9 @@ such as `input()` or `:s///c`, is answered), or Esc cancelled it, the
 keyboard comes back to the widget, on the stop it left (in Insert mode
 after Ctrl+O). A command that moves the keyboard itself wins: one that
 calls `w:focus()`, `gui.focus_editor()` or `gui.wincmd()`, or puts the
-cursor in another Neovim window. One that closes the widget's dock leaves
-the keyboard in the editor. While the command line is open the widget
+cursor in another Neovim window of the same tab page (one that changes the
+tab page, such as `:tabnext` or `:tabnew`, comes back). One that closes the
+widget's dock leaves the keyboard in the editor. While the command line is open the widget
 doesn't have the keyboard, so it hears `on_blur`, then `on_focus` when the
 keyboard comes back.
 

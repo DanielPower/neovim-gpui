@@ -2890,7 +2890,12 @@ function M._cmdline(id)
   else
     keys = "\28\15:"
   end
-  cmdline_from = { id = id, win = vim.api.nvim_get_current_win(), moves = focus_moves }
+  cmdline_from = {
+    id = id,
+    win = vim.api.nvim_get_current_win(),
+    tab = vim.api.nvim_get_current_tabpage(),
+    moves = focus_moves,
+  }
   vim.api.nvim_feedkeys(keys, "n", false)
 end
 
@@ -2918,7 +2923,11 @@ vim.api.nvim_create_autocmd("CmdlineLeave", {
         -- A command that moves the keyboard later (from vim.schedule, or
         -- an answer from a server) isn't counted here, but its op comes
         -- after this one, so its move still wins.
-        local moved = focus_moves ~= from.moves or vim.api.nvim_get_current_win() ~= from.win
+        -- Another tab page (`:tabnext`, `:tabnew`) has its own window for
+        -- the cursor: that isn't a move, the panel's dock stays (#312).
+        local other_win = vim.api.nvim_get_current_win() ~= from.win
+          and vim.api.nvim_get_current_tabpage() == from.tab
+        local moved = focus_moves ~= from.moves or other_win
         M._send({ op = "cmdline_done", id = from.id, moved = moved })
         return true
       end,

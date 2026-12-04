@@ -1090,6 +1090,36 @@ fn colon_runs_a_command_and_comes_back(cx: &mut TestAppContext) {
     assert!(listed, "? lists :");
 }
 
+/// A command that changes the tab page (`:tabnext`, `:tabprevious`,
+/// `:tabnew`, `:{n}tabnext`) comes back to the panel too: the new tab
+/// page's window isn't a move of the keyboard (#312).
+#[gpui::test]
+fn a_tab_page_change_comes_back(cx: &mut TestAppContext) {
+    let Some(mut p) = start(cx, "colon-tabpage") else {
+        return;
+    };
+    p.lua("vim.cmd('tabnew | tabfirst')");
+    p.focus_panel("search");
+    let stop = p.stop();
+    for (cmd, tab) in [
+        ("tabnext", 2),
+        ("tabprevious", 1),
+        ("2tabnext", 2),
+        ("tabnew", 3),
+    ] {
+        p.colon(":");
+        p.cmdline_input(&format!("{cmd}<CR>"));
+        p.wait(cmd, |p| p.mode() == Some(PanelMode::Normal));
+        assert!(
+            p.lua_true(&format!("vim.fn.tabpagenr() == {tab}")),
+            ":{cmd} ran"
+        );
+        assert_eq!(p.active(), "search", ":{cmd}");
+        assert_eq!(p.stop(), stop, ":{cmd}: on the stop it left");
+        assert!(!p.in_editor(), ":{cmd}");
+    }
+}
+
 /// A command that moves the keyboard itself keeps it there; one that hides
 /// the panel's dock leaves it in the editor (#221).
 #[gpui::test]
