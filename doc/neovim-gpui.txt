@@ -318,7 +318,8 @@ the menu opened.
   <Tab>, <S-Tab>         The same.
   gg, G, <Home>, <End>   The first or last entry.
   <CR>, <Space>          Pick the entry.
-  <Esc>, CTRL-C, q       Close the menu.
+  <Esc>, CTRL-[, CTRL-C  Close the menu.
+  q                      The same.
   Any other key          Close the menu, and do what the key does there.
 
 ==============================================================================
