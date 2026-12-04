@@ -240,15 +240,17 @@ that line, or set `NVIM_GPUI_NO_LOGIN_SHELL=1`.
 find `nvim`, the app also looks in the usual install folders (Homebrew,
 Nix, `~/.local/bin`, bob).
 
-Started without files from a terminal, the app works in the terminal's
-folder, as `nvim` does. Started from somewhere that chose no folder (a
-desktop launcher, the Dock, `open -a`, or a terminal in your home folder
-or `/`), it opens the folder you used last: the folder of the window you
-were last in, or the last one you `:cd`'d to. `neovim-gpui ~/project`
-starts in `~/project` (Neovim lists it, as `nvim ~/project` does), and
-`neovim-gpui .` in the folder you're in. Files, `-t`, `-q` and `-S` start
-where you are, as in a terminal. Your home folder and `/` aren't
-remembered, since that's where the app lands when nothing chose a folder.
+Started without files, the app works in the folder it was started in,
+as `nvim` does: a terminal's folder, or the one a file manager's "Open
+here", a `.desktop` file's `Path=` or another tool chose. Started in your
+home folder or `/`, where a desktop launcher, the Dock, `open -a` and a
+new terminal start, it opens the folder you used last: the folder of
+the window you were last in, or the last one you `:cd`'d to.
+`neovim-gpui ~/project` starts in `~/project` (Neovim lists it, as
+`nvim ~/project` does), and `neovim-gpui .` in the folder you're in.
+Files, `-t`, `-q` and `-S` start where you are, as in a terminal. Your
+home folder and `/` aren't remembered, since that's where the app lands
+when nothing chose a folder.
 
 Dock sizes, which docks are open and their selected tabs are saved for
 each layout in `layout.json` in `~/.local/state/neovim-gpui` (or
