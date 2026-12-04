@@ -24,6 +24,7 @@ use nvim_ui::{
 use crate::animation;
 use crate::blink::Blink;
 use crate::input::{ALT_IS_META, escape_text, keystroke_to_nvim, mouse_modifiers};
+use crate::last_size::{self, FirstWindow};
 use crate::menu;
 use crate::messages::Messages;
 use crate::renderer::{
@@ -144,18 +145,18 @@ struct Started {
 /// environment, `nvim --embed`, and `nvim_ui_attach` (which is when an
 /// embedded Neovim runs the user's config). None of it needs the window,
 /// except a session's: with `-S` (which lays its windows out for the grid
-/// Neovim attaches at), once Neovim is ready to attach it waits for the
-/// grid size from `attach_at` (see [`Sizing::hold_attach`]) until `hold()`
-/// (a timer for [`ATTACH_HOLD`]) is done. Otherwise, and if no size came,
-/// it attaches at `size`. Waiting costs every launch the time the window
-/// takes to show, which only a session is worth (#184).
+/// Neovim attaches at), `attach_at` is given (see [`session_hold`]), and
+/// once Neovim is ready to attach it waits for the grid size from it (see
+/// [`Sizing::hold_attach`]) until `hold()` (a timer for [`ATTACH_HOLD`]) is
+/// done. Otherwise, and if no size came, it attaches at `size`. Waiting
+/// costs every launch the time the window takes to show, which only a
+/// session is worth (#184).
 async fn start_neovim<H: Future<Output = ()>>(
     config: SpawnConfig,
     size: (u64, u64),
-    attach_at: async_channel::Receiver<(u64, u64)>,
+    attach_at: Option<async_channel::Receiver<(u64, u64)>>,
     hold: impl FnOnce() -> H,
 ) -> Result<Started, StartError> {
-    let session = crate::recent::loads_session(&config.args);
     // Reading the login shell's environment can take a moment.
     let (nvim, notifications) = config
         .resolve()
@@ -164,9 +165,9 @@ async fn start_neovim<H: Future<Output = ()>>(
     let nvim = Arc::new(nvim);
     // Not polled, so the hold not started, until Neovim is ready to attach.
     let size = async move {
-        if !session {
+        let Some(attach_at) = attach_at else {
             return size;
-        }
+        };
         let real = std::pin::pin!(attach_at.recv());
         match futures::future::select(real, std::pin::pin!(hold())).await {
             Either::Left((Ok(real), _)) => real,
@@ -188,6 +189,14 @@ async fn start_neovim<H: Future<Output = ()>>(
     })
 }
 
+/// For [`start_neovim`]: the channel a Neovim waits on for the window's
+/// grid size, for a launch that loads a session (`-S`), whose windows are
+/// laid out for the grid it attaches at (#184). Every other launch attaches
+/// at once, at the size it was started for, and has neither half.
+fn session_hold(config: &SpawnConfig) -> Option<(AttachSize, async_channel::Receiver<(u64, u64)>)> {
+    crate::recent::loads_session(&config.args).then(attach_channel)
+}
+
 /// For [`start_neovim`]: how long a Neovim ready to attach waits for the
 /// window's size.
 fn attach_hold(executor: &gpui::BackgroundExecutor) -> impl FnOnce() -> gpui::Task<()> + use<> {
@@ -195,20 +204,30 @@ fn attach_hold(executor: &gpui::BackgroundExecutor) -> impl FnOnce() -> gpui::Ta
     move || executor.timer(ATTACH_HOLD)
 }
 
+/// How often [`Editor::watch_settling`] looks at the window, and how many
+/// times before it gives up.
+const SETTLE_POLL: Duration = Duration::from_millis(500);
+const SETTLE_POLLS: usize = 60;
+
 /// The first window's Neovim, started before the window opens so that the
 /// login shell, `nvim --embed` and its first requests happen while the
-/// window and its GPU device are set up. Attaching (and so the user's
-/// config) waits for the window's real size, for up to [`ATTACH_HOLD`]
-/// (#184). [`Editor::new`] takes it over.
+/// window and its GPU device are set up. It attaches at the size the window
+/// settled at last time (see [`crate::last_size`]), or at a guess with
+/// nothing kept. With `-S`, attaching (and so the user's config) waits for
+/// the window's real size, for up to [`ATTACH_HOLD`] (#184).
+/// [`Editor::new`] takes it over.
 pub struct Prestart {
     default_font: FontSettings,
     metrics: Metrics,
     fonts_fresh: bool,
     /// The grid size Neovim was started for, which it attaches at unless
-    /// the window has another once it shows.
+    /// it loads a session and the window has another once it shows.
     size: (u64, u64),
-    /// Where the editor sends the size to attach at.
-    attach: AttachSize,
+    /// Where the editor sends the size to attach at, for a session.
+    attach: Option<AttachSize>,
+    /// What the first window settled at last time, and what it settles at
+    /// this time.
+    first_window: FirstWindow,
     task: gpui::Task<Result<Started, StartError>>,
 }
 
@@ -216,9 +235,10 @@ impl Prestart {
     /// Start Neovim for a window that will open with a content area of
     /// `viewport`, of which `reserved` goes to the window's other parts
     /// (as [`Editor::new`] is told). Neovim attaches at the size the
-    /// editor sends once the window shows, or at this estimate if the
-    /// window is slow to; the editor resizes it once laid out if that was
-    /// off.
+    /// window settled at last time if it opens at the same size, otherwise
+    /// at an estimate (see [`FirstWindow::start_grid`]); with `-S`, at the
+    /// size the editor sends once the window shows, if it does in time.
+    /// The editor resizes it once laid out if that was off.
     pub fn start(
         config: SpawnConfig,
         viewport: gpui::Size<Pixels>,
@@ -227,8 +247,19 @@ impl Prestart {
     ) -> Self {
         let (installed_fonts, fonts_fresh) = crate::fonts::for_new_window(cx);
         let (default_font, metrics) = default_metrics(&installed_fonts, cx.text_system());
-        let size = metrics.grid_size(grid_area(viewport, reserved));
-        let (attach, attach_at) = attach_channel();
+        let first_window = FirstWindow::new(last_size::load(), viewport);
+        let size = first_window.start_grid(grid_area(viewport, reserved), metrics.cell_size());
+        log::debug!(
+            "starting Neovim at {}x{} ({})",
+            size.0,
+            size.1,
+            if first_window.has_kept() {
+                "kept"
+            } else {
+                "estimated"
+            }
+        );
+        let (attach, attach_at) = session_hold(&config).unzip();
         let executor = cx.background_executor().clone();
         let hold = attach_hold(&executor);
         let task = executor.spawn(start_neovim(config, size, attach_at, hold));
@@ -238,6 +269,7 @@ impl Prestart {
             fonts_fresh,
             size,
             attach,
+            first_window,
             task,
         }
     }
@@ -345,6 +377,9 @@ pub struct Editor {
     bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// The grid area before the first layout.
     initial_area: gpui::Size<Pixels>,
+    /// The first window's launch size, until it has settled (see
+    /// [`crate::last_size`]).
+    first_window: Option<FirstWindow>,
     /// The room the window's other parts take from its content area (see
     /// [`Editor::new`]), for the grid size a new Neovim attaches at.
     reserved: gpui::Size<Pixels>,
@@ -386,18 +421,19 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (default_font, metrics, fonts_fresh, started) = match prestart {
+        let (default_font, metrics, fonts_fresh, started, first_window) = match prestart {
             Some(p) => (
                 p.default_font,
                 p.metrics,
                 p.fonts_fresh,
                 Some((p.size, p.attach, p.task)),
+                Some(p.first_window),
             ),
             None => {
                 let (installed_fonts, fonts_fresh) = crate::fonts::for_new_window(cx);
                 let (default_font, metrics) =
                     default_metrics(&installed_fonts, window.text_system());
-                (default_font, metrics, fonts_fresh, None)
+                (default_font, metrics, fonts_fresh, None, None)
             }
         };
         let viewport = grid_area(window.viewport_size(), reserved);
@@ -509,20 +545,17 @@ impl Editor {
             messages: Messages::default(),
             message_rows: MessageRows::default(),
             initial_area: viewport,
+            first_window,
             reserved,
             _io_task: None,
             _subscriptions: subscriptions,
         };
 
-        // The window has its real size once it draws (see
-        // `Sizing::hold_attach`).
-        cx.on_next_frame(window, |editor, window, _| {
-            editor.sizing.shown();
-            editor.release_attach(window);
-        });
         match started {
             Some((_, attach, task)) => {
-                editor.hold_attach(attach, window);
+                if let Some(attach) = attach {
+                    editor.hold_attach(attach, window, cx);
+                }
                 editor.take_over(task, window, cx);
             }
             None => editor.start(window, cx),
@@ -533,7 +566,7 @@ impl Editor {
     /// Find and start Neovim, then attach to it. Also used by the error
     /// screen's Retry button.
     fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (attach, attach_at) = attach_channel();
+        let (attach, attach_at) = session_hold(&self.config).unzip();
         let executor = cx.background_executor();
         let task = executor.spawn(start_neovim(
             self.config.clone(),
@@ -541,24 +574,38 @@ impl Editor {
             attach_at,
             attach_hold(executor),
         ));
-        self.hold_attach(attach, window);
+        if let Some(attach) = attach {
+            self.hold_attach(attach, window, cx);
+        }
         self.take_over(task, window, cx);
     }
 
-    /// A Neovim waits on `attach` for the size to attach at: send it once
-    /// the window has its real size (see [`Sizing::hold_attach`]).
-    fn hold_attach(&mut self, attach: AttachSize, window: &Window) {
+    /// A Neovim loading a session waits on `attach` for the size to attach
+    /// at: send it once the window has its real size, which it has once it
+    /// draws (see [`Sizing::hold_attach`]).
+    fn hold_attach(&mut self, attach: AttachSize, window: &mut Window, cx: &mut Context<Self>) {
         if self.sizing.hold_attach(attach) {
             self.release_attach(window);
+            return;
         }
+        cx.on_next_frame(window, |editor, window, _| {
+            editor.sizing.shown();
+            editor.release_attach(window);
+        });
+        window.refresh();
     }
 
     /// Send the Neovim waiting to attach the size of the window's grid
-    /// area now, if one is waiting.
+    /// area now, if one is waiting: the size the first window settled at
+    /// last time if it shows at the same size, since that allows for the
+    /// font, docks and status bar the config sets up as it attaches.
     fn release_attach(&mut self, window: &Window) {
-        let size = self
-            .metrics
-            .grid_size(grid_area(window.viewport_size(), self.reserved));
+        let shown = window.viewport_size();
+        let area = grid_area(shown, self.reserved);
+        let size = match &self.first_window {
+            Some(first) => first.shown_grid(shown, area, self.metrics.cell_size()),
+            None => self.metrics.grid_size(area),
+        };
         if self.sizing.release_attach(size) {
             log::debug!("the window shows a {}x{} grid", size.0, size.1);
         }
@@ -574,6 +621,7 @@ impl Editor {
         self.error = None;
         self.nvim = None;
         self.new_session();
+        self.watch_settling(window, cx);
         self._io_task = Some(
             cx.spawn_in(window, async move |this, cx| match start.await {
                 Ok(Started {
@@ -604,6 +652,78 @@ impl Editor {
             }),
         );
         cx.notify();
+    }
+
+    /// Keep what the first window settles at once its Neovim has started
+    /// (see [`crate::last_size`]): when it has looked the same twice
+    /// [`SETTLE_POLL`] apart, saved if it isn't what was kept already. A
+    /// window that doesn't settle within [`SETTLE_POLLS`] keeps nothing.
+    /// Whether it has settled depends on the font resolving and the window's
+    /// layout as much as on Neovim's redraws, so it's looked at on a timer,
+    /// which stops once it has (usually a second after attaching).
+    fn watch_settling(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let Some(first) = self.first_window.as_mut().filter(|f| f.watching()) else {
+            return;
+        };
+        first.watch = Some(cx.spawn_in(window, async move |this, cx| {
+            let mut last = None;
+            for _ in 0..SETTLE_POLLS {
+                cx.background_executor().timer(SETTLE_POLL).await;
+                let Ok(now) = this.update_in(cx, |e, window, _| e.settled(window)) else {
+                    return;
+                };
+                if let Some(settled) = now.as_ref().filter(|_| now == last) {
+                    let settled = settled.clone();
+                    this.update(cx, |e, cx| e.keep(settled, cx)).ok();
+                    return;
+                }
+                last = now;
+            }
+            log::debug!("the window didn't settle: keeping nothing");
+        }));
+    }
+
+    /// What the first window has settled at now, if it has.
+    fn settled(&self, window: &Window) -> Option<last_size::LastSize> {
+        let first = self.first_window.as_ref()?;
+        let guifont = self.session.ui.option_str("guifont").unwrap_or("");
+        let linespace = self.session.ui.option_i64("linespace").unwrap_or(0);
+        let grid = self
+            .session
+            .ui
+            .grids
+            .get(&GLOBAL_GRID)
+            .map(|g| (g.width as u64, g.height as u64));
+        let steady = self.session.attached
+            && self.error.is_none()
+            && self.zoom == 0
+            && !self.session.font_report_due(guifont, 0, linespace)
+            && self.sizing.settled(grid);
+        first.settled(last_size::Now {
+            steady,
+            grid,
+            shown: window.viewport_size(),
+            cell: self.metrics.cell_size(),
+            guifont,
+            linespace,
+        })
+    }
+
+    /// The first window settled at `settled`: save it for next time if it
+    /// isn't what was kept, off the UI thread.
+    fn keep(&mut self, settled: last_size::LastSize, cx: &mut Context<Self>) {
+        let Some(first) = &mut self.first_window else {
+            return;
+        };
+        if let Some(changed) = first.keep(settled) {
+            log::debug!("the window settled at {changed:?}");
+            cx.background_executor()
+                .spawn(async move { last_size::save(&changed) })
+                .detach();
+        }
+        if first.done() {
+            self.first_window = None;
+        }
     }
 
     /// Forget the last Neovim, for one that hasn't attached yet: a new
@@ -2164,7 +2284,9 @@ impl Render for Editor {
         }
         self.strips = strips;
         let grid_area = gpui::size(area.width, (area.height - strips.total()).max(px(0.)));
-        self.sync_size(grid_area, cx);
+        if !self.awaiting_placement(window, cx) {
+            self.sync_size(grid_area, cx);
+        }
         let neovim_size = self
             .session
             .ui
@@ -2278,6 +2400,38 @@ impl Editor {
     /// Keep showing the last frame until Neovim's grid is the size asked
     /// for, for up to [`HOLD_FOR_LAYOUT`], rather than draw it laid out for
     /// another size and then reflow it.
+    /// Whether to leave Neovim's size alone for now, while the window
+    /// manager is expected to resize the window (see
+    /// [`last_size::Placement`]).
+    fn awaiting_placement(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
+        let Some(first) = &mut self.first_window else {
+            return false;
+        };
+        let ready = self.session.attached && self.session.ui.grids.contains_key(&GLOBAL_GRID);
+        match first.wait(window.viewport_size(), ready, Instant::now()) {
+            last_size::Wait::No => {
+                if first.done() {
+                    self.first_window = None;
+                }
+                false
+            }
+            last_size::Wait::Yes => true,
+            last_size::Wait::Frame => {
+                window.request_animation_frame();
+                true
+            }
+            last_size::Wait::Until(until) => {
+                cx.spawn(async move |this, cx| {
+                    let wait = until.saturating_duration_since(Instant::now());
+                    cx.background_executor().timer(wait).await;
+                    this.update(cx, |_, cx| cx.notify()).ok();
+                })
+                .detach();
+                true
+            }
+        }
+    }
+
     fn hold_for_layout(&mut self, cx: &mut Context<Self>) {
         if !self.sizing.hold(self.last_frame.is_some(), Instant::now()) {
             return;
@@ -2633,7 +2787,9 @@ mod tests {
     use gpui::{MouseButton, NavigationDirection};
     use nvim_ui::SpawnConfig;
 
-    use super::{MOUSE_BUTTONS, StartError, button_name, is_side_button, start_neovim};
+    use super::{
+        MOUSE_BUTTONS, StartError, button_name, is_side_button, session_hold, start_neovim,
+    };
     use crate::sizing::attach_channel;
 
     /// The back and forward buttons go to Neovim as `x1` and `x2` (#194),
@@ -2715,9 +2871,12 @@ mod tests {
         };
         let (attach, attach_at) = attach_channel();
         attach.try_send((160, 40)).unwrap();
-        let started = block_on(start_neovim(config.clone(), (134, 35), attach_at, || {
-            futures::future::pending()
-        }))
+        let started = block_on(start_neovim(
+            config.clone(),
+            (134, 35),
+            Some(attach_at),
+            futures::future::pending,
+        ))
         .unwrap_or_else(|err| panic!("{}", err.message));
         let (_, size) = started.attach.as_ref().expect("attached");
         assert_eq!(*size, (160, 40));
@@ -2726,7 +2885,7 @@ mod tests {
         // A window that doesn't show in time: Neovim attaches at the size it
         // asked for rather than wait.
         let (_attach, attach_at) = attach_channel();
-        let started = block_on(start_neovim(config, (134, 35), attach_at, || async {}))
+        let started = block_on(start_neovim(config, (134, 35), Some(attach_at), || async {}))
             .unwrap_or_else(|err| panic!("{}", err.message));
         let (_, size) = started.attach.as_ref().expect("attached");
         assert_eq!(*size, (134, 35));
@@ -2743,7 +2902,9 @@ mod tests {
             args: vec!["--clean".into(), "-n".into()],
             ..Default::default()
         };
-        let (_attach, attach_at) = attach_channel();
+        // The editor decides, and doesn't hold a launch without `-S`.
+        assert!(session_hold(&config).is_none());
+        let attach_at = None;
         let hold = || -> futures::future::Pending<()> { panic!("a launch without -S waited") };
         let started = match block_on(start_neovim(config, (134, 35), attach_at, hold)) {
             Ok(started) => started,

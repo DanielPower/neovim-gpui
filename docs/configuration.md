@@ -246,4 +246,9 @@ remembered, since that's where the app lands when nothing chose a folder.
 Dock sizes, which docks are open and their selected tabs are saved for
 each layout in `layout.json` in `~/.local/state/neovim-gpui` (or
 `$XDG_STATE_HOME/neovim-gpui`), and the last 20 folders you used in
-`recent-folders` beside it.
+`recent-folders` beside it. `last-size.json` there keeps the size the
+first window settled at, with the cell size your `guifont` and
+`linespace` gave: the next launch starts Neovim at that grid, so your
+config, a session (`-S`, `-c 'source Session.vim'`, or a session plugin
+at `VimEnter`) and side panels lay their windows out for the size the
+window will have. Deleting it only costs one resize at the next launch.

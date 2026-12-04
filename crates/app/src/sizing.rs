@@ -107,6 +107,12 @@ impl Sizing {
         self.requested = size;
     }
 
+    /// Whether Neovim's grid (`neovim_size`, none before its first screen)
+    /// is the size last asked for, with no resize in flight.
+    pub fn settled(&self, neovim_size: Option<(u64, u64)>) -> bool {
+        self.resizes.in_flight.is_none() && neovim_size == Some(self.requested)
+    }
+
     /// The grid size last asked for: the one a new Neovim attaches at.
     pub fn requested(&self) -> (u64, u64) {
         self.requested
@@ -333,6 +339,22 @@ mod tests {
         assert_eq!(next.size, (101, 40));
         // Detached before the answer: nothing more goes.
         assert_eq!(s.answered(next, false), None);
+    }
+
+    #[test]
+    fn settled_once_neovim_has_the_size_asked_for() {
+        let mut s = Sizing::new((134, 35));
+        // No screen yet, or a screen at another size.
+        assert!(!s.settled(None));
+        assert!(!s.settled(Some((80, 24))));
+        assert!(s.settled(Some((134, 35))));
+        // A resize in flight: not until it's answered and Neovim has it.
+        let r = s.want((137, 37), true).unwrap();
+        assert!(!s.settled(Some((134, 35))));
+        assert!(!s.settled(Some((137, 37))));
+        assert_eq!(s.answered(r, true), None);
+        assert!(!s.settled(Some((134, 35))));
+        assert!(s.settled(Some((137, 37))));
     }
 
     #[test]

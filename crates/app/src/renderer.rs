@@ -328,6 +328,13 @@ fn log_icon_font(text: &str, line: &ShapedLine, window: &Window) {
     }
 }
 
+/// How many cells of `cell` fit in `area`, at least one each way.
+pub fn cells_in(area: gpui::Size<Pixels>, cell: gpui::Size<Pixels>) -> (u64, u64) {
+    let cols = (area.width / cell.width).floor().max(1.0) as u64;
+    let rows = (area.height / cell.height).floor().max(1.0) as u64;
+    (cols, rows)
+}
+
 /// Font and cell size for the current settings.
 #[derive(Debug, Clone)]
 pub struct Metrics {
@@ -374,9 +381,12 @@ impl Metrics {
 
     /// How many cells fit in `bounds`.
     pub fn grid_size(&self, bounds: gpui::Size<Pixels>) -> (u64, u64) {
-        let cols = (bounds.width / self.cell_width).floor().max(1.0) as u64;
-        let rows = (bounds.height / self.cell_height).floor().max(1.0) as u64;
-        (cols, rows)
+        cells_in(bounds, self.cell_size())
+    }
+
+    /// One cell's width and height.
+    pub fn cell_size(&self) -> gpui::Size<Pixels> {
+        gpui::size(self.cell_width, self.cell_height)
     }
 
     pub(crate) fn cell_origin(&self, row: f64, col: f64) -> Point<Pixels> {

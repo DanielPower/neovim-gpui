@@ -39,23 +39,38 @@ pub fn file_args(args: &[OsString]) -> Vec<OsString> {
     split_args(args).1
 }
 
+/// The options that take the next argument as their value.
+const WITH_VALUE: &[&str] = &[
+    "-u",
+    "-i",
+    "-c",
+    "--cmd",
+    "-s",
+    "-w",
+    "-W",
+    "-t",
+    "-q",
+    "--startuptime",
+    "--listen",
+    "-r",
+];
+
+/// The options on a command line without their values: `-c -S` is a `-c`
+/// running the command `-S`, not a `-S`.
+pub fn option_flags(args: &[OsString]) -> Vec<OsString> {
+    let mut flags = Vec::new();
+    let mut iter = option_args(args).into_iter();
+    while let Some(arg) = iter.next() {
+        if WITH_VALUE.contains(&arg.to_string_lossy().as_ref()) {
+            iter.next();
+        }
+        flags.push(arg);
+    }
+    flags
+}
+
 /// A command line's options (without `--listen`), and the rest.
 fn split_args(args: &[OsString]) -> (Vec<OsString>, Vec<OsString>) {
-    // The options that take the next argument as their value.
-    const WITH_VALUE: &[&str] = &[
-        "-u",
-        "-i",
-        "-c",
-        "--cmd",
-        "-s",
-        "-w",
-        "-W",
-        "-t",
-        "-q",
-        "--startuptime",
-        "--listen",
-        "-r",
-    ];
     let mut options = Vec::new();
     let mut files = Vec::new();
     let mut iter = args.iter();
