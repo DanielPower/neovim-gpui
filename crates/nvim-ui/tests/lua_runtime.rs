@@ -23,11 +23,26 @@ fn start() -> Option<Gui> {
 }
 
 fn start_with(env: Vec<(std::ffi::OsString, std::ffi::OsString)>) -> Option<Gui> {
-    let config = SpawnConfig {
-        args: ["--clean", "-n"].map(Into::into).to_vec(),
+    start_config(SpawnConfig {
         env,
         ..Default::default()
-    };
+    })
+}
+
+/// Start Neovim in `dir` with `args` after `--clean -n`, as `neovim-gpui
+/// <args>` run there would.
+fn start_in(dir: &std::path::Path, args: &[&str]) -> Option<Gui> {
+    start_config(SpawnConfig {
+        args: args.iter().map(Into::into).collect(),
+        cwd: Some(dir.into()),
+        ..Default::default()
+    })
+}
+
+fn start_config(mut config: SpawnConfig) -> Option<Gui> {
+    let mut args: Vec<std::ffi::OsString> = vec!["--clean".into(), "-n".into()];
+    args.append(&mut config.args);
+    config.args = args;
     let (nvim, rx) = match Neovim::spawn(&config) {
         Ok(pair) => pair,
         Err(err) => {
@@ -886,6 +901,118 @@ fn buffer_tabs_follow_edits_moves_splits_and_closes() {
     let s = tab_state(&gui);
     assert_eq!(s, [(w1, String::new(), Vec::<String>::new())]);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Tab names in the current window's strip.
+fn tab_names(gui: &Gui) -> Vec<String> {
+    let win = gui.lua("return vim.api.nvim_get_current_win()").as_u64();
+    tab_state(gui)
+        .into_iter()
+        .find(|w| Some(w.0) == win)
+        .map(|w| w.2)
+        .unwrap_or_default()
+}
+
+/// `neovim-gpui .` with netrw: one tab for the listing, none left behind
+/// by the directory it replaced or by the listing once a file takes its
+/// place, and browsing again doesn't pile up directory tabs (#179).
+#[test]
+fn netrw_leaves_no_directory_or_listing_tabs() {
+    let dir = temp_dir().join(format!("nvim-gpui-netrw-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(dir.join("a.txt"), "text\n").unwrap();
+    std::fs::write(dir.join("src/b.txt"), "text\n").unwrap();
+    let Some(gui) = start_in(&dir, &["."]) else {
+        return;
+    };
+    gui.lua("vim.wait(1000, function() return vim.bo.filetype == 'netrw' end)");
+    assert_eq!(gui.lua("return vim.bo.filetype"), Value::from("netrw"));
+    assert_eq!(tab_names(&gui).len(), 1, "{:?}", tab_names(&gui));
+
+    // Open a file from the listing: only its tab is left.
+    gui.lua("vim.cmd.edit('a.txt')");
+    assert_eq!(tab_names(&gui), ["a.txt"]);
+
+    // Browse again, twice, then open another file.
+    for _ in 0..2 {
+        gui.lua("vim.cmd.Explore()");
+        gui.lua("vim.wait(1000, function() return vim.bo.filetype == 'netrw' end)");
+        assert_eq!(tab_names(&gui).len(), 2, "{:?}", tab_names(&gui));
+        gui.lua("vim.cmd.buffer('a.txt')");
+    }
+    gui.lua("vim.cmd.edit('src/b.txt')");
+    assert_eq!(tab_names(&gui), ["a.txt", "b.txt"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An explorer that names an unlisted buffer after the folder it shows and
+/// wipes it once hidden, as oil.nvim does: the listing has a tab while it's
+/// shown, and :edit of a directory keeps its tab while shown.
+#[test]
+fn an_explorers_unlisted_listing_has_a_tab_only_while_shown() {
+    let dir = temp_dir().join(format!("nvim-gpui-explorer-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(dir.join("a.txt"), "text\n").unwrap();
+    let Some(gui) = start_in(&dir, &["a.txt"]) else {
+        return;
+    };
+    // No netrw: a directory stays a plain buffer.
+    gui.lua("vim.api.nvim_clear_autocmds({ group = 'FileExplorer' })");
+    gui.lua(
+        "local b = vim.api.nvim_create_buf(false, true)
+         vim.api.nvim_buf_set_name(b, 'explorer://' .. vim.fn.getcwd() .. '/')
+         vim.api.nvim_buf_set_lines(b, 0, -1, false, { 'src/', 'a.txt' })
+         vim.bo[b].bufhidden = 'wipe'
+         vim.api.nvim_win_set_buf(0, b)",
+    );
+    assert_eq!(tab_names(&gui).len(), 2, "{:?}", tab_names(&gui));
+    gui.lua("vim.cmd.buffer('a.txt')");
+    assert_eq!(tab_names(&gui), ["a.txt"]);
+
+    // Unlisted but not wiped: still no tab once hidden.
+    gui.lua(
+        "local b = vim.api.nvim_create_buf(false, true)
+         vim.api.nvim_buf_set_name(b, 'explorer://' .. vim.fn.getcwd() .. '/src/')
+         vim.api.nvim_buf_set_lines(b, 0, -1, false, { 'x' })
+         vim.api.nvim_win_set_buf(0, b)",
+    );
+    assert_eq!(tab_names(&gui).len(), 2, "{:?}", tab_names(&gui));
+    gui.lua("vim.cmd.buffer('a.txt')");
+    assert_eq!(tab_names(&gui), ["a.txt"]);
+
+    // :edit of a directory with no explorer: its tab stays while shown,
+    // and goes once a file replaces it.
+    gui.lua("vim.cmd.edit('src')");
+    assert_eq!(tab_names(&gui).len(), 2, "{:?}", tab_names(&gui));
+    gui.lua("vim.cmd.buffer('a.txt')");
+    assert_eq!(tab_names(&gui), ["a.txt"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A help page (unlisted) has its tab while a split shows it, and loses it
+/// once hidden; listed buffers keep theirs.
+#[test]
+fn a_help_page_has_a_tab_only_while_shown() {
+    let Some(gui) = start() else { return };
+    gui.lua("vim.cmd.help('help.txt')");
+    let help = gui.lua("return vim.api.nvim_get_current_win()").as_u64();
+    assert_eq!(tab_names(&gui), ["help (help)"]);
+    // Something else in the help window: the help page is hidden.
+    gui.lua("vim.cmd.enew()");
+    let s = tab_state(&gui);
+    let w = s.iter().find(|w| Some(w.0) == help).unwrap();
+    assert!(!w.2.contains(&"help (help)".to_string()), "{s:?}");
+    // Shown again, then its window closed: gone everywhere.
+    gui.lua("vim.cmd.help('help.txt')");
+    assert!(tab_names(&gui).contains(&"help (help)".to_string()));
+    gui.lua("vim.cmd.close()");
+    let s = tab_state(&gui);
+    assert!(
+        s.iter().all(|w| !w.2.contains(&"help (help)".to_string())),
+        "{s:?}"
+    );
 }
 
 /// Closing a terminal's tab asks first while something runs in it (#84):

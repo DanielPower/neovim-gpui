@@ -33,6 +33,12 @@ undotree, aerial, Outline, Trouble, ...) or a scratch buffer in a window
 with a fixed width or height; set `b:neovim_gpui_tabs` to `false` or
 `true` to decide for a buffer.
 
+Buffers `:ls` leaves out keep their tab only while they're shown: an
+unlisted buffer (a help page, netrw's listing, an explorer's view of a
+folder) loses it once no window shows it, and a folder's own buffer
+(`neovim-gpui .`, `:edit src/`) once something, such as netrw, takes its
+place in the window. Shown again, they get a tab again.
+
 The window title follows the same names. A file shows its name and folder
 (`main.rs — ~/proj/src`). A terminal or a `scheme://` buffer shows what its
 tab says, with the revision if there is one, and then the folder of what it
