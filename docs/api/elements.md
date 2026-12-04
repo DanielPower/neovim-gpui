@@ -146,7 +146,7 @@ gui.col({ gap = 8, pad = 12,
 | `label`, `icon`, `tooltip` | a button with only an icon needs a `tooltip` |
 | `on_click(args)` | `args.via` is `"mouse"` or `"key"` |
 | `hl` | `"gui.primary"` for the one main action |
-| `pressed` | makes it a toggle: `true` when on, `false` when off. A toggle is a stop for `j`/`k` in the dock's Normal mode, and Enter or Space presses it; a plain button (no `pressed`) isn't ([Focus](widgets.md#focus)) |
+| `pressed` | makes it a toggle: `true` when on, `false` when off. A toggle is a stop for hjkl and Tab in the dock's Normal mode, and Enter or Space presses it; a plain button (no `pressed`) isn't ([Focus](widgets.md#focus)) |
 | `disabled` | |
 | `key` | a key that presses it in the dock's Normal mode, but on a text field only a Ctrl, Alt or function key does (a letter is Vim's there); shown in the tooltip |
 | `show_key` | also show `key` after the label, muted (`Allow ⌥A`), for a key that works while the user types in a prompt, where the tooltip and `?` are out of reach |

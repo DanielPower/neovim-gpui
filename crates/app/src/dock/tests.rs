@@ -579,10 +579,11 @@ fn normal_mode_on_a_field(cx: &mut TestAppContext) {
     assert!(p.in_field("query"));
     p.type_text("foo");
     p.keys("escape");
-    // j and k: past the query's toggles to the next field down, and back.
-    p.keys("j j j j");
-    assert!(p.on_field("replace"), "j to the next field");
-    p.keys("k k k k");
+    // j and k: to Replace, right under the query, and back, in one press
+    // each; the toggles to the query's right are l's (#376).
+    p.keys("j");
+    assert!(p.on_field("replace"), "j to the field below");
+    p.keys("k");
     assert!(p.on_field("query"), "k back");
 
     // `/` from anywhere: Insert mode in the main field, its text selected.
@@ -682,8 +683,10 @@ fn alt_a_allows_from_the_agent_prompt(cx: &mut TestAppContext) {
     assert!(p.in_field("prompt-"), "still typing");
 }
 
-/// Search's toggles are stops between its fields, in tree order, and Enter
-/// or Space presses them. Its plain buttons (Replace all) aren't stops.
+/// Search's toggles are stops to the right of its query, and Enter or
+/// Space presses them. Its plain buttons (Replace all) aren't stops. hjkl
+/// go by the layout: l from the query to the toggles beside it, j to
+/// Replace below it, and nowhere with nothing that way (#376).
 #[gpui::test]
 fn search_toggles_are_stops(cx: &mut TestAppContext) {
     let Some(mut p) = start(cx, "toggles") else {
@@ -692,11 +695,16 @@ fn search_toggles_are_stops(cx: &mut TestAppContext) {
     let search = "require('gpui.search')._state()";
     p.focus_panel("search");
     assert!(p.on_field("query"));
-    p.keys("j");
+    // Nothing above or left of the query: k and h stay.
+    p.keys("k");
+    assert!(p.on_field("query"), "k: nothing above");
+    p.keys("h");
+    assert!(p.on_field("query"), "h: nothing to the left");
+    p.keys("l");
     assert_eq!(
         p.on_toggle().as_deref(),
         Some("case-sensitive"),
-        "j to Match case"
+        "l to Match case"
     );
     assert_eq!(p.mode(), Some(PanelMode::Normal));
     let dock = p.dock.clone();
@@ -718,31 +726,129 @@ fn search_toggles_are_stops(cx: &mut TestAppContext) {
     p.wait("Match case off", |p| {
         p.lua_true(&format!("not {search}.case"))
     });
-    p.keys("j");
+    p.keys("l");
     assert_eq!(p.on_toggle().as_deref(), Some("whole-word"));
-    p.keys("j");
+    p.keys("l");
     assert_eq!(p.on_toggle().as_deref(), Some("regex"));
     p.keys("space");
     p.wait("regex on", |p| p.lua_true(&format!("{search}.regex")));
-    // Past Replace all, a plain button, to the next field.
+    p.keys("l");
+    assert_eq!(p.on_toggle().as_deref(), Some("regex"), "l: nothing right");
+    p.keys("k");
+    assert_eq!(p.on_toggle().as_deref(), Some("regex"), "k: nothing above");
+    // Down to the row below, past Replace all, a plain button.
     p.keys("j");
     assert!(p.on_field("replace"), "j past Replace all");
+    p.keys("l");
+    assert!(p.on_field("replace"), "l: Replace all isn't a stop");
     p.keys("j j");
     assert!(p.on_field("exclude"));
+    p.keys("j");
+    assert!(p.on_field("exclude"), "j: nothing below the fields");
     p.keys("k k k");
-    assert_eq!(
-        p.on_toggle().as_deref(),
-        Some("regex"),
-        "k back onto the toggles"
-    );
-    p.keys("k k k");
-    assert!(p.on_field("query"));
+    assert!(p.on_field("query"), "k: up the fields to the query");
+    p.keys("l l h");
+    assert_eq!(p.on_toggle().as_deref(), Some("case-sensitive"), "h back");
+    p.keys("h");
+    assert!(p.on_field("query"), "h back onto the query");
     // `/` from a toggle: Insert mode in the query. Esc, and Esc from a
     // toggle: the editor.
-    p.keys("j /");
+    p.keys("l /");
     assert!(p.in_field("query"), "/ from a toggle");
-    p.keys("escape j escape");
+    p.keys("escape l escape");
     assert_eq!(p.mode(), None, "Esc from a toggle goes to the editor");
+}
+
+/// On a field, h and l move in its text, and go to the stop on that side
+/// only from the start or end of the line (#376).
+#[gpui::test]
+fn h_and_l_leave_a_field_at_its_ends(cx: &mut TestAppContext) {
+    let Some(mut p) = start(cx, "field-hl") else {
+        return;
+    };
+    p.focus_panel("search");
+    p.keys("i");
+    p.type_text("ab");
+    p.keys("escape");
+    assert_eq!(p.cursor("query"), 1, "on the b");
+    p.keys("h");
+    assert_eq!(p.cursor("query"), 0, "h moves in the text");
+    p.keys("h");
+    assert!(p.on_field("query"), "h at the start: nothing to the left");
+    assert_eq!(p.cursor("query"), 0);
+    p.keys("l");
+    assert!(p.on_field("query"), "l moves in the text");
+    assert_eq!(p.cursor("query"), 1);
+    p.keys("l");
+    assert_eq!(
+        p.on_toggle().as_deref(),
+        Some("case-sensitive"),
+        "l at the end of the line: the toggle beside"
+    );
+}
+
+/// Problems: a severity filter and the Current file toggle above the tree.
+/// j and k on the rows still move by row; k off the first row goes up
+/// through the controls, j back down to the rows, and Tab keeps its order
+/// (#376).
+#[gpui::test]
+fn hjkl_in_a_panel_of_controls_and_a_list(cx: &mut TestAppContext) {
+    let Some(mut p) = start(cx, "problems-hjkl") else {
+        return;
+    };
+    p.problems_on_the_rows();
+    let selected = |p: &mut Panels| {
+        let (dock, host) = (p.dock.clone(), p.host.clone());
+        p.cx.read(|cx| {
+            let model = dock.read(cx).state.borrow().keyboard_list()?.model;
+            host.read(cx).selection.get(&model).cloned()
+        })
+    };
+    p.keys("g g");
+    let first = selected(&mut p).expect("a selected row");
+    p.keys("j");
+    let second = selected(&mut p).expect("a selected row");
+    assert_ne!(first, second, "j: the next row");
+    assert_eq!(p.stop(), Stop::Rows);
+    p.keys("k");
+    assert_eq!(selected(&mut p), Some(first.clone()), "k: the row above");
+    assert_eq!(p.stop(), Stop::Rows);
+    // Off the first row: up. In the test's narrow dock the controls' row
+    // wraps, so Current file sits under the filter, both left-aligned.
+    p.keys("k");
+    assert_eq!(p.on_toggle().as_deref(), Some("file"), "k: Current file");
+    p.keys("l");
+    assert_eq!(
+        p.on_toggle().as_deref(),
+        Some("file"),
+        "l: Expand all isn't a stop"
+    );
+    p.keys("k");
+    assert!(
+        matches!(p.stop_element(), Some((Element::Select { .. }, true))),
+        "k: the filter above"
+    );
+    p.keys("h l k");
+    assert!(
+        matches!(p.stop_element(), Some((Element::Select { .. }, true))),
+        "h, l, k: nothing beside or above the filter"
+    );
+    p.keys("j");
+    assert_eq!(p.on_toggle().as_deref(), Some("file"), "j: Current file");
+    p.keys("j");
+    assert_eq!(p.stop(), Stop::Rows, "j: down to the rows");
+    assert_eq!(selected(&mut p), Some(first), "on the row it left");
+    // h on a top row with nothing to close: nothing to the left, stay.
+    p.keys("h");
+    assert_eq!(p.stop(), Stop::Rows);
+    // Tab order is as it was: Shift+Tab to Current file, the stop before.
+    p.keys("shift-tab");
+    assert_eq!(p.on_toggle().as_deref(), Some("file"));
+    p.keys("shift-tab");
+    assert!(matches!(
+        p.stop_element(),
+        Some((Element::Select { .. }, true))
+    ));
 }
 
 /// The Agent panel's entries are stops above its prompt: k goes up
@@ -972,7 +1078,7 @@ fn tab_from_a_one_line_field_goes_to_the_next_stop(cx: &mut TestAppContext) {
     );
     assert_eq!(p.text("query"), "foo", "Tab didn't type");
     // `?` on a one-line field names Tab.
-    p.keys("k");
+    p.keys("shift-tab");
     assert!(p.on_field("query"));
     assert!(
         help(&mut p)
@@ -980,11 +1086,10 @@ fn tab_from_a_one_line_field_goes_to_the_next_stop(cx: &mut TestAppContext) {
             .any(|e| e.key.as_deref() == Some("<Tab>/<S-Tab>")),
         "? lists Tab on a one-line field"
     );
-    p.keys("j");
 
     // Shift+Tab from the replace field: back past Replace all, a plain
-    // button, onto Regex.
-    p.keys("j j j");
+    // button, onto Regex, the stop before in tree order.
+    p.keys("j");
     assert!(p.on_field("replace"));
     p.keys("i");
     assert!(p.in_field("replace"));
@@ -996,7 +1101,7 @@ fn tab_from_a_one_line_field_goes_to_the_next_stop(cx: &mut TestAppContext) {
     );
     assert_eq!(p.mode(), Some(PanelMode::Normal));
 
-    // Outline's filter: Tab to Follow cursor, the next stop, as j.
+    // Outline's filter: Tab to Follow cursor, the next stop.
     p.focus_panel("outline");
     p.keys("/");
     assert!(p.in_field("filter"));
@@ -1032,7 +1137,7 @@ fn colon_runs_a_command_and_comes_back(cx: &mut TestAppContext) {
     };
     // On Search's Match case toggle.
     p.focus_panel("search");
-    p.keys("j");
+    p.keys("l");
     let stop = p.stop();
     assert!(matches!(stop, Stop::Control(_)), "on a toggle: {stop:?}");
     p.colon(":");
@@ -1761,11 +1866,7 @@ fn ctrl_o_ends_when_a_click_closes_its_menu(cx: &mut TestAppContext) {
     assert!(p.on_field("query"));
     p.keys("j");
     assert_eq!(p.mode(), Some(PanelMode::Normal), "no Ctrl+O left over");
-    assert_eq!(
-        p.on_toggle().as_deref(),
-        Some("case-sensitive"),
-        "j moved on"
-    );
+    assert!(p.on_field("replace"), "j moved on");
 }
 
 /// Ctrl+[ in Normal mode goes back to the editor, as Esc does (#260).
