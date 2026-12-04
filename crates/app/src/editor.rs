@@ -335,11 +335,16 @@ pub struct Editor {
     blink: Blink,
     /// The current buffer, for the window title.
     buffer_state: BufferState,
-    /// What the window title, edited marker and document path were last set to.
-    shown_title: Option<(String, bool, Option<std::path::PathBuf>)>,
-    /// What `shown_title` was worked out from: Neovim's title and the
-    /// buffer state (name, type, tab label, path, folder, modified).
+    /// The window title, edited marker and document path for the current
+    /// buffer, worked out as Neovim's word on it arrives, so the title bar's
+    /// `title` item, drawn before the editor, has it the same frame (#281).
+    title: Option<(String, bool, Option<std::path::PathBuf>)>,
+    /// What `title` was worked out from: Neovim's title and the buffer
+    /// state (name, type, tab label, path, folder, modified).
     title_key: Option<(Option<String>, BufferState)>,
+    /// What the window's title, edited marker and document path were last
+    /// set to, which render brings in step with `title`.
+    shown_title: Option<(String, bool, Option<std::path::PathBuf>)>,
     /// The mouse pointer for where it is now.
     pointer: CursorStyle,
     /// Last cell a plain mouse move was reported in, for 'mousemoveevent'.
@@ -530,8 +535,9 @@ impl Editor {
             flushes: 0,
             blink: Blink::new(Instant::now()),
             buffer_state: BufferState::default(),
-            shown_title: None,
+            title: None,
             title_key: None,
+            shown_title: None,
             pointer: CursorStyle::Arrow,
             last_move_cell: None,
             default_font,
@@ -971,13 +977,18 @@ impl Editor {
         &self.buffer_state
     }
 
-    /// Keep the window title, the edited marker (the dot in the macOS close
-    /// button) and the document path (the macOS title bar icon) in step with
+    /// Work out the window title, the edited marker (the dot in the macOS
+    /// close button) and the document path (the macOS title bar icon) for
     /// the current buffer. A user who sets 'title' gets Neovim's title.
-    fn sync_title(&mut self, window: &mut Window) {
+    /// Called as Neovim's title or buffer state arrives; render gives them
+    /// to the window ([`Self::sync_window_title`]).
+    fn refresh_title(&mut self) {
+        if !self.session.attached {
+            return;
+        }
         let state = &self.buffer_state;
         // Working out the title and the document path touches the disk, and
-        // this runs every frame, so only redo it when its inputs change.
+        // this runs on every redraw, so only redo it when its inputs change.
         if let Some((title, key)) = &self.title_key
             && *title == self.session.ui.title
             && key == state
@@ -993,14 +1004,23 @@ impl Editor {
         let path = (state.buftype.is_empty() && !state.name.is_empty())
             .then(|| std::path::PathBuf::from(&state.name))
             .filter(|p| p.exists());
-        let wanted = (title, state.modified, path);
-        if self.shown_title.as_ref() == Some(&wanted) {
+        self.title = Some((title, state.modified, path));
+    }
+
+    /// Give the window the title [`Self::refresh_title`] worked out, if it
+    /// doesn't have it yet.
+    fn sync_window_title(&mut self, window: &mut Window) {
+        let Some(wanted) = self
+            .title
+            .as_ref()
+            .filter(|t| self.shown_title.as_ref() != Some(*t))
+        else {
             return;
-        }
+        };
         window.set_window_title(&wanted.0);
         window.set_window_edited(wanted.1);
         window.set_document_path(wanted.2.as_deref());
-        self.shown_title = Some(wanted);
+        self.shown_title = Some(wanted.clone());
     }
 
     /// Handle one notification from Neovim. A `redraw`'s events are a
@@ -1013,7 +1033,10 @@ impl Editor {
         cx: &mut Context<Self>,
     ) -> Flow {
         if note.method == "redraw" {
-            if self.apply(note.redraw) {
+            let flushed = self.apply(note.redraw);
+            // A `set_title` (with 'title' set).
+            self.refresh_title();
+            if flushed {
                 // Only a cursor that moved or changed shape restarts
                 // the blink, not every redraw (#39).
                 self.blink.flushed(&self.session.ui, Instant::now());
@@ -1047,6 +1070,7 @@ impl Editor {
                     crate::recent::used(&state.cwd, cx);
                 }
                 self.buffer_state = state;
+                self.refresh_title();
                 cx.notify();
             }
             GuiNotification::Scrolled(sc) => {
@@ -1247,6 +1271,7 @@ impl Editor {
     /// Mark Neovim as attached and send anything typed while it started.
     fn attached(&mut self) {
         self.session.attached = true;
+        self.refresh_title();
         log::debug!(
             "sending {} keys typed during startup",
             self.queued_keys.len()
@@ -1305,10 +1330,11 @@ impl Editor {
         self.focus_handle.clone()
     }
 
-    /// The window's title and whether the buffer has unsaved changes, as
-    /// last given to the window (the `title` status item shows it).
+    /// The window's title and whether the buffer has unsaved changes, for
+    /// the current buffer (the `title` status item shows it). The window
+    /// itself gets them when the editor next draws.
     pub fn window_title(&self) -> Option<(&str, bool)> {
-        self.shown_title.as_ref().map(|(t, m, _)| (t.as_str(), *m))
+        self.title.as_ref().map(|(t, m, _)| (t.as_str(), *m))
     }
 
     pub fn ui(&self) -> &UiState {
@@ -2314,7 +2340,7 @@ impl Render for Editor {
 
         self.update_metrics(window, cx);
         if self.session.attached {
-            self.sync_title(window);
+            self.sync_window_title(window);
         }
         // With buffer tabs, Neovim's tab pages aren't another row of tabs
         // above them: the status bar lists them (see `Workspace`).
@@ -2991,5 +3017,105 @@ mod tests {
         let (_, size) = started.attach.as_ref().expect("attached");
         assert_eq!(*size, (134, 35));
         assert_eq!(widths(&started.nvim)[0], 134);
+    }
+}
+
+/// The editor in a test window, under a view that reads its title before
+/// drawing it, as the workspace's title bar does.
+#[cfg(test)]
+mod title_tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use gpui::{
+        AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _,
+        TestAppContext, VisualTestContext, Window, div, px, size,
+    };
+    use nvim_ui::{Notification, STATE_NOTIFICATION, SpawnConfig};
+    use rmpv::Value;
+
+    use super::{Editor, Prestart, default_metrics};
+    use crate::last_size::FirstWindow;
+
+    struct TitleBar {
+        editor: Entity<Editor>,
+        /// The title each frame's title item showed.
+        shown: Rc<RefCell<Vec<Option<String>>>>,
+    }
+
+    impl Render for TitleBar {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let title = self
+                .editor
+                .read(cx)
+                .window_title()
+                .map(|(t, _)| t.to_owned());
+            self.shown.borrow_mut().push(title);
+            div().size_full().child(self.editor.clone())
+        }
+    }
+
+    /// Neovim's word on the current buffer, as its runtime sends it.
+    fn state(name: &std::path::Path, cwd: &std::path::Path) -> Notification {
+        let field = |k: &str, v: &std::path::Path| (k.into(), v.to_str().unwrap().into());
+        Notification {
+            method: STATE_NOTIFICATION.into(),
+            params: vec![Value::Map(vec![field("name", name), field("cwd", cwd)])],
+            redraw: Vec::new(),
+        }
+    }
+
+    /// #281: after `:e`, the title item showed the buffer before until
+    /// something else redrew the window.
+    #[gpui::test]
+    fn the_title_item_shows_the_new_buffer_on_the_next_frame(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("nvg-title-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let shown = Rc::new(RefCell::new(Vec::new()));
+        let window = cx.add_window({
+            let shown = shown.clone();
+            move |window, cx| {
+                // A Neovim that never starts: the test plays its part.
+                let (default_font, metrics) = default_metrics(&[], window.text_system());
+                let viewport = size(px(800.), px(600.));
+                let prestart = Prestart {
+                    default_font,
+                    metrics,
+                    fonts_fresh: true,
+                    size: (80, 24),
+                    attach: None,
+                    first_window: FirstWindow::new(None, viewport),
+                    task: cx.background_executor().spawn(futures::future::pending()),
+                };
+                let config = SpawnConfig::default();
+                let editor = cx.new(|cx| {
+                    let mut editor =
+                        Editor::new(config, size(px(0.), px(0.)), Some(prestart), window, cx);
+                    editor.session.attached = true;
+                    editor
+                });
+                TitleBar { editor, shown }
+            }
+        });
+        let editor = window
+            .root(cx)
+            .unwrap()
+            .read_with(cx, |t, _| t.editor.clone());
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        // Neovim moves to `name`, and the window draws once: what the title
+        // item showed, and the window's own title.
+        let mut title_after = |name: &str| {
+            let note = state(&dir.join(name), &dir);
+            cx.update(|_, cx| editor.update(cx, |e, cx| e.on_notification(note, false, cx)));
+            cx.run_until_parked();
+            let item = shown.borrow().last().cloned().flatten().unwrap_or_default();
+            (item, cx.window_title().unwrap_or_default())
+        };
+        for name in ["first.txt", "second.txt"] {
+            let (item, window) = title_after(name);
+            assert!(item.starts_with(name), "the title item showed {item:?}");
+            assert_eq!(window, item, "the window's title");
+        }
+        std::fs::remove_dir_all(&dir).ok();
     }
 }
