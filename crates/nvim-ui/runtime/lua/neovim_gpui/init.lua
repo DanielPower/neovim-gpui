@@ -3492,9 +3492,7 @@ local function resend()
   if current.op then
     M._send(current.op)
   end
-  pcall(function()
-    require("neovim_gpui.tabs").refresh()
-  end)
+  require("neovim_gpui.tabs").refresh()
 end
 
 --- Connect to the GUI. Called by neovim-gpui each time it attaches (again

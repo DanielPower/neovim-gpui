@@ -57,6 +57,25 @@ local function find(kind, id)
   end
 end
 
+-- Everything the first window has, the next has too, the same but for
+-- handler ids (each send makes new ones): whatever a widget, tree or status
+-- item gains later, a resend that leaves it out fails here.
+local function without_handlers(v)
+  if type(v) ~= "table" then
+    return v
+  end
+  if v["$fn"] then
+    return "$fn"
+  end
+  local out = {}
+  for k, x in pairs(v) do
+    out[k] = without_handlers(x)
+  end
+  return out
+end
+for _, what in ipairs({ "widgets", "trees", "status" }) do
+  eq(without_handlers(next[what]), without_handlers(first[what]), what)
+end
 eq(next.widgets.panel and next.widgets.panel.title, "Panel", "the panel")
 assert(next.trees.panel, "the panel's tree")
 eq(next.status.count and next.status.count.text[1][1], "3 items", "the status item")
