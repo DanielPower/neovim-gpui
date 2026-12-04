@@ -28,6 +28,7 @@ use nvim_ui::ui::{Cell, GLOBAL_GRID, Grid, Placement, UiState};
 
 use crate::theme::{Chrome, UiMetrics};
 
+mod blend;
 mod boxdraw;
 mod chrome;
 mod floats;
@@ -810,6 +811,9 @@ struct Builder<'a> {
     /// The room the message line takes at the bottom right, when it moved
     /// there off the cursor, for the toasts to stack above.
     message_line_room: Pixels,
+    /// While drawing a blended float (see [`blend`]): its place in `boxes`,
+    /// above the grids it's mixed with.
+    blend_below: Option<usize>,
 }
 
 /// How the editor is laid out this frame.
@@ -898,22 +902,29 @@ pub fn build_frame(
         message_rows: layout.message_rows.clone(),
         message_line: layout.message_line.clone(),
         message_line_room: px(0.),
+        blend_below: None,
     };
     if layout.tabline_height > px(0.) {
         b.tabline(layout.tabline_height, layout.mouse);
     }
     let cell = size(metrics.cell_width, metrics.cell_height);
+    let blended: Vec<bool> = b
+        .boxes
+        .iter()
+        .map(|gb| blend::blends(ui, gb.grid, &ui.grids[&gb.grid]))
+        .collect();
     let frames = if layout.float_frames {
-        let list = floats::floats(ui, &b.boxes);
+        let list = floats::floats(ui, &b.boxes, &blended);
         floats::plan(&list, cell, ui.cursor.as_ref().map(|c| c.grid))
     } else {
         floats::Frames::default()
     };
     let mut drawn_cards = vec![false; frames.cards.len()];
     let mut above = None;
-    for gb in b.boxes.clone() {
+    for (index, gb) in b.boxes.clone().into_iter().enumerate() {
         let grid_id = gb.grid;
         let grid = &ui.grids[&grid_id];
+        b.blend_below = blended[index].then_some(index);
         let origin = gb.origin;
         // Windows come first; the rest float over them and the strips.
         if above.is_none()
@@ -944,6 +955,7 @@ pub fn build_frame(
             b.scrollbar(grid_id, grid, origin, alpha);
         }
         b.m = metrics;
+        b.blend_below = None;
     }
     b.frame.above = above.unwrap_or(b.frame.items.len());
     // Only what this frame lays out stays cached.
@@ -1021,6 +1033,7 @@ pub fn build_grid_frame(
         message_rows: layout.message_rows.clone(),
         message_line: layout.message_line.clone(),
         message_line_room: px(0.),
+        blend_below: None,
     };
     let origin = point(px(0.), px(0.));
     b.grid(grid_id, grid, origin);
@@ -1062,7 +1075,8 @@ impl Builder<'_> {
             skip.min(row.len())..row.len().saturating_sub(skip).max(skip.min(row.len()))
         };
         // Windows and floats are opaque: cover whatever is beneath them.
-        if grid_id != GLOBAL_GRID {
+        // A blended float is mixed with it instead (see [`blend`]).
+        if grid_id != GLOBAL_GRID && self.blend_below.is_none() {
             let bounds = Bounds::new(
                 inner,
                 size(
@@ -1236,6 +1250,9 @@ impl Builder<'_> {
     }
 
     fn row_backgrounds(&mut self, row: &[Cell], origin: Point<Pixels>) {
+        if let Some(below) = self.blend_below {
+            return self.row_backgrounds_blended(row, origin, below);
+        }
         let default_bg = self.ui.default_colors.bg;
         let mut start = 0;
         while start < row.len() {

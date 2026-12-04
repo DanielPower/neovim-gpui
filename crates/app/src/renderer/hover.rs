@@ -401,7 +401,7 @@ mod tests {
         let mut ui = ui_with_float("SW", 10., 0., 30, 4);
         ui.hover_wins.insert(Handle(1000), 0.75);
         let b = boxes(&ui);
-        let list = super::super::floats::floats(&ui, &b);
+        let list = super::super::floats::floats(&ui, &b, &vec![false; b.len()]);
         let frames = super::super::floats::plan(&list, size(px(10.), px(20.)), None);
         assert_eq!(frames.cards.len(), 1);
         assert_eq!(Some(frames.cards[0].bounds), b[1].panel);

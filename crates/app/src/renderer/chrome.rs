@@ -699,13 +699,26 @@ impl Builder<'_> {
 
     /// A raised panel: palettes, menus, toasts.
     fn raised(&mut self, bounds: Bounds<Pixels>, radius: Pixels) {
+        self.raised_with(bounds, radius, 1.);
+    }
+
+    /// A raised panel `opacity` opaque: a translucent one has no shadow,
+    /// which would darken what shows through it.
+    fn raised_with(&mut self, bounds: Bounds<Pixels>, radius: Pixels, opacity: f32) {
         self.frame.items.push(Item::Panel {
             bounds,
-            background: self.chrome.raised_bg,
-            border: self.chrome.border_strong,
+            background: alpha(self.chrome.raised_bg, opacity),
+            border: alpha(self.chrome.border_strong, opacity),
             radius,
-            shadow: Some(self.chrome.shadow),
+            shadow: (opacity >= 1.).then_some(self.chrome.shadow),
         });
+    }
+
+    /// How opaque the completion menu is: 'pumblend' makes it translucent,
+    /// as Neovim blends its own menu with what's under it.
+    fn pum_opacity(&self) -> f32 {
+        let blend = self.ui.option_i64("pumblend").unwrap_or(0).clamp(0, 100);
+        (100 - blend) as f32 / 100.
     }
 
     /// Rows of cells (Neovim's text) at `origin`, with their highlight
@@ -1335,7 +1348,8 @@ impl Builder<'_> {
         let width = anchor.bounds.size.width;
         let height = row_h * visible as f32 + px(8.);
         let bounds = Bounds::new(point(x, top), size(width, height));
-        self.raised(bounds, RADIUS_POPOVER);
+        let opacity = self.pum_opacity();
+        self.raised_with(bounds, RADIUS_POPOVER, opacity);
         self.report_pum(bounds);
         let words: Vec<&str> = pum.items.iter().map(|i| i.word.as_str()).collect();
         let paths = looks_like_paths(&words);
@@ -1344,9 +1358,11 @@ impl Builder<'_> {
             let ry = top + px(4.) + row_h * (i - first) as f32;
             let row = Bounds::new(point(x + px(4.), ry), size(width - px(8.), row_h));
             if selected {
-                self.frame
-                    .items
-                    .push(Item::Rounded(row, RADIUS_ROW, c.selection_bg));
+                self.frame.items.push(Item::Rounded(
+                    row,
+                    RADIUS_ROW,
+                    alpha(c.selection_bg, opacity),
+                ));
             }
             let fg = if selected { c.selection_fg } else { c.panel_fg };
             let mut tx = x + PAD_X;
@@ -1446,16 +1462,19 @@ impl Builder<'_> {
             anchor.y - height - px(2.)
         };
         let bounds = Bounds::new(point(x, y), size(width, height));
-        self.raised(bounds, RADIUS_POPOVER);
+        let opacity = self.pum_opacity();
+        self.raised_with(bounds, RADIUS_POPOVER, opacity);
         self.report_pum(bounds);
         for (i, item) in pum.items.iter().enumerate().skip(first).take(visible) {
             let selected = pum.selected == Some(i);
             let ry = y + px(4.) + row_h * (i - first) as f32;
             let row = Bounds::new(point(x + px(4.), ry), size(width - px(8.), row_h));
             if selected {
-                self.frame
-                    .items
-                    .push(Item::Rounded(row, RADIUS_ROW, c.selection_bg));
+                self.frame.items.push(Item::Rounded(
+                    row,
+                    RADIUS_ROW,
+                    alpha(c.selection_bg, opacity),
+                ));
             }
             let fg = if selected { c.selection_fg } else { c.panel_fg };
             if let Some((glyph, group)) = kind_icon(&item.kind) {

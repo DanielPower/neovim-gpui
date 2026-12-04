@@ -235,6 +235,51 @@ fn ui_state_tracks_a_floating_window() {
 }
 
 #[test]
+fn winblend_and_pumblend_reach_the_ui() {
+    let Some((nvim, rx)) = spawn() else { return };
+    block_on(nvim.ui_attach(80, 20, &UiOptions::default())).expect("ui_attach");
+    let mut ui = nvim_ui::ui::UiState::new();
+    let mut pending = Vec::new();
+    drain(&rx, &mut ui, &mut pending, 300);
+
+    // lazy.nvim's backdrop: a full-screen float, black, 'winblend' 60.
+    block_on(nvim.command(
+        "lua vim.api.nvim_set_hl(0, 'Backdrop', {bg = '#000000'}) \
+         local b = vim.api.nvim_create_buf(false, true) \
+         local w = vim.api.nvim_open_win(b, false, {relative='editor', row=0, col=0, \
+           width=80, height=19, style='minimal', zindex=40}) \
+         vim.wo[w].winhighlight = 'Normal:Backdrop' \
+         vim.wo[w].winblend = 60 \
+         vim.o.pumblend = 30",
+    ))
+    .expect("open backdrop");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let grid = loop {
+        drain(&rx, &mut ui, &mut pending, 50);
+        let float = ui
+            .placements
+            .iter()
+            .find(|(_, p)| matches!(p, nvim_ui::ui::Placement::Float { .. }))
+            .map(|(&g, _)| g);
+        if let Some(g) = float
+            && ui.option_i64("pumblend") == Some(30)
+            && ui.grids[&g].cell(0, 0).is_some_and(|c| ui.blend(c.hl) > 0)
+        {
+            break g;
+        }
+        assert!(Instant::now() < deadline, "no blended float");
+    };
+    // Every cell carries the blend and the backdrop's black.
+    let g = &ui.grids[&grid];
+    for row in g.rows() {
+        for cell in row {
+            assert_eq!(ui.blend(cell.hl), 60);
+            assert_eq!(ui.colors(cell.hl).bg, 0x000000);
+        }
+    }
+}
+
+#[test]
 fn ext_ui_events_arrive_and_fold_into_state() {
     let Some((nvim, rx)) = spawn() else { return };
     block_on(nvim.ui_attach(60, 15, &UiOptions::default())).expect("ui_attach");
