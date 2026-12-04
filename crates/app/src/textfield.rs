@@ -244,9 +244,14 @@ impl TextField {
     }
 
     /// Leaving Insert mode: the cursor goes onto a character, as in Vim,
-    /// and a selection goes.
-    pub fn leave_insert(&mut self, cx: &mut Context<Self>) {
-        let at = vim_clamp(&self.text, self.cursor());
+    /// and a selection goes. Esc (`back`) moves it one left too, as Vim's
+    /// does; Ctrl+O leaves it.
+    pub fn leave_insert(&mut self, back: bool, cx: &mut Context<Self>) {
+        let at = if back {
+            vim_esc(&self.text, self.cursor())
+        } else {
+            vim_clamp(&self.text, self.cursor())
+        };
         self.move_to(at, cx);
     }
 
@@ -813,6 +818,16 @@ fn vim_clamp(text: &str, at: usize) -> usize {
         .map_or(start, |(i, _)| start + i)
 }
 
+/// Where Esc leaves the cursor at `at`: one character left, as in Vim,
+/// unless it's at the start of its line.
+fn vim_esc(text: &str, at: usize) -> usize {
+    let start = text[..at].rfind('\n').map_or(0, |i| i + 1);
+    text[start..at]
+        .char_indices()
+        .last()
+        .map_or(at, |(i, _)| start + i)
+}
+
 /// Where a Normal-mode motion takes the cursor at `at` in `text`: h/l
 /// within the line, w/b/e by Vim's words, 0/^/$ to the line's start,
 /// first non-blank and last character. `None` when `key` isn't a motion.
@@ -1296,6 +1311,17 @@ mod tests {
         assert_eq!(vim_clamp("ab\ncd", 2), 1);
         assert_eq!(vim_clamp("ab\n\ncd", 3), 3, "an empty line");
         assert_eq!(vim_clamp("café", 5), 3, "a character, not a byte");
+    }
+
+    #[test]
+    fn esc_steps_one_left() {
+        assert_eq!(vim_esc("foo bar", 4), 3, "before b: onto the space");
+        assert_eq!(vim_esc("foo", 3), 2, "off the end: the last character");
+        assert_eq!(vim_esc("foo", 0), 0, "the start stays");
+        assert_eq!(vim_esc("", 0), 0);
+        assert_eq!(vim_esc("ab\ncd", 3), 3, "the start of a line stays");
+        assert_eq!(vim_esc("ab\ncd", 5), 4);
+        assert_eq!(vim_esc("café", 5), 3, "a character, not a byte");
     }
 
     #[test]

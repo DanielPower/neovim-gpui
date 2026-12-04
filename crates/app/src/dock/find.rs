@@ -212,7 +212,9 @@ impl DockView {
     }
 
     /// `n` and `N` after a find: the next (or previous) row with the text,
-    /// wrapping. Returns whether there was a find to repeat.
+    /// wrapping, with Normal mode on the rows when there's one (from a
+    /// field or a toggle too, as `/` lands there). Returns whether there
+    /// was a find to repeat.
     pub(super) fn find_next(&mut self, forward: bool, cx: &mut Context<Self>) -> bool {
         let Some(text) = self.find.last.clone() else {
             return false;
@@ -221,7 +223,9 @@ impl DockView {
             return false;
         };
         self.pending = Pending::None;
-        self.repeat_find(&list, &text, forward, cx);
+        if self.repeat_find(&list, &text, forward, cx) {
+            self.stop_on_rows(cx);
+        }
         true
     }
 

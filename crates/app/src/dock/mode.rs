@@ -415,13 +415,20 @@ impl DockView {
         cx.notify();
     }
 
-    /// Esc (or Ctrl+[, Ctrl+C) in a field: Normal mode on it.
-    pub(super) fn enter_normal(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+    /// Esc (or Ctrl+[, Ctrl+C) in a field: Normal mode on it, the cursor
+    /// one left as Vim's Esc moves it (`back`; Ctrl+O and Tab leave it).
+    pub(super) fn enter_normal(
+        &mut self,
+        name: &str,
+        back: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(widget) = self.active_widget(cx).filter(|w| w == widget_of(name)) {
             self.stops.insert(widget, Stop::Field(name.to_string()));
         }
         if let Some(field) = self.state.borrow().inputs.get(name).cloned() {
-            field.update(cx, |f, cx| f.leave_insert(cx));
+            field.update(cx, |f, cx| f.leave_insert(back, cx));
         }
         self.focus_handle.focus(window, cx);
         cx.notify();
@@ -956,7 +963,7 @@ impl DockView {
             });
             if let Some((name, field)) = field {
                 let eol = field.read(cx).at_line_end();
-                self.enter_normal(&name, window, cx);
+                self.enter_normal(&name, false, window, cx);
                 self.ctrl_o = Some(CtrlO {
                     eol: eol.then(|| field.read(cx).cursor()),
                     field: name,
@@ -1010,7 +1017,7 @@ impl DockView {
         else {
             return;
         };
-        self.enter_normal(name, window, cx);
+        self.enter_normal(name, false, window, cx);
         self.go_to(place, forward, cx);
     }
 
