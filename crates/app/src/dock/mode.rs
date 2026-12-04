@@ -880,16 +880,26 @@ impl DockView {
         }
     }
 
-    /// After Ctrl+O: Insert mode in the field Normal mode is on, or the
-    /// main field. In the field Ctrl+O left, at the end of the line if
+    /// After Ctrl+O: Insert mode in the field Normal mode is on, or, when
+    /// the key left the fields, the field Ctrl+O left (the main field if
+    /// it's gone or another panel is showing). In the field Ctrl+O left, at the end of the line if
     /// Insert mode was there and the key didn't move the cursor.
     fn back_to_insert(&mut self, from: CtrlO, window: &mut Window, cx: &mut Context<Self>) {
-        let stop = self.stop(cx);
-        self.want = Some(match &stop {
-            Stop::Field(name) => Want::Field(name.clone(), false),
-            Stop::Rows | Stop::Control(_) | Stop::Entry(_) => Want::Main,
+        let field = match self.stop(cx) {
+            Stop::Field(name) => Some(name),
+            // Off the fields, in the same panel (not after `gt`).
+            Stop::Rows | Stop::Control(_) | Stop::Entry(_) => {
+                let same = self.active_widget(cx).as_deref() == Some(widget_of(&from.field));
+                (same && self.state.borrow().inputs.contains_key(&from.field))
+                    .then(|| from.field.clone())
+            }
+        };
+        let back = field.as_ref() == Some(&from.field);
+        self.want = Some(match field {
+            Some(name) => Want::Field(name, false),
+            None => Want::Main,
         });
-        let back = self.resolve_want(window, cx) && stop == Stop::Field(from.field.clone());
+        let back = self.resolve_want(window, cx) && back;
         if back && let Some(at) = from.eol {
             let field = self.state.borrow().inputs.get(&from.field).cloned();
             if let Some(field) = field.filter(|f| f.read(cx).cursor() == at) {

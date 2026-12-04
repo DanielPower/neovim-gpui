@@ -1396,6 +1396,63 @@ fn ctrl_o_find_comes_back_to_insert_mode(cx: &mut TestAppContext) {
     assert_eq!(p.mode(), Some(PanelMode::Normal), "no Ctrl+O left over");
 }
 
+/// Ctrl+O then Esc (or Ctrl+[): back to Insert mode in the field, as in
+/// Vim, not to the editor (#270).
+#[gpui::test]
+fn ctrl_o_then_esc_comes_back_to_insert_mode(cx: &mut TestAppContext) {
+    let Some(mut p) = start(cx, "ctrl-o-esc") else {
+        return;
+    };
+    p.focus_panel("search");
+    p.click_field("query");
+    p.type_text("ab");
+    for esc in ["escape", "ctrl-["] {
+        p.keys(&format!("ctrl-o {esc}"));
+        assert!(!p.in_editor(), "{esc}: the panel keeps the keyboard");
+        assert!(p.in_field("query"), "{esc}: Insert mode in the query");
+        assert_eq!(p.mode(), Some(PanelMode::Insert), "{esc}");
+    }
+    p.type_text("c");
+    assert_eq!(p.text("query"), "abc", "typing goes on at the end");
+    // No Ctrl+O left over: Esc is Normal mode, then the editor.
+    p.keys("escape");
+    assert_eq!(p.mode(), Some(PanelMode::Normal));
+    p.keys("escape");
+    assert!(p.in_editor());
+}
+
+/// Ctrl+O and a key that leaves the fields: back to Insert mode in the
+/// field Ctrl+O left, in a panel with no main field (Registers) and in a
+/// field that isn't the main one (Search's exclude) (#271).
+#[gpui::test]
+fn ctrl_o_off_the_field_comes_back_to_it(cx: &mut TestAppContext) {
+    let Some(mut p) = start(cx, "ctrl-o-off-field") else {
+        return;
+    };
+    p.lua("vim.fn.setreg('a', 'alpha')");
+    p.focus_panel("registers");
+    p.wait("the registers", |p| p.has_rows());
+    p.keys("/");
+    p.type_text("alpha");
+    p.keys("enter");
+    assert_eq!(p.stop(), Stop::Rows, "found");
+    p.click_field("count");
+    // `n` finds the next row: the keyboard on the rows.
+    p.keys("ctrl-o n");
+    assert!(p.in_field("count"), "Registers: Insert mode in the count");
+    assert_eq!(p.mode(), Some(PanelMode::Insert));
+
+    p.lua("require('gpui.search').open({ query = 'foo' })");
+    p.wait("results", |p| {
+        p.lua_true("(function() local s = require('gpui.search')._state(); return s.run ~= nil and s.run.status ~= 'running' and #s.run.files > 0 end)()")
+    });
+    p.click_field("exclude");
+    // j: past the last field, onto the results.
+    p.keys("ctrl-o j");
+    assert!(p.in_field("exclude"), "Search: Insert mode in the exclude");
+    assert_eq!(p.mode(), Some(PanelMode::Insert));
+}
+
 /// A dock closed with the keyboard in it gives it back to the editor,
 /// however it closed: the toggle shortcut or the title bar's button (both
 /// `Host::toggle_dock`), `:Gpui toggle`, `:Gpui close` and a plugin's
