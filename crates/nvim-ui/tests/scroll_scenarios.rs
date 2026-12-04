@@ -153,6 +153,8 @@ struct Sim {
     win: Handle,
     frames: Vec<Frame>,
     errors: Vec<String>,
+    /// Lines wrap (no number column): check rows as screen rows.
+    wrapped: bool,
 }
 
 impl Sim {
@@ -194,6 +196,7 @@ impl Sim {
             win: Handle(0),
             frames: Vec::new(),
             errors: Vec::new(),
+            wrapped: false,
         };
         sim.settle_real(400);
         let (&grid, win) = sim
@@ -314,6 +317,9 @@ impl Sim {
 
     /// Read back what's drawn and check it against the buffer.
     fn check(&mut self) -> Frame {
+        if self.wrapped {
+            return self.check_wrapped();
+        }
         let mut frame = Frame {
             t: self.t,
             ..Default::default()
@@ -441,6 +447,99 @@ impl Sim {
             s.h.view().map(|(l, _)| l as f32 - s.h.target()),
         );
         frame
+    }
+
+    /// Read back what's drawn with wrapped lines and check it: every row in
+    /// the region shows a screen row of the buffer, all for one (fractional)
+    /// top row, counted in screen rows from the start of the buffer.
+    fn check_wrapped(&mut self) -> Frame {
+        let mut frame = Frame {
+            t: self.t,
+            ..Default::default()
+        };
+        let width = WIDTH as usize;
+        let s = &self.ui.scroll[&self.grid];
+        let g = &self.ui.grids[&self.grid];
+        let d = s.draw(g);
+        let (top, bot) = s.region();
+        let text = |cells: &[nvim_ui::ui::Cell]| -> Vec<char> {
+            cells
+                .iter()
+                .map(|c| c.text.chars().next().unwrap_or(' '))
+                .collect()
+        };
+        let rows: Vec<(f32, Vec<char>)> = if d.moving.is_empty() {
+            (top..bot).map(|r| (r as f32, text(g.row(r)))).collect()
+        } else {
+            d.moving.iter().map(|r| (r.y, text(&r.text))).collect()
+        };
+        // Screen row `i` of the buffer: a slice of its line, padded.
+        let screen_row = |i: usize| -> Vec<char> {
+            let (line, seg) = (i / WRAP_ROWS, i % WRAP_ROWS);
+            let mut out: Vec<char> = (seg * width..(seg + 1) * width)
+                .map(|c| if c < WRAP_LEN { content(line, c) } else { ' ' })
+                .collect();
+            out.truncate(width);
+            out
+        };
+        // 'smoothscroll' marks a line shown from part way with "<<<", and
+        // 'display' "lastline" one cut off at the bottom with "@@@".
+        let matches = |drawn: &[char], want: &[char]| {
+            drawn.len() >= width
+                && (0..width).all(|c| {
+                    drawn[c] == want[c]
+                        || (c < 3 && drawn[c] == '<')
+                        || (c >= width - 3 && drawn[c] == '@')
+                })
+        };
+        let prev = self.frames.last().and_then(|f| f.top).unwrap_or(0.0);
+        let total = self.lines.len() * WRAP_ROWS;
+        let mut top_est: Option<f32> = None;
+        for k in top..bot {
+            let ys = k as f32 + 0.5;
+            let Some((y, drawn)) = rows.iter().find(|r| r.0 <= ys && ys < r.0 + 1.0) else {
+                frame.gaps += width;
+                continue;
+            };
+            let offset = y - top as f32;
+            let found = match top_est {
+                Some(t) => {
+                    let i = (t + offset).round();
+                    (i >= 0.0 && (i as usize) < total && matches(drawn, &screen_row(i as usize)))
+                        .then_some(t)
+                }
+                // Rows repeat every so often: take the one nearest last frame.
+                None => (0..total)
+                    .filter(|&i| matches(drawn, &screen_row(i)))
+                    .map(|i| i as f32 - offset)
+                    .min_by(|a, b| (a - prev).abs().total_cmp(&(b - prev).abs())),
+            };
+            match found {
+                Some(t) => top_est = Some(t),
+                None => {
+                    self.errors.push(format!(
+                        "{:?}: row {k} shows {:?}, not row {:?}",
+                        self.t,
+                        drawn.iter().collect::<String>(),
+                        top_est.map(|t| t + offset)
+                    ));
+                    break;
+                }
+            }
+        }
+        frame.top = top_est;
+        frame
+    }
+
+    /// Neovim's topline (1-based) and skipcol.
+    fn neovim_skipcol(&self) -> (i64, i64) {
+        let v = block_on(self.nvim.exec_lua(
+            "local v = vim.api.nvim_win_call(..., vim.fn.winsaveview) return { v.topline, v.skipcol }",
+            vec![self.win.0.into()],
+        ))
+        .unwrap();
+        let a = v.as_array().unwrap();
+        (a[0].as_i64().unwrap(), a[1].as_i64().unwrap())
     }
 
     /// Neovim's own topline (0-based) and leftcol.
@@ -997,5 +1096,61 @@ fn back_and_sideways_during_the_slide() {
         sim.assert_no_jumps(&name);
         sim.assert_at_rest(&name);
         assert_eq!(sim.total_gaps(), 0, "{name}: gaps");
+    }
+}
+
+/// Lines for the wrapped scenarios: each wraps to three screen rows.
+const WRAP_LEN: usize = 150;
+const WRAP_ROWS: usize = 3;
+
+/// With 'smoothscroll', a wheel notch scrolls 3 screen rows, as Neovim's
+/// own wheel does, though Neovim redraws the window rather than moving its
+/// rows; the same notches back return to the start (#224).
+#[test]
+fn smoothscroll_notches_move_screen_rows() {
+    for lat in LATENCIES {
+        let Some(mut sim) = Sim::new(
+            lines(300, |_| WRAP_LEN),
+            ms(lat),
+            "set wrap smoothscroll nonumber",
+        ) else {
+            return;
+        };
+        sim.wrapped = true;
+        let name = format!("smoothscroll notches, latency {lat}ms");
+        // Neovim's view after each notch: lines are 3 rows, a notch 3 rows.
+        let steps = [
+            (1, (2, 0)),
+            (1, (3, 0)),
+            (-1, (2, 0)),
+            (-1, (1, 0)),
+            (-1, (1, 0)),
+        ];
+        let mut slid = false;
+        for (notch, want) in steps {
+            let from = sim.frames.len();
+            sim.play(&notches(ms(0), notch, Axis::Vertical), ms(500));
+            sim.report(&name);
+            assert_eq!(sim.neovim_skipcol(), want, "{name}: after {notch}");
+            let s = &sim.ui.scroll[&sim.grid];
+            assert!(s.vertical_idle(), "{name}: still moving");
+            let rows = ((want.0 - 1) as usize * WRAP_ROWS) as f32;
+            assert_eq!(sim.frames.last().unwrap().top, Some(rows), "{name}: drawn");
+            // It slides there, a little each frame, without gaps.
+            let mut last = sim.frames[from.saturating_sub(1)].top;
+            for f in &sim.frames[from..] {
+                if let (Some(a), Some(b)) = (last, f.top) {
+                    assert!(
+                        (b - a).abs() < 1.0,
+                        "{name}: jumped {a} -> {b} at {:?}",
+                        f.t
+                    );
+                    slid |= b.fract() != 0.0;
+                }
+                assert_eq!(f.gaps, 0, "{name}: gaps at {:?}", f.t);
+                last = f.top.or(last);
+            }
+        }
+        assert!(slid, "{name}: no slide");
     }
 }
