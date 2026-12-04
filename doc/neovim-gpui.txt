@@ -104,7 +104,8 @@ Saving the module changes the window straight away. See docs/layout.md.
                                                                        *:Gpui*
 :Gpui toggle|open|close {left|right|bottom}
                         Show or hide a dock.
-:Gpui focus {panel}     Show a panel and give it the keyboard.
+:Gpui focus {panel}     Show a panel and give it the keyboard. For a panel
+                        that isn't set up or listed, says what's missing.
 :Gpui focus {left|right|bottom}
                         Open a dock with the keyboard in it.
 :Gpui layout [{module}] Open the layout module in use, or switch to
@@ -334,16 +335,16 @@ why (|neovim-gpui-environment|).
 ==============================================================================
 9. Environment                                      *neovim-gpui-environment*
 
-Started without a terminal (a desktop launcher, the Dock, `nohup`,
-`setsid`, tmux `run-shell`, a script), the app asks your login shell
-(`$SHELL -l -i`) for its environment and fills in what the app's own
-environment lacks. Variables it was started with keep their values, and
-every `PATH` entry it had stays, in its order. The login shell starts from
-the system's default `PATH` (`getconf PATH`), and each entry only it has
-goes just before the next entry the two share (or at the end), so a
-launcher's bare `/usr/bin:/bin` gets your `~/.local/bin` in front, and a
-virtualenv, `nix develop` or direnv still comes first. Where the two order
-the same entries differently, the app's own order wins.
+On macOS and Linux, started without a terminal (a desktop launcher, the
+Dock, `nohup`, `setsid`, tmux `run-shell`, a script), the app asks your
+login shell (`$SHELL -l -i`) for its environment and fills in what the
+app's own environment lacks. Variables it was started with keep their
+values, and every `PATH` entry it had stays, in its order. The login
+shell starts from the system's default `PATH` (`getconf PATH`), and each
+entry only it has goes just before the next entry the two share (or at
+the end), so a launcher's bare `/usr/bin:/bin` gets your `~/.local/bin` in
+front, and a virtualenv, `nix develop` or direnv still comes first. Where
+the two order the same entries differently, the app's own order wins.
 `:checkhealth neovim_gpui` says which environment Neovim got and why.
 
                                                   *$NVIM_GPUI_NO_LOGIN_SHELL*
