@@ -106,6 +106,13 @@ impl TextField {
         }
     }
 
+    /// Select all the text, so typing replaces it.
+    pub fn select_all(&mut self, cx: &mut Context<Self>) {
+        self.selected = 0..self.text.len();
+        self.reversed = false;
+        cx.notify();
+    }
+
     /// The entries Up and Down walk. A new list stops a walk in progress.
     pub fn set_history(&mut self, history: Vec<String>) {
         if history != self.history {
@@ -329,19 +336,14 @@ impl TextField {
                 true
             }
             "backspace" => {
-                if self.selected.is_empty() {
-                    let from = if m.platform {
-                        self.line_start(cursor)
-                    } else if word {
-                        self.prev_word(cursor)
-                    } else {
-                        self.prev_boundary(cursor)
-                    };
-                    self.selected = from..cursor;
-                }
-                if !self.selected.is_empty() {
-                    self.insert(None, "", cx);
-                }
+                let from = if m.platform {
+                    self.line_start(cursor)
+                } else if word {
+                    self.prev_word(cursor)
+                } else {
+                    self.prev_boundary(cursor)
+                };
+                self.delete_back(from, cx);
                 true
             }
             "delete" => {
@@ -375,9 +377,7 @@ impl TextField {
                 true
             }
             "a" if sec => {
-                self.selected = 0..self.text.len();
-                self.reversed = false;
-                cx.notify();
+                self.select_all(cx);
                 true
             }
             "c" | "x" if sec => {
@@ -402,6 +402,11 @@ impl TextField {
                 self.insert(None, "", cx);
                 true
             }
+            // Backspace, as in insert mode, the command line and terminals.
+            "h" if m.control && !m.platform && !m.alt => {
+                self.delete_back(self.prev_boundary(cursor), cx);
+                true
+            }
             "w" if m.control && !m.platform => {
                 let start = self.prev_word(cursor);
                 self.selected = start..cursor;
@@ -420,6 +425,16 @@ impl TextField {
             cx.stop_propagation();
         }
         let _ = window;
+    }
+
+    /// Delete the selection, or with none, from `from` to the cursor.
+    fn delete_back(&mut self, from: usize, cx: &mut Context<Self>) {
+        if self.selected.is_empty() {
+            self.selected = from..self.cursor();
+        }
+        if !self.selected.is_empty() {
+            self.insert(None, "", cx);
+        }
     }
 
     /// The offset a line up or down from `offset`, keeping to the column.
@@ -991,5 +1006,41 @@ impl Element for TextElement {
         if let Some(cursor) = prepaint.cursor.take() {
             window.paint_quad(fill(cursor, chrome.accent));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{Entity, TestAppContext, VisualTestContext};
+    use nvim_ui::ui::UiState;
+
+    use super::*;
+
+    fn field(cx: &mut TestAppContext, text: &str) -> (Entity<TextField>, VisualTestContext) {
+        let (field, cx) = cx.add_window_view(|_, cx| {
+            let mut f = TextField::new(false, Chrome::from_ui(&UiState::default()), cx);
+            f.set_text(text.into(), cx);
+            f
+        });
+        let mut cx = cx.clone();
+        cx.update(|window, cx| field.read(cx).focus_handle.clone().focus(window, cx));
+        (field, cx)
+    }
+
+    #[gpui::test]
+    fn ctrl_h_deletes_the_character_before_the_cursor(cx: &mut TestAppContext) {
+        let (field, mut cx) = field(cx, "foo bar");
+        cx.simulate_keystrokes("ctrl-h");
+        assert_eq!(field.read_with(&cx, |f, _| f.text.clone()), "foo ba");
+        cx.simulate_keystrokes("ctrl-h ctrl-h ctrl-h");
+        assert_eq!(field.read_with(&cx, |f, _| f.text.clone()), "foo");
+    }
+
+    #[gpui::test]
+    fn ctrl_h_deletes_the_selection(cx: &mut TestAppContext) {
+        let (field, mut cx) = field(cx, "foo bar");
+        field.update(&mut cx, |f, _| f.selected = 1..5);
+        cx.simulate_keystrokes("ctrl-h");
+        assert_eq!(field.read_with(&cx, |f, _| f.text.clone()), "far");
     }
 }

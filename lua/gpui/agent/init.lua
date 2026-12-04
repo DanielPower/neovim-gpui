@@ -2274,6 +2274,7 @@ local function registry_view()
       key = "registry-filter",
       placeholder = "Search agents",
       autofocus = true,
+      clear_on_submit = false,
       on_change = function(text)
         reg.filter = text
         render()
@@ -2576,6 +2577,7 @@ local function history_view()
       key = "history-filter",
       placeholder = "Search threads",
       autofocus = true,
+      clear_on_submit = false,
       on_change = function(text)
         state.history_filter = text
         render()

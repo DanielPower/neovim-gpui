@@ -1120,7 +1120,8 @@ function Widget:focus(opts)
 end
 
 --- Show the widget and put the keyboard in its text field (gui.input) with
---- this key, as a widget key such as "/" for a filter field might.
+--- this key, as a widget key such as "/" for a filter field might. Its text
+--- is selected, so typing replaces it.
 function Widget:focus_input(key)
   if placed(self) then
     M._send({ op = "focus", id = self.id, input = tostring(key) })

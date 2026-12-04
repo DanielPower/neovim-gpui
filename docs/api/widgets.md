@@ -59,7 +59,7 @@ another of its tabs is a blur.
 | `w:show()` | open its dock on this tab (if the layout has it: otherwise the user gets a one-time notice to add it) |
 | `w:hide()` | close its dock, if this is the tab showing |
 | `w:focus(opts)` | show it and give it the keyboard (see below) |
-| `w:focus_input(key)` | put the keyboard in the text field with that `key` |
+| `w:focus_input(key)` | put the keyboard in the text field with that `key`, its text selected (a filter field's `/` key) |
 | `w:remove()` | remove it |
 | `w.visible`, `w.focused` | whether it shows, and whether it has the keyboard |
 
@@ -103,7 +103,7 @@ don't take those in a widget with a list. The dock also takes `?`, `gt`,
 of them gets it instead.
 
 Ctrl and Alt chords also work while a text field in the widget has the
-keyboard, unless the field uses them itself (Ctrl+U, Ctrl+W, Ctrl+arrows).
+keyboard, unless the field uses them itself (Ctrl+H, Ctrl+U, Ctrl+W, Ctrl+arrows).
 Cmd chords (Super, and Ctrl+Shift on Linux) that the widget doesn't take
 run Neovim's mapping for them, so shortcuts work wherever the keyboard is.
 

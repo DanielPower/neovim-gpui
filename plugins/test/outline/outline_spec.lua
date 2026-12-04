@@ -305,6 +305,22 @@ eq(t:current(tree), "readable:Function", "mark is back")
 ----------------------------------------------------------------------------
 -- Filtering.
 ----------------------------------------------------------------------------
+-- `/` goes to the filter field at the top, not a prompt of its own.
+do
+  local input = vim.ui.input
+  local prompted = false
+  vim.ui.input = function()
+    prompted = true
+  end
+  t:focus(ID)
+  check(t:key(ID, "/"), "/ is a key")
+  vim.ui.input = input
+  check(not prompted, "/ opens no prompt")
+  eq(t.focused, ID, "/ keeps the keyboard in Outline")
+  eq(t.focused_input, "filter", "/ goes to the filter field")
+  t:focus(nil)
+end
+
 t:type(ID, "filter", "fg")
 eq(t:outline(tree), { "~Source:Struct", "  ~Source:Struct/fg:Field" }, "fuzzy matches and their parents")
 eq(tree:get("~Source:Struct/fg:Field").text, { { "fg", "gui.match" } }, "the match is highlighted")
@@ -354,10 +370,9 @@ check(#t:ops("model") - sets <= 2, "one update for three keys", #t:ops("model") 
 outline._config().filter_debounce = 0
 t:type(ID, "filter", "")
 
--- The / key asks for a filter (the field can't be focused from Lua).
-assert(t:key(ID, "/"))
-t:answer("mix")
-eq(t:outline(tree), { "~mix:Function" }, "filter from /")
+-- A filter set from Lua shows in the field.
+outline.set_filter("mix")
+eq(t:outline(tree), { "~mix:Function" }, "filter from Lua")
 check(t:find(ID, { t = "input", key = "filter", value = "mix" }), "the field shows it")
 t:type(ID, "filter", "")
 check(not t:find(ID, { t = "input", key = "filter", value = "mix" }), "value is only sent once")
