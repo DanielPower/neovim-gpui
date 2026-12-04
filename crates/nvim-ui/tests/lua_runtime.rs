@@ -3960,6 +3960,11 @@ fn a_jobs_process_tree_is_signalled_whole() {
 }
 
 #[test]
+fn floats_and_external_windows_are_not_normal_windows() {
+    run_spec("crates/nvim-ui/tests/lua/win_spec.lua");
+}
+
+#[test]
 fn plugins_run_commands_safely() {
     run_spec("crates/nvim-ui/tests/lua/process_spec.lua");
 }

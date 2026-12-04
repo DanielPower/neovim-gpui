@@ -79,7 +79,7 @@ local function drives(buf, win)
     return false
   end
   win = win or api.nvim_get_current_win()
-  return api.nvim_win_get_config(win).relative == ""
+  return gui.is_normal_win(win)
 end
 
 local function base_of(buf)
@@ -361,7 +361,7 @@ local function source_win()
     return cur
   end
   for _, win in ipairs(api.nvim_tabpage_list_wins(0)) do
-    if api.nvim_win_get_buf(win) == buf and api.nvim_win_get_config(win).relative == "" then
+    if api.nvim_win_get_buf(win) == buf and gui.is_normal_win(win) then
       return win
     end
   end
@@ -492,15 +492,7 @@ local function heading_line(lines, anchor)
 end
 
 local function edit_window()
-  local win = api.nvim_get_current_win()
-  if api.nvim_win_get_config(win).relative ~= "" then
-    for _, w in ipairs(api.nvim_tabpage_list_wins(0)) do
-      if api.nvim_win_get_config(w).relative == "" then
-        return w
-      end
-    end
-  end
-  return win
+  return gui.normal_win() or api.nvim_get_current_win()
 end
 
 --- Follow a link from a Markdown buffer (the shown one by default): web

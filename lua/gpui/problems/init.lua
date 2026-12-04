@@ -84,11 +84,7 @@ local function file_icon(name)
 end
 
 local function is_split(win)
-  if not win or not api.nvim_win_is_valid(win) then
-    return false
-  end
-  local cfg = api.nvim_win_get_config(win)
-  return cfg.relative == "" and not cfg.external
+  return require("neovim_gpui").is_normal_win(win)
 end
 
 -- The window to show a problem in: the current one if it's an editor

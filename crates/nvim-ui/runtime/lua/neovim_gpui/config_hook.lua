@@ -205,33 +205,11 @@ vim.api.nvim_create_autocmd({
 -- Tell the GUI about the current buffer and modified tabs whenever they may
 -- have changed, at most once per event loop turn.
 local pending = false
--- A floating window (a picker's prompt, an entered hover) never names the
--- window title: the last non-floating window in the tab does. Remembered as
--- it's left, since entering a float may happen in the same turn.
-local function is_float(win)
-  return vim.api.nvim_win_get_config(win).relative ~= ""
-end
-local last_normal
-vim.api.nvim_create_autocmd("WinLeave", {
-  group = group,
-  callback = function()
-    local win = vim.api.nvim_get_current_win()
-    if not is_float(win) then last_normal = win end
-  end,
-})
+-- A floating or external window (a picker's prompt, an entered hover, a
+-- terminal in a dock) never names the window title: the tab's normal
+-- window does (see neovim_gpui.win).
 local function title_win()
-  local win = vim.api.nvim_get_current_win()
-  if not is_float(win) then return win end
-  local tab = vim.api.nvim_get_current_tabpage()
-  if last_normal and vim.api.nvim_win_is_valid(last_normal)
-    and vim.api.nvim_win_get_tabpage(last_normal) == tab then
-    return last_normal
-  end
-  -- Never left one here (a float from the start, or a new tab): the first.
-  for _, w in ipairs(vim.api.nvim_tabpage_list_wins(tab)) do
-    if not is_float(w) then return w end
-  end
-  return win
+  return gui.normal_win() or vim.api.nvim_get_current_win()
 end
 local function send_state()
   pending = false

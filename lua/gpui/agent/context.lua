@@ -66,7 +66,7 @@ end
 local function splits(tab)
   local out = {}
   for _, win in ipairs(vim.api.nvim_tabpage_list_wins(tab)) do
-    if vim.api.nvim_win_get_config(win).relative == "" then
+    if require("neovim_gpui").is_normal_win(win) then
       table.insert(out, win)
     end
   end

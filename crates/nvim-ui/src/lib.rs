@@ -251,6 +251,10 @@ pub const RUNTIME: &[(&str, &str)] = &[
         include_str!("../runtime/lua/neovim_gpui/wheel.lua"),
     ),
     (
+        "neovim_gpui.win",
+        include_str!("../runtime/lua/neovim_gpui/win.lua"),
+    ),
+    (
         "neovim_gpui.tabs",
         include_str!("../runtime/lua/neovim_gpui/tabs.lua"),
     ),
@@ -510,7 +514,8 @@ pub fn decode_view(params: &[Value]) -> Option<(Handle, i64, Option<i64>)> {
 
 /// What the GUI shows about the current buffer outside the grid: the window
 /// title, the "edited" marker, and modified markers in the tabline. While a
-/// floating window has focus, the buffer is the last non-floating window's.
+/// floating or external window has focus, the buffer is the tab's normal
+/// window's (`normal_win` in `neovim_gpui.win`).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct BufferState {
     /// Full path of the current buffer, or empty for an unnamed one.

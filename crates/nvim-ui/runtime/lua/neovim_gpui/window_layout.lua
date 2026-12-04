@@ -1,3 +1,5 @@
+-- Sent whole over RPC, so it can't require neovim_gpui.win: the test
+-- below is "not is_normal_win" written out. Keep the two the same.
 local layout, floats = {}, false
 for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
   local config = vim.api.nvim_win_get_config(win)

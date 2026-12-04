@@ -383,10 +383,7 @@ local function show_location(path, line, col, focus)
   if focus then
     return gui.open_location(path, line, col)
   end
-  local function is_split(win)
-    local cfg = api.nvim_win_get_config(win)
-    return cfg.relative == "" and not cfg.external
-  end
+  local is_split = gui.is_normal_win
   local win = api.nvim_get_current_win()
   if not is_split(win) then
     win = nil

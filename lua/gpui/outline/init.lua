@@ -84,11 +84,7 @@ local opened_by_buf = {}
 ---------------------------------------------------------------------------
 
 local function is_split(win)
-  if not win or not api.nvim_win_is_valid(win) then
-    return false
-  end
-  local cfg = api.nvim_win_get_config(win)
-  return cfg.relative == "" and not cfg.external
+  return require("neovim_gpui").is_normal_win(win)
 end
 
 local function wanted_buf(buf)
