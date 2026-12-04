@@ -275,6 +275,23 @@ impl Prestart {
     }
 }
 
+#[cfg(test)]
+impl Prestart {
+    /// A Neovim that never starts, for tests that play its part.
+    pub(crate) fn never(window: &Window, cx: &gpui::App) -> Self {
+        let (default_font, metrics) = default_metrics(&[], window.text_system());
+        Prestart {
+            default_font,
+            metrics,
+            fonts_fresh: true,
+            size: (80, 24),
+            attach: None,
+            first_window: FirstWindow::new(None, gpui::size(px(800.), px(600.))),
+            task: cx.background_executor().spawn(futures::future::pending()),
+        }
+    }
+}
+
 /// The editor font before Neovim sets 'guifont', and its metrics.
 fn default_metrics(
     installed: &[String],
@@ -3049,8 +3066,7 @@ mod title_tests {
     use nvim_ui::{Notification, STATE_NOTIFICATION, SpawnConfig};
     use rmpv::Value;
 
-    use super::{Editor, Prestart, default_metrics};
-    use crate::last_size::FirstWindow;
+    use super::{Editor, Prestart};
 
     struct TitleBar {
         editor: Entity<Editor>,
@@ -3090,18 +3106,7 @@ mod title_tests {
         let window = cx.add_window({
             let shown = shown.clone();
             move |window, cx| {
-                // A Neovim that never starts: the test plays its part.
-                let (default_font, metrics) = default_metrics(&[], window.text_system());
-                let viewport = size(px(800.), px(600.));
-                let prestart = Prestart {
-                    default_font,
-                    metrics,
-                    fonts_fresh: true,
-                    size: (80, 24),
-                    attach: None,
-                    first_window: FirstWindow::new(None, viewport),
-                    task: cx.background_executor().spawn(futures::future::pending()),
-                };
+                let prestart = Prestart::never(window, cx);
                 let config = SpawnConfig::default();
                 let editor = cx.new(|cx| {
                     let mut editor =
@@ -3145,9 +3150,8 @@ mod connect_tests {
     use nvim_ui::SpawnConfig;
     use rmpv::Value;
 
-    use super::{Editor, EditorEvent, Prestart, default_metrics};
+    use super::{Editor, EditorEvent, Prestart};
     use crate::host::Host;
-    use crate::last_size::FirstWindow;
     use crate::theme::Chrome;
 
     /// An editor and the host of its docks, wired as the workspace wires
@@ -3180,16 +3184,7 @@ mod connect_tests {
     fn going_back_after_a_failed_connect_keeps_the_docks(cx: &mut TestAppContext) {
         let window = cx.add_window(|window, cx| {
             // A Neovim that never starts: the test plays its part.
-            let (default_font, metrics) = default_metrics(&[], window.text_system());
-            let prestart = Prestart {
-                default_font,
-                metrics,
-                fonts_fresh: true,
-                size: (80, 24),
-                attach: None,
-                first_window: FirstWindow::new(None, size(px(800.), px(600.))),
-                task: cx.background_executor().spawn(futures::future::pending()),
-            };
+            let prestart = Prestart::never(window, cx);
             let editor = cx.new(|cx| {
                 Editor::new(
                     SpawnConfig::default(),

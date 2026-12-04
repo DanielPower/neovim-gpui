@@ -43,11 +43,27 @@ const GRIDS_RESENT_ON_ATTACH: Version = Version {
     patch: 0,
 };
 
-/// Add `UIEnter` and `UILeave` to `'eventignore'`, returning what it was,
-/// for [`Neovim::renew_window_grids`]' helper UI.
+/// Add `UIEnter` and `UILeave` to `'eventignore'` while
+/// [`Neovim::renew_window_grids`]' helper UI attaches and detaches. Returns
+/// what to pass [`RESTORE_UI_EVENTS_LUA`]: what it was and what it is now.
+/// In case nothing does (our connection dropped first), Neovim restores it
+/// itself after [`CONNECT_HELPER_TIMEOUT_MS`].
 const IGNORE_UI_EVENTS_LUA: &str = "local was = vim.o.eventignore \
     vim.opt.eventignore:append({ 'UIEnter', 'UILeave' }) \
-    return was";
+    local set = vim.o.eventignore \
+    vim.defer_fn(function() \
+      if vim.o.eventignore == set then vim.o.eventignore = was end \
+    end, ...) \
+    return { was, set }";
+
+/// Put `'eventignore'` back as [`IGNORE_UI_EVENTS_LUA`] found it, unless
+/// something else changed it since.
+const RESTORE_UI_EVENTS_LUA: &str = "local was, set = ... \
+    if vim.o.eventignore == set then vim.o.eventignore = was end";
+
+/// How long the helper UI may take before Neovim stops ignoring `UIEnter`
+/// and `UILeave` by itself (see [`IGNORE_UI_EVENTS_LUA`]).
+const CONNECT_HELPER_TIMEOUT_MS: u64 = 10_000;
 
 /// Shown after attaching to a Neovim older than [`GRIDS_RESENT_ON_ATTACH`]
 /// that another UI is attached to, which keeps
@@ -1007,7 +1023,23 @@ impl Neovim {
         if uis.as_u64() != Some(0) {
             return Ok(false);
         }
-        Self::renew_server_grids(addr, size).await.map(|()| true)
+        // The helper isn't the UI the user's config waits for: its attach
+        // and detach mustn't fire `UIEnter` and `UILeave`, or setup done on
+        // `UIEnter` runs twice for one `:connect` (#293). Neovim fires them
+        // inside `nvim_ui_attach` and `nvim_ui_detach`, so ignoring them
+        // until both have returned is enough. Set and put back from here,
+        // not the helper, so a helper that fails can't leave them ignored.
+        let ignored = self
+            .exec_lua(IGNORE_UI_EVENTS_LUA, vec![CONNECT_HELPER_TIMEOUT_MS.into()])
+            .await?;
+        let renewed = Self::renew_server_grids(addr, size).await;
+        let restore = match ignored {
+            Value::Array(values) => values,
+            other => vec![other],
+        };
+        let restored = self.exec_lua(RESTORE_UI_EVENTS_LUA, restore).await;
+        renewed?;
+        restored.map(|_| true)
     }
 
     #[cfg(unix)]
@@ -1023,26 +1055,12 @@ impl Neovim {
             ext_messages: false,
             ext_tabline: false,
         };
-        // The helper isn't the UI the user's config waits for: its attach
-        // and detach mustn't fire `UIEnter` and `UILeave`, or setup done on
-        // `UIEnter` runs twice for one `:connect` (#293). Neovim fires them
-        // inside `nvim_ui_attach` and `nvim_ui_detach`, so ignoring them
-        // until both have returned is enough.
-        let ignored = helper.exec_lua(IGNORE_UI_EVENTS_LUA, vec![]).await?;
-        let drawn = async {
-            helper.ui_attach(width, height, &plain).await?;
-            // Done drawing once this returns.
-            helper.command("redraw").await?;
-            helper.client.request("nvim_ui_detach", vec![]).await?;
-            Ok::<_, RpcError>(())
-        }
-        .await;
-        let restored = helper
-            .exec_lua("vim.o.eventignore = ...", vec![ignored])
-            .await;
+        helper.ui_attach(width, height, &plain).await?;
+        // Done drawing once this returns.
+        helper.command("redraw").await?;
+        helper.client.request("nvim_ui_detach", vec![]).await?;
         drop(notifications);
-        drawn?;
-        restored.map(drop)
+        Ok(())
     }
 
     #[cfg(not(unix))]
