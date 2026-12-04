@@ -34,7 +34,8 @@ use mode::{Cmdline, CtrlO, Pending, Stop, Want};
 
 /// What a dock asks of the window.
 pub enum DockEvent {
-    /// Escape: give the keyboard back to the editor.
+    /// Escape, or the dock closed with the keyboard in it: give the
+    /// keyboard back to the editor.
     FocusEditor,
     /// `:`: the keyboard to the editor, for the command line the dock
     /// asked Neovim to open. It comes back with
@@ -1466,7 +1467,19 @@ impl DockView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        cx.observe(&host, |_, _, cx| cx.notify()).detach();
+        cx.observe_in(&host, window, |this: &mut Self, host, window, cx| {
+            // However the dock closed (its shortcut, its title bar button,
+            // `:Gpui toggle`, `q`, a plugin's `widget:hide()`), the keyboard
+            // can't stay in it out of sight: the editor has it back. A dock
+            // without it leaves it where it is.
+            if !host.read(cx).layout.visible(this.side)
+                && this.focus_handle.contains_focused(window, cx)
+            {
+                cx.emit(DockEvent::FocusEditor);
+            }
+            cx.notify();
+        })
+        .detach();
         // A Neovim window in the dock changes when Neovim redraws, not on
         // every frame the editor draws (smooth scrolling the editor, its
         // cursor blinking).

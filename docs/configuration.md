@@ -128,8 +128,11 @@ as shapes, so borders and statuslines join up even with `'linespace'`.
   Ctrl+Tab/Ctrl+Shift+Tab, Ctrl+PageDown/PageUp) switch its tabs, Shift+F10
   opens the selected row's menu, `:` opens Neovim's command line and
   comes back to the panel after the command (unless the command moved
-  the keyboard or closed the dock), and `q` or Ctrl+W c closes the dock. `/`
-  types in the panel's main field (Search's query, Outline's filter). In
+  the keyboard or closed the dock), and `q` or Ctrl+W c closes the dock.
+  Whichever way a dock with the keyboard in it closes (also its toggle
+  shortcut, its title bar button, `:Gpui toggle` or `:Gpui close`), the
+  editor gets the keyboard back. `/` types in the panel's main field
+  (Search's query, Outline's filter). In
   a panel without one, `/` opens a find field at the bottom of the dock: typing selects
   the next row that has the text (smart-case, as `'smartcase'`; rows in
   closed folders aren't searched), Enter keeps it with the keyboard on the

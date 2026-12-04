@@ -220,6 +220,10 @@ These are Normal mode's keys (|neovim-gpui-panel-modes|).
 
 A panel that uses q, /, n, N or : itself keeps it.
 
+Whichever way a dock with the keyboard in it closes (CTRL-W c, q, its
+toggle shortcut or title bar button, |:Gpui| toggle or close), the editor
+gets the keyboard back.
+
 Modes in a dock                                     *neovim-gpui-panel-modes*
 
 A panel is in Normal or Insert mode, as a Neovim window is. The status
