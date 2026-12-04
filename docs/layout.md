@@ -84,8 +84,10 @@ shows where Neovim would show it, at the bottom left in Neovim's own words
 ("-- INSERT --" as a pill, "recording @q", `2d`, `/include  [2/89]`). With
 'cmdheight' 1 or more it's in Neovim's message row, which is otherwise
 empty. With 'cmdheight' 0 (the default in the app) there's no such row, so
-it's a small strip floating just above the bottom statusline, never over
-it, and it moves to the bottom right while the cursor is under it. Nothing shows there in Normal mode with no
+it's a small strip one row tall floating in the last row above the bottom
+statusline, never over it. While the cursor is on that row it moves to the
+bottom right of a row above, so it never hides the cursor or the line
+you're editing. Nothing shows there in Normal mode with no
 keys pending. Neovim's options still decide what's said: `noshowmode`
 hides the mode (but not "recording @q", as in a terminal), `noshowcmd`
 the pending keys, and `shortmess+=S` the search count. List the item to

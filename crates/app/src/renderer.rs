@@ -34,7 +34,7 @@ mod chrome;
 mod floats;
 mod hover;
 mod strips;
-pub use chrome::{MessageRows, corner_bottom, tab_names, tabline_height};
+pub use chrome::{MessageRows, corner_bottom, notices_bottom, tab_names, tabline_height};
 pub use hover::{Fonts, GridBox, box_at, grid_boxes, hover_metrics};
 pub use strips::Strips;
 
@@ -443,6 +443,10 @@ pub struct Frame {
     /// editor's origin, or `None` without one: the plugins' notifications
     /// stay above it (see [`corner_bottom`]).
     pub statusline_top: Option<Pixels>,
+    /// Where the message line is drawn (see [`Builder::message_line`]),
+    /// `None` when it isn't: Neovim's toasts and the plugins'
+    /// notifications stack above it where they would cover it.
+    pub message_line: Option<Bounds<Pixels>>,
 }
 
 enum Item {
@@ -812,9 +816,6 @@ struct Builder<'a> {
     message_rows: MessageRows,
     /// See [`Layout::message_line`].
     message_line: crate::status::MessageLine,
-    /// The room the message line takes at the bottom right, when it moved
-    /// there off the cursor, for the toasts to stack above.
-    message_line_room: Pixels,
     /// While drawing a blended float (see [`blend`]): its place in `boxes`,
     /// above the grids it's mixed with.
     blend_below: Option<usize>,
@@ -898,6 +899,7 @@ pub fn build_frame(
             cmdline_below: false,
             mouse_menu_at,
             statusline_top: None,
+            message_line: None,
         },
         offset,
         cols: cols as usize,
@@ -906,7 +908,6 @@ pub fn build_frame(
         messages_inset: layout.messages_inset,
         message_rows: layout.message_rows.clone(),
         message_line: layout.message_line.clone(),
-        message_line_room: px(0.),
         blend_below: None,
     };
     if layout.tabline_height > px(0.) {
@@ -1026,6 +1027,7 @@ pub fn build_grid_frame(
             cmdline_below: false,
             mouse_menu_at: None,
             statusline_top: None,
+            message_line: None,
         },
         offset: point(px(0.), px(0.)),
         cols: grid.width,
@@ -1034,7 +1036,6 @@ pub fn build_grid_frame(
         messages_inset: layout.messages_inset,
         message_rows: layout.message_rows.clone(),
         message_line: layout.message_line.clone(),
-        message_line_room: px(0.),
         blend_below: None,
     };
     let origin = point(px(0.), px(0.));

@@ -353,6 +353,9 @@ pub struct Editor {
     /// The top of the statusline under the windows in the last frame (see
     /// [`crate::renderer::Frame::statusline_top`]).
     statusline_top: Option<Pixels>,
+    /// Where the message line was drawn in the last frame (see
+    /// [`crate::renderer::Frame::message_line`]).
+    message_line: Option<Bounds<Pixels>>,
     /// The grid sizes asked of Neovim, resizes in flight and the hold on
     /// the last frame while Neovim lays its windows out again.
     sizing: Sizing,
@@ -536,6 +539,7 @@ impl Editor {
             hover_metrics: Vec::new(),
             grid_boxes: Vec::new(),
             statusline_top: None,
+            message_line: None,
             sizing: Sizing::new(started.as_ref().map_or(initial_size, |(size, ..)| *size)),
             strips: Strips::none(),
             last_frame: None,
@@ -1749,13 +1753,13 @@ impl Editor {
     }
 
     /// How far up from the editor's bottom the plugins' notifications
-    /// start: above the statusline under the windows, like the toasts.
+    /// start: above the statusline under the windows, like the toasts, and
+    /// above the message line where they would cover it.
     pub fn notices_bottom(&self) -> Pixels {
-        let height = self
-            .bounds
-            .get()
-            .map_or(self.initial_area.height, |b| b.size.height);
-        height - crate::renderer::corner_bottom(height, self.statusline_top)
+        let area = self.bounds.get().map_or(self.initial_area, |b| b.size);
+        let corner = crate::renderer::corner_bottom(area.height, self.statusline_top);
+        let inset = self.messages.inset().get();
+        area.height - crate::renderer::notices_bottom(corner, area.width, inset, self.message_line)
     }
 
     /// Which message line pieces the layout has no item for, shared with
@@ -2445,11 +2449,15 @@ impl Render for Editor {
         // say, bringing back windows it hid), draw once more so the strips
         // follow, rather than waiting for the next redraw from Neovim.
         // The same for the plugins' notifications, which stay above the
-        // statusline.
-        if self.grid_boxes != frame.grid_boxes || self.statusline_top != frame.statusline_top {
+        // statusline and the message line.
+        if self.grid_boxes != frame.grid_boxes
+            || self.statusline_top != frame.statusline_top
+            || self.message_line != frame.message_line
+        {
             cx.on_next_frame(window, |_, _, cx| cx.notify());
         }
         self.statusline_top = frame.statusline_top;
+        self.message_line = frame.message_line;
         self.grid_boxes = std::mem::take(&mut frame.grid_boxes);
         let frame = Rc::new(frame);
         self.last_frame = Some(frame.clone());
