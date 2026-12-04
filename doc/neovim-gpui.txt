@@ -342,6 +342,8 @@ The one exception: while the Agent panel asks for permission, Alt-A
 allows and Alt-R rejects from its prompt too. The window's own keys work
 everywhere: your mappings to `<Plug>(gpui-toggle-*)`, `<Plug>(gpui-focus-*)`
 and the terminal's toggle key (CTRL-`), and the OS's shortcuts (Cmd-Q).
+In a panel, the first key of one like <Leader>e waits up to 'timeoutlen'
+for the rest, as in Neovim, and goes to the panel if it doesn't come.
 
 In a context menu                                     *neovim-gpui-menu-keys*
 

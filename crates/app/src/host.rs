@@ -115,6 +115,8 @@ pub struct Host {
     /// Keys mapped to the docks' and widgets' commands, by action
     /// (`toggle-left`, `focus-file-tree`): see `Op::Shortcuts`.
     pub shortcuts: HashMap<String, String>,
+    /// 'timeoutlen', or `None` with 'notimeout': see `Op::Shortcuts`.
+    pub timeoutlen: Option<u64>,
     editor: WeakEntity<Editor>,
     /// Widgets last reported visible to Lua.
     visible: HashSet<String>,
@@ -165,6 +167,7 @@ impl Host {
             collapsed: HashMap::new(),
             menu_reply: None,
             shortcuts: HashMap::new(),
+            timeoutlen: Some(1000),
             notices: Vec::new(),
             notice_seq: 0,
             notice_shown: HashMap::new(),
@@ -382,7 +385,10 @@ impl Host {
                         }
                     }
                 }
-                Op::Shortcuts(keys) => self.shortcuts = keys,
+                Op::Shortcuts { keys, timeoutlen } => {
+                    self.shortcuts = keys;
+                    self.timeoutlen = timeoutlen;
+                }
                 Op::Picker(spec) => cx.emit(HostEvent::Picker(spec)),
                 Op::NewWindow { cwd, reuse } => cx.emit(HostEvent::NewWindow(cwd, reuse)),
                 Op::OpenFolder => cx.emit(HostEvent::OpenFolder),

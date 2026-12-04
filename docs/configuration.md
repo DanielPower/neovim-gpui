@@ -161,6 +161,10 @@ as shapes, so borders and statuslines join up even with `'linespace'`.
   ```lua
   vim.keymap.set("n", "<leader>e", "<Plug>(gpui-focus-file-tree)")
   ```
+
+  They work from a panel too. There, as in Neovim, the first key of one
+  like `<leader>e` waits up to 'timeoutlen' for the rest, and goes to the
+  panel if it doesn't come.
 - The wheel scrolls a window smoothly, unless you've mapped it: a mapping
   of `<ScrollWheelDown>`, `<C-ScrollWheelUp>` and so on (any direction,
   with any of Ctrl, Shift, Alt and Cmd) in the current mode, the buffer's

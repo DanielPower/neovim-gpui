@@ -2233,3 +2233,42 @@ fn reopening_a_closed_panel_by_its_command_reports_focus_again(cx: &mut TestAppC
         p.lua_true(&format!("not {widget}.focused and not {marked}"))
     });
 }
+
+/// A mapping of more than one key to the app's keys (`<leader>e`, the
+/// example in docs/configuration.md) runs from a panel as from the editor
+/// (#335). The first key waits for the rest; a key that doesn't go on with
+/// it lets the held key through to the panel.
+#[gpui::test]
+fn leader_mappings_run_from_a_panel(cx: &mut TestAppContext) {
+    let Some(mut p) = start(cx, "leader") else {
+        return;
+    };
+    p.lua(
+        r#"vim.g.mapleader = " "
+        vim.keymap.set("n", "<leader>e", "<Plug>(gpui-focus-outline)")
+        require('neovim_gpui')._shortcuts_changed()"#,
+    );
+    p.wait("the shortcuts", |p| {
+        let host = p.host.clone();
+        p.cx.read(|cx| host.read(cx).shortcuts.contains_key("focus-outline"))
+    });
+    p.focus_panel("search");
+    p.keys("space e");
+    p.wait("<leader>e", |p| p.active() == "outline");
+
+    // Space and a key the mapping doesn't go on with: both reach the panel
+    // (`gt` here, after the held Space).
+    p.keys("space g t");
+    assert_eq!(p.active(), "registers", "gt after a Space that led nowhere");
+
+    // Space alone goes to the panel once 'timeoutlen' is up.
+    p.keys("space");
+    let dock = p.dock.clone();
+    let held = |p: &mut Panels| p.cx.read(|cx| dock.read(cx).held.len());
+    assert_eq!(held(&mut p), 1, "Space waits for the rest of <leader>e");
+    p.cx.executor().advance_clock(Duration::from_millis(1100));
+    p.pump();
+    assert_eq!(held(&mut p), 0, "and goes on after 'timeoutlen'");
+    p.keys("g t");
+    assert_eq!(p.active(), "agent", "the panel's keys as before");
+}

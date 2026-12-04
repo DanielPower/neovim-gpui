@@ -1078,6 +1078,77 @@ impl DockView {
         true
     }
 
+    /// A key pressed in Normal mode, which may be part of one of the user's
+    /// keys for the app's docks and panels that's more than one key long
+    /// (`<Leader>e`): as in Vim, its first keys wait for the rest, for up to
+    /// 'timeoutlen', and go to the panel if the rest doesn't come.
+    pub(super) fn press_mapped(
+        &mut self,
+        lhs: &str,
+        k: Option<&gpui::Keystroke>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // The second key of the dock's own two-key commands, and the one
+        // key after Ctrl+O, are the panel's.
+        if self.pending != Pending::None || self.ctrl_o.is_some() {
+            self.press(lhs, k, window, cx);
+            return;
+        }
+        self.held_timer = None;
+        let mut keys = std::mem::take(&mut self.held);
+        keys.push(lhs.to_string());
+        match shortcut_match(&keys, self.host.read(cx).shortcuts.values()) {
+            ShortcutMatch::Prefix => {
+                self.held = keys;
+                self.hold_timer(window, cx);
+                return;
+            }
+            ShortcutMatch::Whole if keys.len() > 1 => {
+                let lhs = keys.concat();
+                self.host
+                    .update(cx, |h, cx| h.call("_shortcut", vec![lhs.into()], cx));
+                return;
+            }
+            _ => {}
+        }
+        if keys.len() == 1 {
+            self.press(lhs, k, window, cx);
+            return;
+        }
+        // Keys that led nowhere: the first goes to the panel, and the rest
+        // may start a mapping again, as in Vim.
+        let first = keys.remove(0);
+        self.press(&first, None, window, cx);
+        let last = keys.pop();
+        for key in keys {
+            self.press_mapped(&key, None, window, cx);
+        }
+        if let Some(last) = last {
+            self.press_mapped(&last, k, window, cx);
+        }
+    }
+
+    /// Let the held keys go to the panel after 'timeoutlen'.
+    fn hold_timer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ms) = self.host.read(cx).timeoutlen else {
+            return;
+        };
+        self.held_timer = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(ms))
+                .await;
+            this.update_in(cx, |this, window, cx| {
+                this.held_timer = None;
+                for key in std::mem::take(&mut this.held) {
+                    this.press(&key, None, window, cx);
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
     /// A key the user mapped to one of the app's docks or panels
     /// (`<Plug>(gpui-toggle-left)`, `<Plug>(gpui-focus-search)`): it runs
     /// from a panel as from the editor. Returns whether `lhs` is one.
@@ -1089,6 +1160,53 @@ impl DockView {
         self.host
             .update(cx, |h, cx| h.call("_shortcut", vec![lhs.into()], cx));
         true
+    }
+}
+
+/// How keys typed so far go with the user's keys for the app's docks and
+/// panels.
+#[derive(Debug, PartialEq)]
+pub(super) enum ShortcutMatch {
+    /// The start of one of them, longer than the keys so far.
+    Prefix,
+    /// One of them, and the start of none longer.
+    Whole,
+    None,
+}
+
+/// How `keys`, one key each (`<Space>`, `e`), go with `shortcuts`, each a
+/// whole mapping's keys as `keytrans()` writes them (`<Space>e`). Matching
+/// the text is enough: a key is one character or a whole `<...>` name, and
+/// `<` alone is `<lt>`, so a key never matches half of a name.
+pub(super) fn shortcut_match<'a>(
+    keys: &[String],
+    shortcuts: impl IntoIterator<Item = &'a String>,
+) -> ShortcutMatch {
+    let mut whole = false;
+    for shortcut in shortcuts {
+        let mut rest = shortcut.as_str();
+        let starts = keys
+            .iter()
+            .all(|key| match rest.strip_prefix(key.as_str()) {
+                Some(after) => {
+                    rest = after;
+                    true
+                }
+                None => false,
+            });
+        if !starts {
+            continue;
+        }
+        if rest.is_empty() {
+            whole = true;
+        } else {
+            return ShortcutMatch::Prefix;
+        }
+    }
+    if whole {
+        ShortcutMatch::Whole
+    } else {
+        ShortcutMatch::None
     }
 }
 
@@ -1434,5 +1552,27 @@ mod tests {
         assert!(element_at(&tree, "root.0.5").is_none());
         assert!(element_at(&tree, "root.0.1.0").is_none());
         assert!(element_at(&tree, "other.0").is_none());
+    }
+
+    #[test]
+    fn keys_so_far_against_the_users_shortcuts() {
+        let shortcuts: Vec<String> = ["<Space>e", "<D-b>", "\\tb", "<Space>"]
+            .map(String::from)
+            .to_vec();
+        let m = |keys: &[&str]| {
+            let keys: Vec<String> = keys.iter().map(|k| k.to_string()).collect();
+            shortcut_match(&keys, &shortcuts)
+        };
+        // <Space> is a shortcut too, but waits for <Space>e, as in Vim.
+        assert_eq!(m(&["<Space>"]), ShortcutMatch::Prefix);
+        assert_eq!(m(&["<Space>", "e"]), ShortcutMatch::Whole);
+        assert_eq!(m(&["<Space>", "x"]), ShortcutMatch::None);
+        assert_eq!(m(&["<D-b>"]), ShortcutMatch::Whole);
+        assert_eq!(m(&["\\"]), ShortcutMatch::Prefix);
+        assert_eq!(m(&["\\", "t"]), ShortcutMatch::Prefix);
+        assert_eq!(m(&["\\", "t", "b"]), ShortcutMatch::Whole);
+        assert_eq!(m(&["e"]), ShortcutMatch::None);
+        // `<` is `<lt>`, never half of `<Space>`.
+        assert_eq!(m(&["<lt>"]), ShortcutMatch::None);
     }
 }

@@ -1589,7 +1589,12 @@ local function send_shortcuts()
       end
     end
   end
-  M._send({ op = "shortcuts", keys = next(keys) and keys or vim.empty_dict() })
+  M._send({
+    op = "shortcuts",
+    keys = next(keys) and keys or vim.empty_dict(),
+    -- How long a panel waits for the rest of a key like <Leader>e.
+    timeoutlen = vim.o.timeout and vim.o.timeoutlen or nil,
+  })
 end
 
 --- Mappings may have changed: tell the GUI the docks' and widgets' keys
@@ -1601,8 +1606,16 @@ function M._shortcuts_changed()
   end
 end
 
+local shortcuts_group = vim.api.nvim_create_augroup("neovim_gpui.shortcuts", { clear = true })
 vim.api.nvim_create_autocmd({ "SourcePost", "FocusGained" }, {
-  group = vim.api.nvim_create_augroup("neovim_gpui.shortcuts", { clear = true }),
+  group = shortcuts_group,
+  callback = function()
+    M._shortcuts_changed()
+  end,
+})
+vim.api.nvim_create_autocmd("OptionSet", {
+  group = shortcuts_group,
+  pattern = { "timeout", "timeoutlen" },
   callback = function()
     M._shortcuts_changed()
   end,
