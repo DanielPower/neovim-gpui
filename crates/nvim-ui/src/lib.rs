@@ -450,7 +450,9 @@ pub const SESSION_NOTIFICATION: &str = "neovim_gpui.session_loaded";
 /// (`pum_show_popupmenu()`). Neovim's menu grid shows only as many as fit
 /// on the screen and never scrolls, nor does Neovim answer requests while
 /// its menu waits, so this is how the GUI learns the rest (#253). See
-/// [`ui::UiState::mouse_menu`].
+/// [`ui::UiState::mouse_menu`]. The list is empty when it can't be sure
+/// to match the menu (`neovim_gpui/popup_menu.lua`): a `MenuPopup`
+/// handler added since may still change it, or it has a submenu.
 pub const POPUP_MENU_NOTIFICATION: &str = "neovim_gpui.popup_menu";
 
 /// The config hook, run with its arguments as `...` before the user's config

@@ -414,12 +414,7 @@ local function on_enter()
   -- entries its grid has no room for (it never scrolls, and answers no
   -- request while it waits). Added after the config's own MenuPopup
   -- autocmds, which may enable and disable entries, so it runs after them.
-  vim.api.nvim_create_autocmd("MenuPopup", {
-    group = group,
-    callback = function(args)
-      vim.rpcnotify(chan, popup_menu_method, require("neovim_gpui.popup_menu").entries(args.match))
-    end,
-  })
+  require("neovim_gpui.popup_menu").setup(chan, popup_menu_method, group)
   wait_for_extensions(plan.off)
 end
 -- A session loaded while Neovim starts (`-S`, or `source Session.vim` at

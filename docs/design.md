@@ -463,7 +463,9 @@ the frame (`renderer/floats.rs`):
   is only as tall as the screen allows and never scrolls, so a
   `MenuPopup` autocmd sends the GUI all the `PopUp` menu's entries as
   Neovim is about to show it, and the menu lists them all; one past the
-  grid is picked by moving Neovim's selection to it with keys (#253). A
+  grid is picked by moving Neovim's selection to it with keys (#253).
+  When the list might not match (a `MenuPopup` handler added after ours,
+  a submenu), none is sent and the menu shows the grid's rows alone. A
   click off the menu closes it and goes no further, except a right click,
   which opens it again there; letting go of the right button on an entry
   picks it, as in Neovim.

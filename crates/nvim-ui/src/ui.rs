@@ -363,7 +363,11 @@ const MENU_WIN: Handle = Handle(-1);
 /// its `entries` (see [`crate::POPUP_MENU_NOTIFICATION`]), or none if
 /// they aren't the menu on the grid (`:popup` showed another menu): the
 /// rows must start them, separators in the same places and each row
-/// showing its entry's name, or its start when Neovim cut it short.
+/// showing its entry's name, or its start when Neovim cut it short (a
+/// narrow screen ends the row with `>` or `…`, so the row less its last
+/// character must start the name). A cut name lines up with any entry it
+/// starts; that only matters if another menu's rows match the `PopUp`
+/// menu's at every row, separators included.
 fn menu_rest(rows: &[Option<String>], entries: &[String]) -> Vec<Option<String>> {
     let shows = |row: &Option<String>, entry: &String| match row {
         None => entry.is_empty(),
@@ -410,10 +414,19 @@ impl MouseMenu {
     /// The input that picks entry `index` when it's past the grid's rows,
     /// where no click reaches: sent after a mouse move onto the grid's
     /// first row, which puts Neovim's selection on entry 0, a key down for
-    /// each entry after it up to `index` (Neovim's menu skips separators,
-    /// as `items` has them) and Enter. The keypad's keys, which Neovim's
-    /// menu reads as Down and Enter, so that a mapping of `<Down>` or
-    /// `<CR>` (which the menu's keys go through) doesn't get in the way.
+    /// each entry after it up to `index` and Enter.
+    ///
+    /// The count matches what Neovim's menu stops on: Down skips
+    /// separators, which `items` has where Neovim has them, and Neovim
+    /// leaves disabled entries out of its menu, as `items` does. Entry 0
+    /// may be a separator: the move selects it anyway (by row, unchecked),
+    /// and the first Down goes on to the entry after it.
+    ///
+    /// The keys go through mappings, as Neovim's menu reads them with
+    /// `vgetc()`. They're the keypad's, which the menu reads as Down and
+    /// Enter, so that a mapping of `<Down>` or `<CR>` doesn't get in the
+    /// way. A mapping of `<kDown>` or `<kEnter>` itself would; there's no
+    /// key the menu reads as Down that can't be mapped.
     pub fn pick_keys(&self, index: usize) -> String {
         let downs = self
             .items
@@ -1255,16 +1268,25 @@ impl UiState {
         self.popup_menu_entries = entries;
     }
 
-    /// The mouse menu Neovim is showing, if any (see [`MouseMenu`]).
-    pub fn mouse_menu(&self) -> Option<MouseMenu> {
+    /// The grid of the mouse menu Neovim is showing, if any: whether one
+    /// is open, without reading its entries as [`UiState::mouse_menu`] does.
+    pub fn mouse_menu_grid(&self) -> Option<GridId> {
         // Without `ext_popupmenu`, the completion menu is such a grid too.
         if self.ext_popupmenu_disabled {
             return None;
         }
-        let (&grid, _) = self
-            .placements
+        self.placements
             .iter()
-            .find(|(_, p)| matches!(p, Placement::Float { win, .. } if *win == MENU_WIN))?;
+            .find(|(grid, p)| {
+                matches!(p, Placement::Float { win, .. } if *win == MENU_WIN)
+                    && self.grids.contains_key(grid)
+            })
+            .map(|(&grid, _)| grid)
+    }
+
+    /// The mouse menu Neovim is showing, if any (see [`MouseMenu`]).
+    pub fn mouse_menu(&self) -> Option<MouseMenu> {
+        let grid = self.mouse_menu_grid()?;
         let g = self.grids.get(&grid)?;
         let mut items: Vec<_> = (0..g.height)
             .map(|r| {

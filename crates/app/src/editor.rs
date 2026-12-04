@@ -1417,7 +1417,7 @@ impl Editor {
         // The right press that opened the mouse menu ends on the menu, not
         // in Neovim, which would take the pointer's cell for its own
         // drawing of the menu.
-        if self.session.ui.mouse_menu().is_some() {
+        if self.session.ui.mouse_menu_grid().is_some() {
             self.drag = None;
             return;
         }
@@ -1516,7 +1516,7 @@ impl Editor {
         let Some(drag) = self.take_held(event.button) else {
             return;
         };
-        if self.session.ui.mouse_menu().is_some() {
+        if self.session.ui.mouse_menu_grid().is_some() {
             return;
         }
         cx.notify();
