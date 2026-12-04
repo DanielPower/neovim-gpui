@@ -155,6 +155,9 @@ panels. Check again on |UIEnter|: >lua
       })
     end
 <
+For now the panels come back only on the first |:connect|: after the window
+detaches, connecting again shows no docks, even though `layout()` runs.
+
 |:connect| takes the path of a Unix socket (`nvim --listen /tmp/nvim.sock`),
 not a `host:port`.
 
