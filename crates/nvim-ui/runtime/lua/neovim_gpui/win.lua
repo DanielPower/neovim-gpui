@@ -21,12 +21,24 @@ end
 -- window being left was the last normal one entered; remembering it as
 -- it's left covers entering a float in the same turn.
 local last = {}
+local group = vim.api.nvim_create_augroup("neovim_gpui.win", { clear = true })
 vim.api.nvim_create_autocmd("WinLeave", {
-  group = vim.api.nvim_create_augroup("neovim_gpui.win", { clear = true }),
+  group = group,
   callback = function()
     local win = vim.api.nvim_get_current_win()
     if M.is_normal_win(win) then
       last[vim.api.nvim_win_get_tabpage(win)] = win
+    end
+  end,
+})
+-- TabClosed names the tab by number, not handle: drop every closed one.
+vim.api.nvim_create_autocmd("TabClosed", {
+  group = group,
+  callback = function()
+    for tab in pairs(last) do
+      if not vim.api.nvim_tabpage_is_valid(tab) then
+        last[tab] = nil
+      end
     end
   end,
 })

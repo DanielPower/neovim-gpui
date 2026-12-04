@@ -383,17 +383,7 @@ local function show_location(path, line, col, focus)
   if focus then
     return gui.open_location(path, line, col)
   end
-  local is_split = gui.is_normal_win
-  local win = api.nvim_get_current_win()
-  if not is_split(win) then
-    win = nil
-    for _, w in ipairs(api.nvim_tabpage_list_wins(0)) do
-      if is_split(w) then
-        win = w
-        break
-      end
-    end
-  end
+  local win = gui.normal_win()
   if not win then
     return
   end
