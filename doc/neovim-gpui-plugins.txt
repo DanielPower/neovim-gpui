@@ -54,6 +54,9 @@ takes (j, k, <CR>, <Esc>, CTRL-W, /, n, q, ...) are in
 |neovim-gpui-dock-keys|. A button's tooltip shows its key too. The keys
 below work in Normal mode: while you type in a panel's field (Insert mode)
 keys type, and <Esc> or CTRL-O {key} runs them (|neovim-gpui-panel-modes|).
+A row's keys (Dismiss, Paste) work only with Normal mode on the rows, and
+on a field the letter keys are Vim's: there only the CTRL, ALT and
+function keys below press their buttons.
 Right-click a row, or press Shift-F10, for its menu.
 
                                                 *neovim-gpui-shared-options*
@@ -182,16 +185,19 @@ Claude Code (through `claude-agent-acp`) or Gemini CLI.
 All of them but switch and review then show the panel with the keyboard.
 
 Keys ~
+While you type in the prompt (Insert mode):
   <CR>          Send the prompt
   <S-CR>        A new line in the prompt
-  <Esc>         From the prompt, Normal mode; again, back to the editor
-  j, k          In Normal mode, from message to message and onto the
-                prompt (|neovim-gpui-panel-modes|)
+  <Esc>         Normal mode on the prompt; again, back to the editor
+  ALT-A, ALT-R  Allow or reject, while the agent asks permission (Option
+                on macOS)
+
+In Normal mode (|neovim-gpui-panel-modes|):
+  j, k          From message to message and onto the prompt
+  i, a          Type in the prompt again
   CTRL-N        New thread
   CTRL-T        All threads
-  ALT-A, ALT-R  Allow or reject, while the agent asks permission (Option
-                on macOS). These two work while you type in the prompt
-                too.
+  ALT-A, ALT-R  Allow or reject, as while you type
 
 Options ~
   agents        { ["Claude Code"] = { cmd = { "claude-agent-acp" } },
@@ -449,7 +455,8 @@ Keys ~
   R             Replace all
   <F5>          Search again
   W             Collapse all, or expand all
-  CTRL-L        Clear the search
+  CTRL-L        Clear the search. In Normal mode: <Esc> first, or
+                CTRL-O CTRL-L, while you type
 
 Options ~
   rg                "rg"    The ripgrep executable,
@@ -490,7 +497,9 @@ Keys ~
   X             Clear the register
   m             Edit as keys or as text
   u             Revert to what's in the register
-  CTRL-S        Write back to the register
+  CTRL-S        Write back to the register. In Normal mode: <Esc>
+                first, or CTRL-O CTRL-S, while you type (<CR> in the
+                field writes it back too)
   R             Read the registers again
 
 Options ~

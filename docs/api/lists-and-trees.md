@@ -312,8 +312,9 @@ gui.tree({
 ```
 
 A row action is an icon button: give it an `icon`, and a `label`, which is
-its tooltip. Its `key` acts on the selected row while the widget has focus
-(and shows in the tooltip), after the widget's own `keys`. Keep row actions
+its tooltip. Its `key` acts on the selected row in the dock's Normal mode,
+only while the keyboard is on the rows (and shows in the tooltip), after
+the widget's own `keys`. Keep row actions
 to two or three, and put the rest in the menu. Because the actions are on
 the element and items only name them, items stay plain data, and showing a
 run in progress is a `busy` field:

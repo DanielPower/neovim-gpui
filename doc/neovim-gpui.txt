@@ -196,11 +196,14 @@ These are Normal mode's keys (|neovim-gpui-panel-modes|).
                          the stop above or below.
   /                      Insert mode in the panel's main field (Search's
                          query, Outline's filter), its text selected.
-                         In a panel without one:
+                         In a panel without one, from any stop:
                          Find a row in the list: typing selects the next
                          row with the text (smart-case, as 'smartcase'),
-                         <CR> keeps it, <Esc> goes back. <CR> with the
-                         field empty finds the last text again.
+                         <CR> keeps it, with Normal mode on the rows at
+                         that row, and <Esc> goes back to the row and
+                         the stop you started from. <CR> with the field
+                         empty finds the last text again. After CTRL-O /
+                         either goes back to Insert mode in the field.
   n, N                   The next or previous match after a find, or
                          "{panel}: No match: {text}" when no row has it.
   ?                      The keys the dock takes now, the panel's first.
@@ -238,7 +241,14 @@ Normal mode is on one of the panel's stops, and j and k go from each to
 the next, top to bottom: its fields, its toggles, checkboxes and selects
 (Search's Match case, Whole word and Regex), its lists, and the Agent
 panel's messages. Plain buttons (Replace all, Refresh) aren't stops: use
-their keys.
+their keys. <Tab> and <S-Tab> go from stop to stop as j and k do, but on
+the rows <Tab> goes to the panel's next list, when it has more than one.
+
+A list's row actions (Search's x and r, Registers' p) act on the selected
+row only while Normal mode is on the rows. On a field, a key that types a
+character is Vim's, so a button's letter key (Search's R, Registers' X)
+doesn't press it there; its CTRL, ALT and function keys (CTRL-S, ALT-C,
+<F5>) do. A panel's own keys work from every stop.
 
 In Normal mode on a field:
 
@@ -246,20 +256,22 @@ In Normal mode on a field:
   a, A                   Insert mode at the end.
   I                      Insert mode at the start.
   cc, S                  Clear the field, Insert mode.
+  cw, ce, cb, c0, c^, c$ Change the text to the motion, Insert mode, as
+                         in Vim. Any other key after c cancels it.
   h, l, w, b, e, 0, ^, $ Move the cursor, as in Vim.
-  j, k                   The next or previous stop. With none, scroll
-                         what the panel shows.
+  j, k, <Tab>, <S-Tab>   The next or previous stop. With none, j and k
+                         scroll what the panel shows.
   <Esc>                  Back to the editor.
 
 In Normal mode on a toggle, checkbox or select (it has the accent edge):
 
   <CR>, <Space>          Press the toggle, tick the checkbox, pick the
                          next choice, or open a dropdown's menu.
-  j, k                   The next or previous stop.
+  j, k, <Tab>, <S-Tab>   The next or previous stop.
 
 In Normal mode on an Agent panel message (it has the selected row's look):
 
-  j, k                   The next or previous message; j from the last
+  j, k, <Tab>, <S-Tab>   The next or previous message; j from the last
                          goes to the prompt.
   CTRL-D, CTRL-U, gg, G  Scroll the thread.
   <CR>                   Open or shut a "Thinking" section.

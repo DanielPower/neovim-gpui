@@ -1802,7 +1802,7 @@ impl DockView {
 
     /// What a key the widget declares does: one of its own `keys` (to
     /// Lua's `_key`), or a button's, select's or row action's `key` (its
-    /// handler and argument).
+    /// handler and argument), where Normal mode is ([`mode::keys_on`]).
     fn key_target(&self, lhs: &str, cx: &App) -> Option<KeyTarget> {
         let host = self.host.read(cx);
         let widget = host.layout.active(self.side)?;
@@ -1810,8 +1810,9 @@ impl DockView {
         if w.spec.keys.iter().any(|key| key == lhs) {
             return Some(KeyTarget::Widget(widget.to_string()));
         }
+        let on = mode::keys_on(&self.stop(cx), lhs);
         let keyboard = self.state.borrow().keyboard_list().map(|l| l.model);
-        element_key(w.tree.as_ref()?, lhs, host, keyboard)
+        element_key(w.tree.as_ref()?, lhs, host, keyboard, on)
             .map(|(handler, args)| KeyTarget::Handler(handler, args))
     }
 
@@ -2101,17 +2102,18 @@ impl DockView {
             press: Some(press.unwrap_or(key).to_string()),
         };
         let mut entries = Vec::new();
+        let stop = self.stop(cx);
         let widget = host.layout.active(self.side);
         if let Some(w) = widget.and_then(|id| host.widgets.get(id)) {
             for (lhs, desc) in &w.spec.key_descs {
                 entries.push(entry(desc, lhs, None));
             }
             // Buttons', selects' and the keyboard list's row actions' keys,
-            // named by their tooltips.
+            // named by their tooltips: those that act where Normal mode is.
             let keyboard = state.keyboard_list().map(|l| l.model);
             let mut seen: Vec<String> = entries.iter().filter_map(|e| e.key.clone()).collect();
             let mut add = |label: Option<String>, key: &str| {
-                if seen.iter().any(|k| k == key) {
+                if seen.iter().any(|k| k == key) || !mode::keys_on(&stop, key).controls {
                     return;
                 }
                 seen.push(key.to_string());
@@ -2139,7 +2141,7 @@ impl DockView {
                     } => add(tooltip.clone(), k),
                     Element::List {
                         model, row_actions, ..
-                    } if keyboard.is_none_or(|m| m == *model) => {
+                    } if stop == Stop::Rows && keyboard.is_none_or(|m| m == *model) => {
                         for a in row_actions {
                             if let Some(k) = &a.key {
                                 add(Some(spans_text(&a.label)).filter(|t| !t.is_empty()), k);
@@ -2152,28 +2154,15 @@ impl DockView {
         }
         // Then the dock's own: a field's in Normal mode, a toggle's, an
         // entry's, or the rows'.
-        let stop = self.stop(cx);
         let off_rows = !matches!(stop, Stop::Rows);
         match &stop {
-            Stop::Field(name) => {
+            Stop::Field(_) => {
                 entries.push(entry("Insert mode", "i", None));
                 entries.push(entry("Insert at the end", "a", None));
                 entries.push(entry("Insert at the start", "I", None));
                 entries.push(entry("Clear and insert", "cc", Some("S")));
+                entries.push(entry("Change to a motion", "cw/ce/cb/c0/c$", Some("c")));
                 entries.push(entry("Move in the text", "h/l w/b/e 0/$", Some("l")));
-                // Insert mode's way out to the next stop, in a one-line
-                // field; picked here, it's j.
-                let one_line = state
-                    .inputs
-                    .get(name)
-                    .is_some_and(|f| !f.read(cx).multiline);
-                if one_line {
-                    entries.push(entry(
-                        "From Insert mode: next/previous stop",
-                        "<Tab>/<S-Tab>",
-                        Some("j"),
-                    ));
-                }
             }
             Stop::Control(_) => {
                 entries.push(entry("Toggle or choose", "<CR>/<Space>", Some("<CR>")));
@@ -2194,10 +2183,24 @@ impl DockView {
         }
         if off_rows {
             entries.push(entry("Next/previous stop", "j/k", Some("j")));
+            // From Insert mode too, in a one-line field.
+            let typing_too = matches!(&stop, Stop::Field(name) if state
+                .inputs
+                .get(name)
+                .is_some_and(|f| !f.read(cx).multiline));
+            let label = if typing_too {
+                "Next/previous stop, from Insert mode too"
+            } else {
+                "Next/previous stop"
+            };
+            entries.push(entry(label, "<Tab>/<S-Tab>", Some("<Tab>")));
         }
         let main = self.main_field.is_some() && !self.takes_key("/", cx);
         if main {
             entries.push(entry("Type in the main field", "/", None));
+        } else if state.keyboard_list().is_some() && !self.takes_key("/", cx) {
+            // `/` finds a row from every stop.
+            entries.push(entry("Find", "/", None));
         }
         if let Some(list) = state.keyboard_list().filter(|_| !off_rows) {
             entries.push(entry("Move down", "j", None));
@@ -2212,9 +2215,6 @@ impl DockView {
             }
             if state.lists.len() > 1 {
                 entries.push(entry("Next list", "<Tab>", None));
-            }
-            if !main && !self.takes_key("/", cx) {
-                entries.push(entry("Find", "/", None));
             }
             if self.find.last.is_some() && !self.takes_key("n", cx) {
                 entries.push(entry("Next/previous match", "n/N", Some("n")));
@@ -2611,12 +2611,14 @@ fn action_applies(action: &MenuItem, item: &gui_model::model::Item) -> bool {
 
 /// The handler (and its argument) for a key a widget's button or select
 /// declared with `key`, or a list's row action on its selected row (in the
-/// keyboard's list, `keyboard`, when there's more than one).
+/// keyboard's list, `keyboard`, when there's more than one), as far as
+/// `on` lets them act.
 fn element_key(
     tree: &Element,
     lhs: &str,
     host: &Host,
     keyboard: Option<u64>,
+    on: mode::KeysOn,
 ) -> Option<(HandlerId, Value)> {
     let mut found = None;
     tree.visit(&mut |el| {
@@ -2629,10 +2631,13 @@ fn element_key(
                 on_click: Some(h),
                 disabled: false,
                 ..
-            } if k == lhs => found = Some((*h, via("key"))),
+            } if on.controls && k == lhs => found = Some((*h, via("key"))),
             Element::List {
                 model, row_actions, ..
-            } if !row_actions.is_empty() && keyboard.is_none_or(|k| k == *model) => {
+            } if on.row_actions
+                && !row_actions.is_empty()
+                && keyboard.is_none_or(|k| k == *model) =>
+            {
                 let Some(selected) = host.selection.get(model) else {
                     return;
                 };
@@ -2653,7 +2658,7 @@ fn element_key(
                 disabled: false,
                 checked,
                 ..
-            } if k == lhs => found = Some((*h, Value::Boolean(!checked))),
+            } if on.controls && k == lhs => found = Some((*h, Value::Boolean(!checked))),
             Element::Select {
                 key: Some(k),
                 on_change: Some(h),
@@ -2661,7 +2666,7 @@ fn element_key(
                 items,
                 value,
                 ..
-            } if k == lhs && !items.is_empty() => {
+            } if on.controls && k == lhs && !items.is_empty() => {
                 let at = value
                     .as_ref()
                     .and_then(|v| items.iter().position(|c| &c.value == v));

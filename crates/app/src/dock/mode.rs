@@ -5,9 +5,11 @@
 //! Normal mode is on a stop: a field, a list's rows, a toggle, checkbox or
 //! select, or an entry of a scrolling column (the Agent panel's messages).
 //! Esc in a field goes to Normal mode on that field; `i`, `a`, `I`, `A`,
-//! `cc`, `S` or Enter there go back to Insert; Enter or Space on a toggle
-//! presses it; j/k move between the stops in tree order; `/` goes to the
-//! main field (the `autofocus` one) in Insert mode. In Insert mode only Vim's Insert-mode keys act, Ctrl+O runs
+//! `cc`, `S`, `c` and a motion or Enter there go back to Insert; Enter or
+//! Space on a toggle presses it; j/k (and Tab, Shift+Tab off the rows) move
+//! between the stops in tree order; `/` goes to the main field (the
+//! `autofocus` one) in Insert mode. Row actions act only on the rows, and
+//! on a field a typed character is Vim's, not a button's. In Insert mode only Vim's Insert-mode keys act, Ctrl+O runs
 //! one Normal-mode key, Tab and Shift+Tab in a one-line field go to Normal
 //! mode on the next or previous stop, and buttons that show their key (`show_key`, the
 //! Agent panel's Alt+A and Alt+R) still work.
@@ -114,8 +116,12 @@ pub(super) enum FieldAction {
     Insert(Option<bool>),
     /// Clear the field, then Insert mode.
     ClearInsert,
-    /// The `c` of `cc`: wait for the next key.
+    /// The `c` of `cc` or `cw`: wait for the next key.
     WaitC,
+    /// `c` and a motion (`cw`, `c$`): change that text, then Insert mode.
+    Change,
+    /// Any other key after `c`: nothing.
+    Cancel,
     /// To the next (`true`) or previous stop.
     Step(bool),
     /// A motion in the text, or not the field's key.
@@ -124,6 +130,13 @@ pub(super) enum FieldAction {
 
 /// What a key does in Normal mode on a field, after `pending`.
 pub(super) fn field_action(lhs: &str, pending: Pending) -> FieldAction {
+    if pending == Pending::C {
+        return match lhs {
+            "c" => FieldAction::ClearInsert,
+            "w" | "e" | "b" | "0" | "^" | "$" => FieldAction::Change,
+            _ => FieldAction::Cancel,
+        };
+    }
     if let Some(down) = step_key(lhs) {
         return FieldAction::Step(down);
     }
@@ -132,10 +145,35 @@ pub(super) fn field_action(lhs: &str, pending: Pending) -> FieldAction {
         "a" | "A" => FieldAction::Insert(Some(true)),
         "I" => FieldAction::Insert(Some(false)),
         "S" => FieldAction::ClearInsert,
-        "c" if pending == Pending::C => FieldAction::ClearInsert,
         "c" => FieldAction::WaitC,
         _ => FieldAction::Motion,
     }
+}
+
+/// Which of the keys a widget's elements declare act on a stop.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct KeysOn {
+    /// A button's, select's or checkbox's `key`.
+    pub controls: bool,
+    /// A list's row action's `key`, on the selected row.
+    pub row_actions: bool,
+}
+
+/// Which declared keys `lhs` may be on `stop`: row actions only on the
+/// rows; on a field, a typed character is Vim's (an edit or a motion), so
+/// only a chord or a function key (Alt+C, CTRL-S, F5) is a button's. The
+/// widget's own `keys` act on every stop.
+pub(super) fn keys_on(stop: &Stop, lhs: &str) -> KeysOn {
+    KeysOn {
+        controls: !(matches!(stop, Stop::Field(_)) && typed_char(lhs)),
+        row_actions: *stop == Stop::Rows,
+    }
+}
+
+/// Whether a key types a character (`x`, `R`, `@`, `<lt>`), with no
+/// modifier but Shift.
+fn typed_char(lhs: &str) -> bool {
+    lhs == "<lt>" || lhs.chars().count() == 1
 }
 
 /// What a key does in Normal mode on a toggle, checkbox or select
@@ -169,11 +207,11 @@ pub(super) fn tab_step(lhs: &str) -> Option<bool> {
     }
 }
 
-/// j and k (and the arrows): down (`true`) or up.
+/// j and k (and the arrows, and Tab and Shift+Tab): down (`true`) or up.
 fn step_key(lhs: &str) -> Option<bool> {
     match lhs {
-        "j" | "<Down>" => Some(true),
-        "k" | "<Up>" => Some(false),
+        "j" | "<Down>" | "<Tab>" => Some(true),
+        "k" | "<Up>" | "<S-Tab>" => Some(false),
         _ => None,
     }
 }
@@ -546,6 +584,11 @@ impl DockView {
                 self.pending = Pending::C;
                 true
             }
+            FieldAction::Change => {
+                field.update(cx, |f, cx| f.change(lhs, cx));
+                self.enter_insert(name, None, window, cx)
+            }
+            FieldAction::Cancel => true,
             // To the stop below or above; with none, they scroll what the
             // widget shows (the Agent panel's thread, when it's empty).
             FieldAction::Step(down) => {
@@ -804,16 +847,29 @@ impl DockView {
     /// is on or the main field, unless the key took the keyboard away or
     /// is waiting for another key.
     pub(super) fn end_ctrl_o(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.pending != Pending::None || self.state.borrow().menu.is_some() {
+        // The find field `/` opened ends it once it closes
+        // ([`Self::end_find`]).
+        if self.pending != Pending::None || self.state.borrow().menu.is_some() || self.find_open() {
             return;
         }
         let Some(from) = self.ctrl_o.take() else {
             return;
         };
-        if !self.focus_handle.is_focused(window) || self.find_open() {
+        if !self.focus_handle.is_focused(window) {
             return;
         }
         self.back_to_insert(from, window, cx);
+    }
+
+    /// The find field closed, with the keyboard back in the dock: after
+    /// Ctrl+O `/`, back to Insert mode in the field; else Normal mode on the
+    /// rows if it found a row (`found`), or on the stop `/` was pressed on.
+    pub(super) fn end_find(&mut self, found: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(from) = self.ctrl_o.take() {
+            self.back_to_insert(from, window, cx);
+        } else if found {
+            self.set_stop(Stop::Rows, cx);
+        }
     }
 
     /// After Ctrl+O: Insert mode in the field Normal mode is on, or the
@@ -1089,6 +1145,44 @@ mod tests {
         assert_eq!(field_action("c", Pending::C), ClearInsert, "cc");
         // `gc` isn't `cc`.
         assert_eq!(field_action("c", Pending::G), WaitC);
+        // `c` and a motion changes that text; any other key cancels it.
+        for lhs in ["w", "e", "b", "0", "^", "$"] {
+            assert_eq!(field_action(lhs, Pending::C), Change, "c{lhs}");
+        }
+        for lhs in ["x", "j", "<Tab>", "i", "<Esc>", "R"] {
+            assert_eq!(field_action(lhs, Pending::C), Cancel, "c{lhs}");
+        }
+        // Tab and Shift+Tab go to the next or previous stop, as j and k.
+        assert_eq!(field_action("<Tab>", Pending::None), Step(true));
+        assert_eq!(field_action("<S-Tab>", Pending::None), Step(false));
+    }
+
+    #[test]
+    fn row_actions_on_the_rows_and_typed_characters_on_a_field() {
+        let field = Stop::Field("w\u{1f}q".into());
+        let toggle = Stop::Control("root.0.1".into());
+        let entry = Stop::Entry("root.1.0".into());
+        let on = |controls, row_actions| KeysOn {
+            controls,
+            row_actions,
+        };
+        // On the rows, all of them.
+        for lhs in ["x", "R", "<C-s>", "<M-c>"] {
+            assert_eq!(keys_on(&Stop::Rows, lhs), on(true, true), "{lhs}");
+        }
+        // On a field, a typed character is Vim's; chords and function keys
+        // still press buttons. Row actions never act there.
+        for lhs in ["x", "r", "R", "X", "@", "p", "<lt>"] {
+            assert_eq!(keys_on(&field, lhs), on(false, false), "{lhs}");
+        }
+        for lhs in ["<C-s>", "<M-c>", "<F5>", "<C-l>"] {
+            assert_eq!(keys_on(&field, lhs), on(true, false), "{lhs}");
+        }
+        // On a toggle or an entry, buttons' keys but not row actions.
+        for stop in [&toggle, &entry] {
+            assert_eq!(keys_on(stop, "R"), on(true, false), "{stop:?}");
+            assert_eq!(keys_on(stop, "<C-s>"), on(true, false), "{stop:?}");
+        }
     }
 
     #[test]
@@ -1097,6 +1191,8 @@ mod tests {
         for (lhs, want) in [
             ("<CR>", Activate),
             ("<Space>", Activate),
+            ("<Tab>", Step(true)),
+            ("<S-Tab>", Step(false)),
             ("j", Step(true)),
             ("<Down>", Step(true)),
             ("k", Step(false)),

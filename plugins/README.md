@@ -217,7 +217,9 @@ and regex (`Alt+r`), and fields for files to include and exclude; Up and
 Down in a field bring back earlier searches. Enter opens a match and
 `j`/`k` preview each. With a replacement, rows show the
 old text struck through beside the new (`$1`, `${name}` for groups); `r`
-replaces a line or file, `R` everything, `x` dismisses a row. Replacing
+replaces a line or file, `R` everything, `x` dismisses a row (with the
+keyboard on the rows, in Normal mode). Ctrl+L clears the search in Normal
+mode: Esc first, or Ctrl+O Ctrl+L while you type. Replacing
 goes through buffers, so `u` undoes it in an open file. A line that
 changed since the search is skipped, and so is an open file whose copy
 on disk changed after it was read (saving the buffer would undo that
@@ -238,7 +240,8 @@ blockwise. Run plays it (a count of times); Run on lines (the list
 button, `L`) plays it on each line of a selection or range.
 
 Keys: `p`/`P` paste, `@` run, `L` run on lines, `y` copy, `X` clear, `R`
-refresh. `:Registers` focuses it.
+refresh, Ctrl+S write back. They work in Normal mode; Ctrl+S on the field
+too: press Esc first, or Ctrl+O Ctrl+S while you type. `:Registers` focuses it.
 
 ## Undo history
 
