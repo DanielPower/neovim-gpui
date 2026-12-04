@@ -419,4 +419,47 @@ mod tests {
         let t = squeeze(trim(&[chunk("  84,1          12% ")]));
         assert_eq!(styled_plain(&t), "84,1  12%");
     }
+
+    /// The Lua runtime's list of built-in items (`BUILTIN_ITEMS` in
+    /// options.lua), which the "Did you mean ...?" warning and
+    /// :checkhealth check a bar's ids against, is [`BUILTIN`] plus the items
+    /// the runtime's own Lua makes with `status_item` (#326). Those two
+    /// aren't drawn by Rust, but a user's layout names them as it names
+    /// built-in items, and `progress` is only made once there's progress
+    /// to show, so the list must have them.
+    #[test]
+    fn the_lua_runtimes_builtin_items_are_these_and_its_own() {
+        let runtime = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../nvim-ui/runtime/lua/neovim_gpui/"
+        );
+        let read = |file: &str| std::fs::read_to_string(format!("{runtime}{file}")).expect(file);
+        // The items the runtime's Lua makes, and the code that makes each.
+        let made_in_lua = [
+            ("progress", "progress.lua", "local ITEM = \"progress\""),
+            ("project", "init.lua", "M.status_item({ id = \"project\" })"),
+        ];
+        for (id, file, code) in made_in_lua {
+            assert!(read(file).contains(code), "{file} makes the {id} item");
+        }
+        let options = read("options.lua");
+        let list = options
+            .split_once("M.BUILTIN_ITEMS = {")
+            .and_then(|(_, rest)| rest.split_once('}'))
+            .expect("options.lua has M.BUILTIN_ITEMS")
+            .0;
+        let mut lua: Vec<&str> = list
+            .split(',')
+            .map(|id| id.trim().trim_matches('"'))
+            .filter(|id| !id.is_empty())
+            .collect();
+        let mut expected: Vec<&str> = BUILTIN
+            .iter()
+            .copied()
+            .chain(made_in_lua.iter().map(|(id, ..)| *id))
+            .collect();
+        lua.sort_unstable();
+        expected.sort_unstable();
+        assert_eq!(lua, expected, "options.lua's BUILTIN_ITEMS");
+    }
 }
