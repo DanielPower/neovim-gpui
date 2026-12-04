@@ -2117,7 +2117,10 @@ fn plain_connect_keeps_an_embedded_neovim_with_unsaved_changes() {
     let home = block_on(nvim.server_address()).expect("its server");
     let pid = pid_of(&nvim);
     let (back, rx2, message) = connect_from_ours(&nvim, &rx, &home, "connect").expect("it stays");
-    assert!(message.contains("unsaved changes ([No Name])"), "{message}");
+    assert!(
+        message.contains("unsaved changes or running jobs ([No Name])"),
+        "{message}"
+    );
     assert!(message.contains(":connect!"), "{message}");
 
     // Back to it, as the app goes back after a failed `:connect`.
@@ -2206,6 +2209,54 @@ fn plain_connect_leaves_a_neovim_with_nothing_unsaved() {
     assert!(process_alive(pid), "plain `:connect` leaves it running");
     // The app lets go of it, which stops it.
     drop(nvim);
+    assert!(ends(pid), "left running");
+}
+
+/// #356: a terminal whose job still runs counts as unsaved, as for `:qa`
+/// (E947): a plain `:connect` from the window's own Neovim stays there,
+/// with no modified file, and the job keeps running. Once the job has
+/// finished, it doesn't hold `:connect` back.
+#[cfg(target_os = "linux")]
+#[test]
+fn plain_connect_keeps_a_neovim_with_a_running_terminal_job() {
+    let Some((nvim, rx)) = spawn() else { return };
+    block_on(nvim.ui_attach(60, 15, &UiOptions::default())).expect("ui_attach");
+    nvim.send_input(":terminal sleep 600<CR>").unwrap();
+    drain(&rx, &mut nvim_ui::ui::UiState::new(), &mut Vec::new(), 300);
+    let job = block_on(nvim.exec_lua("return vim.b.terminal_job_pid", vec![]))
+        .unwrap()
+        .as_u64()
+        .expect("the terminal's job");
+    let term = block_on(nvim.exec_lua("return vim.api.nvim_get_current_buf()", vec![])).unwrap();
+    assert!(process_alive(job));
+    let home = block_on(nvim.server_address()).expect("its server");
+    let pid = pid_of(&nvim);
+    let (back, rx2, message) = connect_from_ours(&nvim, &rx, &home, "connect").expect("it stays");
+    assert!(
+        message.contains("running jobs (terminal (sleep 600))"),
+        "{message}"
+    );
+    back.take_over(&nvim);
+    drop(nvim);
+    let version = block_on(back.get_api_info()).unwrap().version;
+    block_on(back.ui_attach_shared(60, 15, &UiOptions::default(), version)).expect("attach");
+    drain(&rx2, &mut nvim_ui::ui::UiState::new(), &mut Vec::new(), 200);
+    assert_eq!(pid_of(&back), pid, "the same Neovim");
+    assert!(process_alive(job), "the job keeps running");
+
+    // A job that has finished leaves nothing to lose.
+    block_on(back.exec_lua(
+        "vim.cmd('terminal true') vim.fn.jobwait({ vim.bo.channel }, 2000)",
+        vec![],
+    ))
+    .unwrap();
+    let stop =
+        "local chan = vim.bo[...].channel vim.fn.jobstop(chan) vim.fn.jobwait({ chan }, 2000)";
+    block_on(back.exec_lua(stop, vec![term])).unwrap();
+    assert!(ends(job), "the job stops");
+    assert!(connect_from_ours(&back, &rx2, &home, "connect").is_none());
+    assert!(process_alive(pid), "plain `:connect` leaves it running");
+    drop(back);
     assert!(ends(pid), "left running");
 }
 

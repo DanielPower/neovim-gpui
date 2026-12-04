@@ -207,8 +207,9 @@ const UNSAVED_BUFFERS_LUA: &str = include_str!("../runtime/lua/neovim_gpui/unsav
 /// Why a plain `:connect` to `addr` stays with the Neovim it came from, or
 /// `None` if it goes ahead (#350). Neovim has already detached us, but the
 /// app stops a Neovim it owns (embedded, or the one `:restart` started)
-/// when it lets go of it, so leaving one with `unsaved` changes would lose
-/// them. Call only for a Neovim the app owns: a server we only connected to
+/// when it lets go of it, so leaving one would lose what's `unsaved`: the
+/// changed files and the terminals whose job still runs (#356), by name.
+/// Call only for a Neovim the app owns: a server we only connected to
 /// keeps running. `unsaved` is `None` once that Neovim is exiting
 /// (`:connect!` stops it), and then nothing stays.
 pub fn connect_refusal(addr: &str, unsaved: Option<&[String]>) -> Option<String> {
@@ -220,8 +221,8 @@ pub fn connect_refusal(addr: &str, unsaved: Option<&[String]>) -> Option<String>
     }
     Some(format!(
         "Not connecting to {addr}: leaving would stop this Neovim, which has \
-         unsaved changes ({names}). Write them (:wall), or use :connect! to \
-         stop it anyway."
+         unsaved changes or running jobs ({names}). Write or stop them, or \
+         use :connect! to stop it anyway."
     ))
 }
 
@@ -918,8 +919,8 @@ impl Neovim {
         Some((home, rx, message))
     }
 
-    /// The buffers `:qall` wouldn't abandon (modified, and written to a
-    /// file), by name, for [`connect_refusal`]. `None` once the Neovim is
+    /// What `:qall` wouldn't abandon (modified buffers written to a file, and
+    /// terminals whose job still runs), by name, for [`connect_refusal`]. `None` once the Neovim is
     /// exiting, as after `:connect!`.
     pub async fn unsaved_buffers(&self) -> Result<Option<Vec<String>>, RpcError> {
         let names = self.exec_lua(UNSAVED_BUFFERS_LUA, vec![]).await?;
@@ -1506,6 +1507,8 @@ mod tests {
             why.contains("(a.txt)") && why.contains(":connect!"),
             "{why}"
         );
+        let why = connect_refusal("/s", Some(&names(&["terminal (bash)"]))).unwrap();
+        assert!(why.contains("running jobs (terminal (bash))"), "{why}");
         let why = connect_refusal("/s", Some(&names(&["a", "b", "c", "d", "e"]))).unwrap();
         assert!(why.contains("(a, b, c and 2 more)"), "{why}");
     }
