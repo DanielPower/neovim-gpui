@@ -882,8 +882,9 @@ impl DockView {
 
     /// After Ctrl+O: Insert mode in the field Normal mode is on, or, when
     /// the key left the fields, the field Ctrl+O left (the main field if
-    /// it's gone or another panel is showing). In the field Ctrl+O left, at the end of the line if
-    /// Insert mode was there and the key didn't move the cursor.
+    /// it's gone or another panel is showing). In the field Ctrl+O left,
+    /// at the end of the line if Insert mode was there and the key didn't
+    /// move the cursor.
     fn back_to_insert(&mut self, from: CtrlO, window: &mut Window, cx: &mut Context<Self>) {
         let field = match self.stop(cx) {
             Stop::Field(name) => Some(name),
