@@ -908,13 +908,8 @@ pub fn build_frame(
         b.tabline(layout.tabline_height, layout.mouse);
     }
     let cell = size(metrics.cell_width, metrics.cell_height);
-    let blended: Vec<bool> = b
-        .boxes
-        .iter()
-        .map(|gb| blend::blends(ui, gb.grid, &ui.grids[&gb.grid]))
-        .collect();
     let frames = if layout.float_frames {
-        let list = floats::floats(ui, &b.boxes, &blended);
+        let list = floats::floats(ui, &b.boxes);
         floats::plan(&list, cell, ui.cursor.as_ref().map(|c| c.grid))
     } else {
         floats::Frames::default()
@@ -924,7 +919,7 @@ pub fn build_frame(
     for (index, gb) in b.boxes.clone().into_iter().enumerate() {
         let grid_id = gb.grid;
         let grid = &ui.grids[&grid_id];
-        b.blend_below = blended[index].then_some(index);
+        b.blend_below = gb.blended.then_some(index);
         let origin = gb.origin;
         // Windows come first; the rest float over them and the strips.
         if above.is_none()

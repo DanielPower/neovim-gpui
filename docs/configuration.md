@@ -32,7 +32,7 @@ end
 | `tabs_close` | | a buffer whose last tab closes is deleted; `"hide"` keeps it loaded instead. Deleting asks first about unsaved changes, and about a terminal with something running in it ("Stop python3?"); an idle shell or an exited job closes without asking |
 | `picker` | `true` | `vim.ui.select()` and `vim.ui.input()` as a quick pick at the top of the window |
 | `hover` | `{ font_scale = 0.85 }` | the font size of hover docs, signature help and completion docs; `false` for full size |
-| `floats` | `true` | draw floating windows on cards (not a float with 'winblend', which shows what's under it); `false` draws them as Neovim does |
+| `floats` | `true` | draw floating windows on cards; `false` draws them as Neovim does. A float with 'winblend' above 0 gets no card, since it shows what's under it: a config that sets a small 'winblend' everywhere (`vim.o.winblend = 10`, or Telescope's or nvim-cmp's `winblend`) loses every card, and 'winblend' 0 keeps them |
 | `default_mappings` | `true` | the Cmd shortcuts below, added only for keys you haven't mapped |
 | `ui_font` | the bundled Inter | the proportional font for the chrome (docks, tabs, status bar, popups) |
 | `ui_font_size` | `13` | in pixels |

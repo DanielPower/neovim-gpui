@@ -375,12 +375,10 @@ pub(super) fn dividers(card: &Card, tol: Pixels) -> Vec<(Point<Pixels>, Point<Pi
 
 /// The floats to frame, in draw order, with the pixel rectangles their
 /// cells are drawn in (smaller for a hover float, see [`super::hover`]).
-/// `blended` says which of `boxes` blend (see [`super::blend::blends`]).
-pub(super) fn floats<'a>(ui: &'a UiState, boxes: &[GridBox], blended: &[bool]) -> Vec<Float<'a>> {
+pub(super) fn floats<'a>(ui: &'a UiState, boxes: &[GridBox]) -> Vec<Float<'a>> {
     boxes
         .iter()
-        .zip(blended)
-        .filter_map(|(gb, &blended)| {
+        .filter_map(|gb| {
             let Some(Placement::Float { zindex, .. }) = ui.placements.get(&gb.grid) else {
                 return None;
             };
@@ -390,7 +388,7 @@ pub(super) fn floats<'a>(ui: &'a UiState, boxes: &[GridBox], blended: &[bool]) -
                 zindex: *zindex,
                 bounds: Bounds::new(gb.origin, gb.cells_size()),
                 data,
-                blended,
+                blended: gb.blended,
             })
         })
         .collect()
