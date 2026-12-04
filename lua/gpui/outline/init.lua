@@ -1367,12 +1367,8 @@ function M.setup(opts)
         M.refresh(true)
       end, desc = "Ask for the symbols again" },
       ["/"] = { function()
-        vim.ui.input({ prompt = "Filter symbols", default = state.filter }, function(text)
-          if text then
-            M.set_filter(text)
-          end
-        end)
-      end, desc = "Filter symbols" },
+        widget:focus_input("filter")
+      end, desc = "Go to the filter field" },
       W = { function()
         M.collapse_all()
       end, desc = "Collapse all" },

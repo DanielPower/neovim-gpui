@@ -2619,9 +2619,11 @@ impl Render for DockView {
             .as_ref()
             .and_then(|name| self.state.borrow().inputs.get(name).cloned());
         if let Some(field) = wanted {
-            // widget:focus_input(key), now that the field is drawn.
+            // widget:focus_input(key), now that the field is drawn, with
+            // its text selected so typing replaces it.
             self.want_field = None;
             self.in_list = false;
+            field.update(cx, |f, cx| f.select_all(cx));
             let handle = field.read(cx).focus_handle.clone();
             handle.focus(window, cx);
         } else if (lost || (self.focus_handle.is_focused(window) && !self.in_list))

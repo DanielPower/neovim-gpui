@@ -2281,6 +2281,11 @@ fn the_agent_client_reads_messages_split_across_pieces() {
 }
 
 #[test]
+fn the_agent_panels_filters_keep_their_text_on_enter() {
+    run_spec("plugins/test/agent/filters_spec.lua");
+}
+
+#[test]
 fn the_git_explorer_passes_its_own_tests() {
     run_spec("plugins/test/git-explorer/git_explorer_spec.lua");
 }

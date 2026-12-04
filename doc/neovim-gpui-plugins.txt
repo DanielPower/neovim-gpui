@@ -380,7 +380,7 @@ none, from Treesitter. Type in the field at the top to filter (fuzzy).
 :Outline refresh        Ask for the symbols again.
 
 Keys ~
-  /             Filter symbols
+  /             Go to the filter field
   F             Follow the cursor
   s             Sort by name
   W             Collapse all
