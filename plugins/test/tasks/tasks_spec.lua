@@ -521,6 +521,17 @@ t:key(ID, "r")
 wait_done("user:missing")
 check(state.runs["user:missing"].error, "couldn't start")
 check(t:log(state.runs["user:missing"].log)[2]:match("^Couldn't start no%-such%-program%-xyz"), "says so", t:log(state.runs["user:missing"].log))
+do
+  local mr = state.runs["user:missing"]
+  eq({ mr.code, mr.duration, mr.signal, mr.job, mr.progress, mr.stopped }, { -1, 0, nil, nil, nil, false }, "a run that couldn't start")
+  eq(#mr.items, 0, "no problems")
+  eq(#t:log(mr.log), 2, "just the command and the error, no end line", t:log(mr.log))
+  local tip = list:get("user:missing").tooltip
+  check(tip:match("\nCouldn't start: [^\n]*$"), "its status", tip)
+  local b = list:get("user:missing").badge
+  eq(b[#b].icon, "circle-x", "a failed badge")
+  check(b[#b].tooltip:match("^Couldn't start: "), "that says why", b[#b].tooltip)
+end
 
 t:select(list, "user:greet")
 t:key(ID, "r")
@@ -825,6 +836,78 @@ do
   eq(fed, { "out", "src/lib.rs:2:1: error: err" })
   eq(at_exit, { "\n", "\n" }, "each stream's line ended at exit")
   eq(#fr.items, 1, "the stderr line parsed alone", fr.items)
+
+  -- Each run starts afresh: nothing of the last one's ending carries over,
+  -- whether it finished, couldn't start or was stopped.
+  local opts
+  local function start()
+    gui.run = function(_, o)
+      opts = o
+      return {
+        stop = function()
+          return true
+        end,
+      }
+    end
+    vim.cmd("Tasks run user:pieces")
+    gui.run = run
+    return state.runs["user:pieces"]
+  end
+  local function fields(x)
+    return {
+      running = x.running,
+      finished = x.finished,
+      stopped = x.stopped,
+      error = x.error,
+      code = x.code,
+      signal = x.signal,
+      job = x.job ~= nil,
+      items = #x.items,
+    }
+  end
+  local fresh = { running = true, finished = false, stopped = false, job = true, items = 0 }
+  local function check_fresh(x, what)
+    eq(fields(x), fresh, what)
+    check(x.duration == nil, what .. ": no duration", x.duration)
+    check(next(x.bufs) == nil, what .. ": no line buffers")
+    local l = t:log(x.log)
+    check(#l == 1 and l[1]:match("^%$ "), what .. ": just the command", l)
+  end
+
+  -- A run that finished with a problem, then one that couldn't start.
+  fr = start()
+  opts.on_output("src/lib.rs:2:1: error: one\n", "stdout")
+  opts.on_exit({ code = 1 })
+  eq(fields(fr), { running = false, finished = true, stopped = false, code = 1, job = false, items = 1 }, "finished")
+  local same = fr
+  fr = start()
+  eq(rawequal(fr, same), true, "the task keeps its record")
+  check_fresh(fr, "after a finished run")
+  opts.on_exit({ error = "Couldn't start pieces: ENOENT: no such file" })
+  eq(fields(fr), { running = false, finished = true, stopped = false, error = "ENOENT: no such file", code = -1, job = false, items = 0 }, "couldn't start")
+  eq(fr.duration, 0, "took no time")
+  eq(#t:log(fr.log), 2, "the command and the error", t:log(fr.log))
+  check(t:log(fr.log)[2]:match("^Couldn't start pieces"), "the error shown", t:log(fr.log))
+
+  -- After a run that couldn't start.
+  fr = start()
+  check_fresh(fr, "after a run that couldn't start")
+  opts.on_output("src/lib.rs:3:1: warning: two\n", "stderr")
+  opts.on_exit({ code = 0 })
+  eq(fields(fr), { running = false, finished = true, stopped = false, code = 0, job = false, items = 1 }, "then finished")
+  check(type(fr.duration) == "number", "with a duration")
+
+  -- Stopped (killed by a signal), then run again.
+  fr = start()
+  check_fresh(fr, "after a run with a warning")
+  vim.cmd("Tasks stop user:pieces")
+  check(fr.stopped and fr.running, "stopping")
+  opts.on_exit({ code = 143, signal = 15, stopped = true })
+  eq(fields(fr), { running = false, finished = true, stopped = true, code = 143, signal = 15, job = false, items = 0 }, "stopped")
+  fr = start()
+  check_fresh(fr, "after a stopped run")
+  opts.on_exit({ code = 0 })
+  eq(fields(fr), { running = false, finished = true, stopped = false, code = 0, job = false, items = 0 }, "a run after a stop")
 end
 
 -- Many problems: output only marks them changed, and they're sorted at

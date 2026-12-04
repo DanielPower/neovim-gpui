@@ -583,6 +583,54 @@ local function on_output(r, data, stream)
   show_out(r)
 end
 
+-- What a task's record keeps from one run to the next; start replaces the
+-- rest with new_run's fields. The record itself stays (the panel's log view
+-- holds its log, and run() can hold the record across an arguments prompt).
+-- notice: the last run's notification, replaced by the next one's.
+-- restart: a run asked for while this one stops (taken by finish).
+local KEEP = { log = true, notice = true, restart = true }
+
+-- A run's fields as it starts. Ones it doesn't set yet (job, progress,
+-- error, code, signal, duration, in_terminal) are nil.
+local function new_run(task, args)
+  return {
+    id = task.id,
+    args = args,
+    items = {},
+    items_stale = false,
+    parser = parse.new(task.cwd),
+    -- Per-stream line buffers (stream_buf), and what a chunk shows.
+    bufs = {},
+    out = {},
+    running = true,
+    finished = false,
+    stopped = false,
+    started = now(),
+  }
+end
+
+local function reset_run(r, fresh)
+  for k in pairs(r) do
+    if not KEEP[k] then
+      r[k] = nil
+    end
+  end
+  for k, v in pairs(fresh) do
+    r[k] = v
+  end
+end
+
+-- A run has ended, whether it ran (finish) or couldn't start (start).
+-- fields: code, signal, duration, error, and items (the problems to list;
+-- leaves the list as it is when absent).
+local function end_run(r, fields)
+  r.running, r.finished, r.job, r.progress = false, true, nil, nil
+  r.code, r.signal, r.duration, r.error = fields.code, fields.signal, fields.duration, fields.error
+  if fields.items then
+    r.items, r.items_stale = fields.items, false
+  end
+end
+
 local function finish(r, code, signal)
   for _, buf in pairs(r.bufs) do
     if buf:pending() then
@@ -590,15 +638,8 @@ local function finish(r, code, signal)
       show_out(r)
     end
   end
-  r.running = false
-  r.job = nil
-  r.finished = true
-  r.code = code
-  r.signal = signal
-  r.duration = now() - r.started
-  r.items, r.items_stale = r.parser:list(), false
-  -- The job ended its progress item.
-  r.progress = nil
+  -- end_run clears progress: the job ended its progress item.
+  end_run(r, { code = code, signal = signal, duration = now() - r.started, items = r.parser:list() })
   local e, w = counts(r)
   local tail = r.stopped and "Stopped" or status_word(r)
   append(r, "\n\27[2m" .. tail .. "\27[0m\n")
@@ -664,17 +705,9 @@ start = function(task, args)
   if r.running then
     return
   end
-  r.id = task.id
-  r.args = args
   r.log.cwd = task.cwd
   r.log:clear()
-  r.items, r.items_stale = {}, false
-  r.parser = parse.new(task.cwd)
-  r.bufs, r.out = {}, {}
-  r.running, r.finished, r.stopped, r.error = true, false, false, nil
-  r.in_terminal = nil
-  r.code, r.signal, r.duration = nil, nil, nil
-  r.started = now()
+  reset_run(r, new_run(task, args))
   state.last = task.id
   publish_now()
   local cmd = with_args(task, args)
@@ -693,10 +726,11 @@ start = function(task, args)
         return
       end
       if res.error then
-        r.error = res.error:gsub("^Couldn't start [^:]*: ", "")
         append(r, "\27[31m" .. res.error .. "\27[0m\n")
-        r.running, r.finished, r.job, r.progress = false, true, nil, nil
-        r.code, r.duration = -1, 0
+        -- Nothing ran: no time, and no problems (the parser saw nothing,
+        -- so the list stays empty). Unlike finish: no end line, notice,
+        -- diagnostics or restart.
+        end_run(r, { code = -1, duration = 0, error = (res.error:gsub("^Couldn't start [^:]*: ", "")) })
         update_row(task.id)
         render()
         update_status()
