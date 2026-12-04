@@ -531,9 +531,11 @@ the frame (`renderer/floats.rs`):
     taking a row: in the last row above the bottom statusline (never over
     it, since a statusline plugin shows its own mode at its left end), or
     the grid's last row without one. It never straddles two rows. While the
-    cursor is on its row, at any column, it moves to the bottom right of
-    the lowest row above that's clear of the cursor and the plugins'
-    notifications, so it never hides the cursor or the line being edited.
+    cursor's line is on its row, at any column (any of the line's rows when
+    it wraps), or a float's card is under it, it moves to the bottom right
+    of the lowest row above that's clear of the cursor's line, the floats
+    and the plugins' notifications, so it never hides the cursor, the line
+    being edited or a float.
 
   Wherever a toast or a notification card would cover it, in either case,
   that stack starts just above it instead (`SPACE_1` up), as it does above

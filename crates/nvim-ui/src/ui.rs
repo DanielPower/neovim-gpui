@@ -49,6 +49,9 @@ pub struct Grid {
     pub width: usize,
     pub height: usize,
     cells: Vec<Cell>,
+    /// Per row: whether its text goes on in the next row (`grid_line`'s
+    /// `wrap`), one buffer line wrapped over both.
+    wraps: Vec<bool>,
 }
 
 impl Grid {
@@ -57,7 +60,14 @@ impl Grid {
             width,
             height,
             cells: vec![Cell::default(); width * height],
+            wraps: vec![false; height],
         }
+    }
+
+    /// Whether `row`'s text wraps into the next row: both show one buffer
+    /// line.
+    pub fn wraps(&self, row: usize) -> bool {
+        self.wraps.get(row).copied().unwrap_or(false)
     }
 
     pub fn row(&self, row: usize) -> &[Cell] {
@@ -85,19 +95,32 @@ impl Grid {
             for col in 0..width.min(self.width) {
                 next.cells[row * width + col] = self.cells[row * self.width + col].clone();
             }
+            next.wraps[row] = self.wraps[row] && width == self.width;
         }
         *self = next;
     }
 
     fn clear(&mut self) {
         self.cells.fill(Cell::default());
+        self.wraps.fill(false);
     }
 
-    fn put_line(&mut self, row: usize, col_start: usize, cells: &[crate::redraw::GridLineCell]) {
+    fn put_line(
+        &mut self,
+        row: usize,
+        col_start: usize,
+        cells: &[crate::redraw::GridLineCell],
+        wrap: bool,
+    ) {
         if row >= self.height {
             return;
         }
         let mut col = col_start;
+        // The flag means something only for a line drawn to the last column.
+        let end = col_start + cells.iter().map(|c| c.repeat as usize).sum::<usize>();
+        if end >= self.width {
+            self.wraps[row] = wrap;
+        }
         for cell in cells {
             for _ in 0..cell.repeat {
                 if col >= self.width {
@@ -128,6 +151,9 @@ impl Grid {
             for col in left..right {
                 grid.cells[dst * grid.width + col] = grid.cells[src * grid.width + col].clone();
             }
+            // Part of a row (a window beside another on the global grid)
+            // moves without its flag, which belongs to the whole row.
+            grid.wraps[dst] = left == 0 && right == grid.width && grid.wraps[src];
         };
         if rows > 0 {
             for dst in top..bot - shift {
@@ -807,10 +833,10 @@ impl UiState {
                 row,
                 col_start,
                 cells,
-                ..
+                wrap,
             } => {
                 if let Some(g) = self.grids.get_mut(&grid) {
-                    g.put_line(row as usize, col_start as usize, &cells);
+                    g.put_line(row as usize, col_start as usize, &cells, wrap);
                 }
             }
             E::GridScroll {
@@ -1792,6 +1818,65 @@ mod tests {
         let g = &ui.grids[&2];
         assert_eq!(g.row_text(0), " a---x");
         assert_eq!(g.cell(0, 2).unwrap().hl, 4);
+    }
+
+    /// #273: a row's `wrap` flag is kept until a line drawn to the last
+    /// column says otherwise, and moves with its row when a whole row
+    /// scrolls.
+    #[test]
+    fn wrap_flags_follow_their_rows() {
+        let mut ui = state_with_grid(3, 4);
+        let wrapped = |row, col, text| match line(2, row, col, text) {
+            RedrawEvent::GridLine {
+                grid,
+                row,
+                col_start,
+                cells,
+                ..
+            } => RedrawEvent::GridLine {
+                grid,
+                row,
+                col_start,
+                cells,
+                wrap: true,
+            },
+            _ => unreachable!(),
+        };
+        ui.apply(wrapped(1, 0, "aaa"));
+        ui.apply(line(2, 2, 0, "aa"));
+        let flags = |ui: &UiState| (0..4).map(|r| ui.grids[&2].wraps(r)).collect::<Vec<_>>();
+        assert_eq!(flags(&ui), [false, true, false, false]);
+        // A change short of the last column says nothing about wrapping.
+        ui.apply(line(2, 1, 0, "b"));
+        assert_eq!(flags(&ui), [false, true, false, false]);
+        // One that reaches it does.
+        ui.apply(line(2, 1, 2, "c"));
+        assert_eq!(flags(&ui), [false; 4]);
+        ui.apply(wrapped(2, 1, "dd"));
+        ui.apply(RedrawEvent::GridScroll {
+            grid: 2,
+            top: 0,
+            bot: 4,
+            left: 0,
+            right: 3,
+            rows: 1,
+            cols: 0,
+        });
+        assert_eq!(flags(&ui), [false, true, false, false]);
+        // Part of a row moves without it.
+        ui.apply(RedrawEvent::GridScroll {
+            grid: 2,
+            top: 0,
+            bot: 4,
+            left: 1,
+            right: 3,
+            rows: -1,
+            cols: 0,
+        });
+        assert_eq!(flags(&ui), [false; 4]);
+        ui.apply(wrapped(0, 0, "eee"));
+        ui.apply(RedrawEvent::GridClear { grid: 2 });
+        assert_eq!(flags(&ui), [false; 4]);
     }
 
     #[test]

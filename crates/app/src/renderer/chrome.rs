@@ -13,7 +13,7 @@ use std::rc::Rc;
 
 use gpui::{Bounds, FontWeight, Hsla, Pixels, Point, SharedString, TextRun, point, px, size};
 use nvim_ui::redraw::{HlId, StyledChunk, styled_plain};
-use nvim_ui::ui::{Cell, GLOBAL_GRID, MessageText, PopupmenuAnchor, UiState};
+use nvim_ui::ui::{Cell, GLOBAL_GRID, MessageText, Placement, PopupmenuAnchor, UiState};
 
 use super::{Builder, Item, TabHit, color, is_wide_char};
 use crate::theme::{
@@ -1793,28 +1793,51 @@ impl Builder<'_> {
                 return;
             };
             let row_y = |row: usize| gb.at(row as f32, 0.).y;
-            // Whether a strip at `y` is on the cursor's row, at any column:
-            // over the cursor or the line being edited.
-            let on_cursor_row = |y: Pixels| {
-                self.cursor_box()
-                    .is_some_and(|(cb, at)| at.y < y + height && at.y + cb.cell_height > y)
+            // The cursor's buffer line, from its first screen row to its
+            // last when it wraps: the line being edited.
+            let editing = self.cursor_line();
+            // The floats' cards, whose text the strip would hide.
+            let floats: Vec<Bounds<Pixels>> = self
+                .boxes
+                .iter()
+                .filter(|b| {
+                    matches!(
+                        self.ui.placements.get(&b.grid),
+                        Some(Placement::Float { .. })
+                    )
+                })
+                .map(|b| {
+                    let cells = size(b.cell_width * b.cols as f32, b.cell_height * b.rows as f32);
+                    b.panel
+                        .unwrap_or_else(|| Bounds::new(b.origin, cells).dilate(super::floats::PAD))
+                })
+                .collect();
+            // Whether a strip at (`x`, `y`) is in the way: on a row of the
+            // cursor's line, at any column (over the cursor or the line being
+            // edited), or over a float.
+            let blocked = |x: Pixels, y: Pixels| {
+                let strip = Bounds::new(point(x, y), size(width, height));
+                editing.is_some_and(|(top, bottom)| top < y + height && bottom > y)
+                    || floats.iter().any(|f| f.intersects(&strip))
             };
             let mut x = MARGIN;
             let mut y = row_y(last);
-            if on_cursor_row(y) {
+            if blocked(x, y) {
                 // To the bottom right, on the lowest row off the cursor's
-                // and above the plugins' notifications, like the toasts.
+                // line and the floats and above the plugins' notifications,
+                // like the toasts.
                 let corner = corner_bottom(self.area_bottom(), self.bottom_statusline());
                 let floor = if self.messages_inset > px(0.) {
                     corner - self.messages_inset
                 } else {
                     y + height
                 };
+                let right = self.area_right() - MARGIN - width;
                 let row = (0..last)
                     .rev()
-                    .find(|&r| row_y(r) + height <= floor && !on_cursor_row(row_y(r)));
+                    .find(|&r| row_y(r) + height <= floor && !blocked(right, row_y(r)));
                 if let Some(row) = row {
-                    (x, y) = (self.area_right() - MARGIN - width, row_y(row));
+                    (x, y) = (right, row_y(row));
                 }
             }
             if y < self.offset.y || x < px(0.) || x + width > self.area_right() {
@@ -2602,6 +2625,7 @@ mod tests {
     /// last one above the statusline, and moves off that row to the
     /// bottom right whenever the cursor is on it, at any column, so it
     /// never hides the cursor or the line being edited. Elsewhere it stays.
+    /// #273: with 'wrap', that is every row of the cursor's buffer line.
     #[gpui::test]
     fn the_message_strip_keeps_off_the_cursor_row(cx: &mut gpui::TestAppContext) {
         let (cols, rows) = (60, 12);
@@ -2611,16 +2635,28 @@ mod tests {
             ..Default::default()
         };
         let fill = "call setline(1, map(range(40), 'repeat(\"x\", 50)'))";
+        // A short first line, then lines of two rows each: the last two
+        // rows above the statusline (9 and 10) show one buffer line.
+        let wrapped = "call setline(1, ['x'] + map(range(40), 'repeat(\"x\", 100)'))";
         // With 'cmdheight' 0 the window's statusline is the global grid's
         // last row, and `L` puts the cursor in the row above it, the
         // strip's. Column 1 is left of the strip and column 40 right of it.
-        for (keys, moves) in [
-            ("normal! L0", true),
-            ("normal! L40|", true),
-            ("normal! gg", false),
-            ("normal! Lk0", false),
+        // The rows of the cursor's line, when it wraps, come last.
+        for (setup, keys, moves, wraps) in [
+            (fill, "normal! L0", true, None),
+            (fill, "normal! L40|", true, None),
+            (fill, "normal! gg", false, None),
+            (fill, "normal! Lk0", false, None),
+            // On the line's first row, over the start of its second.
+            (wrapped, "normal! L0", true, Some(9..11)),
+            // On its second row, the first filled to the right edge.
+            (wrapped, "normal! L$", true, Some(9..11)),
+            // Typed at the end of it, redrawing only what changed.
+            (wrapped, "normal! L$ayy", true, Some(9..11)),
+            (wrapped, "normal! Lk", false, Some(7..9)),
         ] {
-            let setup = format!("set cmdheight=0 nowrap | {fill} | {keys}");
+            let nowrap = if wraps.is_none() { "nowrap" } else { "wrap" };
+            let setup = format!("set cmdheight=0 {nowrap} | {setup} | {keys}");
             let Some((ui, _nvim)) = echoed(&setup, cols, rows) else {
                 return;
             };
@@ -2650,8 +2686,13 @@ mod tests {
                     .iter()
                     .find(|b| b.grid == cursor.grid)
                     .expect("cursor's grid");
-                let cell = cb.at(cursor.row as f32, cursor.col as f32);
-                let cursor_row = cell.y..cell.y + cb.cell_height;
+                let span = wraps.clone().unwrap_or(cursor.row..cursor.row + 1);
+                assert!(
+                    span.contains(&cursor.row),
+                    "{at}: cursor on row {}",
+                    cursor.row
+                );
+                let line_rows = cb.at(span.start as f32, 0.).y..cb.at(span.end as f32, 0.).y;
                 // Within one of the global grid's rows.
                 let row = (0..rows as usize)
                     .map(|r| global.at(r as f32, 0.).y)
@@ -2659,8 +2700,8 @@ mod tests {
                 assert!(row.is_some(), "{at}: strip {panel:?} straddles rows");
                 assert!(panel.bottom() <= status, "{at}: strip over the statusline");
                 assert!(
-                    panel.bottom() <= cursor_row.start || panel.top() >= cursor_row.end,
-                    "{at}: strip {panel:?} on the cursor's row {cursor_row:?}"
+                    panel.bottom() <= line_rows.start || panel.top() >= line_rows.end,
+                    "{at}: strip {panel:?} on the cursor's line {line_rows:?}"
                 );
                 let left = panel.left() < global.at(0., 10.).x;
                 assert_eq!(!left, moves, "{at}: strip at {panel:?}");
@@ -2671,6 +2712,64 @@ mod tests {
                 if !moves {
                     assert_eq!(panel.bottom(), status, "{at}: strip not in the last row");
                 }
+            }
+        }
+    }
+
+    /// #274: with 'cmdheight' 0 the strip never covers a float over the
+    /// bottom rows (a picker at the bottom, say): it moves off as it does
+    /// for the cursor's line.
+    #[gpui::test]
+    fn the_message_strip_keeps_off_floats(cx: &mut gpui::TestAppContext) {
+        let (cols, rows) = (60, 12);
+        let cx = cx.add_empty_window();
+        let line = crate::status::MessageLine {
+            mode: "INSERT".into(),
+            ..Default::default()
+        };
+        // Three rows above the statusline, and as wide as the strip's
+        // bottom-left spot or the whole editor.
+        for width in [20, cols] {
+            let setup = format!(
+                "set cmdheight=0 laststatus=2 | \
+                 let b = nvim_create_buf(v:false, v:true) | \
+                 call nvim_buf_set_lines(b, 0, -1, v:false, ['aaa', 'bbb', 'ccc']) | \
+                 call nvim_open_win(b, v:false, #{{relative: 'editor', \
+                     row: &lines - 4, col: 0, width: {width}, height: 3}})"
+            );
+            let Some((ui, _nvim)) = echoed(&setup, cols, rows) else {
+                return;
+            };
+            let float = ui
+                .placements
+                .iter()
+                .find_map(|(g, p)| matches!(p, Placement::Float { .. }).then_some(*g))
+                .expect("a float");
+            for inset in [px(0.), px(50.)] {
+                let at = format!("float {width} wide, notifications {inset:?}");
+                let (frame, ..) = frame_of(cx, &ui, (cols, rows), px(0.), inset, line.clone());
+                // The float has a card of its own: the strip is the line's.
+                let panel = frame
+                    .message_line
+                    .unwrap_or_else(|| panic!("{at}: no strip"));
+                let fb = frame
+                    .grid_boxes
+                    .iter()
+                    .find(|b| b.grid == float)
+                    .unwrap_or_else(|| panic!("{at}: float not drawn"));
+                // With its card's padding.
+                let card = Bounds::new(
+                    fb.origin,
+                    size(
+                        fb.cell_width * fb.cols as f32,
+                        fb.cell_height * fb.rows as f32,
+                    ),
+                )
+                .dilate(super::super::floats::PAD);
+                assert!(
+                    !panel.intersects(&card),
+                    "{at}: strip {panel:?} over the float {card:?}"
+                );
             }
         }
     }

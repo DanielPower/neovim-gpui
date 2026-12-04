@@ -1627,6 +1627,25 @@ impl Builder<'_> {
         Some((gb, gb.at(row, col)))
     }
 
+    /// The top and bottom of the cursor's buffer line where it's drawn:
+    /// every screen row of it when it wraps.
+    fn cursor_line(&self) -> Option<(Pixels, Pixels)> {
+        let cursor = self.ui.cursor?;
+        let grid = self.ui.grids.get(&cursor.grid)?;
+        let gb = self.grid_box(cursor.grid)?;
+        let row = cursor.row as usize;
+        let mut first = row;
+        while first > 0 && grid.wraps(first - 1) {
+            first -= 1;
+        }
+        let mut last = row;
+        while last + 1 < grid.height && grid.wraps(last) {
+            last += 1;
+        }
+        let y = |r: usize| gb.at(self.ui.visual_row(cursor.grid, r), 0.).y;
+        Some((y(first), y(last) + gb.cell_height))
+    }
+
     fn grid_box(&self, grid: GridId) -> Option<&GridBox> {
         self.boxes.iter().find(|b| b.grid == grid)
     }
