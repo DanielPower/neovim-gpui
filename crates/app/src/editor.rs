@@ -3003,6 +3003,10 @@ impl EntityInputHandler for Editor {
     }
 }
 
+// `:connect` reaches servers over Unix sockets.
+#[cfg(all(test, unix))]
+mod live_tests;
+
 #[cfg(test)]
 mod tests {
     use futures::executor::block_on;
