@@ -49,7 +49,8 @@ Set `vim.g.neovim_gpui` to a table; it's read after startup.
                            about unsaved changes, and about a terminal
                            with something running in it)
   picker            true   |vim.ui.select()| and |vim.ui.input()| as a quick
-                           pick
+                           pick (an input with completion stays on the
+                           command line, so Tab completes)
   hover             { font_scale = 0.85 }  hover docs' size; false for full
   floats            true   floating windows drawn on cards (not those with
                            'winblend' above 0)

@@ -3377,6 +3377,11 @@ local function input(opts, on_confirm)
     return builtin_input(opts, on_confirm)
   end
   opts = opts or {}
+  if opts.completion then
+    -- The quick pick can't complete (#306): Neovim's own prompt can, with
+    -- Tab.
+    return builtin_input(opts, on_confirm)
+  end
   local id = next_picker
   next_picker = next_picker + 1
   pickers[id] = function(answer)
