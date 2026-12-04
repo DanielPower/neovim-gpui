@@ -3681,6 +3681,7 @@ fn open_folder_asks_the_gui_or_opens_the_folder_given() {
     // The editor gets the keyboard before the prompt waits for it, in case
     // a panel had it.
     gui.ops_until(|ops| ops.iter().any(|op| matches!(op, Op::FocusEditor)));
+    wait_for_prompt(&gui);
     // The prompt ends with ": ", or it runs into the default on the
     // command line.
     assert_eq!(
@@ -3709,6 +3710,7 @@ fn ui_input_with_completion_is_neovims_own_prompt() {
     gui.lua(
         "vim.schedule(function() vim.ui.input({ prompt = 'Path: ', completion = 'file' }, function(s) vim.g.answer = s end) end)",
     );
+    wait_for_prompt(&gui);
     block_on(gui.nvim.input("no<Tab>a.txt<CR>")).expect("input");
     let deadline = Instant::now() + Duration::from_secs(5);
     while gui.lua("return vim.g.answer") != Value::from("notes/a.txt") {
@@ -3730,7 +3732,13 @@ fn ui_input_with_completion_is_neovims_own_prompt() {
     // Save as: Save in the dialog, then a file name completed with Tab.
     gui.lua("vim.cmd('enew') vim.api.nvim_buf_set_lines(0, 0, -1, false, { 'hello' })");
     gui.lua("require('neovim_gpui.tabs').close()");
+    wait_for_prompt(&gui);
     block_on(gui.nvim.input("S")).expect("save");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while gui.lua("return vim.fn.getcmdprompt()") != Value::from("Save as: ") {
+        assert!(Instant::now() < deadline, "no Save as prompt");
+        std::thread::sleep(Duration::from_millis(10));
+    }
     block_on(gui.nvim.input("no<Tab>b.txt<CR>")).expect("name");
     let saved = dir.join("notes/b.txt");
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -3739,6 +3747,16 @@ fn ui_input_with_completion_is_neovims_own_prompt() {
         std::thread::sleep(Duration::from_millis(10));
     }
     std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Wait until Neovim asks for something (a prompt from a scheduled
+/// callback): keys sent before then would run as Normal mode commands.
+fn wait_for_prompt(gui: &Gui) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while gui.lua("return vim.api.nvim_get_mode().mode") == Value::from("n") {
+        assert!(Instant::now() < deadline, "no prompt");
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 /// The quick pick a batch of ops showed, once one has.
