@@ -462,6 +462,21 @@ end), "the header says it failed")
 t:open(errors, problem["made-up problem"], "mouse")
 eq(vim.api.nvim_buf_get_name(0), dir .. "/src/main.rs", "opened the file")
 eq(vim.api.nvim_win_get_cursor(0), { 2, 8 }, "at the problem")
+-- Again while that file is the current buffer, edited and not saved (#298):
+-- the click goes to the line and keeps the text, with no E37.
+do
+  local buf = vim.api.nvim_get_current_buf()
+  local before = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+  vim.api.nvim_buf_set_lines(buf, -1, -1, false, { "// not saved" })
+  vim.api.nvim_win_set_cursor(0, { 1, 0 })
+  t:open(errors, problem["made-up problem"], "mouse")
+  eq(vim.api.nvim_get_current_buf(), buf, "the same buffer")
+  eq(vim.api.nvim_win_get_cursor(0), { 2, 8 }, "the click on the edited file goes to the problem")
+  check(vim.bo[buf].modified, "the buffer is still modified")
+  eq(vim.api.nvim_buf_get_lines(buf, -2, -1, false), { "// not saved" }, "the text is kept")
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, before)
+  vim.bo[buf].modified = false
+end
 -- A link in the log too.
 vim.cmd.enew()
 t:link(r.log, "src/main.rs", 1, 1)

@@ -235,6 +235,21 @@ eq(plain(t:rows(errors)[1].item.badge), "line 11")
 t:open(errors, "1", "mouse")
 eq(api.nvim_buf_get_name(0), calc, "opening the error goes to the test file")
 eq(api.nvim_win_get_cursor(0)[1], 11, "at its line")
+-- Again while that file is the current buffer, edited and not saved (#298):
+-- the click goes to the line and keeps the text, with no E37.
+do
+  local buf = api.nvim_get_current_buf()
+  local before = api.nvim_buf_get_lines(buf, 0, -1, false)
+  api.nvim_buf_set_lines(buf, -1, -1, false, { "# not saved" })
+  api.nvim_win_set_cursor(0, { 1, 0 })
+  t:open(errors, "1", "mouse")
+  eq(api.nvim_get_current_buf(), buf, "the same buffer")
+  eq(api.nvim_win_get_cursor(0)[1], 11, "the click on the edited file goes to its line")
+  check(vim.bo[buf].modified, "the buffer is still modified")
+  eq(api.nvim_buf_get_lines(buf, -2, -1, false), { "# not saved" }, "the text is kept")
+  api.nvim_buf_set_lines(buf, 0, -1, false, before)
+  vim.bo[buf].modified = false
+end
 vim.cmd.enew()
 t:link(log, "tests/test_calc.py", 11, 1)
 eq(api.nvim_buf_get_name(0), calc, "log links resolve against the adapter's root")

@@ -309,6 +309,20 @@ assert(preview.open_link("../c.lua") == "edit" and api.nvim_buf_get_name(0) == c
 assert(preview.open_link("file://" .. links_md) == "edit" and api.nvim_buf_get_name(0) == links_md)
 vim.wait(20) -- the preview follows links.md
 assert(preview.open_link("sub%2Fb.md") == "edit" and api.nvim_buf_get_name(0) == b_md, "percent-encoded path")
+-- A link to the file being edited, with unsaved text (#298): no E37, and
+-- the text is kept.
+do
+  local buf = api.nvim_get_current_buf()
+  local before = api.nvim_buf_get_lines(buf, 0, -1, false)
+  api.nvim_buf_set_lines(buf, -1, -1, false, { "not saved" })
+  local ok, res = pcall(preview.open_link, b_md)
+  assert(ok and res == "edit", "a link to the edited file: " .. tostring(res))
+  assert(api.nvim_get_current_buf() == buf, "the same buffer")
+  assert(vim.bo[buf].modified, "the buffer is still modified")
+  assert(api.nvim_buf_get_lines(buf, -2, -1, false)[1] == "not saved", "the text is kept")
+  api.nvim_buf_set_lines(buf, 0, -1, false, before)
+  vim.bo[buf].modified = false
+end
 
 step("the links picker")
 vim.cmd.edit(links_md)
