@@ -1758,3 +1758,112 @@ fn a_mistaken_config_warns_once_and_still_starts() {
         "{text}"
     );
 }
+
+/// Apply redraws to `ui` and the wheel keys Neovim reports to its
+/// `wheel_maps` until `done` is true of them, or panic after a timeout.
+fn wait_wheel_maps(
+    rx: &async_channel::Receiver<Notification>,
+    ui: &mut nvim_ui::ui::UiState,
+    what: &str,
+    done: impl Fn(nvim_ui::wheel::WheelMaps) -> bool,
+) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut pending = Vec::new();
+    let mut told = false;
+    while Instant::now() < deadline {
+        match rx.try_recv() {
+            Ok(n) if n.method == "redraw" => {
+                pending.extend(n.redraw);
+                if let Some(end) = pending.iter().rposition(|e| *e == RedrawEvent::Flush) {
+                    let rest = pending.split_off(end + 1);
+                    for e in std::mem::replace(&mut pending, rest) {
+                        ui.apply(e);
+                    }
+                }
+            }
+            Ok(n) if n.method == nvim_ui::WHEEL_NOTIFICATION => {
+                ui.wheel_maps = nvim_ui::wheel::WheelMaps::decode(&n.params).expect("wheel params");
+                told = true;
+            }
+            Ok(_) => {}
+            Err(_) => std::thread::sleep(Duration::from_millis(5)),
+        }
+        if told && pending.is_empty() && done(ui.wheel_maps) {
+            return;
+        }
+    }
+    panic!("timed out waiting for {what}; have {:?}", ui.wheel_maps);
+}
+
+#[test]
+fn wheel_mappings_are_reported_and_run() {
+    let Some((nvim, rx)) = spawn_hooked("set nomore") else {
+        eprintln!("skipping: no nvim");
+        return;
+    };
+    let mut ui = nvim_ui::ui::UiState::new();
+    // With nothing mapped the GUI is told so, and scrolls smoothly.
+    wait_wheel_maps(&rx, &mut ui, "the first report", |m| m.is_empty());
+    block_on(nvim.command("call setline(1, map(range(1, 100), 'v:val'))")).unwrap();
+    let grid = |ui: &nvim_ui::ui::UiState| {
+        *ui.scroll
+            .iter()
+            .find(|(_, s)| s.win.is_some())
+            .expect("window")
+            .0
+    };
+    let top = || lua(&nvim, "return vim.fn.line('w0')").as_i64().unwrap();
+
+    // The usual remap. Leaving the command line tells the GUI at once.
+    nvim.send_input(":nnoremap <lt>ScrollWheelDown> <lt>C-E><CR>")
+        .unwrap();
+    wait_wheel_maps(&rx, &mut ui, "<ScrollWheelDown>", |m| {
+        m.contains("down", "")
+    });
+    assert!(!ui.wheel_maps.contains("up", ""));
+    assert!(!ui.wheel_maps.contains("down", "C"));
+    // Sent to Neovim, the wheel runs it: one line, not the usual three.
+    let g = grid(&ui);
+    nvim.send_mouse("wheel", "down", "", g, 2, 2).unwrap();
+    nvim.send_mouse("wheel", "down", "", g, 2, 2).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while top() != 3 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(top(), 3, "two <C-E>s");
+
+    // Ctrl and the wheel; the plain wheel up still isn't mapped.
+    nvim.send_input(":nnoremap <lt>C-ScrollWheelUp> <lt>Cmd>let g:zoomed = 1<lt>CR><CR>")
+        .unwrap();
+    wait_wheel_maps(&rx, &mut ui, "<C-ScrollWheelUp>", |m| m.contains("up", "C"));
+    assert!(!ui.wheel_maps.contains("up", ""));
+    nvim.send_mouse("wheel", "up", "C", grid(&ui), 2, 2)
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while lua(&nvim, "return vim.g.zoomed").as_i64() != Some(1) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(lua(&nvim, "return vim.g.zoomed").as_i64(), Some(1));
+    assert_eq!(top(), 3, "Ctrl and the wheel ran the mapping, not a scroll");
+
+    // A buffer's own mapping counts only in that buffer.
+    nvim.send_input(":nnoremap <lt>buffer> <lt>S-ScrollWheelDown> <lt>Nop><CR>")
+        .unwrap();
+    wait_wheel_maps(&rx, &mut ui, "the buffer's mapping", |m| {
+        m.contains("down", "S")
+    });
+    nvim.send_input(":enew<CR>").unwrap();
+    wait_wheel_maps(&rx, &mut ui, "another buffer", |m| {
+        !m.contains("down", "S") && m.contains("down", "")
+    });
+    nvim.send_input(":buffer 1<CR>").unwrap();
+    wait_wheel_maps(&rx, &mut ui, "back in the buffer", |m| {
+        m.contains("down", "S")
+    });
+
+    // Insert mode has none of them.
+    nvim.send_input("i").unwrap();
+    wait_wheel_maps(&rx, &mut ui, "Insert mode", |m| m.is_empty());
+    nvim.send_input("<Esc>").unwrap();
+    wait_wheel_maps(&rx, &mut ui, "Normal mode", |m| m.contains("up", "C"));
+}

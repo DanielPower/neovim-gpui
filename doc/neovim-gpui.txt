@@ -155,6 +155,13 @@ These are added only where you haven't mapped the key; `:map <D-b>` shows
 what one runs, and |:checkhealth| neovim_gpui lists any that were skipped
 because the key was taken. In a dock, `?` lists its keys.
 
+                                                       *neovim-gpui-wheel*
+The wheel scrolls a window smoothly, unless you've mapped it in the current
+mode (|<ScrollWheelDown>|, `<C-ScrollWheelUp>`, ..., the buffer's own
+mappings too): then the mapping runs, once per notch, as in the terminal.
+A mapping made from Lua with no mode change counts from the next
+|CursorHold|.
+
                                                       *neovim-gpui-CTRL-W*
 CTRL-W h, j or l at the edge of your windows moves into the dock that way
 (the bottom dock is below), from Visual mode too, keeping the selection;

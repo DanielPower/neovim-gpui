@@ -16,11 +16,12 @@ use gpui::{
 use nvim_ui::gesture::{Axis, Phase, ScrollRequest};
 use nvim_ui::redraw::{GridId, Handle, RedrawEvent};
 use nvim_ui::ui::{Border, GLOBAL_GRID, UiState};
+use nvim_ui::wheel::WheelMaps;
 use nvim_ui::{
     BufferState, CONFIG_NOTIFICATION, HOVER_NOTIFICATION, MIN_VERSION, Neovim, Notification,
     SCROLLED_NOTIFICATION, STATE_NOTIFICATION, SpawnConfig, UI_NOTIFICATION, UiOptions,
-    VIEW_NOTIFICATION, ZOOM_NOTIFICATION, config_disabled_extensions, decode_hover,
-    decode_scrolled, decode_view,
+    VIEW_NOTIFICATION, WHEEL_NOTIFICATION, ZOOM_NOTIFICATION, config_disabled_extensions,
+    decode_hover, decode_scrolled, decode_view,
 };
 
 use crate::animation;
@@ -826,6 +827,11 @@ impl Editor {
                     self.session.ui.window_view(win, leftcol, max);
                 }
             }
+            WHEEL_NOTIFICATION => {
+                if let Some(maps) = WheelMaps::decode(&note.params) {
+                    self.session.ui.wheel_maps = maps;
+                }
+            }
             ZOOM_NOTIFICATION => {
                 let step = note.params.first().and_then(|v| v.as_i64()).unwrap_or(0);
                 self.zoom(step, cx);
@@ -1407,6 +1413,22 @@ impl Editor {
             send(if dy > 0 { "up" } else { "down" }, dy);
             send(if dx > 0 { "left" } else { "right" }, dx);
             return;
+        };
+        // A wheel the user mapped in this mode, with these modifiers, goes
+        // to Neovim as wheel events, as from the TUI, so the mapping runs;
+        // the rest scrolls smoothly. Nothing is mapped, usually.
+        let maps = self.session.ui.wheel_maps;
+        let (down, right) = if maps.is_empty() {
+            (down, right)
+        } else {
+            let mods = mouse_modifiers(&event.modifiers);
+            let (wheel, rest) = self.scrolling.input.take_mapped(maps, &mods, down, right);
+            for (action, n) in wheel {
+                for _ in 0..n {
+                    self.send(|nvim| nvim.send_mouse("wheel", action, &mods, grid, r, c));
+                }
+            }
+            rest
         };
         let phase = match event.touch_phase {
             TouchPhase::Started => Phase::Started,
