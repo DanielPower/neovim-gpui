@@ -1,6 +1,8 @@
 //! The folders the app was used in, most recent first: the app reopens the
-//! first one when it's started without files, and the title bar's project
-//! item lists them (`gui.recent_folders()` in Lua).
+//! first one when it's started without files from somewhere that chose no
+//! folder (a desktop launcher or the Dock, or a terminal in the home folder
+//! or `/`), and the title bar's project item lists them
+//! (`gui.recent_folders()` in Lua).
 //!
 //! A window's folder counts as used when Neovim changes to it and whenever
 //! the window comes to the front. They're kept in a plain text file, one
@@ -44,10 +46,65 @@ fn parse(text: &str) -> Vec<PathBuf> {
 /// where the app starts when nobody chose a folder (from the Dock or a
 /// desktop launcher), so they say nothing about what was being worked on.
 fn worth_keeping(dir: &Path) -> bool {
-    let home = std::env::var_os("HOME")
+    dir.is_absolute() && !is_default_folder(dir, home().as_deref())
+}
+
+/// Whether `dir` is where the app starts when nobody chose a folder: the
+/// root or the home folder.
+fn is_default_folder(dir: &Path, home: Option<&Path>) -> bool {
+    dir.parent().is_none() || Some(dir) == home
+}
+
+/// The home folder, from the environment, with symlinks resolved as
+/// Neovim's and the process's working directories have them.
+fn home() -> Option<PathBuf> {
+    std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from);
-    dir.is_absolute() && dir.parent().is_some() && Some(dir) != home.as_deref()
+        .filter(|h| !h.is_empty())
+        .map(PathBuf::from)
+        .map(|h| h.canonicalize().unwrap_or(h))
+}
+
+/// Whether a launch with nothing to open should reopen the last folder
+/// rather than stay in the folder it was started in (`cwd`, `None` when it
+/// can't be read). A terminal's folder was chosen, as for `nvim`; a
+/// desktop launcher's or the Dock's wasn't (there's no `terminal`, and the
+/// folder is home or `/`), and nor is a terminal's home folder or `/`,
+/// where a new terminal starts.
+fn reopens_last(cwd: Option<&Path>, home: Option<&Path>, terminal: bool) -> bool {
+    let Some(cwd) = cwd else {
+        return true;
+    };
+    !terminal || is_default_folder(cwd, home)
+}
+
+/// Whether the app has a controlling terminal: it was started from a
+/// shell, not a desktop launcher, the Dock or `open -a`.
+fn has_terminal() -> bool {
+    #[cfg(unix)]
+    {
+        // Opening /dev/tty fails (ENXIO) without a controlling terminal,
+        // whatever stdin and stdout were redirected to.
+        std::fs::File::open("/dev/tty").is_ok()
+    }
+    #[cfg(not(unix))]
+    {
+        use std::io::IsTerminal;
+        std::io::stdin().is_terminal() || std::io::stdout().is_terminal()
+    }
+}
+
+/// Whether this launch, with nothing on its command line to open, should
+/// reopen the last folder (see `reopens_last`).
+pub fn launch_reopens_last() -> bool {
+    let cwd = std::env::current_dir().ok();
+    let home = home();
+    let terminal = has_terminal();
+    let reopen = reopens_last(cwd.as_deref(), home.as_deref(), terminal);
+    if !reopen && let Some(cwd) = &cwd {
+        log::info!("started from a terminal in {}", cwd.display());
+    }
+    reopen
 }
 
 /// `folders` with `dir` moved to the front. Returns whether that changed it.
@@ -208,6 +265,36 @@ mod tests {
     }
 
     #[test]
+    fn a_terminal_in_a_project_stays_there() {
+        let home = Some(Path::new("/home/me"));
+        let project = Some(Path::new("/home/me/work/mono"));
+        assert!(!reopens_last(project, home, true));
+        assert!(!reopens_last(project, None, true));
+    }
+
+    #[test]
+    fn a_terminal_at_home_or_the_root_reopens() {
+        let home = Some(Path::new("/home/me"));
+        assert!(reopens_last(home, home, true));
+        assert!(reopens_last(Some(Path::new("/")), home, true));
+        assert!(reopens_last(None, home, true));
+    }
+
+    #[test]
+    fn no_terminal_reopens() {
+        let home = Some(Path::new("/home/me"));
+        // A Linux desktop launcher (home), a macOS app (/), or a launcher
+        // that set a folder of its own.
+        assert!(reopens_last(home, home, false));
+        assert!(reopens_last(Some(Path::new("/")), home, false));
+        assert!(reopens_last(
+            Some(Path::new("/home/me/work/mono")),
+            home,
+            false
+        ));
+    }
+
+    #[test]
     fn the_newest_goes_first_once() {
         let mut list = parse("/a\n\n/b\n/c\n");
         assert_eq!(list.len(), 3);
@@ -235,8 +322,8 @@ mod tests {
     fn the_root_and_home_are_not_kept() {
         assert!(!worth_keeping(Path::new("/")));
         assert!(!worth_keeping(Path::new("relative")));
-        if let Some(home) = std::env::var_os("HOME") {
-            assert!(!worth_keeping(Path::new(&home)));
+        if let Some(home) = home() {
+            assert!(!worth_keeping(&home));
         }
         assert!(worth_keeping(Path::new("/tmp/project")));
     }

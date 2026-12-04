@@ -116,7 +116,9 @@ Saving the module changes the window straight away. See docs/layout.md.
                         (Cmd-Enter on macOS) opens it in a new window,
                         Shift-Delete takes it off the list.
 
-Started without files, the app opens the folder you used last.
+Started without files from a terminal, the app works in the terminal's
+folder, as `nvim` does. From a desktop launcher or the Dock, or a terminal
+in your home folder or `/`, it opens the folder you used last.
 `neovim-gpui {dir}` starts in {dir}.
 
 The bundled panels' commands (|:FileTree|, |:Terminal|, |:Problems|, ...)
