@@ -115,7 +115,7 @@ On top of Neovim's keys:
 | --- | --- | --- |
 | Toggle the left, right, bottom dock | Cmd+B, Cmd+Option+B, Cmd+J | Ctrl+Shift+B, Ctrl+Shift+Alt+B, Ctrl+Shift+J |
 | Move into a dock and back (Normal or Visual mode) | Ctrl+W h/j/l, then Ctrl+W h/k/l or Esc | the same |
-| Stop typing in a panel's field (to its Normal mode), and leave the panel | Esc, Esc | the same |
+| Leave a panel's text field, then the panel | Esc, then Esc again | the same |
 | See the keys a panel takes | ? in the panel (Normal mode) | the same |
 | New window | Cmd+N | Ctrl+Shift+N |
 | Open a folder in a new window | Cmd+O | Ctrl+Shift+O |

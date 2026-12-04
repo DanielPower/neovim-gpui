@@ -209,9 +209,9 @@ out of your layout, or set `laststatus=0` (or `3` for one global line).
 | `NVIM_GPUI_NO_LOGIN_SHELL` | any value but empty or `0` (`1`, `true`, `yes`) runs Neovim in the environment the app was started with, without asking the login shell |
 | `RUST_LOG` | `debug` logs RPC traffic and which font drew each icon, `trace` unhandled UI events |
 
-On macOS and Linux, started without a terminal (from the Dock, Finder or a desktop launcher,
-or detached with `nohup`, `setsid`, tmux `run-shell` or a script), the app
-asks your login shell (`$SHELL -l -i`) for its environment and adds what
+On macOS and Linux, started without a terminal (from the Dock, Finder or
+a desktop launcher, or detached with `nohup`, `setsid`, tmux `run-shell`
+or a script), the app asks your login shell (`$SHELL -l -i`) for its environment and adds what
 its own lacks, so Neovim finds the same `PATH` and language servers as
 your terminal. Nothing the app was started with is replaced: its
 variables keep their values and its `PATH` keeps every entry, in order.

@@ -336,8 +336,8 @@ why (|neovim-gpui-environment|).
 9. Environment                                      *neovim-gpui-environment*
 
 On macOS and Linux, started without a terminal (a desktop launcher, the
-Dock, `nohup`, `setsid`, tmux `run-shell`, a script), the app asks your login shell
-(`$SHELL -l -i`) for its environment and fills in what the app's own
+Dock, `nohup`, `setsid`, tmux `run-shell`, a script), the app asks your
+login shell (`$SHELL -l -i`) for its environment and fills in what the app's own
 environment lacks. Variables it was started with keep their values, and
 every `PATH` entry it had stays, in its order. The login shell starts from
 the system's default `PATH` (`getconf PATH`), and each entry only it has
