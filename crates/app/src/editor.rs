@@ -1070,7 +1070,9 @@ impl Editor {
             GuiNotification::Wheel(maps) => self.session.ui.wheel_maps = maps,
             GuiNotification::Zoom(step) => self.zoom(step, cx),
             GuiNotification::SessionLoaded => self.sizing.session_loaded(),
-            GuiNotification::PopupMenu(entries) => self.session.ui.set_popup_menu_entries(entries),
+            GuiNotification::PopupMenu { entries, border } => {
+                self.session.ui.set_popup_menu(entries, &border)
+            }
         }
         Flow::Continue
     }
@@ -1132,10 +1134,11 @@ impl Editor {
         }
         self.mouse_menu.answered = true;
         if index < menu.rows {
-            self.send(|nvim| nvim.send_mouse("left", "press", "", menu.grid, index as u64, 0));
+            let row = menu.top + index as u64;
+            self.send(|nvim| nvim.send_mouse("left", "press", "", menu.grid, row, 0));
         } else {
             self.send(|nvim| {
-                nvim.send_mouse("move", "", "", menu.grid, 0, 0)?;
+                nvim.send_mouse("move", "", "", menu.grid, menu.top, 0)?;
                 nvim.send_input(&menu.pick_keys(index))
             });
         }

@@ -359,6 +359,17 @@ pub struct Popupmenu {
 /// popup menu grid.
 const MENU_WIN: Handle = Handle(-1);
 
+/// The width of the border Neovim draws around its popup menu for
+/// `'pumborder'` (`pum_border_width()`): none, 1 for a shadow (right and
+/// bottom), else 2 (all round).
+fn pum_border_width(pumborder: &str) -> usize {
+    match pumborder {
+        "" | "none" => 0,
+        "shadow" => 1,
+        _ => 2,
+    }
+}
+
 /// The `PopUp` menu's entries past the menu grid's `rows`, from all of
 /// its `entries` (see [`crate::POPUP_MENU_NOTIFICATION`]), or none if
 /// they aren't the menu on the grid (`:popup` showed another menu): the
@@ -408,12 +419,15 @@ pub struct MouseMenu {
     /// [`crate::POPUP_MENU_NOTIFICATION`]). A click picks an entry on the
     /// grid; one past it is picked with [`MouseMenu::pick_keys`].
     pub rows: usize,
+    /// The grid row of the first entry: 1 under a `'pumborder'` border
+    /// drawn all round, else 0. Entry `i` on the grid is on row `top + i`.
+    pub top: u64,
 }
 
 impl MouseMenu {
     /// The input that picks entry `index` when it's past the grid's rows,
-    /// where no click reaches: sent after a mouse move onto the grid's
-    /// first row, which puts Neovim's selection on entry 0, a key down for
+    /// where no click reaches: sent after a mouse move onto the first
+    /// entry's row ([`MouseMenu::top`]), which puts Neovim's selection on entry 0, a key down for
     /// each entry after it up to `index` and Enter.
     ///
     /// The count matches what Neovim's menu stops on: Down skips
@@ -745,8 +759,12 @@ pub struct UiState {
     /// Counts the mouse menus Neovim has shown (see [`UiState::mouse_menu`]).
     mouse_menu_serial: u64,
     /// The `PopUp` menu's entries Neovim last said it was about to show
-    /// (see [`UiState::set_popup_menu_entries`]).
+    /// (see [`UiState::set_popup_menu`]).
     popup_menu_entries: Vec<String>,
+    /// The width of the border Neovim draws around its mouse menu, from
+    /// `'pumborder'` as of the last `PopUp` menu (see
+    /// [`UiState::set_popup_menu`]).
+    popup_menu_border: usize,
     /// Viewport and smooth-scroll state for each window grid.
     pub scroll: HashMap<GridId, WindowScroll>,
     /// Where the windows of a server we reattached to are, from
@@ -1261,11 +1279,14 @@ impl UiState {
             .map_or(row as f32, |s| s.visual_row(row))
     }
 
-    /// The `PopUp` menu's entries, from a
+    /// The `PopUp` menu's entries and `'pumborder'`, from a
     /// [`crate::POPUP_MENU_NOTIFICATION`], for the mouse menu to show
-    /// those past its grid's rows.
-    pub fn set_popup_menu_entries(&mut self, entries: Vec<String>) {
+    /// those past its grid's rows, and to read its rows inside the border.
+    /// A menu `:popup` shows sends none, so it goes by the `'pumborder'` of
+    /// the last `PopUp` menu.
+    pub fn set_popup_menu(&mut self, entries: Vec<String>, border: &str) {
         self.popup_menu_entries = entries;
+        self.popup_menu_border = pum_border_width(border);
     }
 
     /// The grid of the mouse menu Neovim is showing, if any: whether one
@@ -1288,9 +1309,18 @@ impl UiState {
     pub fn mouse_menu(&self) -> Option<MouseMenu> {
         let grid = self.mouse_menu_grid()?;
         let g = self.grids.get(&grid)?;
-        let mut items: Vec<_> = (0..g.height)
+        // Neovim draws 'pumborder' into the grid: all round, or a shadow
+        // on the right and at the bottom.
+        let border = self.popup_menu_border;
+        let (top, left) = (border / 2, border / 2);
+        let bottom = g.height.saturating_sub(border - top).max(top);
+        let right = g.width.saturating_sub(border - left).max(left);
+        let mut items: Vec<_> = (top..bottom)
             .map(|r| {
-                let text = g.row_text(r);
+                let text: String = g.row(r)[left..right]
+                    .iter()
+                    .map(|c| c.text.as_str())
+                    .collect();
                 let text = text.trim();
                 (!text.is_empty()).then(|| text.to_string())
             })
@@ -1302,6 +1332,7 @@ impl UiState {
             items,
             serial: self.mouse_menu_serial,
             rows,
+            top: top as u64,
         })
     }
 
@@ -1664,6 +1695,63 @@ mod tests {
         assert!(menu_rest(&rows, &entries(&["Open", "", "Paste", "x"])).is_empty());
     }
 
+    /// With `'pumborder'` set, Neovim draws the border into the menu's grid
+    /// (#272): the entries are the rows and columns inside it, so they
+    /// still line up with the `PopUp` menu's entries past the grid.
+    #[test]
+    fn mouse_menu_reads_inside_its_pumborder() {
+        let menu = |border: &str, rows: &[&str]| {
+            let mut ui = UiState::new();
+            let width = rows[0].chars().count() as u64;
+            ui.apply(RedrawEvent::GridResize {
+                grid: 4,
+                width,
+                height: rows.len() as u64,
+            });
+            for (r, text) in rows.iter().enumerate() {
+                ui.apply(line(4, r as u64, 0, text));
+            }
+            ui.apply(RedrawEvent::WinFloatPos {
+                grid: 4,
+                win: MENU_WIN,
+                anchor: "NW".into(),
+                anchor_grid: GLOBAL_GRID,
+                anchor_row: 0.,
+                anchor_col: 0.,
+                mouse_enabled: true,
+                zindex: 250,
+                compindex: 1,
+                screen_pos: (0, 0),
+            });
+            let entries = ["Inspect", "", "Paste", "", "Item1"];
+            ui.set_popup_menu(entries.map(str::to_string).to_vec(), border);
+            ui.mouse_menu().unwrap()
+        };
+        let want = menu_items(&[Some("Inspect"), None, Some("Paste"), None, Some("Item1")]);
+
+        let m = menu(
+            "rounded",
+            &[
+                "╭─────────╮",
+                "│ Inspect │",
+                "│         │",
+                "│ Paste   │",
+                "╰─────────╯",
+            ],
+        );
+        assert_eq!((m.items, m.rows, m.top), (want.clone(), 3, 1));
+
+        // A shadow is on the right and at the bottom only.
+        let m = menu(
+            "shadow",
+            &[" Inspect ▒", "         ▒", " Paste   ▒", " ▒▒▒▒▒▒▒▒▒"],
+        );
+        assert_eq!((m.items, m.rows, m.top), (want.clone(), 3, 0));
+
+        let m = menu("", &[" Inspect ", "         ", " Paste   "]);
+        assert_eq!((m.items, m.rows, m.top), (want, 3, 0));
+    }
+
     #[test]
     fn mouse_menu_pick_keys_step_over_separators() {
         let menu = |items| MouseMenu {
@@ -1671,6 +1759,7 @@ mod tests {
             items: menu_items(items),
             serial: 1,
             rows: 1,
+            top: 0,
         };
         let m = menu(&[Some("a"), None, Some("b"), Some("c"), None, Some("d")]);
         // From entry 0, Neovim's Down skips separators.

@@ -82,12 +82,12 @@ fn drain(
                 ui.window_view(win, leftcol, max);
             }
             Ok(n) if n.method == nvim_ui::POPUP_MENU_NOTIFICATION => {
-                let Ok(nvim_ui::GuiNotification::PopupMenu(entries)) =
+                let Ok(nvim_ui::GuiNotification::PopupMenu { entries, border }) =
                     nvim_ui::GuiNotification::decode(&n.method, n.params)
                 else {
                     panic!("popup menu params");
                 };
-                ui.set_popup_menu_entries(entries);
+                ui.set_popup_menu(entries, &border);
             }
             Ok(_) => {}
             Err(_) => std::thread::sleep(Duration::from_millis(2)),
@@ -1268,7 +1268,8 @@ fn long_mouse_menu_entries_past_the_grid_can_be_picked() {
     }
     macro_rules! pick {
         ($menu:expr, $index:expr) => {{
-            nvim.send_mouse("move", "", "", $menu.grid, 0, 0).unwrap();
+            nvim.send_mouse("move", "", "", $menu.grid, $menu.top, 0)
+                .unwrap();
             nvim.send_input(&$menu.pick_keys($index)).unwrap();
             pump(&mut ui, &|ui| ui.mouse_menu().is_none());
         }};
@@ -1298,6 +1299,103 @@ fn long_mouse_menu_entries_past_the_grid_can_be_picked() {
     let row = menu.rows - 1;
     let item = menu.items[row].clone().unwrap();
     nvim.send_mouse("left", "press", "", menu.grid, row as u64, 0)
+        .unwrap();
+    pump(&mut ui, &|ui| ui.mouse_menu().is_none());
+    assert_eq!(picked().map(|n| format!("Item{n}")), Some(item));
+}
+
+/// With `'pumborder'` set, Neovim draws the border into its menu's grid
+/// (#272): the entries are read from inside it, still line up with those
+/// past the grid (#253, #254), and a click or a pick lands on the entry.
+#[test]
+fn mouse_menu_with_pumborder_reads_inside_the_border() {
+    let Some((nvim, rx)) = spawn() else { return };
+    let info = block_on(nvim.get_api_info()).expect("api info");
+    block_on(nvim.install_config_hook(info.channel_id)).expect("hook");
+    block_on(nvim.ui_attach(60, 15, &UiOptions::default())).expect("ui_attach");
+    let mut ui = nvim_ui::ui::UiState::new();
+    let mut pending = Vec::new();
+    let mut pump = |ui: &mut nvim_ui::ui::UiState, done: &dyn Fn(&nvim_ui::ui::UiState) -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
+            drain(&rx, ui, &mut pending, 20);
+            if done(ui) {
+                return;
+            }
+        }
+        panic!("timed out; mouse menu: {:?}", ui.mouse_menu());
+    };
+    pump(&mut ui, &|ui| ui.grids.contains_key(&2));
+    if block_on(nvim.command("set pumborder=rounded")).is_err() {
+        return; // Neovim before 0.12 has no 'pumborder'.
+    }
+    block_on(nvim.command("set mousemodel=popup_setpos")).expect("mousemodel");
+    let picked = || {
+        let v = block_on(nvim.exec_lua("return vim.g.picked", Vec::new())).expect("picked");
+        v.as_str().map(str::to_string)
+    };
+    macro_rules! open {
+        () => {{
+            nvim.send_mouse("right", "press", "", 2, 3, 5).unwrap();
+            pump(&mut ui, &|ui| {
+                ui.mouse_menu().is_some_and(|m| m.items.len() > 3)
+            });
+            ui.mouse_menu().unwrap()
+        }};
+    }
+
+    let default = [
+        Some("Inspect"),
+        None,
+        Some("Paste"),
+        Some("Select All"),
+        None,
+        Some("How-to disable mouse"),
+    ];
+    for border in ["rounded", "shadow"] {
+        block_on(nvim.command(&format!("set pumborder={border}"))).expect("pumborder");
+        let menu = open!();
+        let items: Vec<_> = menu.items.iter().map(|i| i.as_deref()).collect();
+        assert_eq!(items, default, "{border}");
+        assert_eq!(menu.rows, default.len(), "{border}");
+        assert_eq!(menu.top, u64::from(border == "rounded"), "{border}");
+        nvim.send_input("<Esc>").unwrap();
+        pump(&mut ui, &|ui| ui.mouse_menu().is_none());
+    }
+    block_on(nvim.command("set pumborder=rounded")).expect("pumborder");
+
+    // A click on an entry's row runs that entry: Select All.
+    let menu = open!();
+    nvim.send_mouse("left", "press", "", menu.grid, menu.top + 3, 0)
+        .unwrap();
+    pump(&mut ui, &|ui| {
+        ui.mouse_menu().is_none() && ui.mode == "visual"
+    });
+    nvim.send_input("<Esc>").unwrap();
+
+    // Entries past the grid follow the rows inside the border.
+    block_on(nvim.command(
+        "for i in range(1, 60) | exe 'amenu PopUp.Item'.i.' :let g:picked = \"'.i.'\"<CR>' | endfor",
+    ))
+    .expect("amenu");
+    block_on(nvim.command("amenu PopUp.Last :let g:picked = 'last'<CR>")).expect("last");
+    let menu = open!();
+    assert!(menu.rows < 15, "{:?}", menu.items);
+    assert_eq!(menu.items.len(), 6 + 60 + 1, "{:?}", menu.items);
+    assert_eq!(menu.items[6].as_deref(), Some("Item1"));
+    assert_eq!(menu.items.last().unwrap().as_deref(), Some("Last"));
+    let item = menu.items[menu.rows].clone().unwrap();
+    nvim.send_mouse("move", "", "", menu.grid, menu.top, 0)
+        .unwrap();
+    nvim.send_input(&menu.pick_keys(menu.rows)).unwrap();
+    pump(&mut ui, &|ui| ui.mouse_menu().is_none());
+    assert_eq!(picked().map(|n| format!("Item{n}")), Some(item));
+
+    // The last one on the grid is still a click on its row.
+    let menu = open!();
+    let row = menu.rows - 1;
+    let item = menu.items[row].clone().unwrap();
+    nvim.send_mouse("left", "press", "", menu.grid, menu.top + row as u64, 0)
         .unwrap();
     pump(&mut ui, &|ui| ui.mouse_menu().is_none());
     assert_eq!(picked().map(|n| format!("Item{n}")), Some(item));

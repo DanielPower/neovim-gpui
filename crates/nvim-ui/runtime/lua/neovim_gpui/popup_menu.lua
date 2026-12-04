@@ -38,7 +38,11 @@ function M.setup(chan, method, group)
         local all = vim.api.nvim_get_autocmds({ event = "MenuPopup" })
         local last = all[#all] and all[#all].id == id
         local entries = last and M.entries(args.match) or {}
-        vim.rpcnotify(chan, method, entries)
+        -- Neovim draws 'pumborder' into the menu's grid (Neovim 0.12+).
+        local ok, border = pcall(function()
+          return vim.o.pumborder
+        end)
+        vim.rpcnotify(chan, method, entries, ok and border or "")
         if not last then
           create()
           return true
