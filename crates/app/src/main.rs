@@ -84,9 +84,15 @@ fn main() {
             .detach();
 
             recent::load(cx);
-            // Started with nothing to open: carry on in the last folder used.
+            // Started with nothing to open from somewhere that chose no
+            // folder (a desktop launcher, the Dock, or a terminal at home or
+            // `/`): carry on in the last folder used. From a terminal in a
+            // project, stay there, as `nvim` does.
             let mut config = config.clone();
-            if config.cwd.is_none() && !recent::opens_something(&config.args) {
+            if config.cwd.is_none()
+                && !recent::opens_something(&config.args)
+                && recent::launch_reopens_last()
+            {
                 config.cwd = recent::last(cx);
                 if let Some(dir) = &config.cwd {
                     log::info!("reopening {}", dir.display());
