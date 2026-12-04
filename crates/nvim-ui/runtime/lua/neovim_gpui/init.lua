@@ -2911,7 +2911,12 @@ function M._cmdline(id)
   else
     keys = "\28\15:"
   end
-  cmdline_from = { id = id, win = vim.api.nvim_get_current_win(), moves = focus_moves }
+  cmdline_from = {
+    id = id,
+    win = vim.api.nvim_get_current_win(),
+    tab = vim.api.nvim_get_current_tabpage(),
+    moves = focus_moves,
+  }
   vim.api.nvim_feedkeys(keys, "n", false)
 end
 
@@ -2939,7 +2944,11 @@ vim.api.nvim_create_autocmd("CmdlineLeave", {
         -- A command that moves the keyboard later (from vim.schedule, or
         -- an answer from a server) isn't counted here, but its op comes
         -- after this one, so its move still wins.
-        local moved = focus_moves ~= from.moves or vim.api.nvim_get_current_win() ~= from.win
+        -- Another tab page (`:tabnext`, `:tabnew`) has its own window for
+        -- the cursor: that isn't a move, the panel's dock stays (#312).
+        local other_win = vim.api.nvim_get_current_win() ~= from.win
+          and vim.api.nvim_get_current_tabpage() == from.tab
+        local moved = focus_moves ~= from.moves or other_win
         M._send({ op = "cmdline_done", id = from.id, moved = moved })
         return true
       end,
@@ -3478,6 +3487,22 @@ local function resend_model(m)
   end
   if m._current then
     change(m, { k = "current", key = m._current })
+  end
+  -- The selected row (#297): the window chose it and told us, so the new
+  -- one has to be told. A reveal selects it, unless a node the user closed
+  -- hides it: that stays closed.
+  local selected = m:selected()
+  if selected then
+    local path, hidden = {}, false
+    local at = m:parent(selected)
+    while at do
+      hidden = hidden or not m._expanded[at]
+      table.insert(path, 1, at)
+      at = m:parent(at)
+    end
+    if not hidden then
+      change(m, { k = "reveal", key = selected, path = path })
+    end
   end
 end
 

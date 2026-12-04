@@ -44,7 +44,7 @@ gui.widget({
 | Prop | `gui.list{}` and `gui.tree{}` |
 | --- | --- |
 | `model` | a `gui.list_model()` or `gui.tree_model()` |
-| `on_open(args)` | a click on a leaf, a double-click, Enter, `o` or `l` |
+| `on_open(args)` | a click on a leaf, a double-click, Enter, `o`, or `l` on a tree's leaf |
 | `on_select(args)` | the user selected a row |
 | `on_near_end()` | the list was scrolled near its end: load the next page |
 | `menu` | the right-click menu: a list of entries, or a function ([Context menus](#context-menus)) |
@@ -89,7 +89,7 @@ hundred thousand files.
 
 | Handler | Called | `args` |
 | --- | --- | --- |
-| `on_open(args)` | a click on a leaf, a double-click, Enter, `o`, `l` | `key`, `item`, `via` (`"click"`, `"double_click"` or `"key"`: see below), `mouse` (`true` for either click) |
+| `on_open(args)` | a click on a leaf, a double-click, Enter, `o`, or `l` on a tree's leaf | `key`, `item`, `via` (`"click"`, `"double_click"` or `"key"`: see below), `mouse` (`true` for either click) |
 | `on_select(args)` | the user selects a row: a click, `j`/`k`, ... (not `model:reveal()`, which you called yourself) | `key`, `item` |
 | a menu entry's `on_click(args)` | its entry is picked | `key`, `item` |
 | a row action's `on_click(args)` | its button is clicked, or its `key` pressed on the selected row | `key`, `item` |
@@ -410,8 +410,9 @@ gui.col({ grow = true,
 ## Keys
 
 Lists and trees have Vim keys when focused: `j`/`k`, `gg`/`G`, `<C-d>`/`<C-u>`,
-`<CR>` or `o` to open, `l`/`h` to expand and collapse, and `<Esc>` to go back
-to the editor. With more than one list in a widget, the keys go to the one
+`<CR>` or `o` to open, `l`/`h` in a tree to expand and collapse (`l` on a
+leaf opens it; in a flat list they do nothing), and `<Esc>` to go back to
+the editor. With more than one list in a widget, the keys go to the one
 last clicked; `<Tab>` and `<S-Tab>` move the keyboard to the next or
 previous list (selecting its first row if none is), and only that list's
 selection shows in the accent. A row action's `key` acts on that list's

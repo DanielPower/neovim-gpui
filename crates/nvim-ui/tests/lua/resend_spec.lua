@@ -40,6 +40,14 @@ local panel = gui.widget({ id = "panel", title = "Panel", icon = "folder" })
 panel:set({ t = "tree", model = tree })
 gui.status_item({ id = "count", content = { text = "3 items" } })
 gui.layout({ left = { "panel" }, status = { right = { "count" } } })
+-- #297: the row the user selected (or a reveal did), and in another tree a
+-- selected row the user then hid by closing its parent.
+first:select(tree, "a/2")
+local hidden = gui.tree_model()
+hidden:set({ { key = "p", expanded = true, children = { { key = "p/1" } } } })
+gui.widget({ id = "hidden", title = "Hidden" }):set({ t = "tree", model = hidden })
+first:select(hidden, "p/1")
+first:expand(hidden, "p", false)
 first:flush()
 
 -- The next window: nothing it gets is left over from the first.
@@ -117,6 +125,12 @@ eq(summary, {
   "expand b false",
   "current a/1",
 }, "the tree, as the window had it")
+
+-- The selected row comes back (#297), but not by opening a node the user
+-- closed to hide it.
+eq(next:selected(tree), "a/2", "the selected row")
+eq(next:selected(hidden), nil, "a hidden selected row")
+assert(not hidden:is_expanded("p"), "the closed node stays closed")
 
 local text_sent
 for _, op in ipairs(ops) do

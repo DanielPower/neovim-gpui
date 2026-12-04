@@ -1090,6 +1090,36 @@ fn colon_runs_a_command_and_comes_back(cx: &mut TestAppContext) {
     assert!(listed, "? lists :");
 }
 
+/// A command that changes the tab page (`:tabnext`, `:tabprevious`,
+/// `:tabnew`, `:{n}tabnext`) comes back to the panel too: the new tab
+/// page's window isn't a move of the keyboard (#312).
+#[gpui::test]
+fn a_tab_page_change_comes_back(cx: &mut TestAppContext) {
+    let Some(mut p) = start(cx, "colon-tabpage") else {
+        return;
+    };
+    p.lua("vim.cmd('tabnew | tabfirst')");
+    p.focus_panel("search");
+    let stop = p.stop();
+    for (cmd, tab) in [
+        ("tabnext", 2),
+        ("tabprevious", 1),
+        ("2tabnext", 2),
+        ("tabnew", 3),
+    ] {
+        p.colon(":");
+        p.cmdline_input(&format!("{cmd}<CR>"));
+        p.wait(cmd, |p| p.mode() == Some(PanelMode::Normal));
+        assert!(
+            p.lua_true(&format!("vim.fn.tabpagenr() == {tab}")),
+            ":{cmd} ran"
+        );
+        assert_eq!(p.active(), "search", ":{cmd}");
+        assert_eq!(p.stop(), stop, ":{cmd}: on the stop it left");
+        assert!(!p.in_editor(), ":{cmd}");
+    }
+}
+
 /// A command that moves the keyboard itself keeps it there; one that hides
 /// the panel's dock leaves it in the editor (#221).
 #[gpui::test]
@@ -1623,6 +1653,62 @@ fn tab_past_the_last_list_goes_to_the_next_stop(cx: &mut TestAppContext) {
     p.keys("shift-tab");
     assert_eq!(p.stop(), Stop::Rows, "Shift+Tab: the first list's rows");
     assert_eq!(list(&mut p).as_deref(), Some("a1"));
+}
+
+/// l and Right open a tree's leaf, as in a file tree, but do nothing on
+/// a flat list's row, where opening would run a task or restore a state
+/// (#302). Enter still opens it.
+#[gpui::test]
+fn l_opens_only_in_a_tree(cx: &mut TestAppContext) {
+    let Some(mut p) = start(cx, "l-flat") else {
+        return;
+    };
+    p.lua(
+        r#"local gui = require('neovim_gpui')
+        local flat, tree = gui.list_model(), gui.tree_model()
+        flat:set({ { key = 'a1', text = 'a one' }, { key = 'a2', text = 'a two' } })
+        tree:set({ { key = 't1', text = 'leaf one' }, { key = 't2', text = 'leaf two' } })
+        _G.opened = {}
+        local function on_open(args)
+          table.insert(_G.opened, args.key)
+        end
+        local w = gui.widget({ id = 'lists', title = 'Lists' })
+        w:set(gui.col({
+          gui.list({ model = flat, on_open = on_open }),
+          gui.tree({ model = tree, on_open = on_open }),
+        }))
+        gui.layout({ right = { 'search', 'lists' } })"#,
+    );
+    p.wait("the lists panel", |p| {
+        let host = p.host.clone();
+        p.cx.read(|cx| {
+            host.read(cx)
+                .widgets
+                .get("lists")
+                .is_some_and(|w| w.tree.is_some())
+        })
+    });
+    p.focus_panel("lists");
+    p.lua("require('neovim_gpui').get_widget('lists'):focus({ list = true })");
+    p.wait("the rows", |p| p.stop() == Stop::Rows && p.has_rows());
+    p.keys("g g l right");
+    p.settle(300);
+    assert!(
+        p.lua_true("#_G.opened == 0"),
+        "l and Right opened a flat list's row: {:?}",
+        p.lua("return _G.opened")
+    );
+    p.keys("enter");
+    p.wait("Enter opens it", |p| {
+        p.lua_true("vim.deep_equal(_G.opened, { 'a1' })")
+    });
+    p.lua("require('neovim_gpui').get_widget('lists'):focus({ list = true })");
+    p.wait("the rows again", |p| p.stop() == Stop::Rows);
+    p.keys("g g tab");
+    p.keys("l");
+    p.wait("l opens a tree's leaf", |p| {
+        p.lua_true("vim.deep_equal(_G.opened, { 'a1', 't1' })")
+    });
 }
 
 /// `n` from a toggle lands on the found row in Normal mode, as Enter in

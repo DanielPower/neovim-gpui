@@ -346,7 +346,8 @@ end
 -- right, in Neovim's diff mode.
 local diff_tab -- the tab page of the last diff, which the next one replaces
 
-local function open_diff(entry)
+-- `focus` gives the editor the keyboard: from a key or a menu, not a click.
+local function open_diff(entry, focus)
   local path = entry.path
   local abs = repo.root .. "/" .. path
   local function show(left_buf, right)
@@ -378,13 +379,18 @@ local function open_diff(entry)
       require("neovim_gpui").tabs.refresh()
     end)
     pcall(vim.cmd, "normal! ]c")
-    gui.focus_editor()
+    if focus then
+      gui.focus_editor()
+    end
   end
   if entry.letter == "?" or entry.letter == "U" or entry.letter == "A" and entry.kind == "changes" then
     -- New file: nothing to compare with. A conflict: the file has the
     -- markers, and the index has no single version to compare with.
+    vim.api.nvim_set_current_win(gui.normal_win() or 0)
     gui.edit_file(vim.fn.fnamemodify(abs, ":."))
-    gui.focus_editor()
+    if focus then
+      gui.focus_editor()
+    end
   elseif entry.kind == "staged" then
     -- HEAD against the index.
     revision_buffer("HEAD", entry.orig or path, function(left)
@@ -407,7 +413,7 @@ local function open_diff(entry)
 end
 
 -- A commit's change to the history file, as a patch.
-local function show_commit(sha)
+local function show_commit(sha, focus)
   local file = state.history_file
   git({ "show", "--format=commit %H%nAuthor: %an <%ae>%nDate:   %ad%n%n%w(0,4,4)%B", sha, "--", file }, function(ok, out, err)
     if not ok then
@@ -424,8 +430,11 @@ local function show_commit(sha)
     vim.api.nvim_buf_set_lines(buf, 0, -1, false, vim.split(out, "\n", { plain = true }))
     vim.bo[buf].modifiable = false
     vim.bo[buf].filetype = "git"
+    vim.api.nvim_set_current_win(gui.normal_win() or 0)
     vim.api.nvim_set_current_buf(buf)
-    gui.focus_editor()
+    if focus then
+      gui.focus_editor()
+    end
   end)
 end
 
@@ -503,6 +512,7 @@ end
 function actions.open_file(key)
   local e = entries[key]
   if e and e.letter ~= "D" then
+    vim.api.nvim_set_current_win(gui.normal_win() or 0)
     gui.edit_file(vim.fn.fnamemodify(repo.root .. "/" .. e.path, ":."))
     gui.focus_editor()
   end
@@ -557,10 +567,10 @@ local function change_list(model, kind)
   return gui.list({
     model = model,
     grow = false,
-    on_open = function(item)
-      local e = entries[item.key]
+    on_open = function(args)
+      local e = entries[args.key]
       if e then
-        open_diff(e)
+        open_diff(e, args.via == "key")
       end
     end,
     -- Buttons on the row, which its keys press too.
@@ -571,11 +581,11 @@ local function change_list(model, kind)
       { id = "stage", icon = "plus", label = "Stage", key = "s", on_click = function(a) actions.stage(a.key) end },
     },
     menu = kind == "staged" and {
-      { label = "Open changes", on_click = function(item) open_diff(entries[item.key]) end },
+      { label = "Open changes", on_click = function(item) open_diff(entries[item.key], true) end },
       { label = "Open file", on_click = function(item) actions.open_file(item.key) end },
       { label = "Unstage", key = "u", on_click = function(item) actions.unstage(item.key) end },
     } or {
-      { label = "Open changes", on_click = function(item) open_diff(entries[item.key]) end },
+      { label = "Open changes", on_click = function(item) open_diff(entries[item.key], true) end },
       { label = "Open file", on_click = function(item) actions.open_file(item.key) end },
       { label = "Stage", key = "s", on_click = function(item) actions.stage(item.key) end },
       { label = "Discard changes", key = "X", on_click = function(item) actions.discard(item.key) end },
@@ -669,12 +679,12 @@ render = function()
         model = history,
         empty = state.history_file and (state.history_loading and "Loading..." or "No commits")
           or "Open a file to see its history",
-        on_open = function(item)
-          show_commit(item.key)
+        on_open = function(args)
+          show_commit(args.key, args.via == "key")
         end,
         on_near_end = load_history_page,
         menu = {
-          { label = "Show commit", on_click = function(item) show_commit(item.key) end },
+          { label = "Show commit", on_click = function(item) show_commit(item.key, true) end },
           {
             label = "Copy commit hash",
             on_click = function(item)

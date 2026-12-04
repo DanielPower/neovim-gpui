@@ -2477,7 +2477,11 @@ impl DockView {
             "<CR>" | "o" => open(&host_entity, &list, &key, Via::Key, cx),
             "<Space>" if expandable => toggle(&host_entity, model, &key, cx),
             "l" | "<Right>" if expandable && !expanded => toggle(&host_entity, model, &key, cx),
-            "l" | "<Right>" if !expandable => open(&host_entity, &list, &key, Via::Key, cx),
+            // A tree's leaf opens on l, as in a file tree; a flat list's row
+            // doesn't (#302): l there would run a task or restore a state.
+            "l" | "<Right>" if !expandable && list.tree => {
+                open(&host_entity, &list, &key, Via::Key, cx)
+            }
             "h" | "<Left>" if expandable && expanded => toggle(&host_entity, model, &key, cx),
             "h" | "<Left>" => {
                 if let Some(parent) = parent {
