@@ -445,6 +445,11 @@ enum Item {
     Text(Point<Pixels>, Box<ShapedLine>),
     /// Grid text with its own line height (a hover float's smaller cells).
     CellText(Point<Pixels>, Box<ShapedLine>, Pixels),
+    /// A line under a run of cells, as wide as the cells (see
+    /// [`decorations`]).
+    Underline(Point<Pixels>, Pixels, UnderlineStyle),
+    /// A line through a run of cells, as wide as the cells.
+    Strikethrough(Point<Pixels>, Pixels, StrikethroughStyle),
     /// A filled shape with fully rounded ends.
     Pill(Bounds<Pixels>, Hsla),
     /// Items painted only inside `bounds`.
@@ -453,6 +458,25 @@ enum Item {
     Path(Shape, Hsla),
     /// A bundled icon (see [`crate::icons`]).
     Icon(Bounds<Pixels>, &'static str, Hsla),
+}
+
+impl Item {
+    /// Text and the lines under and through it, drawn over the
+    /// backgrounds they sit on.
+    fn is_text_layer(&self) -> bool {
+        match self {
+            Item::Text(..) | Item::CellText(..) | Item::Underline(..) | Item::Strikethrough(..) => {
+                true
+            }
+            Item::Rect(..)
+            | Item::Panel { .. }
+            | Item::Rounded(..)
+            | Item::Pill(..)
+            | Item::Clip(..)
+            | Item::Path(..)
+            | Item::Icon(..) => false,
+        }
+    }
 }
 
 /// A path, kept as the steps that build it so a frame can be painted
@@ -566,11 +590,7 @@ impl Frame {
                 // strips; they still work.
                 Item::Rect(_, c) if c.a < 0.5 => continue,
                 // Text alone (an emoji cluster's), clipped only at its sides.
-                Item::Clip(_, items)
-                    if items
-                        .iter()
-                        .all(|i| matches!(i, Item::Text(..) | Item::CellText(..))) =>
-                {
+                Item::Clip(_, items) if items.iter().all(Item::is_text_layer) => {
                     continue;
                 }
                 Item::Rect(b, _)
@@ -580,7 +600,11 @@ impl Frame {
                 | Item::Icon(b, _, _) => *b,
                 Item::Panel { bounds, .. } => *bounds,
                 // Inside the backgrounds above.
-                Item::Text(..) | Item::CellText(..) | Item::Path(..) => continue,
+                Item::Path(..) => continue,
+                item => {
+                    debug_assert!(item.is_text_layer());
+                    continue;
+                }
             };
             for strip in strips {
                 let cover = bounds.intersect(strip);
@@ -685,6 +709,12 @@ fn paint_items(
                 ) {
                     log::warn!("failed to paint text: {err}");
                 }
+            }
+            Item::Underline(pos, width, style) => {
+                window.paint_underline(origin + *pos, *width, style);
+            }
+            Item::Strikethrough(pos, width, style) => {
+                window.paint_strikethrough(origin + *pos, *width, style);
             }
             Item::Text(pos, line) => {
                 if let Err(err) = line.paint(
@@ -1220,7 +1250,7 @@ impl Builder<'_> {
                     let cell = &row[col];
                     if !self.draw_box(cell, origin, col) {
                         let pos = origin + point(self.m.cell_width * col as f32, px(0.));
-                        self.push_text(cell.text.to_string(), cell.hl, pos, 1, None);
+                        self.push_text(cell.text.to_string(), cell.hl, pos, 1, 1, None);
                     }
                 }
                 RowPiece::Text(run) if run.wide && is_cluster(&run.text) => {
@@ -1229,7 +1259,7 @@ impl Builder<'_> {
                 RowPiece::Text(run) => {
                     let pos = origin + point(self.m.cell_width * run.col as f32, px(0.));
                     let width_cells = if run.wide { 2 } else { 1 };
-                    self.push_text(run.text, run.hl, pos, width_cells, None);
+                    self.push_text(run.text, run.hl, pos, width_cells, run.cells, None);
                 }
             }
         }
@@ -1344,7 +1374,8 @@ impl Builder<'_> {
             self.push_cluster(run.text, run.hl, pos, None);
             return;
         }
-        let Some(line) = self.shape_text(run.text, run.hl, 2, None) else {
+        let (hl, cells) = (run.hl, run.cells);
+        let Some(line) = self.shape_text(run.text, hl, 2, None) else {
             return;
         };
         let glyphs = line
@@ -1352,15 +1383,13 @@ impl Builder<'_> {
             .iter()
             .flat_map(|r| r.glyphs.iter().map(|g| (g.index, g.position.x)));
         if glyphs_on_grid(&line.text, glyphs, self.m.cell_width * 2.) {
-            self.frame
-                .items
-                .push(Item::CellText(pos, Box::new(line), self.m.cell_height));
+            self.push_line(line, hl, pos, cells, None);
             return;
         }
         for (i, ch) in line.text.chars().enumerate() {
             let col = run.col + 2 * i;
             let pos = origin + point(self.m.cell_width * col as f32, px(0.));
-            self.push_text(ch.to_string(), run.hl, pos, 2, None);
+            self.push_text(ch.to_string(), hl, pos, 2, 2, None);
         }
     }
 
@@ -1378,28 +1407,77 @@ impl Builder<'_> {
     ) {
         if let Some(line) = self.shape_text(text, hl, 2, fg_override) {
             let (w, h) = (self.m.cell_width * 2., self.m.cell_height);
+            let (ascent, descent) = (line.ascent, line.descent);
             let text = Item::CellText(pos, Box::new(line), h);
             // Clipped only at the sides: a colour emoji may rise above a
             // tight line, as a lone one beside it does.
             let clip = Bounds::new(pos - point(px(0.), h), size(w, h * 3.));
             self.frame.items.push(Item::Clip(clip, vec![text]));
+            self.decorate(hl, pos, 2, fg_override, ascent, descent);
         }
     }
 
-    /// Shape `text` in highlight `hl`, one glyph per `width_cells` cells.
+    /// Shape `text` in highlight `hl`, one glyph per `width_cells` cells,
+    /// and draw it at `pos` over `cells` cells.
     fn push_text(
         &mut self,
         text: String,
         hl: HlId,
         pos: Point<Pixels>,
         width_cells: usize,
+        cells: usize,
         fg_override: Option<u32>,
     ) {
         if let Some(line) = self.shape_text(text, hl, width_cells, fg_override) {
-            self.frame
-                .items
-                .push(Item::CellText(pos, Box::new(line), self.m.cell_height));
+            self.push_line(line, hl, pos, cells, fg_override);
         }
+    }
+
+    /// Draw `line`, shaped in highlight `hl`, at `pos` over `cells` cells,
+    /// with the highlight's underline and strikethrough.
+    fn push_line(
+        &mut self,
+        line: ShapedLine,
+        hl: HlId,
+        pos: Point<Pixels>,
+        cells: usize,
+        fg_override: Option<u32>,
+    ) {
+        let (ascent, descent) = (line.ascent, line.descent);
+        self.frame
+            .items
+            .push(Item::CellText(pos, Box::new(line), self.m.cell_height));
+        self.decorate(hl, pos, cells, fg_override, ascent, descent);
+    }
+
+    /// The underline and strikethrough of `cells` cells at `pos` in
+    /// highlight `hl`, if it has them, for text of this ascent and descent.
+    fn decorate(
+        &mut self,
+        hl: HlId,
+        pos: Point<Pixels>,
+        cells: usize,
+        fg_override: Option<u32>,
+        ascent: Pixels,
+        descent: Pixels,
+    ) {
+        let Some(attrs) = self.ui.attrs(hl).filter(|a| is_decorated(a)) else {
+            return;
+        };
+        let colors = self.ui.colors(hl);
+        let fg = fg_override.unwrap_or(colors.fg);
+        let lines = decorations(
+            attrs,
+            color(colors.sp),
+            color(fg),
+            Bounds::new(
+                pos,
+                size(self.m.cell_width * cells as f32, self.m.cell_height),
+            ),
+            ascent,
+            descent,
+        );
+        self.frame.items.extend(lines.into_iter().flatten());
     }
 
     /// `text` shaped in highlight `hl`, one glyph per `width_cells` cells;
@@ -1430,29 +1508,15 @@ impl Builder<'_> {
         if attrs.is_some_and(|a| a.italic) {
             f.style = FontStyle::Italic;
         }
-        let underline = attrs.and_then(|a| {
-            let any = a.underline || a.undercurl || a.underdouble || a.underdotted || a.underdashed;
-            any.then(|| UnderlineStyle {
-                thickness: px(1.0),
-                color: Some(color(colors.sp)),
-                // GPUI draws straight or wavy lines; double, dotted and dashed
-                // underlines fall back to a straight one for now.
-                wavy: a.undercurl,
-            })
-        });
-        let strikethrough = attrs.and_then(|a| {
-            a.strikethrough.then(|| StrikethroughStyle {
-                thickness: px(1.0),
-                color: Some(color(fg)),
-            })
-        });
+        // Underlines and strikethrough are drawn from the cells: see
+        // `decorations`.
         let run = TextRun {
             len: text.len(),
             font: f,
             color: color(fg),
             background_color: None,
-            underline,
-            strikethrough,
+            underline: None,
+            strikethrough: None,
         };
         let line = self.window.text_system().shape_line(
             SharedString::from(text),
@@ -1484,11 +1548,7 @@ impl Builder<'_> {
                 font: m.font.clone(),
                 color: color(colors.fg),
                 background_color: None,
-                underline: Some(UnderlineStyle {
-                    thickness: px(1.0),
-                    color: Some(color(colors.fg)),
-                    wavy: false,
-                }),
+                underline: None,
                 strikethrough: None,
             };
             let line = self.window.text_system().shape_line(
@@ -1497,9 +1557,17 @@ impl Builder<'_> {
                 &[run],
                 Some(m.cell_width * cells as f32),
             );
+            let underlined = HlAttrs {
+                underline: true,
+                ..HlAttrs::default()
+            };
+            let fg = color(colors.fg);
+            let [line_under, _] =
+                decorations(&underlined, fg, fg, bounds, line.ascent, line.descent);
             self.frame
                 .items
                 .push(Item::CellText(x, Box::new(line), m.cell_height));
+            self.frame.items.extend(line_under);
             x.x += m.cell_width * cells as f32;
         }
     }
@@ -1577,11 +1645,13 @@ impl Builder<'_> {
         if style.shape == CursorShape::Block && wide && is_cluster(&cell.text) {
             self.push_cluster(cell.text.to_string(), cell.hl, origin, Some(cursor_fg));
         } else if style.shape == CursorShape::Block {
+            let cells = if wide { 2 } else { 1 };
             self.push_text(
                 cell.text.to_string(),
                 cell.hl,
                 origin,
-                if wide { 2 } else { 1 },
+                cells,
+                cells,
                 Some(cursor_fg),
             );
         }
@@ -1596,6 +1666,50 @@ fn is_icon_cell(icon_font: bool, cell: &Cell) -> bool {
 /// Whether text in these attributes has a line drawn under or through it.
 fn is_decorated(a: &HlAttrs) -> bool {
     a.underline || a.undercurl || a.underdouble || a.underdotted || a.underdashed || a.strikethrough
+}
+
+/// The lines under and through a run of cells covering `cells`, for text
+/// of this ascent and descent: `sp` for underlines, `fg` for strikethrough.
+///
+/// GPUI's text painting would end them at the shaped text's natural
+/// advance, which force width doesn't change: in a font whose advance is
+/// wider than the cell they ran past their cells, over the next text and
+/// across a split's edge (#199). They are drawn here at GPUI's heights but
+/// exactly as wide as the cells.
+fn decorations(
+    a: &HlAttrs,
+    sp: Hsla,
+    fg: Hsla,
+    cells: Bounds<Pixels>,
+    ascent: Pixels,
+    descent: Pixels,
+) -> [Option<Item>; 2] {
+    let (origin, width, height) = (cells.origin, cells.size.width, cells.size.height);
+    let under = a.underline || a.undercurl || a.underdouble || a.underdotted || a.underdashed;
+    let underline = under.then(|| {
+        let y = gpui::underline_y_offset(height, ascent, descent);
+        let style = UnderlineStyle {
+            thickness: px(1.0),
+            color: Some(sp),
+            // GPUI draws straight or wavy lines; double, dotted and dashed
+            // underlines fall back to a straight one for now.
+            wavy: a.undercurl,
+        };
+        Item::Underline(origin + point(px(0.), y), width, style)
+    });
+    let strikethrough = a.strikethrough.then(|| {
+        let padding_top = (height - ascent - descent) / 2.;
+        // GPUI's `paint_line` (gpui/src/text_system/line.rs) puts its
+        // strikethrough here; it has no exported helper as it does for the
+        // underline, so check this when GPUI is bumped.
+        let y = (ascent * 0.5 + padding_top + ascent) * 0.5;
+        let style = StrikethroughStyle {
+            thickness: px(1.0),
+            color: Some(fg),
+        };
+        Item::Strikethrough(origin + point(px(0.), y), width, style)
+    });
+    [underline, strikethrough]
 }
 
 /// A wide cell that can share a run with its neighbours, each glyph forced
@@ -1648,6 +1762,8 @@ fn glyphs_on_grid(
 struct RowRun {
     /// The column it starts at.
     col: usize,
+    /// How many cells it covers.
+    cells: usize,
     text: String,
     hl: HlId,
     /// Each glyph takes two cells.
@@ -1669,8 +1785,10 @@ enum RowPiece {
 /// and double-width cells apart.
 ///
 /// Wide cells share a run only without underlines or strikethrough
-/// (`decorated`): GPUI ends those at the glyphs' natural width, short of
-/// the cells they're forced into.
+/// (`decorated`). That was for GPUI's own underlines, which ended at the
+/// glyphs' natural width, short of the cells they're forced into; ours are
+/// drawn from the cells (see `decorations`), but the rule is kept, as one
+/// character at a time is never wrong.
 fn row_pieces(
     row: &[Cell],
     is_icon: impl Fn(&Cell) -> bool,
@@ -1725,6 +1843,7 @@ fn row_pieces(
         }
         pieces.push(RowPiece::Text(RowRun {
             col: start,
+            cells: col - start,
             text,
             hl: cell.hl,
             wide,
@@ -1756,8 +1875,10 @@ mod tests {
     }
 
     fn run(col: usize, text: &str, hl: HlId, wide: bool) -> RowPiece {
+        let per_char = if wide { 2 } else { 1 };
         RowPiece::Text(RowRun {
             col,
+            cells: text.chars().count() * per_char,
             text: text.to_string(),
             hl,
             wide,
@@ -1769,6 +1890,7 @@ mod tests {
     fn cluster(col: usize, text: &str, hl: HlId) -> RowPiece {
         RowPiece::Text(RowRun {
             col,
+            cells: 2,
             text: text.to_string(),
             hl,
             wide: true,
@@ -2087,6 +2209,107 @@ mod tests {
             .zip(force_width(&shaped, pitch))
             .map(|(i, x)| (i, px(x)))
             .collect()
+    }
+
+    /// Each underline style and strikethrough, one at a time.
+    fn decorated_attrs() -> Vec<HlAttrs> {
+        let a = HlAttrs::default;
+        vec![
+            HlAttrs {
+                underline: true,
+                ..a()
+            },
+            HlAttrs {
+                undercurl: true,
+                ..a()
+            },
+            HlAttrs {
+                underdouble: true,
+                ..a()
+            },
+            HlAttrs {
+                underdotted: true,
+                ..a()
+            },
+            HlAttrs {
+                underdashed: true,
+                ..a()
+            },
+            HlAttrs {
+                strikethrough: true,
+                ..a()
+            },
+        ]
+    }
+
+    /// The horizontal extent of each line drawn for `attrs` over the cells
+    /// a row's single text run covers, with `cell` px cells and the row at
+    /// x = 0.
+    fn decoration_spans(row: &[Cell], attrs: &HlAttrs, cell: f32) -> Vec<(Pixels, Pixels)> {
+        let pieces = runs(row);
+        let [RowPiece::Text(run)] = &pieces[..] else {
+            panic!("expected one run: {pieces:?}");
+        };
+        let (cell_w, cell_h) = (px(cell), px(cell * 2.));
+        let bounds = Bounds::new(
+            point(cell_w * run.col as f32, px(0.)),
+            size(cell_w * run.cells as f32, cell_h),
+        );
+        let c = Hsla::default();
+        decorations(attrs, c, c, bounds, px(11.), px(3.))
+            .into_iter()
+            .flatten()
+            .map(|item| match item {
+                Item::Underline(p, w, _) | Item::Strikethrough(p, w, _) => (p.x, p.x + w),
+                _ => unreachable!(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn decorations_span_exactly_their_cells() {
+        // #199: 8 px cells in a font whose glyphs advance 8.5 px. Force
+        // width puts every glyph on its cell, but the shaped line is still
+        // 510 px wide, and GPUI ended its underline there: 64 cells for 60.
+        let text = "a".repeat(60);
+        let glyphs = forced_glyphs(&text, &[8.5; 60], 8.);
+        assert_eq!(glyphs[59].1, px(59. * 8.));
+        let row = cells(&[("a", 9); 60]);
+        for attrs in decorated_attrs() {
+            let spans = decoration_spans(&row, &attrs, 8.);
+            assert_eq!(spans, [(px(0.), px(480.))], "{attrs:?}");
+        }
+        // Both at once: two lines over the same cells.
+        let both = HlAttrs {
+            undercurl: true,
+            strikethrough: true,
+            ..HlAttrs::default()
+        };
+        assert_eq!(
+            decoration_spans(&row, &both, 8.),
+            [(px(0.), px(480.)), (px(0.), px(480.))]
+        );
+    }
+
+    #[test]
+    fn decorations_end_at_the_windows_right_edge() {
+        // An 80-column window whose last 60 cells are underlined (as in
+        // :help's ==== rules): the line stops at the window's edge, not
+        // over the split border.
+        let mut spec = vec![(" ", 1); 20];
+        spec.extend([("=", 9); 60]);
+        let row = cells(&spec);
+        let row = &row[20..];
+        for attrs in decorated_attrs() {
+            let spans = decoration_spans(row, &attrs, 8.);
+            assert_eq!(spans, [(px(0.), px(480.))], "{attrs:?}");
+        }
+        // Counted from the window's first column.
+        let pieces = runs(&cells(&spec));
+        let RowPiece::Text(last) = pieces.last().unwrap() else {
+            panic!("expected text");
+        };
+        assert_eq!(last.col + last.cells, 80);
     }
 
     #[test]
