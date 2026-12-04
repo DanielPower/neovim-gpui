@@ -14,13 +14,20 @@ use rmpv::Value;
 use crate::elements::{icon_sized, popover_shadow, styled};
 use crate::host::Host;
 
-/// Space between the cards and the editor's edges, as for messages.
+/// Space between the cards and the editor's right edge, as for messages.
 const MARGIN: Pixels = px(12.);
 const WIDTH: Pixels = px(380.);
 
 /// The cards, or `None` when there are none. `inset` gets the height they
-/// take, so the editor can draw Neovim's messages above them.
-pub fn overlay(host: &Entity<Host>, inset: Rc<Cell<Pixels>>, cx: &App) -> Option<AnyElement> {
+/// take, so the editor can draw Neovim's messages above them. `bottom` is
+/// how far up from the editor's bottom they start: above the statusline
+/// under the windows when there's one (see `Editor::notices_bottom`).
+pub fn overlay(
+    host: &Entity<Host>,
+    inset: Rc<Cell<Pixels>>,
+    bottom: Pixels,
+    cx: &App,
+) -> Option<AnyElement> {
     let h = host.read(cx);
     if h.notices.is_empty() {
         if inset.get() != px(0.) {
@@ -33,7 +40,7 @@ pub fn overlay(host: &Entity<Host>, inset: Rc<Cell<Pixels>>, cx: &App) -> Option
         div()
             .absolute()
             .right(MARGIN)
-            .bottom(MARGIN)
+            .bottom(bottom)
             .w(WIDTH)
             .flex()
             .flex_col()

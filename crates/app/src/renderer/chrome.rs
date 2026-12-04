@@ -34,22 +34,16 @@ const ICON_FOLDER: &str = "folder";
 const ICON_CLOSE: &str = "x";
 const ICON_ADD: &str = "plus";
 
-/// How far up from the editor's bottom edge the toasts' stack starts.
-/// `under` is where it would start for what else is at the bottom right
-/// (`MARGIN`, the plugins' notifications, the message line). When there's
-/// a statusline under the windows (the global one, or the bottom window's),
-/// the stack starts no lower than `SPACE_1` above it, so the statusline's
-/// right end (a plugin's position, filetype and encoding) stays readable.
-/// `bottom_rows` is [`UiState::bottom_rows`]: the rows under the windows and
-/// the blank message rows at their end. Without a statusline (all of them
-/// blank, or none) the stack stays where it was.
-fn toasts_offset(bottom_rows: (usize, usize), cell_height: Pixels, under: Pixels) -> Pixels {
-    let (below, message) = bottom_rows;
-    if below > message {
-        under.max(cell_height * below as f32 + SPACE_1)
-    } else {
-        under
-    }
+/// Where the stack of chrome in the editor's bottom-right corner (Neovim's
+/// toasts, plugins' notifications) starts, as a y: `MARGIN` above `edge`
+/// (the editor's bottom), or `SPACE_1` above `statusline` when that's
+/// higher. `statusline` is the top of the statusline under the windows (the
+/// global one, or the bottom window's), `None` without one: it stays
+/// readable, with a plugin's position, filetype and encoding at its right
+/// end.
+pub fn corner_bottom(edge: Pixels, statusline: Option<Pixels>) -> Pixels {
+    let y = edge - MARGIN;
+    statusline.map_or(y, |top| y.min(top - SPACE_1))
 }
 
 /// Whether the tabline should show, following 'showtabline'.
@@ -1519,6 +1513,19 @@ impl Builder<'_> {
         self.menu_scrollbar(list, visible, first, pum.items.len());
     }
 
+    /// The top of the statusline under the windows (the global one, or the
+    /// bottom window's), where the global grid draws it (below the buffer
+    /// tab strips), or `None` without one (see [`UiState::bottom_rows`]).
+    pub(super) fn bottom_statusline(&self) -> Option<Pixels> {
+        let (below, message) = self.ui.bottom_rows();
+        if below <= message {
+            return None;
+        }
+        let rows = self.ui.grids.get(&GLOBAL_GRID)?.height;
+        let gb = self.grid_box(GLOBAL_GRID)?;
+        Some(gb.at((rows - below) as f32, 0.).y)
+    }
+
     /// Messages, as toasts stacked in the bottom-right corner, newest at the
     /// bottom: a severity icon for errors, warnings and questions, Neovim's
     /// text in the editor's font, and a count when repeated.
@@ -1531,12 +1538,11 @@ impl Builder<'_> {
         let max_w = (self.area_right() * 0.6).clamp(px(240.), px(720.));
         let max_cols =
             ((max_w / self.m.cell_width).floor() as usize).min(self.cols.saturating_sub(8).max(10));
-        let mut y = self.area_bottom()
-            - toasts_offset(
-                self.ui.bottom_rows(),
-                self.m.cell_height,
-                MARGIN + self.messages_inset + self.message_line_room,
-            );
+        // Above the plugins' notifications, and the message line when it
+        // moved to this corner.
+        let mut y = (corner_bottom(self.area_bottom(), self.bottom_statusline())
+            - self.messages_inset)
+            .min(self.area_bottom() - MARGIN - self.messages_inset - self.message_line_room);
         let in_cmdline = ui.active_cmdline().is_some();
 
         let shown: Vec<_> = ui
@@ -1697,7 +1703,7 @@ impl Builder<'_> {
         .flatten()
         .collect();
         let content = widths.iter().fold(px(0.), |a, w| a + *w) + gap * (widths.len() - 1) as f32;
-        let (below, message_rows) = self.ui.bottom_rows();
+        let (_, message_rows) = self.ui.bottom_rows();
         let (top, mut tx) = if message_rows > 0 {
             // 'cmdheight' leaves Neovim's message area empty: the strip's
             // text goes in its last row, on the editor's background as
@@ -1714,10 +1720,10 @@ impl Builder<'_> {
             // Just above the statusline when there's one under the windows
             // (it's Neovim's, or a plugin's with its own mode), else off the
             // bottom edge like the toasts.
-            let bottom = if below > 0 {
-                self.area_bottom() - ch * below as f32 - px(4.)
-            } else {
-                self.area_bottom() - MARGIN
+            let statusline = self.bottom_statusline();
+            let bottom = match statusline {
+                Some(top) => top - SPACE_1,
+                None => self.area_bottom() - MARGIN,
             };
             let mut x = MARGIN;
             let mut y = bottom - height;
@@ -1729,7 +1735,8 @@ impl Builder<'_> {
             };
             if covers_cursor(x, y) {
                 // Above the plugins' notifications, like the toasts.
-                let ry = y.min(self.area_bottom() - MARGIN - self.messages_inset - height);
+                let corner = corner_bottom(self.area_bottom(), statusline);
+                let ry = y.min(corner - self.messages_inset - height);
                 let rx = self.area_right() - MARGIN - width;
                 if !covers_cursor(rx, ry) {
                     (x, y) = (rx, ry);
@@ -2288,21 +2295,17 @@ mod tests {
     }
 
     #[test]
-    fn toasts_start_above_a_statusline_under_the_windows() {
-        let ch = px(20.);
-        // No windows yet, or a window reaching the bottom ('laststatus' 0,
-        // 'cmdheight' 0): where the rest of the corner puts them.
-        assert_eq!(toasts_offset((0, 0), ch, MARGIN), MARGIN);
-        // 'laststatus' 0 with 'cmdheight' 1 or 2: only blank message rows
-        // under the window, so nothing to keep clear.
-        assert_eq!(toasts_offset((1, 1), ch, MARGIN), MARGIN);
-        assert_eq!(toasts_offset((2, 2), ch, MARGIN), MARGIN);
-        // A statusline at the very bottom ('cmdheight' 0): above it.
-        assert_eq!(toasts_offset((1, 0), ch, MARGIN), ch + SPACE_1);
-        // A statusline over one message row: above both.
-        assert_eq!(toasts_offset((2, 1), ch, MARGIN), ch * 2. + SPACE_1);
-        // Notifications or the message line already higher: they decide.
-        assert_eq!(toasts_offset((1, 0), ch, px(200.)), px(200.));
+    fn the_corner_starts_above_a_statusline_under_the_windows() {
+        let edge = px(400.);
+        // No statusline ('laststatus' 0, or 1 with one window): `MARGIN`
+        // up from the bottom, as before.
+        assert_eq!(corner_bottom(edge, None), edge - MARGIN);
+        // A statusline in the last row: just above it.
+        assert_eq!(corner_bottom(edge, Some(px(380.))), px(380.) - SPACE_1);
+        // Over message rows: still just above it.
+        assert_eq!(corner_bottom(edge, Some(px(340.))), px(340.) - SPACE_1);
+        // Never lower than `MARGIN` up, whatever the statusline.
+        assert_eq!(corner_bottom(edge, Some(px(398.))), edge - MARGIN);
     }
 
     /// Neovim with `setup`, attached at `cols`x`rows` and fed into a
@@ -2352,19 +2355,31 @@ mod tests {
         Some((ui, nvim))
     }
 
-    /// The toasts' bounds in a frame of `ui`, and the cell height.
-    fn toast_bounds(
+    /// A frame of `ui` as the editor lays it out at `cols`x`rows` with
+    /// buffer tab strips `strip` tall (0 for none), and a few pixels to
+    /// spare, under plugins' notifications `inset` tall. Returns the frame,
+    /// the cell height, the strips and the editor's height.
+    fn frame_of(
         cx: &mut gpui::VisualTestContext,
         ui: &UiState,
-        cols: u64,
-        rows: u64,
-    ) -> (Vec<Bounds<Pixels>>, Pixels) {
+        (cols, rows): (u64, u64),
+        strip: Pixels,
+        inset: Pixels,
+    ) -> (
+        crate::renderer::Frame,
+        Pixels,
+        crate::renderer::Strips,
+        Pixels,
+    ) {
         cx.update(|window, _| {
             let settings = crate::renderer::FontSettings::from_guifont("monospace:h14").unwrap();
             let main = crate::renderer::Metrics::new(settings, 0, window.text_system());
+            let strips = crate::renderer::Strips::new(ui, strip);
+            // What's left over under the grid, as a window rarely fits it.
+            let spare = main.cell_height * 0.7;
             let area = size(
                 main.cell_width * cols as f32,
-                main.cell_height * rows as f32,
+                main.cell_height * rows as f32 + strips.total() + spare,
             );
             let layout = crate::renderer::Layout {
                 tabline_height: px(0.),
@@ -2376,8 +2391,8 @@ mod tests {
                 ui_font: gpui::font("Inter"),
                 ui_metrics: UiMetrics::new(crate::theme::UI_TEXT, false),
                 float_frames: true,
-                strips: Default::default(),
-                messages_inset: px(0.),
+                strips,
+                messages_inset: inset,
                 cmdline_below: false,
                 message_rows: Default::default(),
                 message_line: Default::default(),
@@ -2387,16 +2402,16 @@ mod tests {
                 hover: &[],
             };
             let frame = crate::renderer::build_frame(ui, &fonts, &layout, None, window);
-            let toasts = frame.message_hits.iter().map(|(b, _)| *b).collect();
-            (toasts, main.cell_height)
+            (frame, main.cell_height, strips, area.height)
         })
     }
 
-    /// #132: a toast sits above the statusline under the windows (the
-    /// global one, or the bottom window's), not over its right end, and
-    /// stays where it was without one.
+    /// #132 and #235: Neovim's toasts and the plugins' notifications sit
+    /// above the statusline under the windows (the global one, or the
+    /// bottom window's), not over its right end, with buffer tab strips or
+    /// without, and stay where they were without a statusline.
     #[gpui::test]
-    fn toasts_leave_the_bottom_statusline_readable(cx: &mut gpui::TestAppContext) {
+    fn the_corner_leaves_the_bottom_statusline_readable(cx: &mut gpui::TestAppContext) {
         let (cols, rows) = (60, 12);
         let cx = cx.add_empty_window();
         // The statusline's row, or `None` for none.
@@ -2417,19 +2432,35 @@ mod tests {
                 "{setup}: {:?}",
                 ui.bottom_rows()
             );
-            let (toasts, ch) = toast_bounds(cx, &ui, cols, rows);
-            assert!(!toasts.is_empty(), "{setup}: no toast");
-            let lowest = toasts.iter().map(|b| b.bottom()).fold(px(0.), Pixels::max);
-            match status_row {
-                Some(row) => {
-                    let top = ch * row as f32;
-                    assert!(
-                        lowest <= top,
-                        "{setup}: toast to {lowest:?}, statusline from {top:?}"
-                    );
-                    assert_eq!(lowest, top - SPACE_1, "{setup}: just above it");
+            for strip in [px(0.), px(30.)] {
+                for inset in [px(0.), px(100.)] {
+                    let at = format!("{setup}, strips {strip:?}, notifications {inset:?}");
+                    let (frame, ch, strips, height) = frame_of(cx, &ui, (cols, rows), strip, inset);
+                    let top = status_row.map(|row| ch * row as f32 + strips.shift(row as f64));
+                    assert_eq!(frame.statusline_top, top, "{at}");
+                    // Where the notifications' cards end, as the editor
+                    // places them (`Editor::notices_bottom`).
+                    let notices = corner_bottom(height, frame.statusline_top);
+                    // The toasts, above them.
+                    let toasts = frame.message_hits.iter().map(|(b, _)| b.bottom());
+                    let lowest =
+                        toasts.fold(None, |a: Option<Pixels>, b| Some(a.map_or(b, |a| a.max(b))));
+                    let lowest = lowest.unwrap_or_else(|| panic!("{at}: no toast"));
+                    match top {
+                        Some(top) => {
+                            assert_eq!(notices, top - SPACE_1, "{at}: notifications");
+                            assert!(
+                                lowest <= top - SPACE_1 - inset,
+                                "{at}: toast to {lowest:?}, statusline from {top:?}"
+                            );
+                        }
+                        None => {
+                            assert_eq!(notices, height - MARGIN, "{at}: notifications unmoved");
+                            let edge = ch * (height / ch).floor();
+                            assert_eq!(lowest, edge - MARGIN - inset, "{at}: toasts unmoved");
+                        }
+                    }
                 }
-                None => assert_eq!(lowest, ch * rows as f32 - MARGIN, "{setup}: unmoved"),
             }
         }
     }

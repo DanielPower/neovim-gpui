@@ -553,17 +553,19 @@ the frame (`renderer/floats.rs`):
   remove"). A pinned row (an action like "Open Folder…") goes first in the
   list and stays, after the matches, whatever is typed.
 - **Messages:** toasts at the bottom right, raised, with a severity icon,
-  `×N` for repeats, and a note when lines are cut off. They stack up from
-  `MARGIN` above the bottom edge, or `SPACE_1` above the statusline under
-  the windows when there's one (the global one, or the bottom window's),
-  never over it: a statusline plugin shows the position, filetype and
-  encoding at its right end. They go after a few
+  `×N` for repeats, and a note when lines are cut off. Like everything in
+  the bottom-right corner, they stack up from `MARGIN` above the bottom
+  edge, or `SPACE_1` above the statusline under the windows when there's
+  one (the global one, or the bottom window's, where the grid draws it,
+  below the buffer tab strips), never over it: a statusline plugin shows
+  the position, filetype and encoding at its right end. They go after a few
   seconds, except what a command typed on the command line printed (`:ls`,
   `:echo`, `:!cmd`, or several lines of anything), which stays until the
   next key, like Neovim's message area. `:messages` is a raised
   panel titled "Messages".
-- **Notifications (`gui.notify`):** 380px cards at the bottom right, under
-  Neovim's messages (which move up to make room), raised with
+- **Notifications (`gui.notify`):** 380px cards at the bottom right (above
+  the bottom statusline, as for messages), under Neovim's messages (which
+  move up to make room), raised with
   `border_strong` and the popover shadow: a severity icon for warnings and
   errors, the text, a `muted` × to close, and the buttons right-aligned
   below. The first button is filled with the accent and the others are
