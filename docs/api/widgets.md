@@ -76,7 +76,10 @@ has the keyboard and keys type into it; in Normal mode the keyboard is on
 one of the widget's stops, and keys are the widget's.
 Esc in a field goes to Normal mode on it; `i`, `a`, `I`, `A`, `cc`, `S` or
 Enter there go back to Insert mode; `j` and `k` move between the stops, top
-to bottom; and Esc in Normal mode goes back to the editor.
+to bottom; and Esc in Normal mode goes back to the editor. Tab and
+Shift+Tab in a one-line field go to Normal mode on the next or previous
+stop, as `j` and `k` from it would (nothing, with none that way); a
+multiline field doesn't take them.
 
 The stops, in the order of the tree:
 
@@ -142,7 +145,8 @@ finding a row.
 A widget's keys work in Normal mode only, its Ctrl and Alt chords too.
 While a text field has the keyboard (Insert mode) keys type, and only the
 field's own keys act (Enter, Ctrl+W, Ctrl+U, Ctrl+H, the arrows; Esc, Ctrl+[ and
-Ctrl+C go to Normal mode); Ctrl+O runs one Normal-mode key. The one
+Ctrl+C go to Normal mode; Tab and Shift+Tab in a one-line field go to the
+next or previous stop); Ctrl+O runs one Normal-mode key. The one
 exception is a button with `show_key`, whose key shows beside its label:
 it works from the widget's fields too, as the Agent panel's Alt+A and Alt+R
 do while it asks permission. Keep `show_key` for a key the user needs while

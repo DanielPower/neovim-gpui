@@ -119,8 +119,9 @@ as shapes, so borders and statuslines join up even with `'linespace'`.
   `I`, `A`, `cc`, `S` or Enter start Insert mode, `h`/`l`/`w`/`b`/`e`/`0`/`$`
   move the cursor and `j`/`k` go to the next stop: a field, a toggle,
   checkbox or select (Enter or Space presses it), a list, or an Agent
-  panel message; Esc goes back to the editor. In Insert mode Ctrl+O runs one Normal-mode key (Ctrl+O
-  `gt`), and the Agent panel's Alt+A and Alt+R still answer its permission
+  panel message; Esc goes back to the editor. In Insert mode Tab and
+  Shift+Tab in a one-line field go to Normal mode on the next or previous
+  stop, Ctrl+O runs one Normal-mode key (Ctrl+O `gt`), and the Agent panel's Alt+A and Alt+R still answer its permission
   prompt. `:help neovim-gpui-panel-modes` has the whole list.
 - In a dock: `?` lists the keys that work there, `gt`/`gT` (or
   Ctrl+Tab/Ctrl+Shift+Tab, Ctrl+PageDown/PageUp) switch its tabs, Shift+F10
