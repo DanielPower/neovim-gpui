@@ -43,6 +43,12 @@ const GRIDS_RESENT_ON_ATTACH: Version = Version {
     patch: 0,
 };
 
+/// Shown after attaching to a Neovim older than [`GRIDS_RESENT_ON_ATTACH`]
+/// that another UI is attached to, which keeps
+/// [`Neovim::renew_window_grids`] from running (#109).
+pub const STALE_GRIDS_WARNING: &str = "Another UI is attached to this Neovim: some text may not \
+     draw until Neovim 0.13, or until you :connect again after it detaches";
+
 /// Where the windows of a tab page are: `(window, row, col)` on the global
 /// grid.
 pub type WindowLayout = Vec<(Handle, u64, u64)>;
@@ -894,10 +900,12 @@ impl Neovim {
         opts: &UiOptions,
         version: Version,
     ) -> Result<WindowLayout, RpcError> {
-        if version < GRIDS_RESENT_ON_ATTACH
-            && let Err(err) = self.renew_window_grids((width, height)).await
-        {
-            log::warn!("could not have Neovim redraw its windows: {err}");
+        let mut stale = false;
+        if version < GRIDS_RESENT_ON_ATTACH {
+            match self.renew_window_grids((width, height)).await {
+                Ok(renewed) => stale = !renewed,
+                Err(err) => log::warn!("could not have Neovim redraw its windows: {err}"),
+            }
         }
         // Sent one after the other, so the layout costs no round trip of its
         // own, and read after attaching's redraw.
@@ -906,6 +914,10 @@ impl Neovim {
             self.exec_lua(WINDOW_LAYOUT_LUA, vec![])
         );
         attached?;
+        // Once attached, so we're one of the UIs that shows it (#109).
+        if stale && let Err(err) = self.echo_warning(STALE_GRIDS_WARNING) {
+            log::warn!("could not show {STALE_GRIDS_WARNING:?}: {err}");
+        }
         // We're attached: without the layout we're only as blank as before.
         let wins = match layout {
             Ok(Value::Array(wins)) => wins,
@@ -944,17 +956,20 @@ impl Neovim {
     ///
     /// Delete this, and [`GRIDS_RESENT_ON_ATTACH`], once [`MIN_VERSION`] has
     /// neovim/neovim#42667.
-    async fn renew_window_grids(&self, size: (u64, u64)) -> Result<(), RpcError> {
+    ///
+    /// False when another UI kept it from renewing them, so some text may
+    /// not be drawn.
+    async fn renew_window_grids(&self, size: (u64, u64)) -> Result<bool, RpcError> {
         let Some(addr) = &self.server else {
-            return Ok(());
+            return Ok(true);
         };
         let uis = self
             .exec_lua("return #vim.api.nvim_list_uis()", vec![])
             .await?;
         if uis.as_u64() != Some(0) {
-            return Ok(());
+            return Ok(false);
         }
-        Self::renew_server_grids(addr, size).await
+        Self::renew_server_grids(addr, size).await.map(|()| true)
     }
 
     #[cfg(unix)]
