@@ -3608,11 +3608,18 @@ local function resend()
   if current.op then
     M._send(current.op)
   end
-  -- Notifications still open: their buttons can still be answered (#314).
+  -- Notifications still open (#314): one with buttons is sent again, as
+  -- they can still be answered. One without is closed: it would have gone
+  -- after a few seconds, and those a server left detached for hours piles
+  -- up shouldn't all come at once.
   ids = vim.tbl_keys(notice_ops)
   table.sort(ids)
   for _, id in ipairs(ids) do
-    M._send(notice_ops[id])
+    if #notice_ops[id].actions > 0 then
+      M._send(notice_ops[id])
+    else
+      M._unnotify(id)
+    end
   end
   require("neovim_gpui.tabs").refresh()
 end

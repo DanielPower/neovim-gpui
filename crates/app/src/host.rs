@@ -118,6 +118,9 @@ pub struct Host {
     editor: WeakEntity<Editor>,
     /// Widgets last reported visible to Lua.
     visible: HashSet<String>,
+    /// How many times Neovim has attached: a dock that reported focus
+    /// before the last attach reports it again (see [`Host::attached`]).
+    pub attaches: u64,
 }
 
 impl Host {
@@ -169,6 +172,7 @@ impl Host {
             tab_page_names: HashMap::new(),
             editor,
             visible: HashSet::new(),
+            attaches: 0,
             #[cfg(test)]
             test_calls: Default::default(),
         }
@@ -252,6 +256,18 @@ impl Host {
         self.tab_labels.clear();
         self.tab_page_names.clear();
         self.visible.clear();
+        cx.notify();
+    }
+
+    /// Neovim attached, its Lua set up: Lua takes a window that attaches
+    /// to have no widget shown or focused yet (#313), even when it's the
+    /// Neovim a failed `:connect` went back to, whose widgets the docks
+    /// still show. Tell it again what is shown, and have the docks tell it
+    /// again which widget has the keyboard.
+    pub fn attached(&mut self, cx: &mut Context<Self>) {
+        self.attaches += 1;
+        self.visible.clear();
+        self.report_visibility(cx);
         cx.notify();
     }
 

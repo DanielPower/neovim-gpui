@@ -27,8 +27,10 @@ local answered = false
 local notice = gui.notify("Part 1 passed", vim.log.levels.INFO, {
   actions = { { label = "Scaffold part 2", on_click = function() answered = true end } },
 })
+-- And one that would go after a few seconds, still up when the window goes.
+local plain = gui.notify("Saved", vim.log.levels.INFO)
 first:flush()
-assert(#first.notified == 1, "the first window shows the notification")
+assert(#first.notified == 2, "the first window shows the notifications")
 -- The first window shows the panel with the keyboard in it, then goes away
 -- (closed: it detaches, and says nothing more).
 first:show("panel")
@@ -49,6 +51,13 @@ end
 calls = {}
 if notice:is_open() and #next.notified == 0 then
   errors[#errors + 1] = "the notification is still open in Lua (is_open()) but the new window never got it"
+end
+-- The one without buttons isn't sent again, and is closed.
+if #next.notified > 1 or plain:is_open() then
+  errors[#errors + 1] = "the notification without buttons: sent "
+    .. #next.notified
+    .. " notifications, is_open() "
+    .. tostring(plain:is_open())
 end
 if panel.visible then
   errors[#errors + 1] = "the panel is still `visible` though the new window hasn't shown it"

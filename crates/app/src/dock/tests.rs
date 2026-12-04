@@ -1994,3 +1994,32 @@ fn ctrl_o_row_menu_that_throws_comes_back_to_insert_mode(cx: &mut TestAppContext
     assert_eq!(p.mode(), Some(PanelMode::Insert), "back to Insert mode");
     assert!(p.on_field("query"));
 }
+
+/// #313 with #295: a failed `:connect` goes back to the same Neovim, whose
+/// Lua sets up again and takes the window to show nothing yet. The docks
+/// still show their panels, so the window says again what is shown and
+/// focused: Search stays visible and focused in Lua.
+#[gpui::test]
+fn going_back_to_the_same_neovim_tells_lua_what_is_shown_again(cx: &mut TestAppContext) {
+    let Some(mut p) = start(cx, "reattach") else {
+        return;
+    };
+    p.focus_panel("search");
+    let state = "(function() local w = require('neovim_gpui').get_widget('search') \
+                 return w.visible == true and w.focused == true end)()";
+    p.wait("search visible and focused in Lua", |p| p.lua_true(state));
+
+    // The Neovim attaches again: its config hook sets Lua up again (and it
+    // hides every widget), then the window hears it attached.
+    let info = block_on(p.nvim.get_api_info()).expect("api info");
+    block_on(p.nvim.install_config_hook(info.channel_id)).expect("hook");
+    assert!(
+        p.lua_true("not require('neovim_gpui').get_widget('search').visible"),
+        "the new attach starts with nothing shown"
+    );
+    let host = p.host.clone();
+    p.cx.update(|_, cx| host.update(cx, |h, cx| h.attached(cx)));
+    p.wait("search visible and focused in Lua again", |p| {
+        p.lua_true(state)
+    });
+}
