@@ -425,6 +425,37 @@ impl Panels {
         self.nvim.send_input(keys).expect("nvim_input");
     }
 
+    /// Problems with an alpha and a beta diagnostic, Normal mode on its
+    /// rows.
+    fn problems_on_the_rows(&mut self) {
+        self.lua(
+            r#"require('gpui.problems').setup()
+            require('neovim_gpui').layout({ right = { 'search', 'problems' } })
+            local ns = vim.api.nvim_create_namespace('nvg-test')
+            vim.diagnostic.set(ns, 0, {
+              { lnum = 0, col = 0, message = 'alpha problem', severity = vim.diagnostic.severity.ERROR },
+              { lnum = 1, col = 0, message = 'beta problem', severity = vim.diagnostic.severity.ERROR },
+            })"#,
+        );
+        self.lua("vim.cmd('Gpui focus problems')");
+        self.wait("the problems", |p| {
+            let host = p.host.clone();
+            p.cx.read(|cx| {
+                host.read(cx).widgets.get("problems").is_some_and(|w| {
+                    w.tree.as_ref().is_some_and(|t| {
+                        let mut list = false;
+                        t.visit(&mut |el| list |= matches!(el, Element::List { .. }));
+                        list
+                    })
+                })
+            })
+        });
+        self.lua("require('neovim_gpui').get_widget('problems'):focus({ list = true })");
+        self.wait("the rows", |p| {
+            p.active() == "problems" && p.stop() == Stop::Rows
+        });
+    }
+
     fn lua_true(&self, cond: &str) -> bool {
         self.lua(&format!("return {cond}")) == Value::Boolean(true)
     }
@@ -1299,32 +1330,7 @@ fn find_from_a_toggle_lands_on_the_rows(cx: &mut TestAppContext) {
     let Some(mut p) = start(cx, "find-toggle") else {
         return;
     };
-    p.lua(
-        r#"require('gpui.problems').setup()
-        require('neovim_gpui').layout({ right = { 'search', 'problems' } })
-        local ns = vim.api.nvim_create_namespace('nvg-test')
-        vim.diagnostic.set(ns, 0, {
-          { lnum = 0, col = 0, message = 'alpha problem', severity = vim.diagnostic.severity.ERROR },
-          { lnum = 1, col = 0, message = 'beta problem', severity = vim.diagnostic.severity.ERROR },
-        })"#,
-    );
-    p.lua("vim.cmd('Gpui focus problems')");
-    p.wait("the problems", |p| {
-        let host = p.host.clone();
-        p.cx.read(|cx| {
-            host.read(cx).widgets.get("problems").is_some_and(|w| {
-                w.tree.as_ref().is_some_and(|t| {
-                    let mut list = false;
-                    t.visit(&mut |el| list |= matches!(el, Element::List { .. }));
-                    list
-                })
-            })
-        })
-    });
-    p.lua("require('neovim_gpui').get_widget('problems'):focus({ list = true })");
-    p.wait("the rows", |p| {
-        p.active() == "problems" && p.stop() == Stop::Rows
-    });
+    p.problems_on_the_rows();
     p.keys("g g k");
     assert_eq!(
         p.on_toggle().as_deref(),
@@ -1440,4 +1446,135 @@ fn closing_a_focused_dock_gives_the_editor_the_keyboard(cx: &mut TestAppContext)
         assert!(!shown(&mut p));
         assert!(p.in_editor(), "{name}: a dock without the keyboard took it");
     }
+}
+
+/// Shift+Tab on the rows goes back to the stop before them, and Tab with
+/// no list after this one goes to the next stop: Tab never traps the
+/// keyboard in a list (#257).
+#[gpui::test]
+fn tab_and_shift_tab_leave_the_rows(cx: &mut TestAppContext) {
+    let Some(mut p) = start(cx, "rows-tab") else {
+        return;
+    };
+    p.problems_on_the_rows();
+    p.keys("shift-tab");
+    assert_eq!(
+        p.on_toggle().as_deref(),
+        Some("file"),
+        "Shift+Tab: back to Current file"
+    );
+    p.keys("tab");
+    assert_eq!(p.stop(), Stop::Rows, "Tab: the rows again");
+    // Nothing after the list: Tab stays on the rows.
+    p.keys("tab");
+    assert_eq!(p.stop(), Stop::Rows, "Tab: nothing after the rows");
+    p.keys("shift-tab");
+    assert_eq!(p.on_toggle().as_deref(), Some("file"), "Shift+Tab again");
+}
+
+/// `n` from a toggle lands on the found row in Normal mode, as Enter in
+/// the find field does, so Enter then opens the row (#258).
+#[gpui::test]
+fn n_from_a_toggle_lands_on_the_rows(cx: &mut TestAppContext) {
+    let Some(mut p) = start(cx, "n-toggle") else {
+        return;
+    };
+    p.problems_on_the_rows();
+    p.keys("/");
+    p.type_text("beta");
+    p.keys("enter");
+    assert_eq!(p.stop(), Stop::Rows);
+    p.keys("g g k");
+    assert_eq!(
+        p.on_toggle().as_deref(),
+        Some("file"),
+        "k onto Current file"
+    );
+    p.keys("n");
+    assert_eq!(p.stop(), Stop::Rows, "n: the rows");
+    p.keys("enter");
+    p.wait("the problem opened", |p| {
+        p.lua_true("vim.api.nvim_win_get_cursor(0)[1] == 2")
+    });
+    assert!(
+        p.lua_true("not require('gpui.problems')._state().current_file"),
+        "Enter didn't press the toggle"
+    );
+}
+
+/// Ctrl+O `?`, then a click in the dock that closes the key help: Ctrl+O
+/// is over, and the click's Normal mode in the dock stays, with no Ctrl+O
+/// left over to turn the next key into Insert mode (#259).
+#[gpui::test]
+fn ctrl_o_ends_when_a_click_closes_its_menu(cx: &mut TestAppContext) {
+    let Some(mut p) = start(cx, "ctrl-o-click") else {
+        return;
+    };
+    p.focus_panel("search");
+    p.click_field("query");
+    p.keys("ctrl-o ?");
+    let dock = p.dock.clone();
+    let open = |p: &mut Panels| p.cx.read(|cx| dock.read(cx).state.borrow().menu.is_some());
+    assert!(open(&mut p), "? opens the key help");
+    let bounds =
+        p.cx.read(|cx| p.dock.read(cx).state.borrow().dock_bounds)
+            .expect("the dock drawn");
+    let empty = bounds.bottom_right() - gpui::point(px(20.), px(20.));
+    p.cx.simulate_click(empty, gpui::Modifiers::none());
+    p.pump();
+    assert!(!open(&mut p), "the click closed the menu");
+    assert_eq!(p.mode(), Some(PanelMode::Normal), "the click: Normal mode");
+    assert!(p.on_field("query"));
+    p.keys("j");
+    assert_eq!(p.mode(), Some(PanelMode::Normal), "no Ctrl+O left over");
+    assert_eq!(
+        p.on_toggle().as_deref(),
+        Some("case-sensitive"),
+        "j moved on"
+    );
+}
+
+/// Ctrl+[ in Normal mode goes back to the editor, as Esc does (#260).
+#[gpui::test]
+fn ctrl_bracket_in_normal_mode_goes_to_the_editor(cx: &mut TestAppContext) {
+    let Some(mut p) = start(cx, "ctrl-bracket") else {
+        return;
+    };
+    p.focus_panel("search");
+    p.click_field("query");
+    p.keys("ctrl-[");
+    assert!(p.on_field("query"));
+    assert_eq!(p.mode(), Some(PanelMode::Normal));
+    p.keys("ctrl-[");
+    assert!(p.in_editor(), "Ctrl+[ in Normal mode: the editor");
+    assert_eq!(p.mode(), None);
+}
+
+/// Esc moves the cursor one left, as in Vim, so `cw` after it changes
+/// from the character it was after; Ctrl+O doesn't move it (#261).
+#[gpui::test]
+fn esc_moves_the_cursor_one_left(cx: &mut TestAppContext) {
+    let Some(mut p) = start(cx, "esc-left") else {
+        return;
+    };
+    p.focus_panel("search");
+    p.click_field("query");
+    p.type_text("foo bar");
+    p.keys("left left left");
+    assert_eq!(p.cursor("query"), 4, "before b");
+    p.keys("ctrl-o");
+    assert_eq!(p.cursor("query"), 4, "Ctrl+O leaves the cursor");
+    p.keys("l");
+    assert!(p.in_field("query"));
+    assert_eq!(p.cursor("query"), 5);
+    p.keys("left");
+    p.keys("escape");
+    assert_eq!(p.cursor("query"), 3, "Esc: onto the space");
+    p.keys("c w");
+    assert_eq!(p.text("query"), "foobar", "cw changes the space");
+    p.keys("escape");
+    p.keys("0");
+    p.keys("i");
+    p.keys("escape");
+    assert_eq!(p.cursor("query"), 0, "Esc at the start stays");
 }

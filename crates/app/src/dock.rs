@@ -1656,7 +1656,7 @@ impl DockView {
                                 FieldEvent::Submitted(t) => (h.on_submit, t),
                                 // Esc: Normal mode, on this field.
                                 FieldEvent::Cancelled => {
-                                    this.enter_normal(&sub_name, window, cx);
+                                    this.enter_normal(&sub_name, true, window, cx);
                                     return;
                                 }
                             };
@@ -1976,7 +1976,8 @@ impl DockView {
         cx: &mut Context<Self>,
     ) -> bool {
         match lhs {
-            "<Esc>" => cx.emit(DockEvent::FocusEditor),
+            // Ctrl+[ is Esc, as in Vim.
+            "<Esc>" | "<C-[>" => cx.emit(DockEvent::FocusEditor),
             "<C-w>" => self.pending = Pending::Wincmd,
             // The start of `gt` (and of a list's `gg`, which the list
             // finishes).
@@ -2379,8 +2380,16 @@ impl DockView {
     }
 
     fn list_key(&mut self, lhs: &str, pending: Pending, cx: &mut Context<Self>) {
-        if matches!(lhs, "<Tab>" | "<S-Tab>") {
-            self.next_list(lhs == "<Tab>", cx);
+        // Tab: the panel's next list, or past the last one to the next
+        // stop. Shift+Tab: the stop before, as k off the first row.
+        if lhs == "<Tab>" {
+            if !self.next_list(cx) {
+                self.step(&Stop::Rows, true, cx);
+            }
+            return;
+        }
+        if lhs == "<S-Tab>" {
+            self.step(&Stop::Rows, false, cx);
             return;
         }
         let list = self.state.borrow().keyboard_list().cloned();
@@ -2485,10 +2494,11 @@ impl DockView {
         }
     }
 
-    /// Tab and Shift+Tab: move the keyboard to the next (or previous) list
-    /// in the widget that has rows, selecting its first row if none is, so
-    /// the keyboard's place shows.
-    fn next_list(&mut self, forward: bool, cx: &mut Context<Self>) {
+    /// Tab on the rows: move the keyboard to the next list in the widget
+    /// that has rows, selecting its first row if none is, so the
+    /// keyboard's place shows. Returns whether there was one after this
+    /// list.
+    fn next_list(&mut self, cx: &mut Context<Self>) -> bool {
         let (lists, current) = {
             let state = self.state.borrow();
             let current = state.keyboard_list().map(|l| l.model);
@@ -2504,17 +2514,11 @@ impl DockView {
                     .is_some_and(|m| !m.visible_rows().is_empty())
             })
             .collect();
-        if usable.is_empty() {
-            return;
-        }
         let at = current.and_then(|c| usable.iter().position(|l| l.model == c));
-        let n = usable.len();
-        let next = match at {
-            Some(i) if forward => (i + 1) % n,
-            Some(i) => (i + n - 1) % n,
-            None => 0,
+        let Some(next) = usable.get(at.map_or(0, |i| i + 1)) else {
+            return false;
         };
-        let next = usable[next].clone();
+        let next = (*next).clone();
         let first = if host.selection.contains_key(&next.model) {
             None
         } else {
@@ -2528,6 +2532,7 @@ impl DockView {
             select(&self.host, &next, &key, cx);
         }
         cx.notify();
+        true
     }
 
     fn context_menu(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -2568,8 +2573,10 @@ impl DockView {
             }
             cx.notify();
         }))
-        .on_dismiss(cx.listener(|this, _, _, cx| {
+        .on_dismiss(cx.listener(|this, _, window, cx| {
             this.state.borrow_mut().menu = None;
+            // A click closed Ctrl+O's menu: its key is done.
+            this.end_ctrl_o(window, cx);
             cx.notify();
         }))
         .render(Some(host), host.chrome, host.ui);

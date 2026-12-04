@@ -120,7 +120,7 @@ as shapes, so borders and statuslines join up even with `'linespace'`.
   mode, `h`/`l`/`w`/`b`/`e`/`0`/`^`/`$` move the cursor and `j`/`k` (or
   Tab/Shift+Tab) go to the next stop: a field, a toggle,
   checkbox or select (Enter or Space presses it), a list, or an Agent
-  panel message; Esc goes back to the editor. In Insert mode Tab and
+  panel message; Esc (or Ctrl+[) goes back to the editor. In Insert mode Tab and
   Shift+Tab in a one-line field go to Normal mode on the next or previous
   stop, Ctrl+O runs one Normal-mode key (Ctrl+O `gt`, Ctrl+O `:`), and the Agent
   panel's Alt+A and Alt+R still answer its permission prompt. `:help neovim-gpui-panel-modes` has the whole list.

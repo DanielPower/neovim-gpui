@@ -183,7 +183,7 @@ In a dock                                             *neovim-gpui-dock-keys*
 
 These are Normal mode's keys (|neovim-gpui-panel-modes|).
 
-  <Esc>                  Back to the editor.
+  <Esc>, CTRL-[          Back to the editor.
   CTRL-W h, k or l       Back to the editor, or from the bottom dock to the
                          side dock that way.
   CTRL-W p               Back to the editor.
@@ -248,7 +248,7 @@ the next, top to bottom: its fields, its toggles, checkboxes and selects
 (Search's Match case, Whole word and Regex), its lists, and the Agent
 panel's messages. Plain buttons (Replace all, Refresh) aren't stops: use
 their keys. <Tab> and <S-Tab> go from stop to stop as j and k do, but on
-the rows <Tab> goes to the panel's next list, when it has more than one.
+the rows <Tab> goes to the panel's next list, when there's one after it.
 
 A list's row actions (Search's x and r, Registers' p) act on the selected
 row only while Normal mode is on the rows. On a field, a key that types a
@@ -267,7 +267,7 @@ In Normal mode on a field:
   h, l, w, b, e, 0, ^, $ Move the cursor, as in Vim.
   j, k, <Tab>, <S-Tab>   The next or previous stop. With none, j and k
                          scroll what the panel shows.
-  <Esc>                  Back to the editor.
+  <Esc>, CTRL-[          Back to the editor.
 
 In Normal mode on a toggle, checkbox or select (it has the accent edge):
 
