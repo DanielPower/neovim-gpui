@@ -594,8 +594,10 @@ the frame (`renderer/floats.rs`):
   show a raised panel titled "Messages", at most 7/10 of the editor tall,
   opening at the end of the output. When it doesn't all fit, a `muted`
   `ui.small` note over the rows says how many lines are above ("… 46
-  earlier lines, scroll up to see them") or, at the top, below; j/k,
-  Ctrl+D/Ctrl+U and the wheel scroll it, and any other key closes it.
+  earlier lines: k, Ctrl+U or the wheel", which teaches the keys in
+  place) or, at the top, below; j/k, Ctrl+D/Ctrl+U and the wheel scroll
+  it then, and any other key closes it. A panel that fits doesn't scroll:
+  every key closes it and does what it would have done.
 - **Notifications (`gui.notify`):** 380px cards at the bottom right (above
   the bottom statusline, and the message line where they'd cover it, as
   for messages), under Neovim's messages (which

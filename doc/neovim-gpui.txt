@@ -359,7 +359,8 @@ the menu opened.
 In the Messages panel                             *neovim-gpui-messages-keys*
 
 |g<| and |:messages| open a panel at the end of the output. When it doesn't
-all fit, a note at its top says how many earlier lines are above.
+all fit, a note at its top says how many earlier lines are above, and
+these scroll it; when it all fits, every key closes it.
 
   j, k                   Scroll a line down or up.
   CTRL-D, CTRL-U         Scroll half a page down or up.

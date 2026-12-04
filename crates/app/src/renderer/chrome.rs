@@ -2033,9 +2033,9 @@ impl Builder<'_> {
 /// lines are above the rows shown, or, at the top, below them (#338).
 fn history_note(above: usize, below: usize) -> String {
     if above > 0 {
-        format!("\u{2026} {above} earlier lines, scroll up to see them")
+        format!("\u{2026} {above} earlier lines: k, Ctrl+U or the wheel")
     } else {
-        format!("\u{2026} {below} later lines, scroll down to see them")
+        format!("\u{2026} {below} later lines: j, Ctrl+D or the wheel")
     }
 }
 
@@ -2718,7 +2718,7 @@ mod tests {
         assert_eq!((end.above, end.below), (46, 0));
         assert_eq!(
             history_note(end.above, end.below),
-            "\u{2026} 46 earlier lines, scroll up to see them"
+            "\u{2026} 46 earlier lines: k, Ctrl+U or the wheel"
         );
         assert_eq!(
             cache.history_range(),
@@ -2739,7 +2739,7 @@ mod tests {
         assert_eq!((top.above, top.below), (0, 46));
         assert_eq!(
             history_note(top.above, top.below),
-            "\u{2026} 46 later lines, scroll down to see them"
+            "\u{2026} 46 later lines: j, Ctrl+D or the wheel"
         );
         // Past the top: kept at it.
         assert_eq!(nums(&view(1000)), expected);

@@ -1327,11 +1327,11 @@ impl Editor {
             cx.notify();
             return;
         }
-        // j/k and Ctrl+D/Ctrl+U scroll `:messages`; any other key closes it
-        // (below), as at a hit-enter prompt.
+        // j/k and Ctrl+D/Ctrl+U scroll `:messages` when it's cut short; any
+        // other key closes it (below), as at a hit-enter prompt.
         if self.session.ui.message_history.is_some() {
             let range = self.message_rows.history_range();
-            if let Some(by) = crate::messages::history_scroll_key(k, range.page) {
+            if let Some(by) = crate::messages::history_scroll_key(k, range) {
                 self.scroll_history(by);
                 cx.stop_propagation();
                 cx.notify();
@@ -1634,8 +1634,11 @@ impl Editor {
     }
 
     fn scroll(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
-        // The wheel scrolls `:messages` while it shows, wherever it is.
-        if self.session.ui.message_history.is_some() {
+        // The wheel scrolls `:messages` while it shows cut short, wherever
+        // the pointer is; over one that fits, it scrolls as before.
+        if self.session.ui.message_history.is_some()
+            && self.message_rows.history_range().max_scroll > 0
+        {
             let (down, _, _) = wheel_distance(
                 event.delta,
                 (self.metrics.cell_width, self.metrics.cell_height),
