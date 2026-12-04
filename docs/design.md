@@ -588,8 +588,14 @@ the frame (`renderer/floats.rs`):
   filetype and encoding at its right end. They go after a few seconds,
   except what a command typed on the command line printed (`:ls`,
   `:echo`, `:!cmd`, or several lines of anything), which stays until the
-  next key, like Neovim's message area. `:messages` and `g<` show a
-  raised panel titled "Messages".
+  next key, like Neovim's message area. Repeats and joined output still
+  merge though Neovim (0.12 on) gives every message an id: only an id
+  that matches a message still shown replaces it. `:messages` and `g<`
+  show a raised panel titled "Messages", at most 7/10 of the editor tall,
+  opening at the end of the output. When it doesn't all fit, a `muted`
+  `ui.small` note over the rows says how many lines are above ("… 46
+  earlier lines, scroll up to see them") or, at the top, below; j/k,
+  Ctrl+D/Ctrl+U and the wheel scroll it, and any other key closes it.
 - **Notifications (`gui.notify`):** 380px cards at the bottom right (above
   the bottom statusline, and the message line where they'd cover it, as
   for messages), under Neovim's messages (which

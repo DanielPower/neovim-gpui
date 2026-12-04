@@ -177,6 +177,24 @@ impl Messages {
     }
 }
 
+/// How many rows a key scrolls the `:messages` panel (down is positive),
+/// for a panel `page` rows tall: `j`/`k` a row, Ctrl+D/Ctrl+U half a page.
+/// Any other key isn't a scroll: it goes to Neovim and closes the panel.
+pub fn history_scroll_key(k: &gpui::Keystroke, page: usize) -> Option<isize> {
+    let m = &k.modifiers;
+    if m.alt || m.platform || m.function || m.shift {
+        return None;
+    }
+    let half = (page / 2).max(1) as isize;
+    match (k.key.as_str(), m.control) {
+        ("j", false) => Some(1),
+        ("k", false) => Some(-1),
+        ("d", true) => Some(half),
+        ("u", true) => Some(-half),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -398,5 +416,28 @@ mod tests {
         // The new Neovim's serials start over, and its prompt has the same
         // newest serial as the one answered before.
         assert!(messages.answer_error_prompt(&ui));
+    }
+
+    #[test]
+    fn history_panel_scroll_keys() {
+        let key = |k: &str, control, shift| gpui::Keystroke {
+            modifiers: gpui::Modifiers {
+                control,
+                shift,
+                ..Default::default()
+            },
+            key: k.into(),
+            key_char: None,
+        };
+        assert_eq!(history_scroll_key(&key("j", false, false), 20), Some(1));
+        assert_eq!(history_scroll_key(&key("k", false, false), 20), Some(-1));
+        assert_eq!(history_scroll_key(&key("d", true, false), 20), Some(10));
+        assert_eq!(history_scroll_key(&key("u", true, false), 20), Some(-10));
+        assert_eq!(history_scroll_key(&key("d", true, false), 1), Some(1));
+        // Anything else closes it: `J`, Ctrl+J, plain `d`, Escape.
+        assert_eq!(history_scroll_key(&key("j", false, true), 20), None);
+        assert_eq!(history_scroll_key(&key("j", true, false), 20), None);
+        assert_eq!(history_scroll_key(&key("d", false, false), 20), None);
+        assert_eq!(history_scroll_key(&key("escape", false, false), 20), None);
     }
 }

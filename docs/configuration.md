@@ -147,6 +147,11 @@ as shapes, so borders and statuslines join up even with `'linespace'`.
   picks, and Esc, Ctrl+[, Ctrl+C or `q` closes it. Any other key closes the menu
   and does what it would have done without it. The keyboard goes back to
   where it was when the menu opened.
+- In the Messages panel (`g<` or `:messages`): it opens at the end of the
+  output, with a note saying how many earlier lines are above when it
+  doesn't all fit. `j`/`k` scroll it a line, Ctrl+D/Ctrl+U half a page,
+  and the wheel scrolls it too. Any other key closes it and does what it
+  would have done without it.
 - Map your own keys to the `<Plug>` mappings below and they show in the
   tooltips of the buttons and tabs that do the same:
   `<Plug>(gpui-toggle-left)` (and `-open-`, `-close-`, for `right` and

@@ -769,6 +769,9 @@ pub struct UiState {
     /// Different for each `:messages` shown, so a frontend can keep what it
     /// laid out from `message_history` until it changes.
     pub message_history_serial: u64,
+    /// How many rows the `:messages` panel is scrolled up from its end
+    /// (the frontend keeps it in range); 0 for each one shown.
+    pub message_history_scroll: usize,
     pub tabline: Option<Tabline>,
     /// Tabs with unsaved changes, by handle; kept up to date by the GUI from
     /// its own notification, since `tabline_update` doesn't say.
@@ -1120,6 +1123,7 @@ impl UiState {
             E::MsgRuler { content } => self.ruler = content,
             E::MsgHistoryShow { entries, .. } => {
                 self.message_history_serial += 1;
+                self.message_history_scroll = 0;
                 self.message_history = Some(
                     entries
                         .into_iter()
@@ -1174,12 +1178,34 @@ impl UiState {
             return;
         }
         let plain = crate::redraw::styled_plain(&content);
-        if plain.trim().is_empty() && id.is_none() {
+        // Neovim (0.12+) gives every message an id, a new one each time. One
+        // that matches a message still shown replaces it in place (a
+        // plugin's `nvim_echo` with `opts.id`, say); any other is just a
+        // label, and the message merges as one without an id would.
+        let same_id = id
+            .as_ref()
+            .and_then(|id| self.messages.iter().position(|m| m.id.as_ref() == Some(id)));
+        if let Some(i) = same_id {
+            if plain.trim().is_empty() {
+                self.messages.remove(i);
+                return;
+            }
+            self.message_serial += 1;
+            self.messages[i] = Message {
+                kind,
+                content: content.into(),
+                id,
+                serial: self.message_serial,
+                count: 1,
+                typed,
+            };
+            return;
+        }
+        if plain.trim().is_empty() {
             return; // Blank lines Neovim puts before command output.
         }
         let fresh = self.message_serial > self.serial_at_flush;
         if !replace_last
-            && id.is_none()
             && let Some(last) = self.messages.last_mut()
             && last.kind == kind
         {
@@ -1191,6 +1217,10 @@ impl UiState {
                     text: "\n".into(),
                 });
                 last.content.extend(content);
+                // The newest id names the merged message from now on.
+                if id.is_some() {
+                    last.id = id;
+                }
                 return;
             }
             // The same message again (an error repeated by `n`, say): count
@@ -1199,6 +1229,9 @@ impl UiState {
                 self.message_serial += 1;
                 last.serial = self.message_serial;
                 last.count += 1;
+                if id.is_some() {
+                    last.id = id;
+                }
                 return;
             }
         }
@@ -1211,16 +1244,10 @@ impl UiState {
             count: 1,
             typed,
         };
-        let same_id = message
-            .id
-            .as_ref()
-            .and_then(|id| self.messages.iter().position(|m| m.id.as_ref() == Some(id)));
-        match same_id {
-            Some(i) => self.messages[i] = message,
-            None if replace_last && !self.messages.is_empty() => {
-                *self.messages.last_mut().unwrap() = message;
-            }
-            None => self.messages.push(message),
+        if replace_last && let Some(last) = self.messages.last_mut() {
+            *last = message;
+        } else {
+            self.messages.push(message);
         }
     }
 
@@ -2496,6 +2523,69 @@ mod tests {
         assert_eq!(ui.messages.len(), 1);
         assert_eq!(ui.messages[0].count, 2);
         assert!(ui.messages[0].serial > first);
+    }
+
+    /// Neovim 0.12 sends a new id with every message, as captured from a
+    /// real `nvim --embed`: the ids must not stop output being joined or
+    /// repeats counted (#339). Only an id that
+    /// matches a message still shown replaces it.
+    #[test]
+    fn neovim_0_12_message_ids_still_merge() {
+        let show = |kind: &str, t: &str, id: i64| RedrawEvent::MsgShow {
+            kind: kind.into(),
+            content: vec![chunk(0, t)],
+            replace_last: false,
+            history: true,
+            append: false,
+            id: Some(Value::from(id)),
+            trigger: String::new(),
+        };
+        let mut ui = UiState::new();
+        // `/nomatch<CR>` then `n n`: the echoed search, then the error, in
+        // batches of their own, each with the next id.
+        let mut id = 0;
+        for _ in 0..3 {
+            for kind in ["search_cmd", "emsg"] {
+                id += 1;
+                ui.apply(show(kind, "E486: Pattern not found: nomatch", id));
+                ui.apply(RedrawEvent::Flush);
+            }
+        }
+        assert_eq!(ui.messages.len(), 1, "{:?}", ui.messages);
+        assert_eq!(ui.messages[0].count, 3);
+        // `:lua for i=1,30 do print(i) end`: one batch, one id a line.
+        ui.apply(RedrawEvent::MsgClear);
+        for i in 1..=30 {
+            id += 1;
+            ui.apply(show("lua_print", &i.to_string(), id));
+        }
+        ui.apply(RedrawEvent::Flush);
+        assert_eq!(ui.messages.len(), 1, "{:?}", ui.messages);
+        assert_eq!(ui.messages[0].content.lines(), 30);
+        // A blank line with an id is still dropped.
+        id += 1;
+        ui.apply(show("", "\n", id));
+        ui.apply(RedrawEvent::Flush);
+        assert_eq!(ui.messages.len(), 1);
+        // An id that names a shown message replaces it in place (a
+        // plugin's `nvim_echo` with `opts.id`); the merged output answers
+        // to its newest id.
+        ui.apply(show("echo", "Loading 1/2", 100));
+        ui.apply(RedrawEvent::Flush);
+        ui.apply(show("echo", "Loading 2/2", 100));
+        ui.apply(RedrawEvent::Flush);
+        assert_eq!(ui.messages.len(), 2);
+        assert!(ui.messages[1].content.plain_eq("Loading 2/2"));
+        ui.apply(show("echo", "replaced", id - 1));
+        ui.apply(RedrawEvent::Flush);
+        assert_eq!(ui.messages.len(), 2);
+        assert!(ui.messages[0].content.plain_eq("replaced"));
+        // Replaced with nothing, it goes.
+        ui.apply(show("echo", "", 100));
+        assert_eq!(ui.messages.len(), 1);
+        // `:echo ""` (kind "empty", id -1) still clears them.
+        ui.apply(show("empty", "", -1));
+        assert!(ui.messages.is_empty());
     }
 
     #[test]
