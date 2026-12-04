@@ -1634,6 +1634,12 @@ impl Render for Workspace {
         let title_bar = self.bar(Bar::Top, chrome, editor, window, cx);
         let fitted = self.fitted(window, cx);
         let [left, right, bottom] = fitted;
+        // A dock squeezed out or back in by the window's size: its widget's
+        // on_hide or on_show.
+        if self.host.read(cx).visibility_changed() {
+            let host = self.host.clone();
+            cx.defer(move |cx| host.update(cx, |h, cx| h.report_visibility(cx)));
+        }
         // A dock the window is too small for keeps its place in the layout,
         // but the keyboard can't stay in it out of sight.
         let squeezed = Side::ALL.into_iter().any(|side| {

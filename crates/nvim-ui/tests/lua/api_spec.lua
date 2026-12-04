@@ -946,6 +946,71 @@ test("open_location on the file being edited keeps its unsaved changes (#298)", 
   vim.fn.delete(other)
 end)
 
+test("a panel's handler errors name the panel, the app's name neovim-gpui (#334)", function()
+  local said = {}
+  local notify = vim.notify
+  vim.notify = function(msg, level, opts)
+    said[#said + 1] = { msg = msg, level = level, title = opts and opts.title }
+  end
+  local function boom()
+    error("boom")
+  end
+  local list, entries = gui.list_model(), gui.list_model()
+  list:set({ { key = "a", text = "A" } })
+  entries:set({ { key = "a", text = "A" } })
+  local tree = gui.tree_model({ load = boom, on_expand = boom })
+  tree:set({ { key = "n", has_children = true } })
+  local ok, err = pcall(function()
+    gui.widget({
+      id = "spec.errors",
+      title = "Problems",
+      keys = { x = boom },
+      on_show = boom,
+      render = function()
+        return gui.col({
+          gui.button({ label = "Go", on_click = boom }),
+          gui.list({ model = list, menu = boom }),
+          gui.list({ model = entries, menu = function()
+            return { { label = "Bad", on_click = boom } }
+          end }),
+          gui.tree({ model = tree }),
+        })
+      end,
+    })
+    t:show("spec.errors")
+    t:click("spec.errors", "Go")
+    t:key("spec.errors", "x")
+    t:menu(list, "a")
+    t:expand(tree, "n")
+    local status = gui.status_item({ id = "spec.errors", content = { text = "s", on_click = boom } })
+    t:status_click("spec.errors")
+    status:remove()
+  end)
+  vim.notify = notify
+  assert(ok, err)
+  local got = {}
+  for _, s in ipairs(said) do
+    eq(s.level, vim.log.levels.ERROR)
+    eq(s.msg:sub(1, #s.title + 2), s.title .. ": ")
+    assert(s.msg:find("boom", 1, true), s.msg)
+    got[#got + 1] = s.title
+  end
+  -- on_show, on_click, the key, the menu, the tree's load and on_expand;
+  -- then the status item, which is the app's.
+  eq(got, { "Problems", "Problems", "Problems", "Problems", "Problems", "Problems", "neovim-gpui" })
+  -- A menu entry's handler, owned by the menu, names the panel too.
+  said = {}
+  vim.notify = function(msg, level, opts)
+    said[#said + 1] = { msg = msg, title = opts and opts.title }
+  end
+  ok, err = pcall(t.menu_click, t, entries, "a", "Bad")
+  vim.notify = notify
+  assert(ok, err)
+  eq(#said, 1)
+  eq(said[1].title, "Problems")
+  gui.widget({ id = "spec.errors" }):remove()
+end)
+
 if failures > 0 then
   os.exit(1)
 end

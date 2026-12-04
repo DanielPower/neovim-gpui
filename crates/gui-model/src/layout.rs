@@ -402,6 +402,17 @@ impl Layout {
         self.dock(side).open && self.has_widgets(side)
     }
 
+    /// Whether a dock is drawn: visible, and with room for it in the window
+    /// it was last fitted to (see [`Layout::fit`]). Before any fit, a
+    /// visible dock counts as drawn.
+    pub fn drawn(&self, side: Side) -> bool {
+        self.visible(side)
+            && self
+                .fitted_to
+                .get()
+                .is_none_or(|(w, h, min, sp)| self.fit(w, h, min, sp)[side.index()].is_some())
+    }
+
     /// Whether the status bar along the bottom has anything in it. Without,
     /// it's hidden. (The title bar always shows: it has the window's
     /// controls.)
@@ -502,11 +513,7 @@ impl Layout {
         }
         // Open, but left out for lack of room: bring it in (the one opened
         // longest ago makes way) rather than close it unseen.
-        let squeezed = self.visible(side)
-            && self
-                .fitted_to
-                .get()
-                .is_some_and(|(w, h, min, sp)| self.fit(w, h, min, sp)[side.index()].is_none());
+        let squeezed = self.visible(side) && !self.drawn(side);
         let visible = squeezed || !self.visible(side);
         self.set_open(side, visible);
         visible
@@ -891,8 +898,12 @@ mod tests {
         assert_eq!(fit(&l, 500., 400.), [None, Some(195.), Some(195.)]);
         l.activate("a");
         assert_eq!(fit(&l, 500., 400.), [Some(195.), None, Some(195.)]);
+        // The one left out isn't drawn, though it's open.
+        assert!(l.visible(Side::Right) && !l.drawn(Side::Right));
+        assert!(l.drawn(Side::Left) && l.drawn(Side::Bottom));
         // Toggling the one left out brings it in instead of closing it.
         assert!(l.toggle(Side::Right));
+        assert!(l.drawn(Side::Right) && !l.drawn(Side::Left));
         assert_eq!(fit(&l, 500., 400.), [None, Some(195.), Some(195.)]);
         assert!(!l.toggle(Side::Right));
         assert_eq!(fit(&l, 500., 400.), [Some(195.), None, Some(195.)]);
