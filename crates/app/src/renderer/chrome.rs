@@ -1624,13 +1624,15 @@ impl Builder<'_> {
     }
 
     /// The mode, pending keys and search count that the layout has no
-    /// status item for, where Neovim's message line would show them: a
-    /// raised strip at the bottom left of the editor, over the windows
-    /// rather than taking a row from them. The mode is a pill in its
-    /// colour, as in the status bar, and recording gets its red dot. When
-    /// the strip would hide the cursor it moves to the bottom right, and
-    /// the toasts stack above it ([`Builder::messages`]). Clicks go through
-    /// to the text under it.
+    /// status item for, where Neovim's message line would show them. With
+    /// 'cmdheight' 1 or more that's Neovim's empty message row, flat on the
+    /// editor's background. With 'cmdheight' 0 it's a raised strip at the
+    /// bottom left, just above the bottom statusline (never over it), over
+    /// the windows rather than taking a row from them; when it would hide
+    /// the cursor it moves to the bottom right, and the toasts stack above
+    /// it ([`Builder::messages`]). The mode is a pill in its colour, as in
+    /// the status bar, and recording gets its red dot. Clicks go through to
+    /// the text under it.
     pub(super) fn message_line(&mut self) {
         let line = &self.message_line;
         if line.is_empty() {
@@ -1670,35 +1672,58 @@ impl Builder<'_> {
         .flatten()
         .collect();
         let content = widths.iter().fold(px(0.), |a, w| a + *w) + gap * (widths.len() - 1) as f32;
-        let height = ch + PAD_Y;
-        let width = content + PAD_X * 2.;
-        let mut x = MARGIN;
-        let mut y = self.area_bottom() - MARGIN - height;
-        let covers_cursor = |x: Pixels, y: Pixels| {
-            self.cursor_box().is_some_and(|(gb, at)| {
-                Bounds::new(point(x, y), size(width, height))
-                    .intersects(&Bounds::new(at, size(gb.cell_width, gb.cell_height)))
-            })
-        };
-        if covers_cursor(x, y) {
-            // Above the plugins' notifications, like the toasts.
-            let (rx, ry) = (self.area_right() - MARGIN - width, y - self.messages_inset);
-            if !covers_cursor(rx, ry) {
-                (x, y) = (rx, ry);
-                self.message_line_room = height + px(8.);
+        let (below, message_rows) = self.ui.bottom_rows();
+        let (top, mut tx) = if message_rows > 0 {
+            // 'cmdheight' leaves Neovim's message area empty: the strip's
+            // text goes in its last row, on the editor's background as
+            // Neovim would draw it, a column in. It covers nothing there,
+            // the cursor included.
+            let top = self.area_bottom() - ch;
+            if top < self.offset.y || content + self.m.cell_width > self.area_right() {
+                return;
             }
-        }
-        if y < self.offset.y || x < px(0.) || x + width > self.area_right() {
-            self.message_line_room = px(0.);
-            return;
-        }
-        self.raised(
-            Bounds::new(point(x, y), size(width, height)),
-            RADIUS_POPOVER,
-        );
-        let top = y + PAD_Y / 2.;
+            (top, self.m.cell_width)
+        } else {
+            let height = ch + PAD_Y;
+            let width = content + PAD_X * 2.;
+            // Just above the statusline when there's one under the windows
+            // (it's Neovim's, or a plugin's with its own mode), else off the
+            // bottom edge like the toasts.
+            let bottom = if below > 0 {
+                self.area_bottom() - ch * below as f32 - px(4.)
+            } else {
+                self.area_bottom() - MARGIN
+            };
+            let mut x = MARGIN;
+            let mut y = bottom - height;
+            let covers_cursor = |x: Pixels, y: Pixels| {
+                self.cursor_box().is_some_and(|(gb, at)| {
+                    Bounds::new(point(x, y), size(width, height))
+                        .intersects(&Bounds::new(at, size(gb.cell_width, gb.cell_height)))
+                })
+            };
+            if covers_cursor(x, y) {
+                // Above the plugins' notifications, like the toasts.
+                let ry = y.min(self.area_bottom() - MARGIN - self.messages_inset - height);
+                let rx = self.area_right() - MARGIN - width;
+                if !covers_cursor(rx, ry) {
+                    (x, y) = (rx, ry);
+                    self.message_line_room =
+                        self.area_bottom() - MARGIN - self.messages_inset - y + px(8.);
+                }
+            }
+            if y < self.offset.y || x < px(0.) || x + width > self.area_right() {
+                self.message_line_room = px(0.);
+                return;
+            }
+            self.raised(
+                Bounds::new(point(x, y), size(width, height)),
+                RADIUS_POPOVER,
+            );
+            (y + PAD_Y / 2., x + PAD_X)
+        };
+        let pill_h = pill_h.min(ch);
         let baseline = top + (ch - self.m.cell_height) / 2.;
-        let mut tx = x + PAD_X;
         if let Some((shaped, w, bg)) = mode {
             let pill = Bounds::new(point(tx, top + (ch - pill_h) / 2.), size(w, pill_h));
             self.frame.items.push(Item::Rounded(pill, RADIUS_SM, bg));

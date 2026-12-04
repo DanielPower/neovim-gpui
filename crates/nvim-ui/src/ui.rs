@@ -1346,6 +1346,40 @@ impl UiState {
         horizontal.then_some(Border::Horizontal)
     }
 
+    /// What's at the bottom of the global grid under the windows, in rows:
+    /// `(below, message)`. `below` is every row under the lowest window
+    /// (its statusline, or the global one, then the message area), and
+    /// `message` the last of them that are blank: Neovim's message area
+    /// ('cmdheight'), which it leaves empty with `ext_messages`. A
+    /// statusline always has some text, so it isn't taken for one.
+    pub fn bottom_rows(&self) -> (usize, usize) {
+        let Some(global) = self.grids.get(&GLOBAL_GRID) else {
+            return (0, 0);
+        };
+        let windows_end = self
+            .placements
+            .iter()
+            .filter_map(|(grid, p)| match *p {
+                Placement::Window { row, .. } => Some(row as usize + self.grids.get(grid)?.height),
+                _ => None,
+            })
+            .max();
+        let Some(windows_end) = windows_end else {
+            return (0, 0);
+        };
+        let below = global.height.saturating_sub(windows_end);
+        let message = (windows_end..global.height)
+            .rev()
+            .take_while(|&row| {
+                global
+                    .row(row)
+                    .iter()
+                    .all(|c| c.text.is_empty() || c.text == " ")
+            })
+            .count();
+        (below, message)
+    }
+
     /// Place the grids of windows Neovim hasn't sent `win_pos` for: it sends
     /// it only for windows that moved since it last did, so after attaching
     /// to a server another UI drew, the windows are drawn and resized but
@@ -1537,6 +1571,45 @@ mod tests {
             height,
         });
         ui
+    }
+
+    #[test]
+    fn bottom_rows_tell_the_message_area_from_the_statusline() {
+        // 10 rows: a window of 7 at the top, then a statusline and two rows.
+        let mut ui = UiState::new();
+        ui.apply(RedrawEvent::GridResize {
+            grid: GLOBAL_GRID,
+            width: 20,
+            height: 10,
+        });
+        assert_eq!(ui.bottom_rows(), (0, 0), "no windows yet");
+        ui.apply(RedrawEvent::GridResize {
+            grid: 2,
+            width: 20,
+            height: 7,
+        });
+        ui.apply(RedrawEvent::WinPos {
+            grid: 2,
+            win: Handle(1000),
+            start_row: 0,
+            start_col: 0,
+            width: 20,
+            height: 7,
+        });
+        ui.apply(line(GLOBAL_GRID, 7, 0, "main.rs"));
+        // 'cmdheight' 2: two blank rows under the statusline.
+        assert_eq!(ui.bottom_rows(), (3, 2));
+        // 'cmdheight' 0 with a statusline: no message area.
+        ui.apply(line(GLOBAL_GRID, 8, 0, "x"));
+        ui.apply(line(GLOBAL_GRID, 9, 0, "status"));
+        assert_eq!(ui.bottom_rows(), (3, 0));
+        // 'laststatus' 0, 'cmdheight' 0: the window reaches the bottom.
+        ui.apply(RedrawEvent::GridResize {
+            grid: 2,
+            width: 20,
+            height: 10,
+        });
+        assert_eq!(ui.bottom_rows(), (0, 0));
     }
 
     #[test]
