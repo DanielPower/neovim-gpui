@@ -120,7 +120,7 @@ pub struct Host {
     pub mapped_keys: Vec<String>,
     /// Every Ctrl or Alt chord with a Normal-mode mapping, as
     /// `input::key_notation` gives: see `Op::Shortcuts`.
-    pub mapped_chords: Vec<String>,
+    pub mapped_chords: HashSet<String>,
     /// 'timeoutlen', or `None` with 'notimeout': see `Op::Shortcuts`.
     pub timeoutlen: Option<u64>,
     editor: WeakEntity<Editor>,
@@ -174,7 +174,7 @@ impl Host {
             menu_reply: None,
             shortcuts: HashMap::new(),
             mapped_keys: Vec::new(),
-            mapped_chords: Vec::new(),
+            mapped_chords: HashSet::new(),
             timeoutlen: Some(1000),
             notices: Vec::new(),
             notice_seq: 0,

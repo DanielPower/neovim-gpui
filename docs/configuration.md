@@ -127,10 +127,11 @@ as shapes, so borders and statuslines join up even with `'linespace'`.
 
 - In a panel's Normal mode, a Ctrl or Alt chord you've mapped in Normal
   mode runs your mapping, as in the editor, unless the panel uses the chord
-  itself: its own keys and its buttons', Ctrl+W, Ctrl+Tab and
-  Ctrl+PageUp/PageDown, and the list and scrolling keys Ctrl+N, Ctrl+P,
-  Ctrl+D, Ctrl+U, Ctrl+F, Ctrl+B, Ctrl+E and Ctrl+Y. A chord you haven't
-  mapped does nothing there.
+  itself: its own keys and its buttons', Ctrl+[ (Esc), Ctrl+W,
+  Ctrl+Tab/Ctrl+Shift+Tab, Ctrl+PageUp/PageDown, and the list and
+  scrolling keys Ctrl+N, Ctrl+P, Ctrl+D, Ctrl+U, Ctrl+F, Ctrl+B, Ctrl+E and
+  Ctrl+Y. A chord you haven't mapped does nothing there. (Ctrl+O is Insert
+  mode's, so it isn't one of them.)
 - A panel is in Normal or Insert mode, as a Neovim window is, and the
   status bar's mode item (or the message line, without one) shows the mode
   of the panel with the keyboard. A panel's keys work in Normal mode. In

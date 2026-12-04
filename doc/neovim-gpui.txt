@@ -269,10 +269,11 @@ These are Normal mode's keys (|neovim-gpui-panel-modes|).
 A panel that uses q, /, n, N or : itself keeps it.
 
 A CTRL or ALT chord you've mapped in Normal mode runs your mapping from a
-panel, as in the editor, unless the panel uses it: its own keys, the ones
-above, and CTRL-N, CTRL-P, CTRL-D, CTRL-U, CTRL-F, CTRL-B, CTRL-E and
-CTRL-Y for its lists and scrolling. A chord you haven't mapped does
-nothing there.
+panel, as in the editor, unless the panel uses it: its own keys and its
+buttons', CTRL-[, CTRL-W, CTRL-Tab, CTRL-Shift-Tab, CTRL-PageDown,
+CTRL-PageUp, and CTRL-N, CTRL-P, CTRL-D, CTRL-U, CTRL-F, CTRL-B, CTRL-E
+and CTRL-Y for its lists and scrolling. A chord you haven't mapped does
+nothing there. (CTRL-O is Insert mode's, so it isn't one of them.)
 
 Whichever way a dock with the keyboard in it closes (CTRL-W c, q, its
 toggle shortcut or title bar button, |:Gpui| toggle or close), the editor

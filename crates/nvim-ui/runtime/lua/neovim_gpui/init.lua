@@ -1597,6 +1597,8 @@ end
 -- and tabs: normal-mode mappings to <Plug>(gpui-toggle-left),
 -- <Plug>(gpui-focus-{widget}) and so on, or to the same :Gpui commands.
 local shortcuts_pending = false
+-- The last shortcuts op sent.
+local last_shortcuts
 
 local function shortcut_action(rhs)
   if type(rhs) ~= "string" then
@@ -1646,14 +1648,20 @@ local function send_shortcuts()
       end
     end
   end
-  M._send({
+  local op = {
     op = "shortcuts",
     keys = next(keys) and keys or vim.empty_dict(),
     mapped = mapped,
     chords = chords,
     -- How long a panel waits for the rest of a key like <Leader>e.
     timeoutlen = vim.o.timeout and vim.o.timeoutlen or nil,
-  })
+  }
+  -- A panel getting the keyboard looks again: send only what changed.
+  if vim.deep_equal(op, last_shortcuts) then
+    return
+  end
+  last_shortcuts = op
+  M._send(op)
 end
 
 --- Mappings may have changed: tell the GUI the docks' and widgets' keys
@@ -3750,6 +3758,9 @@ function M._setup(channel, method, opts)
   chan, ui_method = channel, method
   transport = opts and opts.transport
   detached = false
+  -- A new window has none of the shortcuts the last one was sent.
+  last_shortcuts = nil
+  M._shortcuts_changed()
   if next(widgets) or next(status_items) or next(models) or next(notices) or current.op then
     resend()
   end
