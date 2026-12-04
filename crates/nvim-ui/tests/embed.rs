@@ -2067,3 +2067,160 @@ fn g_less_than_shows_all_of_every_kind_of_long_output() {
         nvim.send_input("<Esc>").unwrap();
     }
 }
+
+/// Save a session of `layout` (Ex commands) laid out at 199x50, as the
+/// last launch's window had it, to a new file named for `name`.
+fn saved_session(name: &str, layout: &str) -> Option<std::path::PathBuf> {
+    let (nvim, _rx) = spawn()?;
+    block_on(nvim.ui_attach(199, 50, &UiOptions::default())).expect("ui_attach");
+    let file = temp_dir().join(format!("neovim-gpui-{name}-{}.vim", std::process::id()));
+    let code = "local layout, file = ... vim.cmd(layout) vim.cmd.mksession({ file, bang = true })";
+    block_on(nvim.exec_lua(
+        code,
+        vec![layout.into(), file.to_string_lossy().as_ref().into()],
+    ))
+    .expect("mksession");
+    Some(file)
+}
+
+/// Start Neovim at 199x50, as #210 starts it at the last launch's size,
+/// running `startup` (`--cmd`), and wait until its startup is over. Also
+/// whether it said a session was loaded.
+fn start_at_last_size(startup: &str) -> (Neovim, bool) {
+    let config = SpawnConfig {
+        args: ["--clean", "-n", "--cmd", startup].map(Into::into).to_vec(),
+        ..Default::default()
+    };
+    let (nvim, rx) = Neovim::spawn(&config).expect("spawn");
+    let info = block_on(nvim.get_api_info()).expect("api info");
+    block_on(nvim.install_config_hook(info.channel_id)).expect("hook");
+    block_on(nvim.ui_attach(199, 50, &UiOptions::default())).expect("ui_attach");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut session = false;
+    let mut entered = false;
+    // The first screen comes after VimEnter and UIEnter.
+    while !entered {
+        assert!(Instant::now() < deadline, "startup never finished");
+        match rx.try_recv() {
+            Ok(n) if n.method == nvim_ui::SESSION_NOTIFICATION => session = true,
+            Ok(n) if n.method == "redraw" => {
+                entered |= n.redraw.contains(&RedrawEvent::Flush)
+                    && lua(&nvim, "return vim.v.vim_did_enter") == 1.into();
+            }
+            Ok(_) => {}
+            Err(_) => std::thread::sleep(Duration::from_millis(5)),
+        }
+    }
+    // Anything sent before the first screen's flush is in by now.
+    while let Ok(n) = rx.try_recv() {
+        session |= n.method == nvim_ui::SESSION_NOTIFICATION;
+    }
+    (nvim, session)
+}
+
+fn widths(nvim: &Neovim) -> Vec<i64> {
+    let code = "local w = {} for i, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do \
+                w[i] = vim.api.nvim_win_get_width(win) end return w";
+    let got = lua(nvim, code);
+    got.as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_i64().unwrap())
+        .collect()
+}
+
+fn heights(nvim: &Neovim) -> Vec<i64> {
+    let code = "local h = {} for i, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do \
+                h[i] = vim.api.nvim_win_get_height(win) end return h";
+    let got = lua(nvim, code);
+    got.as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_i64().unwrap())
+        .collect()
+}
+
+#[test]
+fn a_session_restored_at_vim_enter_keeps_its_proportions_at_another_size() {
+    let Some(file) = saved_session("three", "vsplit | vsplit | wincmd =") else {
+        return;
+    };
+    let file = file.to_string_lossy().into_owned();
+    // A nested VimEnter autocmd, as session plugins use, and one that
+    // isn't (no SessionLoadPost then).
+    for nested in ["++nested", ""] {
+        let (nvim, session) =
+            start_at_last_size(&format!("autocmd VimEnter * {nested} source {file}"));
+        assert!(session, "{nested}: the session was reported");
+        assert_eq!(widths(&nvim), [66, 66, 65]);
+        // The window manager gave the window 160 columns this time.
+        block_on(nvim.ui_try_resize_keeping_proportions(160, 50)).expect("resize");
+        assert_eq!(widths(&nvim), [53, 53, 52], "{nested}");
+        // A later resize is left to Neovim.
+        block_on(nvim.ui_try_resize(150, 50)).expect("resize");
+        assert_eq!(widths(&nvim), [53, 53, 42], "{nested}");
+    }
+    // What happened before: the last window took the difference.
+    let (nvim, _) = start_at_last_size(&format!("autocmd VimEnter * ++nested source {file}"));
+    block_on(nvim.ui_try_resize(160, 50)).expect("resize");
+    assert_eq!(widths(&nvim), [66, 66, 26]);
+    let _ = std::fs::remove_file(file);
+}
+
+#[test]
+fn a_restored_session_keeps_stacked_fixed_and_other_tab_page_sizes() {
+    // Tab 1: a fixed 30-column side split, and two stacked windows.
+    // Tab 2: three equal stacked windows.
+    let layout = "set sessionoptions+=localoptions | vsplit | wincmd h | vertical resize 30 | setlocal winfixwidth | wincmd l \
+                  | split | resize 30 \
+                  | tabnew | split | split | wincmd = | tabfirst";
+    let Some(file) = saved_session("nested", layout) else {
+        return;
+    };
+    let file = file.to_string_lossy().into_owned();
+    let (nvim, session) = start_at_last_size(&format!("autocmd VimEnter * ++nested source {file}"));
+    assert!(session);
+    assert_eq!(widths(&nvim), [30, 168, 168]);
+    let before = heights(&nvim);
+    let tall = lua(
+        &nvim,
+        "local h = {} for i, w in ipairs(vim.api.nvim_tabpage_list_wins(2)) do \
+         h[i] = vim.api.nvim_win_get_height(w) end return h",
+    );
+    block_on(nvim.ui_try_resize_keeping_proportions(160, 70)).expect("resize");
+    // The side split keeps its width; the stacked windows share 20 more
+    // rows in proportion to theirs.
+    assert_eq!(widths(&nvim), [30, 129, 129]);
+    let after = heights(&nvim);
+    assert_eq!(after[0], before[0] + 20);
+    let share = |h: i64| h * (before[1] + before[2] + 20) / (before[1] + before[2]);
+    assert!(
+        (after[1] - share(before[1])).abs() <= 1,
+        "{before:?} -> {after:?}"
+    );
+    assert_eq!(after[1] + after[2], before[1] + before[2] + 20);
+    // The other tab page, once entered.
+    lua(&nvim, "vim.cmd('tabnext')");
+    let got = heights(&nvim);
+    let tall: Vec<i64> = tall
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_i64().unwrap())
+        .collect();
+    assert_eq!(got.iter().sum::<i64>(), tall.iter().sum::<i64>() + 20);
+    let (old, new) = (tall.iter().sum::<i64>(), got.iter().sum::<i64>());
+    for (t, g) in tall.iter().zip(&got) {
+        assert!((g - t * new / old).abs() <= 1, "{tall:?} -> {got:?}");
+    }
+    let _ = std::fs::remove_file(file);
+}
+
+#[test]
+fn no_session_is_reported_without_one() {
+    if spawn().is_none() {
+        return;
+    }
+    let (_nvim, session) = start_at_last_size("let g:plain = 1");
+    assert!(!session);
+}

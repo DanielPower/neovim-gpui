@@ -2,7 +2,8 @@
 //! once the window has its real size (#184), keeping to one
 //! `nvim_ui_try_resize` in flight (#5), not waiting on a Neovim the window
 //! has left (#78), holding the last frame while Neovim lays its windows out
-//! again, and the sizes asked for external windows' grids. The decisions
+//! again, keeping a restored session's proportions through the first
+//! resize (#184), and the sizes asked for external windows' grids. The decisions
 //! here are pure; the editor sends the requests and runs the timers.
 
 use std::collections::HashMap;
@@ -49,6 +50,16 @@ pub struct Sizing {
     attach: Option<AttachSize>,
     /// The window has drawn a frame, so it has its real size.
     shown: bool,
+    /// Whether the first resize keeps a session's proportions.
+    first_resize: FirstResize,
+}
+
+/// Until Neovim is ready for the window's size (see [`Sizing::want`]),
+/// whether a session was loaded as it started.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FirstResize {
+    Pending { session: bool },
+    Done,
 }
 
 impl Sizing {
@@ -62,6 +73,7 @@ impl Sizing {
             external: HashMap::new(),
             attach: None,
             shown: false,
+            first_resize: FirstResize::Pending { session: false },
         }
     }
 
@@ -126,9 +138,21 @@ impl Sizing {
     /// size is still asked for.
     pub fn new_session(&mut self) {
         self.resizes.new_session();
+        self.first_resize = FirstResize::Pending { session: false };
         self.hold_until = None;
         self.hold_first_screen = false;
         self.external.clear();
+    }
+
+    /// Neovim loaded a session as it started (`-S`, or a session plugin
+    /// at `VimEnter`), laying its windows out for the size it started at.
+    /// If the window's first size for it turns out to be another one, that
+    /// resize keeps the session's proportions (see [`Sizing::want`]). Once
+    /// that size is known, a session loaded later changes nothing.
+    pub fn session_loaded(&mut self) {
+        if let FirstResize::Pending { session } = &mut self.first_resize {
+            *session = true;
+        }
     }
 
     /// The window's grid area is `size` cells: the resize to send, if any.
@@ -136,12 +160,40 @@ impl Sizing {
     /// that Neovim has no windows, so no strip bands, and resizing for that
     /// would only be undone once they arrive), when it's the size asked for
     /// already, or while another request is in flight.
+    ///
+    /// The first `size` once `ready` is the window's real size for this
+    /// Neovim. If it isn't the size Neovim started at and a session was
+    /// loaded, Neovim would give the whole difference to the last window
+    /// (#184), so that resize asks to keep the windows' proportions
+    /// ([`Resize::keep_proportions`]). Any other launch, or the same size,
+    /// costs nothing more, and later resizes are the user's.
     pub fn want(&mut self, size: (u64, u64), ready: bool) -> Option<Resize> {
-        if !ready || size == self.requested {
+        if !ready {
+            return None;
+        }
+        // Nothing is in flight while the first resize is pending, so the
+        // one sent here carries `keep_proportions` itself and no follow-up
+        // from `answered` (which never keeps them) can stand in for it.
+        // The only requests in `resizes` come from here, past this point,
+        // or from `answered` after one of those; `new_session` clears the
+        // request in flight together with this state. Attaching (the `-S`
+        // hold, #202, and the start size, #210) sizes Neovim through
+        // `nvim_ui_attach`, and external grids through
+        // `nvim_ui_try_resize_grid`, neither of which goes through here.
+        if matches!(self.first_resize, FirstResize::Pending { .. }) {
+            debug_assert!(self.resizes.in_flight.is_none());
+        }
+        let session = self.first_resize == FirstResize::Pending { session: true };
+        self.first_resize = FirstResize::Done;
+        if size == self.requested {
             return None;
         }
         self.requested = size;
-        self.resizes.send(size)
+        let resize = self.resizes.send(size)?;
+        Some(Resize {
+            keep_proportions: session,
+            ..resize
+        })
     }
 
     /// Neovim answered `resize` (or it couldn't be sent): the size to ask
@@ -229,6 +281,9 @@ struct Resizes {
 pub struct Resize {
     pub size: (u64, u64),
     session: u64,
+    /// Keep the proportions of the windows a session laid out (see
+    /// [`Sizing::want`]).
+    pub keep_proportions: bool,
 }
 
 impl Resizes {
@@ -242,6 +297,7 @@ impl Resizes {
         Some(Resize {
             size: wanted,
             session: self.session,
+            keep_proportions: false,
         })
     }
 
@@ -315,7 +371,8 @@ mod tests {
             next,
             Resize {
                 size: (102, 40),
-                session: first.session
+                session: first.session,
+                keep_proportions: false,
             }
         );
         assert_eq!(r.done(next.session, Some((102, 40))), None);
@@ -339,6 +396,61 @@ mod tests {
         assert_eq!(next.size, (101, 40));
         // Detached before the answer: nothing more goes.
         assert_eq!(s.answered(next, false), None);
+    }
+
+    fn keeps(r: Option<Resize>) -> Option<bool> {
+        r.map(|r| r.keep_proportions)
+    }
+
+    #[test]
+    fn a_session_keeps_its_proportions_through_the_first_resize_only() {
+        let mut s = Sizing::new((199, 50));
+        // Loaded at VimEnter, before Neovim's first screen.
+        s.session_loaded();
+        assert_eq!(s.want((160, 50), false), None);
+        // The window's real size for it is another one.
+        let first = s.want((160, 50), true).unwrap();
+        assert_eq!(first.size, (160, 50));
+        assert!(first.keep_proportions);
+        // The ones after are the user's, whether sent at once or after the
+        // first is answered.
+        assert_eq!(s.want((150, 50), true), None);
+        assert_eq!(keeps(s.answered(first, true)), Some(false));
+        let mut s = Sizing::new((199, 50));
+        s.session_loaded();
+        let first = s.want((160, 50), true).unwrap();
+        assert_eq!(s.answered(first, true), None);
+        let user = s.want((150, 50), true).unwrap();
+        assert!(!user.keep_proportions);
+        assert_eq!(s.answered(user, true), None);
+        // A session loaded later is left to Neovim.
+        s.session_loaded();
+        assert_eq!(keeps(s.want((140, 50), true)), Some(false));
+    }
+
+    #[test]
+    fn a_session_at_the_size_neovim_started_at_needs_nothing() {
+        // `-S` waits for the window's size (#202), and #210 starts Neovim
+        // at the size the window had last time: no resize at all.
+        let mut s = Sizing::new((199, 50));
+        s.session_loaded();
+        assert_eq!(s.want((199, 50), true), None);
+        // So a resize later, by the user, isn't taken as the first.
+        assert_eq!(keeps(s.want((160, 50), true)), Some(false));
+    }
+
+    #[test]
+    fn without_a_session_the_first_resize_is_plain() {
+        let mut s = Sizing::new((199, 50));
+        assert_eq!(keeps(s.want((160, 50), true)), Some(false));
+        // Each Neovim the window has is asked afresh.
+        let mut s = Sizing::new((199, 50));
+        s.session_loaded();
+        s.new_session();
+        assert_eq!(keeps(s.want((160, 50), true)), Some(false));
+        s.new_session();
+        s.session_loaded();
+        assert_eq!(keeps(s.want((150, 50), true)), Some(true));
     }
 
     #[test]

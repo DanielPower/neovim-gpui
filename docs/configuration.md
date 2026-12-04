@@ -260,4 +260,9 @@ first window settled at, with the cell size your `guifont` and
 `linespace` gave: the next launch starts Neovim at that grid, so your
 config, a session (`-S`, `-c 'source Session.vim'`, or a session plugin
 at `VimEnter`) and side panels lay their windows out for the size the
-window will have. Deleting it only costs one resize at the next launch.
+window will have. If the window comes back at another size (another
+monitor, a tiling layout that changed), a session loaded as Neovim
+starts is scaled to the new size once, in proportion, as a terminal
+Neovim started at that size would have laid it out; windows with
+`winfixwidth` or `winfixheight` keep their size. Deleting it only costs
+one resize at the next launch.
