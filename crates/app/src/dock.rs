@@ -1880,11 +1880,12 @@ impl DockView {
             (None, None) => return,
         };
         // A plain space comes as the character it types: here it's the
-        // key, as lists, entries and toggles name it.
-        let lhs = if lhs == " " {
-            "<Space>".to_string()
-        } else {
-            lhs
+        // key, as lists, entries and toggles name it. Ctrl+[ is Esc, as in
+        // Vim: every key below that matches Esc takes it too.
+        let lhs = match lhs.as_str() {
+            " " => "<Space>".to_string(),
+            "<C-[>" => "<Esc>".to_string(),
+            _ => lhs,
         };
         cx.stop_propagation();
         if self.state.borrow().menu.is_none() || self.menu_key(&lhs, window, cx) {
@@ -1978,9 +1979,8 @@ impl DockView {
         match lhs {
             // After Ctrl+O, as in Vim: back to Insert mode
             // ([`Self::end_ctrl_o`]).
-            "<Esc>" | "<C-[>" if self.ctrl_o.is_some() => {}
-            // Ctrl+[ is Esc, as in Vim.
-            "<Esc>" | "<C-[>" => cx.emit(DockEvent::FocusEditor),
+            "<Esc>" if self.ctrl_o.is_some() => {}
+            "<Esc>" => cx.emit(DockEvent::FocusEditor),
             "<C-w>" => self.pending = Pending::Wincmd,
             // The start of `gt` (and of a list's `gg`, which the list
             // finishes).

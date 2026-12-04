@@ -156,7 +156,8 @@ don't take those in a widget with a list. The dock also takes `?`, `gt`,
 `gT`, `<C-w>`, Shift+F10, Esc, `:` (Neovim's command line) and `q` (close the dock), and with a list `/`
 (find a row) and `n`/`N`, after the widget's keys: a widget that takes one
 of them gets it instead. With a main field, `/` types in it instead of
-finding a row.
+finding a row. Ctrl+[ is Esc, as in Vim: it comes as `<Esc>`, so
+an `<Esc>` key takes both.
 
 A widget's keys work in Normal mode only, its Ctrl and Alt chords too.
 While a text field has the keyboard (Insert mode) keys type, and only the
