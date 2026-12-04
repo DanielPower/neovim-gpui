@@ -2593,8 +2593,8 @@ impl DockView {
     }
 
     /// Open the menu a list's `menu` function answered with, if it's the
-    /// one this dock asked for.
-    fn take_menu_reply(&mut self, cx: &mut Context<Self>) {
+    /// one this dock asked for. An empty one ends Ctrl+O's key there.
+    fn take_menu_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let host = self.host.read(cx);
         let Some(reply) = &host.menu_reply else {
             return;
@@ -2618,13 +2618,16 @@ impl DockView {
             .flatten();
         state.pending_menu = None;
         // An empty menu: nothing to show.
-        if !entries.is_empty() {
-            state.menu = Some(OpenMenu {
-                position,
-                entries,
-                keyboard: MenuState::new(selected),
-            });
+        if entries.is_empty() {
+            drop(state);
+            self.end_ctrl_o(window, cx);
+            return;
         }
+        state.menu = Some(OpenMenu {
+            position,
+            entries,
+            keyboard: MenuState::new(selected),
+        });
     }
 }
 
@@ -2725,7 +2728,7 @@ impl Render for DockView {
                 .then(|| name.clone())
         });
         self.sync_fields(window, cx);
-        self.take_menu_reply(cx);
+        self.take_menu_reply(window, cx);
         self.sync_find_focus(window, cx);
         self.sync_mode(focused_field, window, cx);
         let focused = self.focus_handle.contains_focused(window, cx) || {

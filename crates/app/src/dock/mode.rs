@@ -857,8 +857,14 @@ impl DockView {
     /// is waiting for another key.
     pub(super) fn end_ctrl_o(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // The find field `/` opened ends it once it closes
-        // ([`Self::end_find`]).
-        if self.pending != Pending::None || self.state.borrow().menu.is_some() || self.find_open() {
+        // ([`Self::end_find`]). A menu Lua is still building counts as
+        // open: it ends Ctrl+O when it closes, or comes back empty
+        // ([`Self::take_menu_reply`]).
+        let menu = {
+            let state = self.state.borrow();
+            state.menu.is_some() || state.pending_menu.is_some()
+        };
+        if self.pending != Pending::None || menu || self.find_open() {
             return;
         }
         let Some(from) = self.ctrl_o.take() else {

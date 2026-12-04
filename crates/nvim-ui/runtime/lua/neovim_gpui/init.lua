@@ -449,7 +449,12 @@ local function with_items(owner, el)
       owner._menu_owner = menu_owner
       release(menu_owner)
       local item = model:get(args.key)
-      local entries = make({ key = args.key, item = item }) or {}
+      -- An error still answers, with no entries, so the GUI isn't left
+      -- waiting for the menu (a Ctrl+O there would never end).
+      local ok, entries = xpcall(make, function(e)
+        report(debug.traceback(e, 2))
+      end, { key = args.key, item = item })
+      entries = ok and entries or {}
       local list = {}
       for i = 1, table.maxn(entries) do
         local entry = entries[i]
