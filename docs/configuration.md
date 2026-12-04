@@ -152,7 +152,9 @@ as shapes, so borders and statuslines join up even with `'linespace'`.
   with any of Ctrl, Shift, Alt and Cmd) in the current mode, the buffer's
   own included, runs instead, once per notch, as in the terminal. A
   mapping made from Lua with no mode change counts from the next
-  `CursorHold`.
+  `CursorHold`. Smooth-scroll plugins map the wheel too: if scrolling
+  stopped being smooth, `:verbose map <ScrollWheelDown>` shows which
+  mapping took it.
 - Cmd+= / Cmd+- / Cmd+0 zoom (Ctrl on Linux and Windows).
 - The mouse's back and forward buttons reach Neovim as `<X1Mouse>` and
   `<X2Mouse>`. Nothing is mapped to them; to walk the jumplist:

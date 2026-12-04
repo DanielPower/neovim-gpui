@@ -160,7 +160,8 @@ The wheel scrolls a window smoothly, unless you've mapped it in the current
 mode (|<ScrollWheelDown>|, `<C-ScrollWheelUp>`, ..., the buffer's own
 mappings too): then the mapping runs, once per notch, as in the terminal.
 A mapping made from Lua with no mode change counts from the next
-|CursorHold|.
+|CursorHold|. Smooth-scroll plugins map the wheel too: if scrolling stopped
+being smooth, `:verbose map <ScrollWheelDown>` shows which mapping took it.
 
                                                       *neovim-gpui-CTRL-W*
 CTRL-W h, j or l at the edge of your windows moves into the dock that way

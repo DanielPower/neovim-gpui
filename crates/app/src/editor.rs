@@ -1425,7 +1425,7 @@ impl Editor {
             let (wheel, rest) = self.scrolling.input.take_mapped(maps, &mods, down, right);
             for (action, n) in wheel {
                 for _ in 0..n {
-                    self.send(|nvim| nvim.send_mouse("wheel", action, &mods, grid, r, c));
+                    self.send_mouse(|nvim| nvim.send_mouse("wheel", action, &mods, grid, r, c));
                 }
             }
             rest
