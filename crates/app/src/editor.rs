@@ -220,9 +220,6 @@ pub struct Editor {
     warned_guifont: Option<String>,
     /// When to list the installed fonts again for a `guifont` they lack.
     font_refresh: crate::fonts::RefreshOnMiss,
-    /// `g:neovim_gpui` has arrived, which Neovim sends once the user's
-    /// config has run (on `VimEnter`).
-    config_loaded: bool,
     /// `guifont`, zoom and `linespace` that `metrics` was made for.
     metrics_key: Option<(String, i32, i64)>,
     /// Font size change from zooming, in points.
@@ -410,7 +407,6 @@ impl Editor {
             ui_settings: Default::default(),
             warned_guifont: None,
             font_refresh: crate::fonts::RefreshOnMiss::new(fonts_fresh),
-            config_loaded: false,
             metrics_key: None,
             focused: true,
             cursor_on: true,
@@ -501,14 +497,29 @@ impl Editor {
     }
 
     /// Forget the last Neovim, for one that hasn't attached yet: a new
-    /// [`Session`], and the per-Neovim parts of the window's sizing (the
-    /// resize left in flight) and messages (dismiss timers and the answered
-    /// prompt, by message serial). `take_over` and `run`'s reattach both
-    /// start here.
+    /// [`Session`] (so its config is awaited again, as at a first start),
+    /// and the per-Neovim parts of the window's sizing (the resize left in
+    /// flight, holds, external grid sizes), messages (dismiss timers and
+    /// the answered prompt, by message serial), scrollbars (scroll serials),
+    /// font refresh (the `guifont` checked), the completion menu's bounds
+    /// sent and the cell last reported for 'mousemoveevent'. `take_over`
+    /// and `run`'s reattach both start here.
+    ///
+    /// The last frame, and the grid boxes and tab hits from it, stay: the
+    /// old frame stays up until the new Neovim draws. Nothing is sent to
+    /// the new Neovim before it attaches, and no grid click before its
+    /// `mouse_on`, but from then until a frame of its own is drawn (the
+    /// next frame, or up to [`crate::sizing::HOLD_FOR_LAYOUT`] while a
+    /// layout hold shows the old one) a click is still hit-tested against
+    /// the old frame (#176).
     fn new_session(&mut self) {
         self.session = Session::new();
         self.sizing.new_session();
         self.messages.reset();
+        self.scrolling.bars.new_session();
+        self.font_refresh.new_session();
+        self.pum_bounds = None;
+        self.last_move_cell = None;
     }
 
     /// Apply a redraw batch. Returns true if it ended with `flush`, meaning the
@@ -564,7 +575,7 @@ impl Editor {
         self.resolve_metrics(window, cx);
         // The user's config has had its say: a guifont that comes after this
         // may name a font installed since the window opened.
-        if self.config_loaded {
+        if self.session.config_loaded {
             self.font_refresh.config_loaded();
         }
     }
@@ -742,7 +753,7 @@ impl Editor {
                     return Flow::Continue;
                 };
                 self.ui_settings = crate::theme::UiSettings::from_config(config);
-                self.config_loaded = true;
+                self.session.config_loaded = true;
                 cx.notify();
                 return Flow::TurnOff(config_disabled_extensions(&note.params));
             }

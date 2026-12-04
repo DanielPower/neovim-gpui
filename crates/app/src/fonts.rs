@@ -124,6 +124,15 @@ impl RefreshOnMiss {
         self.fresh = false;
     }
 
+    /// The window moved to another Neovim: its `guifont` is checked again,
+    /// even one the last Neovim had, as a font may have been installed
+    /// since (install it, then `:restart`). The list wasn't just made, so
+    /// a miss lists again.
+    pub fn new_session(&mut self) {
+        self.checked = None;
+        self.fresh = false;
+    }
+
     /// Whether to list again for `guifont`, which `missing` says names a
     /// font the list lacks. Call it for each `guifont` the user chose (not
     /// Neovim's default).
@@ -190,6 +199,20 @@ mod tests {
         assert!(!refresh.should_refresh("Foo:h12", true));
         assert!(!refresh.should_refresh("Foo:h12", true));
         assert!(refresh.should_refresh("Bar:h12", true));
+    }
+
+    #[test]
+    fn a_new_session_checks_its_guifont_again() {
+        let mut refresh = RefreshOnMiss::new(true);
+        assert!(!refresh.should_refresh("Foo:h12", true));
+        refresh.new_session();
+        assert!(refresh.should_refresh("Foo:h12", true));
+        assert!(!refresh.should_refresh("Foo:h12", true));
+        // A session that ends before its first guifont doesn't carry the
+        // window's fresh list over.
+        let mut refresh = RefreshOnMiss::new(true);
+        refresh.new_session();
+        assert!(refresh.should_refresh("Foo:h12", true));
     }
 
     #[test]

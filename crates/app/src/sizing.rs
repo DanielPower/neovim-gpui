@@ -50,9 +50,15 @@ impl Sizing {
 
     /// The window moved to another Neovim, which attaches at
     /// [`Sizing::requested`]: resizes from here on go to it, whatever the
-    /// last one left in flight.
+    /// last one left in flight. The last one's holds and the sizes asked
+    /// for its external grids are forgotten, so a hold can't keep the old
+    /// frame up over the new Neovim's, and a grid id it reuses at the same
+    /// size is still asked for.
     pub fn new_session(&mut self) {
         self.resizes.new_session();
+        self.hold_until = None;
+        self.hold_first_screen = false;
+        self.external.clear();
     }
 
     /// The window's grid area is `size` cells: the resize to send, if any.
@@ -275,6 +281,24 @@ mod tests {
         let first = s.want((100, 40), true).unwrap();
         assert_eq!(s.answered(hung, true), None);
         assert_eq!(s.answered(first, true), None);
+    }
+
+    #[test]
+    fn a_new_session_forgets_the_holds_and_external_sizes() {
+        let now = Instant::now();
+        let mut s = Sizing::new((80, 24));
+        let live = |_: &u64| true;
+        assert_eq!(s.external(2, (40, 10), live), Some((40, 10)));
+        assert!(s.hold(true, now));
+        // The first Neovim dies before drawing its first screen.
+        s.hold_first_screen(true);
+        s.new_session();
+        assert!(!s.holding(Some((70, 20)), now));
+        assert!(!s.first_screen(true));
+        // The new Neovim reuses grid 2 at the same size: it's asked for.
+        assert_eq!(s.external(2, (40, 10), live), Some((40, 10)));
+        // The size the new Neovim attaches at is kept.
+        assert_eq!(s.requested(), (80, 24));
     }
 
     #[test]
