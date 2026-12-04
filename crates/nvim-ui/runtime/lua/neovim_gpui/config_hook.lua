@@ -1,4 +1,4 @@
-local chan, method, zoom_method, platform, state_method, view_method, ui_method, runtime, hover_method, shared, plugins_dir, environment = ...
+local chan, method, zoom_method, platform, state_method, view_method, ui_method, runtime, hover_method, shared, plugins_dir, environment, wheel_method = ...
 vim.g.neovim_gpui_running = 1
 
 -- This runs again on a Neovim it has run on before: `:connect` back to a
@@ -430,6 +430,8 @@ local function on_enter()
       vim.log.levels.WARN)
   end
   vim.rpcnotify(chan, method, vim.tbl_isempty(config) and vim.empty_dict() or config, plan.off)
+  -- The wheel keys the config mapped, for the GUI's scrolling.
+  require("neovim_gpui.wheel").setup(chan, wheel_method, group)
   wait_for_extensions(plan.off)
 end
 if vim.v.vim_did_enter == 1 then

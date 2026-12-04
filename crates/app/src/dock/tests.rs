@@ -14,11 +14,11 @@ use gpui::{
     WeakEntity, Window, div, px,
 };
 use gui_model::layout::Side;
-use gui_model::protocol::FocusTo;
+use gui_model::protocol::{Element, FocusTo, spans_text};
 use nvim_ui::{Neovim, Notification, SpawnConfig, UiOptions};
 use rmpv::Value;
 
-use super::mode::widget_of as widget_of_name;
+use super::widget_of as widget_of_name;
 use super::{DockEvent, DockView, PanelMode, Stop};
 use crate::host::{Host, HostEvent};
 use crate::textfield::TextField;
@@ -46,6 +46,16 @@ impl Render for Root {
     }
 }
 
+/// What the host asked of the workspace, in order.
+enum Asked {
+    /// A plugin's `widget:focus()`.
+    Focus(String, FocusTo),
+    /// `gui.focus_editor()`.
+    Editor,
+    /// The command line `:` opened closed.
+    CmdlineDone(String, bool),
+}
+
 struct Panels {
     nvim: Neovim,
     rx: async_channel::Receiver<Notification>,
@@ -53,7 +63,7 @@ struct Panels {
     dock: Entity<DockView>,
     editor: FocusHandle,
     modes: Rc<RefCell<Vec<Option<PanelMode>>>>,
-    focus: Rc<RefCell<Vec<(String, FocusTo)>>>,
+    focus: Rc<RefCell<Vec<Asked>>>,
     cx: VisualTestContext,
     dir: PathBuf,
 }
@@ -107,14 +117,20 @@ fn start(cx: &mut TestAppContext, name: &str) -> Option<Panels> {
         let chrome = crate::theme::Chrome::from_ui(&nvim_ui::ui::UiState::new());
         Host::with_layout_file(WeakEntity::new_invalid(), chrome, None)
     });
-    // The workspace's part: a plugin's widget:focus() reaches the dock.
+    // The workspace's part: a plugin's widget:focus() reaches the dock,
+    // gui.focus_editor() the editor, and the end of a command line `:`
+    // opened the dock again.
     let focus = Rc::new(RefCell::new(Vec::new()));
     cx.update(|cx| {
         let focus = focus.clone();
         cx.subscribe(&host, move |_, event: &HostEvent, _| {
-            if let HostEvent::Focus(id, to) = event {
-                focus.borrow_mut().push((id.clone(), to.clone()));
-            }
+            let asked = match event {
+                HostEvent::Focus(id, to) => Asked::Focus(id.clone(), to.clone()),
+                HostEvent::FocusEditor => Asked::Editor,
+                HostEvent::CmdlineDone { id, moved } => Asked::CmdlineDone(id.clone(), *moved),
+                _ => return,
+            };
+            focus.borrow_mut().push(asked);
         })
         .detach();
     });
@@ -127,7 +143,7 @@ fn start(cx: &mut TestAppContext, name: &str) -> Option<Panels> {
                 &dock,
                 window,
                 |this: &mut Root, _, event, window, cx| match event {
-                    DockEvent::FocusEditor => this.editor.focus(window, cx),
+                    DockEvent::FocusEditor | DockEvent::Cmdline => this.editor.focus(window, cx),
                 },
             )
             .detach();
@@ -200,10 +216,16 @@ impl Panels {
             }
         }
         let wanted: Vec<_> = self.focus.borrow_mut().drain(..).collect();
-        let dock = self.dock.clone();
-        for (id, to) in wanted {
-            self.cx
-                .update(|window, cx| dock.update(cx, |d, cx| d.take_focus(&id, to, window, cx)));
+        let (dock, editor) = (self.dock.clone(), self.editor.clone());
+        for asked in wanted {
+            self.cx.update(|window, cx| match asked {
+                Asked::Focus(id, to) => dock.update(cx, |d, cx| d.take_focus(&id, to, window, cx)),
+                Asked::Editor => editor.focus(window, cx),
+                Asked::CmdlineDone(id, moved) => {
+                    let in_editor = editor.is_focused(window);
+                    dock.update(cx, |d, cx| d.end_cmdline(&id, moved, in_editor, window, cx))
+                }
+            });
         }
         self.cx.run_until_parked();
     }
@@ -323,6 +345,55 @@ impl Panels {
         self.cx.update(|window, cx| handle.focus(window, cx));
         self.pump();
         assert_eq!(self.mode(), Some(PanelMode::Insert), "clicked into {key}");
+    }
+
+    /// The element Normal mode is on, when it's a toggle or an entry, and
+    /// whether the dock draws it as the keyboard's.
+    fn stop_element(&mut self) -> Option<(Element, bool)> {
+        let (Stop::Control(path) | Stop::Entry(path)) = self.stop() else {
+            return None;
+        };
+        let (dock, host, id) = (self.dock.clone(), self.host.clone(), self.active());
+        self.cx.read(|cx| {
+            let tree = host.read(cx).widgets.get(&id)?.tree.as_ref()?;
+            let el = super::mode::element_at(tree, &path)?.clone();
+            let drawn = dock.read(cx).state.borrow().keyboard_at.as_deref() == Some(path.as_str());
+            Some((el, drawn))
+        })
+    }
+
+    /// The icon of the toggle Normal mode is on.
+    fn on_toggle(&mut self) -> Option<String> {
+        match self.stop_element()? {
+            (
+                Element::Button {
+                    icon, toggle: true, ..
+                },
+                true,
+            ) => icon,
+            _ => None,
+        }
+    }
+
+    fn in_editor(&mut self) -> bool {
+        let editor = self.editor.clone();
+        self.cx.update(|window, _| editor.is_focused(window))
+    }
+
+    /// `:` in the panel: the keyboard in the editor, and Neovim's command
+    /// line open.
+    fn colon(&mut self, keys: &str) {
+        self.keys(keys);
+        assert!(self.in_editor(), "{keys}: the keyboard in the command line");
+        assert_eq!(self.mode(), None);
+        self.wait("the command line", |p| {
+            p.lua_true("vim.api.nvim_get_mode().mode == 'c'")
+        });
+    }
+
+    /// Type into the command line, as the editor would.
+    fn cmdline_input(&mut self, keys: &str) {
+        self.nvim.send_input(keys).expect("nvim_input");
     }
 
     fn lua_true(&self, cond: &str) -> bool {
@@ -462,10 +533,10 @@ fn normal_mode_on_a_field(cx: &mut TestAppContext) {
     assert!(p.in_field("query"));
     p.type_text("foo");
     p.keys("escape");
-    // j and k: the next field down, and back.
-    p.keys("j");
+    // j and k: past the query's toggles to the next field down, and back.
+    p.keys("j j j j");
     assert!(p.on_field("replace"), "j to the next field");
-    p.keys("k");
+    p.keys("k k k k");
     assert!(p.on_field("query"), "k back");
 
     // `/` from anywhere: Insert mode in the main field, its text selected.
@@ -563,4 +634,503 @@ fn alt_a_allows_from_the_agent_prompt(cx: &mut TestAppContext) {
         "edited by agent\n"
     );
     assert!(p.in_field("prompt-"), "still typing");
+}
+
+/// Search's toggles are stops between its fields, in tree order, and Enter
+/// or Space presses them. Its plain buttons (Replace all) aren't stops.
+#[gpui::test]
+fn search_toggles_are_stops(cx: &mut TestAppContext) {
+    let Some(mut p) = start(cx, "toggles") else {
+        return;
+    };
+    let search = "require('gpui.search')._state()";
+    p.focus_panel("search");
+    assert!(p.on_field("query"));
+    p.keys("j");
+    assert_eq!(
+        p.on_toggle().as_deref(),
+        Some("case-sensitive"),
+        "j to Match case"
+    );
+    assert_eq!(p.mode(), Some(PanelMode::Normal));
+    let dock = p.dock.clone();
+    let help = p.cx.read(|cx| dock.read(cx).help_entries(cx));
+    assert!(
+        help.iter()
+            .any(|e| e.press.as_deref() == Some("<CR>")
+                && spans_text(&e.label) == "Toggle or choose"),
+        "? lists Enter on a toggle"
+    );
+    p.keys("enter");
+    p.wait("Match case on", |p| p.lua_true(&format!("{search}.case")));
+    assert_eq!(
+        p.on_toggle().as_deref(),
+        Some("case-sensitive"),
+        "Enter stays on it"
+    );
+    p.keys("space");
+    p.wait("Match case off", |p| {
+        p.lua_true(&format!("not {search}.case"))
+    });
+    p.keys("j");
+    assert_eq!(p.on_toggle().as_deref(), Some("whole-word"));
+    p.keys("j");
+    assert_eq!(p.on_toggle().as_deref(), Some("regex"));
+    p.keys("space");
+    p.wait("regex on", |p| p.lua_true(&format!("{search}.regex")));
+    // Past Replace all, a plain button, to the next field.
+    p.keys("j");
+    assert!(p.on_field("replace"), "j past Replace all");
+    p.keys("j j");
+    assert!(p.on_field("exclude"));
+    p.keys("k k k");
+    assert_eq!(
+        p.on_toggle().as_deref(),
+        Some("regex"),
+        "k back onto the toggles"
+    );
+    p.keys("k k k");
+    assert!(p.on_field("query"));
+    // `/` from a toggle: Insert mode in the query. Esc, and Esc from a
+    // toggle: the editor.
+    p.keys("j /");
+    assert!(p.in_field("query"), "/ from a toggle");
+    p.keys("escape j escape");
+    assert_eq!(p.mode(), None, "Esc from a toggle goes to the editor");
+}
+
+/// The Agent panel's entries are stops above its prompt: k goes up
+/// through them, j back down to the prompt, and Enter opens a Thinking
+/// section.
+#[gpui::test]
+fn agent_entries_are_stops(cx: &mut TestAppContext) {
+    let Some(mut p) = start(cx, "entries") else {
+        return;
+    };
+    let state = "require('gpui.agent')._state()";
+    p.lua("require('gpui.agent').send('hello')");
+    p.wait("the answer", |p| {
+        p.lua_true(&format!(
+            "{state}.status == 'idle' and #{state}.entries >= 3"
+        ))
+    });
+    p.lua("vim.cmd('AgentPanel')");
+    p.wait("the Agent prompt", |p| {
+        p.active() == "agent" && p.in_field("prompt-")
+    });
+    p.keys("escape");
+    assert!(p.on_field("prompt-"));
+    // Up through the entries, each drawn as the keyboard's, to the first.
+    let mut seen = Vec::new();
+    loop {
+        p.keys("k");
+        match p.stop() {
+            // The first entry, with no stop above it: k stays.
+            Stop::Entry(path) if seen.last() == Some(&path) => break,
+            Stop::Entry(path) => {
+                assert!(!seen.contains(&path), "k moves up: {path} again");
+                let (_, drawn) = p.stop_element().expect("the entry");
+                assert!(drawn, "{path} drawn as the keyboard's");
+                seen.push(path);
+            }
+            _ => break,
+        }
+        assert!(seen.len() < 20, "k never left the entries");
+    }
+    assert!(seen.len() >= 3, "the thread's entries are stops: {seen:?}");
+    // Back down: j goes over the same entries, then onto the prompt.
+    if !matches!(p.stop(), Stop::Entry(_)) {
+        // k left the entries for a stop above them.
+        p.keys("j");
+    }
+    for path in seen.iter().rev() {
+        assert_eq!(p.stop(), Stop::Entry(path.clone()));
+        p.keys("j");
+    }
+    assert!(p.on_field("prompt-"), "j from the last entry to the prompt");
+    assert_eq!(p.mode(), Some(PanelMode::Normal));
+
+    // Enter on the Thinking section opens it.
+    let thinking = seen.iter().find(|path| {
+        let dock = p.dock.clone();
+        p.cx.read(|cx| {
+            let host = dock.read(cx).host.read(cx);
+            host.widgets["agent"]
+                .tree
+                .as_ref()
+                .and_then(|t| super::mode::element_at(t, path))
+                .is_some_and(|el| matches!(el, Element::Section { .. }))
+        })
+    });
+    let thinking = thinking.expect("a Thinking entry").clone();
+    while p.stop() != Stop::Entry(thinking.clone()) {
+        p.keys("k");
+    }
+    let open = |p: &mut Panels| {
+        let host = p.host.clone();
+        p.cx.read(|cx| {
+            host.read(cx)
+                .collapsed
+                .iter()
+                .any(|((w, _), shut)| w == "agent" && !shut)
+        })
+    };
+    assert!(!open(&mut p));
+    p.keys("enter");
+    assert!(open(&mut p), "Enter opens the section");
+    assert_eq!(p.mode(), Some(PanelMode::Normal));
+}
+
+/// A panel with no list and no main field: j goes onto its first stop, a
+/// checkbox, where Space ticks it; Enter on a dropdown opens its menu, and
+/// picking from it keeps the keyboard there.
+#[gpui::test]
+fn checkbox_and_dropdown_stops(cx: &mut TestAppContext) {
+    let Some(mut p) = start(cx, "controls") else {
+        return;
+    };
+    p.lua(
+        r#"local gui = require('neovim_gpui')
+        vim.g.cb, vim.g.drop = false, 'x'
+        local w = gui.widget({ id = 'demo', title = 'Demo' })
+        local function draw()
+          w:set(gui.col({
+            gui.checkbox({ label = 'Wrap', checked = vim.g.cb,
+              on_change = function(v) vim.g.cb = v; draw() end }),
+            gui.button({ label = 'Plain', on_click = function() end }),
+            gui.select({ items = { { value = 'x' }, { value = 'y' } }, value = vim.g.drop,
+              on_change = function(v) vim.g.drop = v; draw() end }),
+          }))
+        end
+        draw()
+        gui.layout({ right = { 'search', 'demo' } })"#,
+    );
+    p.wait("the demo panel", |p| {
+        let host = p.host.clone();
+        p.cx.read(|cx| {
+            host.read(cx)
+                .widgets
+                .get("demo")
+                .is_some_and(|w| w.tree.is_some())
+        })
+    });
+    p.focus_panel("demo");
+    assert_eq!(p.stop(), Stop::Rows, "nowhere yet");
+    p.keys("j");
+    assert!(
+        matches!(p.stop_element(), Some((Element::Checkbox { .. }, true))),
+        "j onto the checkbox"
+    );
+    p.keys("space");
+    p.wait("ticked", |p| p.lua_true("vim.g.cb"));
+    p.keys("j");
+    assert!(
+        matches!(p.stop_element(), Some((Element::Select { .. }, true))),
+        "j past the plain button to the select"
+    );
+    p.keys("enter");
+    let dock = p.dock.clone();
+    assert!(
+        p.cx.read(|cx| dock.read(cx).state.borrow().menu.is_some()),
+        "Enter opens the dropdown's menu"
+    );
+    p.keys("j enter");
+    p.wait("the choice", |p| p.lua_true("vim.g.drop == 'y'"));
+    assert!(matches!(
+        p.stop_element(),
+        Some((Element::Select { .. }, _))
+    ));
+    p.keys("k");
+    assert!(matches!(
+        p.stop_element(),
+        Some((Element::Checkbox { .. }, _))
+    ));
+    assert_eq!(p.mode(), Some(PanelMode::Normal));
+}
+
+/// Space on a tree row opens or shuts it: a plain space comes as the
+/// character it types, and the dock reads it as `<Space>`.
+#[gpui::test]
+fn space_expands_a_row(cx: &mut TestAppContext) {
+    let Some(mut p) = start(cx, "space") else {
+        return;
+    };
+    p.lua("require('gpui.search').open({ query = 'foo' })");
+    p.wait("results", |p| {
+        p.lua_true("(function() local s = require('gpui.search')._state(); return s.run ~= nil and s.run.status ~= 'running' and #s.run.files > 0 end)()")
+    });
+    p.lua("require('neovim_gpui').get_widget('search'):focus({ list = true })");
+    p.wait("the results in Normal mode", |p| {
+        p.mode() == Some(PanelMode::Normal) && p.stop() == Stop::Rows
+    });
+    p.keys("g g");
+    let row = |p: &mut Panels| {
+        let (dock, host) = (p.dock.clone(), p.host.clone());
+        p.cx.read(|cx| {
+            let model = dock.read(cx).state.borrow().keyboard_list()?.model;
+            let h = host.read(cx);
+            let key = h.selection.get(&model)?.clone();
+            let m = h.models.trees.get(&model)?;
+            Some((key.clone(), m.item(&key)?.has_children, m.is_expanded(&key)))
+        })
+    };
+    p.settle(300);
+    let (file, folder, open) = row(&mut p).expect("a selected row");
+    assert!(folder, "{file} has matches under it");
+    p.keys("space");
+    p.wait("Space toggles it", |p| {
+        row(p).is_some_and(|(k, _, o)| k == file && o != open)
+    });
+    p.keys("space");
+    p.wait("and back", |p| {
+        row(p).is_some_and(|(k, _, o)| k == file && o == open)
+    });
+}
+
+/// Tab and Shift+Tab in a one-line field: Normal mode on the next or
+/// previous stop, as j and k from the field, drawn as the keyboard's, with
+/// its keys in `?`. With no stop that way, Insert mode goes on (#220).
+#[gpui::test]
+fn tab_from_a_one_line_field_goes_to_the_next_stop(cx: &mut TestAppContext) {
+    let Some(mut p) = start(cx, "tab") else {
+        return;
+    };
+    let help = |p: &mut Panels| {
+        let dock = p.dock.clone();
+        p.cx.read(|cx| dock.read(cx).help_entries(cx))
+    };
+    p.lua("require('gpui.search').open({})");
+    p.wait(":Search in Insert mode", |p| p.in_field("query"));
+    p.type_text("foo");
+    // No stop above the query: still typing.
+    p.keys("shift-tab");
+    assert!(p.in_field("query"), "Shift+Tab with no stop above");
+    assert_eq!(p.text("query"), "foo");
+    p.keys("tab");
+    assert_eq!(
+        p.on_toggle().as_deref(),
+        Some("case-sensitive"),
+        "Tab to Match case"
+    );
+    assert_eq!(p.mode(), Some(PanelMode::Normal));
+    assert_eq!(
+        p.drawn_mode(),
+        Some(PanelMode::Normal),
+        "the mode item says NORMAL"
+    );
+    assert!(
+        help(&mut p)
+            .iter()
+            .any(|e| spans_text(&e.label) == "Toggle or choose"),
+        "? lists the toggle's keys"
+    );
+    assert_eq!(p.text("query"), "foo", "Tab didn't type");
+    // `?` on a one-line field names Tab.
+    p.keys("k");
+    assert!(p.on_field("query"));
+    assert!(
+        help(&mut p)
+            .iter()
+            .any(|e| e.key.as_deref() == Some("<Tab>/<S-Tab>")),
+        "? lists Tab on a one-line field"
+    );
+    p.keys("j");
+
+    // Shift+Tab from the replace field: back past Replace all, a plain
+    // button, onto Regex.
+    p.keys("j j j");
+    assert!(p.on_field("replace"));
+    p.keys("i");
+    assert!(p.in_field("replace"));
+    p.keys("shift-tab");
+    assert_eq!(
+        p.on_toggle().as_deref(),
+        Some("regex"),
+        "Shift+Tab to Regex"
+    );
+    assert_eq!(p.mode(), Some(PanelMode::Normal));
+
+    // Outline's filter: Tab to Follow cursor, the next stop, as j.
+    p.focus_panel("outline");
+    p.keys("/");
+    assert!(p.in_field("filter"));
+    p.keys("tab");
+    assert_eq!(
+        p.on_toggle().as_deref(),
+        Some("crosshair"),
+        "Tab to Follow cursor"
+    );
+    assert_eq!(p.mode(), Some(PanelMode::Normal));
+    assert_eq!(p.drawn_mode(), Some(PanelMode::Normal));
+
+    // The Agent prompt, of many lines, keeps Tab as it was.
+    p.lua("vim.cmd('AgentPanel')");
+    p.wait("the Agent prompt", |p| {
+        p.active() == "agent" && p.in_field("prompt-")
+    });
+    p.type_text("hi");
+    p.keys("tab");
+    p.keys("shift-tab");
+    assert!(p.in_field("prompt-"), "Tab in the Agent prompt");
+    assert_eq!(p.text("prompt-"), "hi\t\t", "Tab types there, as before");
+    assert_eq!(p.mode(), Some(PanelMode::Insert));
+}
+
+/// `:` in Normal mode opens Neovim's command line with the keyboard; once
+/// its command has run, or Esc cancelled it, the keyboard is back on the
+/// stop it left, in Normal mode (#221).
+#[gpui::test]
+fn colon_runs_a_command_and_comes_back(cx: &mut TestAppContext) {
+    let Some(mut p) = start(cx, "colon") else {
+        return;
+    };
+    // On Search's Match case toggle.
+    p.focus_panel("search");
+    p.keys("j");
+    let stop = p.stop();
+    assert!(matches!(stop, Stop::Control(_)), "on a toggle: {stop:?}");
+    p.colon(":");
+    p.cmdline_input("let g:ran = 1<CR>");
+    p.wait("back in Search", |p| p.mode() == Some(PanelMode::Normal));
+    assert!(p.lua_true("vim.g.ran == 1"), "the command ran");
+    assert_eq!(p.active(), "search");
+    assert_eq!(p.stop(), stop, "on the stop it left");
+    assert_eq!(p.drawn_mode(), Some(PanelMode::Normal));
+
+    // Esc cancels, and comes back too; so does Ctrl+C.
+    for cancel in ["<Esc>", "<C-c>"] {
+        p.colon(":");
+        p.cmdline_input(&format!("let g:ran = 2{cancel}"));
+        p.wait("back after cancelling", |p| {
+            p.mode() == Some(PanelMode::Normal)
+        });
+        assert!(p.lua_true("vim.g.ran == 1"), "{cancel}: nothing ran");
+        assert_eq!(p.stop(), stop, "{cancel}");
+    }
+
+    // On the rows, the same.
+    p.lua("require('neovim_gpui').get_widget('search'):focus({ list = true })");
+    p.wait("the rows", |p| p.stop() == Stop::Rows);
+    p.colon(":");
+    p.cmdline_input("echo 1<CR>");
+    p.wait("back on the rows", |p| p.mode() == Some(PanelMode::Normal));
+    assert_eq!(p.stop(), Stop::Rows);
+
+    // `?` lists it.
+    p.keys("?");
+    let listed = p.cx.read(|cx| {
+        p.dock
+            .read(cx)
+            .state
+            .borrow()
+            .menu
+            .as_ref()
+            .is_some_and(|m| m.entries.iter().any(|e| e.key.as_deref() == Some(":")))
+    });
+    assert!(listed, "? lists :");
+}
+
+/// A command that moves the keyboard itself keeps it there; one that hides
+/// the panel's dock leaves it in the editor (#221).
+#[gpui::test]
+fn a_command_that_moves_the_keyboard_wins(cx: &mut TestAppContext) {
+    let Some(mut p) = start(cx, "colon-moves") else {
+        return;
+    };
+    // `gui.focus_editor()`: the editor.
+    p.focus_panel("search");
+    p.colon(":");
+    p.cmdline_input("lua require('neovim_gpui').focus_editor()<CR>");
+    p.settle(300);
+    assert!(p.in_editor(), "gui.focus_editor()");
+    assert_eq!(p.mode(), None);
+
+    // A command for another window (`:wincmd w`): the editor.
+    p.lua("vim.cmd('vsplit')");
+    p.focus_panel("search");
+    p.colon(":");
+    p.cmdline_input("wincmd w<CR>");
+    p.settle(300);
+    assert!(p.in_editor(), ":wincmd w");
+
+    // Another panel's focus: that panel.
+    p.focus_panel("search");
+    p.colon(":");
+    p.cmdline_input("Gpui focus outline<CR>");
+    p.wait("Outline", |p| {
+        p.active() == "outline" && p.mode() == Some(PanelMode::Normal)
+    });
+
+    // `:Gpui toggle right` hides the panel's dock: the editor.
+    p.focus_panel("search");
+    p.colon(":");
+    p.cmdline_input("Gpui toggle right<CR>");
+    p.settle(300);
+    let shown = p.cx.read(|cx| p.host.read(cx).layout.visible(Side::Right));
+    assert!(!shown, "the dock closed");
+    assert!(p.in_editor(), ":Gpui toggle right");
+    assert_eq!(p.mode(), None);
+}
+
+/// Ctrl+O `:` from Insert mode runs one command line, then goes back to
+/// Insert mode in the field (#221). In Insert mode `:` types.
+#[gpui::test]
+fn ctrl_o_colon_comes_back_to_insert_mode(cx: &mut TestAppContext) {
+    let Some(mut p) = start(cx, "ctrl-o-colon") else {
+        return;
+    };
+    p.lua("require('gpui.search').open({})");
+    p.wait(":Search in Insert mode", |p| p.in_field("query"));
+    p.type_text("a:b");
+    assert_eq!(p.text("query"), "a:b", "typed, not run");
+    p.colon("ctrl-o :");
+    p.cmdline_input("let g:ran = 1<CR>");
+    p.wait("Insert mode in the query", |p| p.in_field("query"));
+    assert!(p.lua_true("vim.g.ran == 1"));
+    assert_eq!(p.mode(), Some(PanelMode::Insert));
+    p.type_text("c");
+    assert_eq!(p.text("query"), "a:bc", "typing goes on at the end");
+
+    // As Vim's i_CTRL-O: a key that moves the cursor keeps it moved.
+    p.keys("ctrl-o 0");
+    p.type_text("x");
+    assert_eq!(p.text("query"), "xa:bc");
+}
+
+/// A command that asks something after its command line closes (`input()`,
+/// `:s///c`) keeps the keyboard in the editor until it's answered; then it
+/// comes back to the panel (#221).
+#[gpui::test]
+fn a_prompt_after_the_command_keeps_the_keyboard(cx: &mut TestAppContext) {
+    let Some(mut p) = start(cx, "colon-prompt") else {
+        return;
+    };
+    p.focus_panel("search");
+    let stop = p.stop();
+
+    // input(): another command line, after the first closed.
+    p.colon(":");
+    p.cmdline_input("let g:said = input('say: ')<CR>");
+    p.settle(300);
+    assert!(p.in_editor(), "input() still asking");
+    assert!(p.lua_true("vim.api.nvim_get_mode().mode == 'c'"));
+    p.cmdline_input("hi<CR>");
+    p.wait("back after input()", |p| {
+        p.mode() == Some(PanelMode::Normal)
+    });
+    assert!(p.lua_true("vim.g.said == 'hi'"));
+    assert_eq!(p.stop(), stop);
+
+    // :s///c asks at each match.
+    p.colon(":");
+    p.cmdline_input("%s/foo/baz/gc<CR>");
+    p.settle(300);
+    assert!(p.in_editor(), ":s///c still asking");
+    p.cmdline_input("y");
+    p.settle(200);
+    assert!(p.in_editor(), ":s///c asking about the second match");
+    p.cmdline_input("y");
+    p.wait("back after :s///c", |p| p.mode() == Some(PanelMode::Normal));
+    assert!(p.lua_true("vim.fn.getline(1) == 'baz bar' and vim.fn.getline(2) == 'baz'"));
+    assert_eq!(p.stop(), stop);
 }

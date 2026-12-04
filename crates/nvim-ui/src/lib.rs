@@ -6,10 +6,12 @@
 
 pub mod env;
 pub mod gesture;
+pub mod notification;
 pub mod redraw;
 pub mod rpc;
 pub mod scroll;
 pub mod ui;
+pub mod wheel;
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -21,6 +23,7 @@ use rmpv::Value;
 
 use crate::redraw::Handle;
 
+pub use notification::{GuiNotification, NotGui};
 pub use rpc::{Client, Notification, RpcError};
 
 /// The oldest Neovim we support. 0.12 is the first to say exactly where each
@@ -244,6 +247,10 @@ pub const RUNTIME: &[(&str, &str)] = &[
         include_str!("../runtime/lua/neovim_gpui/process.lua"),
     ),
     (
+        "neovim_gpui.wheel",
+        include_str!("../runtime/lua/neovim_gpui/wheel.lua"),
+    ),
+    (
         "neovim_gpui.tabs",
         include_str!("../runtime/lua/neovim_gpui/tabs.lua"),
     ),
@@ -404,6 +411,10 @@ fn environment_value(report: &env::EnvReport) -> Value {
 /// `open_floating_preview` float), with the font scale to draw it at.
 pub const HOVER_NOTIFICATION: &str = "neovim_gpui.hover";
 
+/// Notification with the wheel keys mapped in the current mode, sent
+/// whenever they may have changed. See [`wheel::WheelMaps`].
+pub const WHEEL_NOTIFICATION: &str = "neovim_gpui.wheel";
+
 /// The config hook, run with its arguments as `...` before the user's config
 /// is sourced. See [`Neovim::install_config_hook`].
 const CONFIG_HOOK_LUA: &str = include_str!("../runtime/lua/neovim_gpui/config_hook.lua");
@@ -459,6 +470,10 @@ pub struct Scrolled {
     /// Neovim moved sideways on its own, during a vertical scroll, rather
     /// than for a sideways scroll we asked for.
     pub jump: bool,
+    /// Vertical: the window scrolls by screen rows rather than lines
+    /// ('smoothscroll' with 'wrap'), and Neovim redraws it rather than
+    /// sending `grid_scroll`.
+    pub by_rows: bool,
 }
 
 /// Decode a [`SCROLLED_NOTIFICATION`]'s params.
@@ -474,6 +489,7 @@ pub fn decode_scrolled(params: &[Value]) -> Option<Scrolled> {
         leftcol: int(5)?,
         max_leftcol: max_leftcol(int(6)?),
         jump: flag(7).unwrap_or(false),
+        by_rows: flag(8).unwrap_or(false),
     })
 }
 
@@ -1031,6 +1047,7 @@ impl Neovim {
                     .as_ref()
                     .map(environment_value)
                     .unwrap_or(Value::Nil),
+                WHEEL_NOTIFICATION.into(),
             ],
         )
         .await

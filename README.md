@@ -25,7 +25,7 @@ buffer tabs, a status bar and panels that plugins build from Lua.
   `vim.ui.select()` / `vim.ui.input()` (a filterable quick pick).
 - **Docks.** A left, right and bottom dock for panels, like VS Code's,
   laid out from your config, which reloads as you save it. Drag the edges
-  to resize.
+  to resize. Panels have Vim's Normal and Insert modes.
 - **Buffer tabs** for each split. Drag a tab to reorder it, onto another
   split to move it, or onto a split's edge to split it.
 - **Several windows**, each with its own Neovim. Drag a tab to another
@@ -115,7 +115,8 @@ On top of Neovim's keys:
 | --- | --- | --- |
 | Toggle the left, right, bottom dock | Cmd+B, Cmd+Option+B, Cmd+J | Ctrl+Shift+B, Ctrl+Shift+Alt+B, Ctrl+Shift+J |
 | Move into a dock and back (Normal or Visual mode) | Ctrl+W h/j/l, then Ctrl+W h/k/l or Esc | the same |
-| See the keys a panel takes | ? in the panel | the same |
+| Leave a panel's text field, then the panel | Esc, then Esc again | the same |
+| See the keys a panel takes | ? in the panel (Normal mode) | the same |
 | New window | Cmd+N | Ctrl+Shift+N |
 | Open a folder in a new window | Cmd+O | Ctrl+Shift+O |
 | Copy, paste | Cmd+C, Cmd+V | Ctrl+Shift+C, Ctrl+Shift+V |

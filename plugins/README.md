@@ -35,7 +35,8 @@ end
 
 Each plugin's options are at the top of its `lua/gpui/<name>/init.lua`;
 an unknown one or one of the wrong type warns when `setup()` runs.
-Keys listed below work while the panel has focus; every button's tooltip
+Keys listed below work while the panel has the keyboard in Normal mode
+(in a text field, Esc gets there first); every button's tooltip
 shows its key too, and `?` in a panel lists them all. Outside neovim-gpui
 there's no `gpui` module, so keep the `setup()` calls inside the `if`.
 
@@ -85,8 +86,8 @@ Code (through `claude-agent-acp`) or Gemini CLI. Answers stream in as
 Markdown, with the agent's thinking, plan and tool calls inline, and
 buttons to open the files they touch or see an edit as a diff. Enter
 sends, Shift+Enter adds a line, Escape goes to Normal mode, where the
-panel's keys work and `j`/`k` scroll the thread, and a second Escape goes
-back to the editor.
+panel's keys work and `j`/`k` go from message to message, and a second
+Escape goes back to the editor.
 
 **Agents.** `:AgentPanel browse` (or the download button) lists the agents
 in the [ACP Registry](https://agentclientprotocol.com/registry); one click
@@ -198,7 +199,7 @@ as it grows, with a log level dropdown (`L`) and a button to open the file
 
 The current file's symbols, from the language server or, where there's
 none, from Treesitter. The symbol at the cursor is marked as you move.
-Type to filter (fuzzy), Enter or a click goes to a symbol.
+`/` types in the filter field (fuzzy); Enter or a click goes to a symbol.
 
 Keys: `/` filter, `s` sort by name, `W`/`E` collapse and expand
 everything, `r` references, `c` rename (servers only), `F` toggles

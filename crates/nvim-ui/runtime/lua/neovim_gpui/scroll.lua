@@ -8,6 +8,10 @@ if not vim.api.nvim_win_is_valid(win) then
 end
 local key = vim.keycode(n > 0 and "<C-e>" or "<C-y>")
 local done, notified = 0, false
+-- With 'smoothscroll' and 'wrap', <C-e> scrolls a screen row, not a line,
+-- and Neovim redraws the window rather than moving its rows: the GUI keeps
+-- the rows that scroll out itself, and counts the ends in rows.
+local by_rows = vim.wo[win].smoothscroll and vim.wo[win].wrap
 vim.api.nvim_win_call(win, function()
   local start = vim.fn.winsaveview()
   -- Scrolled sideways, the cursor dragged along onto a line too short to
@@ -32,7 +36,7 @@ vim.api.nvim_win_call(win, function()
   -- cursor below may move the window sideways, which redraws every line
   -- instead of scrolling them.
   done = n > 0 and done or -done
-  vim.rpcnotify(chan, method, win, false, n, done, 0, 0, -1, false)
+  vim.rpcnotify(chan, method, win, false, n, done, 0, 0, -1, false, by_rows)
   notified = true
   vim.cmd("redraw")
   local view = vim.fn.winsaveview()
@@ -81,7 +85,7 @@ end)
 if not notified then
   done = n > 0 and done or -done
   -- Before the redraw that shows it, so the GUI knows those rows are ours.
-  vim.rpcnotify(chan, method, win, false, n, done, 0, 0, -1, false)
+  vim.rpcnotify(chan, method, win, false, n, done, 0, 0, -1, false, by_rows)
 end
 return done
 end

@@ -39,7 +39,7 @@ its dock. Name a panel after your plugin (`my-plugin`, or
 | `id` | unique and stable, e.g. `"my-plugin.panel"` |
 | `title`, `icon` | the dock tab |
 | `render()` | returns the element tree |
-| `keys` | `{ [lhs] = function() end }`, keys while the widget has focus (Neovim notation: `"r"`, `"<C-r>"`, `"<CR>"`). An entry can be `{ function() end, desc = "Rename" }`: the desc lists it in the key help |
+| `keys` | `{ [lhs] = function() end }`, keys while the widget has the keyboard in Normal mode (Neovim notation: `"r"`, `"<C-r>"`, `"<CR>"`). An entry can be `{ function() end, desc = "Rename" }`: the desc lists it in the key help |
 | `badge`, `badge_hl` | a count (a number or short text) or a dot (`true`) on its dock tab, and its colour |
 | `on_show()`, `on_hide()` | its tab became visible or hidden: skip expensive updates while hidden |
 | `on_focus(w)`, `on_blur(w)` | the keyboard came into the widget or left it |
@@ -73,10 +73,42 @@ and updating several models in one function costs one message.
 A widget with the keyboard is in Normal mode or Insert mode, as a Neovim
 window is (`:help neovim-gpui-panel-modes`). In Insert mode a text field
 has the keyboard and keys type into it; in Normal mode the keyboard is on
-one of the widget's fields or on its rows, and keys are the widget's.
+one of the widget's stops, and keys are the widget's.
 Esc in a field goes to Normal mode on it; `i`, `a`, `I`, `A`, `cc`, `S` or
-Enter there go back to Insert mode; `j` and `k` move between the fields and
-lists, top to bottom; and Esc in Normal mode goes back to the editor.
+Enter there go back to Insert mode; `j` and `k` move between the stops, top
+to bottom; and Esc in Normal mode goes back to the editor. Tab and
+Shift+Tab in a one-line field go to Normal mode on the next or previous
+stop, as `j` and `k` from it would (nothing, with none that way); a
+multiline field doesn't take them.
+
+`:` in Normal mode (Ctrl+O `:` from Insert mode) opens Neovim's command
+line with the keyboard. When its command has run (and anything it asks,
+such as `input()` or `:s///c`, is answered), or Esc cancelled it, the
+keyboard comes back to the widget, on the stop it left (in Insert mode
+after Ctrl+O). A command that moves the keyboard itself wins: one that
+calls `w:focus()`, `gui.focus_editor()` or `gui.wincmd()`, or puts the
+cursor in another Neovim window. One that closes the widget's dock leaves
+the keyboard in the editor. While the command line is open the widget
+doesn't have the keyboard, so it hears `on_blur`, then `on_focus` when the
+keyboard comes back.
+
+The stops, in the order of the tree:
+
+- text fields (`gui.input`);
+- toggles (a `gui.button` given `pressed`, `true` or `false`), checkboxes
+  and selects that aren't disabled. Enter or Space presses the toggle,
+  ticks the checkbox, picks the next choice of a segmented select, or
+  opens a dropdown's menu. The keyboard's toggle or select has the accent
+  edge, and its checkbox the selected row's look;
+- lists with rows (`j` and `k` go through the rows, and off the first or
+  last to the stop above or below);
+- each entry of a scrolling `gui.col` that has none of those in it, as the
+  Agent panel's messages are: drawn with the selected row's look and
+  scrolled into view. Ctrl+D/U and `gg`/`G` still scroll the column, and
+  Enter on an entry that's a `gui.section` opens or shuts it.
+
+Plain buttons, a section's actions, a tab bar's and a list's row actions
+aren't stops: they keep their `key`.
 
 The field with `autofocus` is the widget's main field: `/` types in it,
 and the keyboard starts on it the first time the widget gets it.
@@ -107,7 +139,7 @@ end
 
 ## Keys
 
-A widget's `keys` work while it has focus. Buttons, selects and row actions
+A widget's `keys` work while it has focus. Buttons, checkboxes, selects and row actions
 can also take a `key`, which shows in their tooltip. Prefer a button's `key`
 to a widget key that does the same, so the key is visible; give the rest a
 `desc`. To act on the selected row, a key can ask the list's model
@@ -116,7 +148,7 @@ buttons' and row actions' keys named by their tooltips) with the dock's own
 keys, and picking one presses it. The widget's own `keys`
 come first, then its buttons', then list movement (`j`, `k`, `gg`, ...), so
 don't take those in a widget with a list. The dock also takes `?`, `gt`,
-`gT`, `<C-w>`, Shift+F10, Esc and `q` (close the dock), and with a list `/`
+`gT`, `<C-w>`, Shift+F10, Esc, `:` (Neovim's command line) and `q` (close the dock), and with a list `/`
 (find a row) and `n`/`N`, after the widget's keys: a widget that takes one
 of them gets it instead. With a main field, `/` types in it instead of
 finding a row.
@@ -124,7 +156,8 @@ finding a row.
 A widget's keys work in Normal mode only, its Ctrl and Alt chords too.
 While a text field has the keyboard (Insert mode) keys type, and only the
 field's own keys act (Enter, Ctrl+W, Ctrl+U, Ctrl+H, the arrows; Esc, Ctrl+[ and
-Ctrl+C go to Normal mode); Ctrl+O runs one Normal-mode key. The one
+Ctrl+C go to Normal mode; Tab and Shift+Tab in a one-line field go to the
+next or previous stop); Ctrl+O runs one Normal-mode key. The one
 exception is a button with `show_key`, whose key shows beside its label:
 it works from the widget's fields too, as the Agent panel's Alt+A and Alt+R
 do while it asks permission. Keep `show_key` for a key the user needs while

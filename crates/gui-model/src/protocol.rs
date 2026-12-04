@@ -304,6 +304,9 @@ pub enum Element {
         hl: Option<String>,
         /// A toggle that's on.
         pressed: bool,
+        /// A toggle (`pressed` given, `true` or `false`), not a plain
+        /// button: a stop for the keyboard in a dock's Normal mode.
+        toggle: bool,
         /// A key (Neovim notation) that clicks it while the widget has
         /// focus, shown in its tooltip.
         key: Option<String>,
@@ -618,6 +621,7 @@ impl Element {
                 disabled: get_bool(v, "disabled"),
                 hl: get_str(v, "hl"),
                 pressed: get_bool(v, "pressed"),
+                toggle: matches!(get(v, "pressed"), Some(Value::Boolean(_))),
                 key: get_str(v, "key"),
                 show_key: get_bool(v, "show_key"),
             },
@@ -954,20 +958,30 @@ pub enum Op {
     /// Close the widget's dock, if it's the tab showing there.
     Hide(String),
     /// Give a widget the keyboard, in the mode and place `to` says.
+    /// Moves the keyboard: `moves_focus` in the runtime's init.lua lists it.
     Focus {
         id: String,
         to: FocusTo,
     },
     /// Give the editor keyboard focus back.
+    /// Moves the keyboard: `moves_focus` in the runtime's init.lua lists it.
     FocusEditor,
+    /// The command line a widget opened with `:` closed, and its command
+    /// has run; `moved` if the command moved the keyboard itself.
+    CmdlineDone {
+        id: String,
+        moved: bool,
+    },
     /// `<C-w>` and a direction (`h`, `j`, `k`, `l`, `w`, `p`, `c`) that
     /// leaves Neovim's windows toward a dock, from the editor (`widget`
     /// is `None`) or from a Neovim window a widget shows.
+    /// Moves the keyboard: `moves_focus` in the runtime's init.lua lists it.
     Wincmd {
         dir: String,
         widget: Option<String>,
     },
     /// Open a dock and give the keyboard to the widget showing in it.
+    /// Moves the keyboard: `moves_focus` in the runtime's init.lua lists it.
     FocusDock(crate::layout::Side),
     /// The keys the user mapped to the docks' and widgets' commands, by
     /// action (`toggle-left`, `focus-file-tree`), for tooltips.
@@ -1092,6 +1106,10 @@ impl Op {
                 },
             },
             "focus_editor" => Op::FocusEditor,
+            "cmdline_done" => Op::CmdlineDone {
+                id: id()?,
+                moved: get_bool(v, "moved"),
+            },
             "wincmd" => Op::Wincmd {
                 dir: get_str(v, "dir")?,
                 widget: get_str(v, "widget"),
@@ -1352,6 +1370,32 @@ mod tests {
             }
         ));
         assert_eq!(col.children[2], Element::Unknown("fancy-new-thing".into()));
+    }
+
+    #[test]
+    fn a_button_given_pressed_is_a_toggle() {
+        let button = |pressed: Option<bool>| {
+            let mut props = vec![("t", "button".into())];
+            if let Some(p) = pressed {
+                props.push(("pressed", p.into()));
+            }
+            Element::decode(&map(props))
+        };
+        for (pressed, on, toggle) in [
+            (None, false, false),
+            (Some(false), false, true),
+            (Some(true), true, true),
+        ] {
+            let Element::Button {
+                pressed: p,
+                toggle: t,
+                ..
+            } = button(pressed)
+            else {
+                panic!("not a button");
+            };
+            assert_eq!((p, t), (on, toggle), "pressed = {pressed:?}");
+        }
     }
 
     #[test]

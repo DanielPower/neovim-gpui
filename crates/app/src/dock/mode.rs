@@ -2,17 +2,21 @@
 //! keyboard and keys type; in **Normal** mode the dock has it, on one of the
 //! widget's fields or on its rows, and keys are the panel's.
 //!
+//! Normal mode is on a stop: a field, a list's rows, a toggle, checkbox or
+//! select, or an entry of a scrolling column (the Agent panel's messages).
 //! Esc in a field goes to Normal mode on that field; `i`, `a`, `I`, `A`,
-//! `cc`, `S` or Enter there go back to Insert; j/k move between the fields
-//! and the rows; `/` goes to the main field (the `autofocus` one) in
-//! Insert mode. In Insert mode only Vim's Insert-mode keys act, Ctrl+O runs
-//! one Normal-mode key, and buttons that show their key (`show_key`, the
+//! `cc`, `S` or Enter there go back to Insert; Enter or Space on a toggle
+//! presses it; j/k move between the stops in tree order; `/` goes to the
+//! main field (the `autofocus` one) in Insert mode. In Insert mode only Vim's Insert-mode keys act, Ctrl+O runs
+//! one Normal-mode key, Tab and Shift+Tab in a one-line field go to Normal
+//! mode on the next or previous stop, and buttons that show their key (`show_key`, the
 //! Agent panel's Alt+A and Alt+R) still work.
 
 use gpui::{Context, Window};
-use gui_model::protocol::{Element, FocusTo};
+use gui_model::protocol::{Element, FocusTo, Span};
+use rmpv::Value;
 
-use super::{DockView, ListInfo, input_name, select, via};
+use super::{DockView, input_name, select, via, widget_of};
 use crate::input::keystroke_to_nvim;
 
 /// Which mode a dock with the keyboard is in, for the status bar.
@@ -29,6 +33,52 @@ pub enum Stop {
     Field(String),
     /// On the rows of the keyboard's list.
     Rows,
+    /// On a toggle, checkbox or select, by its path in the tree (as
+    /// `elements::element` names it).
+    Control(String),
+    /// On an entry of a scrolling column, by its path.
+    Entry(String),
+}
+
+/// The first key of a two-key Normal-mode command, waiting for the second.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Pending {
+    #[default]
+    None,
+    /// `gt`, `gT`, `gg`.
+    G,
+    /// `cc` on a field.
+    C,
+    /// `<C-w>` and a window command.
+    Wincmd,
+}
+
+/// Ctrl+O in a field, until its Normal-mode key is done.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CtrlO {
+    /// The field, by [`input_name`].
+    field: String,
+    /// Where Normal mode put the cursor, when Insert mode had it at the end
+    /// of the line: as Vim's `i_CTRL-O`, Insert mode comes back at the end
+    /// if the key didn't move it.
+    eol: Option<usize>,
+}
+
+/// The command line `:` opened from a widget, while it's open.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Cmdline {
+    /// The widget `:` was typed in.
+    widget: String,
+    /// Typed after Ctrl+O: back to Insert mode afterwards.
+    ctrl_o: Option<CtrlO>,
+}
+
+/// Whether the keyboard goes back to the widget when the command line it
+/// opened closes: not if the command moved the keyboard (`:Gpui focus`, a
+/// panel's command, `:wincmd`), if it isn't in the editor's command line
+/// any more (a click), or if the widget doesn't show (its dock closed).
+pub(super) fn cmdline_back(moved: bool, editor_has_keyboard: bool, shown: bool) -> bool {
+    !moved && editor_has_keyboard && shown
 }
 
 /// Where the keyboard goes once the widget is drawn.
@@ -43,15 +93,186 @@ pub enum Want {
     List,
 }
 
-/// One place j and k move between: a field or a list.
-enum Place {
+/// One place j and k move between, in tree order.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Place {
+    /// A text field, by [`input_name`].
     Field(String),
-    List(ListInfo),
+    /// A list, by its model.
+    List(u64),
+    /// A toggle, checkbox or select, by path.
+    Control(String),
+    /// An entry of a scrolling column, by path.
+    Entry(String),
 }
 
-/// The widget a field's [`input_name`] is in.
-pub(super) fn widget_of(name: &str) -> &str {
-    name.split('\u{0}').next().unwrap_or(name)
+/// What a key does in Normal mode on a field.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum FieldAction {
+    /// Insert mode, the cursor where it was (`None`), or at the end
+    /// (`Some(true)`) or the start (`Some(false)`).
+    Insert(Option<bool>),
+    /// Clear the field, then Insert mode.
+    ClearInsert,
+    /// The `c` of `cc`: wait for the next key.
+    WaitC,
+    /// To the next (`true`) or previous stop.
+    Step(bool),
+    /// A motion in the text, or not the field's key.
+    Motion,
+}
+
+/// What a key does in Normal mode on a field, after `pending`.
+pub(super) fn field_action(lhs: &str, pending: Pending) -> FieldAction {
+    if let Some(down) = step_key(lhs) {
+        return FieldAction::Step(down);
+    }
+    match lhs {
+        "i" | "<CR>" => FieldAction::Insert(None),
+        "a" | "A" => FieldAction::Insert(Some(true)),
+        "I" => FieldAction::Insert(Some(false)),
+        "S" => FieldAction::ClearInsert,
+        "c" if pending == Pending::C => FieldAction::ClearInsert,
+        "c" => FieldAction::WaitC,
+        _ => FieldAction::Motion,
+    }
+}
+
+/// What a key does in Normal mode on a toggle, checkbox or select
+/// (`control`), or on an entry.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum StopAction {
+    /// Press the toggle, tick the checkbox, choose in the select (or
+    /// open or close a section entry).
+    Activate,
+    /// To the next (`true`) or previous stop.
+    Step(bool),
+    /// Not the stop's key.
+    Pass,
+}
+
+pub(super) fn stop_action(lhs: &str) -> StopAction {
+    match (step_key(lhs), lhs) {
+        (Some(down), _) => StopAction::Step(down),
+        (None, "<CR>" | "<Space>") => StopAction::Activate,
+        _ => StopAction::Pass,
+    }
+}
+
+/// Tab and Shift+Tab in a one-line field (Insert mode): Normal mode on the
+/// next (`true`) or previous stop.
+pub(super) fn tab_step(lhs: &str) -> Option<bool> {
+    match lhs {
+        "<Tab>" => Some(true),
+        "<S-Tab>" => Some(false),
+        _ => None,
+    }
+}
+
+/// j and k (and the arrows): down (`true`) or up.
+fn step_key(lhs: &str) -> Option<bool> {
+    match lhs {
+        "j" | "<Down>" => Some(true),
+        "k" | "<Up>" => Some(false),
+        _ => None,
+    }
+}
+
+/// The place after (`forward`) or before `from`, if there's one.
+pub(super) fn next_place<'a>(
+    places: &'a [Place],
+    from: &Place,
+    forward: bool,
+) -> Option<&'a Place> {
+    let at = places.iter().position(|p| p == from)?;
+    if forward {
+        places.get(at + 1)
+    } else {
+        at.checked_sub(1).and_then(|i| places.get(i))
+    }
+}
+
+/// Whether a section is shut, from its `id`, title and default.
+pub(super) type Collapsed<'a> = dyn Fn(Option<&str>, &[Span], bool) -> bool + 'a;
+
+/// The places in a widget's tree, top to bottom: its fields, lists,
+/// toggles, checkboxes and selects, and each entry of a scrolling column
+/// that has none of those in it. Plain buttons, a section's actions and a
+/// tab bar's aren't places. `collapsed` says whether a section is shut.
+pub(super) fn tree_places(tree: &Element, widget: &str, collapsed: &Collapsed) -> Vec<Place> {
+    let mut out = Vec::new();
+    walk(tree, "root", widget, collapsed, &mut out);
+    out
+}
+
+fn walk(el: &Element, path: &str, widget: &str, collapsed: &Collapsed, out: &mut Vec<Place>) {
+    let children = |out: &mut Vec<Place>, list: &[Element], entries: bool| {
+        for (i, child) in list.iter().enumerate() {
+            let path = format!("{path}.{i}");
+            let mut inner = Vec::new();
+            walk(child, &path, widget, collapsed, &mut inner);
+            if entries && inner.is_empty() && !matches!(child, Element::Spacer | Element::Divider) {
+                out.push(Place::Entry(path));
+            } else {
+                out.extend(inner);
+            }
+        }
+    };
+    match el {
+        Element::Col(c) => children(out, &c.children, c.scroll),
+        Element::Row(c) => children(out, &c.children, false),
+        Element::Section {
+            id,
+            title,
+            collapsed: shut,
+            body,
+            ..
+        } => {
+            if !collapsed(id.as_deref(), title, *shut) {
+                children(out, &body.children, false);
+            }
+        }
+        Element::Tabs { body, .. } | Element::Split { body, .. } => {
+            children(out, &body.children, false)
+        }
+        Element::Input { key, .. } => out.push(Place::Field(input_name(widget, key))),
+        Element::List { model, .. } => out.push(Place::List(*model)),
+        Element::Button {
+            toggle: true,
+            on_click: Some(_),
+            disabled: false,
+            ..
+        }
+        | Element::Checkbox {
+            on_change: Some(_),
+            disabled: false,
+            ..
+        } => out.push(Place::Control(path.to_string())),
+        Element::Select {
+            on_change: Some(_),
+            disabled: false,
+            items,
+            ..
+        } if !items.is_empty() => out.push(Place::Control(path.to_string())),
+        _ => {}
+    }
+}
+
+/// The element at a path [`tree_places`] gave.
+pub(super) fn element_at<'a>(tree: &'a Element, path: &str) -> Option<&'a Element> {
+    let rest = path.strip_prefix("root")?;
+    let mut el = tree;
+    for part in rest.split('.').skip(1) {
+        let i: usize = part.parse().ok()?;
+        el = match el {
+            Element::Col(c) | Element::Row(c) => c.children.get(i)?,
+            Element::Section { body, .. }
+            | Element::Tabs { body, .. }
+            | Element::Split { body, .. } => body.children.get(i)?,
+            _ => return None,
+        };
+    }
+    Some(el)
 }
 
 impl DockView {
@@ -94,12 +315,28 @@ impl DockView {
         match self.stops.get(&widget) {
             Some(Stop::Field(name)) if inputs.contains_key(name) => Stop::Field(name.clone()),
             Some(Stop::Rows) => Stop::Rows,
+            Some(stop @ (Stop::Control(path) | Stop::Entry(path)))
+                if self.stop_drawn(&widget, path, cx) =>
+            {
+                stop.clone()
+            }
             _ => self
                 .main_field
                 .clone()
                 .filter(|name| widget_of(name) == widget && inputs.contains_key(name))
                 .map_or(Stop::Rows, Stop::Field),
         }
+    }
+
+    /// Whether a toggle's or an entry's path is still one in the widget's
+    /// tree (it may have been redrawn without it).
+    fn stop_drawn(&self, widget: &str, path: &str, cx: &gpui::App) -> bool {
+        let host = self.host.read(cx);
+        host.widgets
+            .get(widget)
+            .and_then(|w| w.tree.as_ref())
+            .and_then(|tree| element_at(tree, path))
+            .is_some_and(|el| !matches!(el, Element::Spacer | Element::Divider))
     }
 
     fn set_stop(&mut self, stop: Stop, cx: &gpui::App) {
@@ -246,7 +483,7 @@ impl DockView {
         let on = (self.focus_handle.is_focused(window))
             .then(|| match self.stop(cx) {
                 Stop::Field(name) => Some(name),
-                Stop::Rows => None,
+                _ => None,
             })
             .flatten();
         let inputs: Vec<_> = self
@@ -286,48 +523,164 @@ impl DockView {
         }
     }
 
-    /// A key in Normal mode on a field. Returns whether it's the field's.
+    /// A key in Normal mode on a field, after `pending`. Returns whether
+    /// it's the field's.
     pub(super) fn field_normal_key(
         &mut self,
         lhs: &str,
         name: &str,
+        pending: Pending,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
         let Some(field) = self.state.borrow().inputs.get(name).cloned() else {
             return false;
         };
-        let pending_c = std::mem::take(&mut self.pending_c);
-        match lhs {
-            "i" | "<CR>" => self.enter_insert(name, None, window, cx),
-            "a" | "A" => self.enter_insert(name, Some(true), window, cx),
-            "I" => self.enter_insert(name, Some(false), window, cx),
-            "S" => {
+        match field_action(lhs, pending) {
+            FieldAction::Insert(end) => self.enter_insert(name, end, window, cx),
+            FieldAction::ClearInsert => {
                 field.update(cx, |f, cx| f.clear(cx));
                 self.enter_insert(name, None, window, cx)
             }
-            "c" if pending_c => {
-                field.update(cx, |f, cx| f.clear(cx));
-                self.enter_insert(name, None, window, cx)
-            }
-            "c" => {
-                self.pending_c = true;
+            FieldAction::WaitC => {
+                self.pending = Pending::C;
                 true
             }
-            // To the field or list below or above; with none, they scroll
-            // what the widget shows (the Agent panel's thread).
-            "j" | "<Down>" | "k" | "<Up>" => {
-                let down = matches!(lhs, "j" | "<Down>");
+            // To the stop below or above; with none, they scroll what the
+            // widget shows (the Agent panel's thread, when it's empty).
+            FieldAction::Step(down) => {
                 if !self.step(&Stop::Field(name.to_string()), down, cx) {
-                    self.md_key(lhs, cx);
+                    self.md_key(lhs, pending, cx);
                 }
                 true
             }
-            _ => field.update(cx, |f, cx| f.normal_motion(lhs, cx)),
+            FieldAction::Motion => field.update(cx, |f, cx| f.normal_motion(lhs, cx)),
         }
     }
 
-    /// The fields and lists j and k move between, top to bottom.
+    /// A key in Normal mode on a toggle, checkbox, select or entry.
+    /// Returns whether it's the stop's.
+    pub(super) fn stop_key(&mut self, lhs: &str, stop: &Stop, cx: &mut Context<Self>) -> bool {
+        let (Stop::Control(path) | Stop::Entry(path)) = stop else {
+            return false;
+        };
+        match stop_action(lhs) {
+            StopAction::Step(down) => {
+                // The last entry has nothing under it: stay.
+                self.step(stop, down, cx);
+                true
+            }
+            StopAction::Activate => self.activate(path, cx),
+            StopAction::Pass => false,
+        }
+    }
+
+    /// Enter or Space on a stop: press the toggle, tick the checkbox,
+    /// choose in the select, or open or shut a section. Returns whether
+    /// there was something to do.
+    fn activate(&mut self, path: &str, cx: &mut Context<Self>) -> bool {
+        enum Do {
+            Fire(u64, Value),
+            Menu(Vec<super::MenuEntry>),
+            Section(String, bool, Option<u64>),
+        }
+        let what = {
+            let host = self.host.read(cx);
+            let Some(widget) = host.layout.active(self.side) else {
+                return false;
+            };
+            let Some(el) = host
+                .widgets
+                .get(widget)
+                .and_then(|w| w.tree.as_ref())
+                .and_then(|tree| element_at(tree, path))
+            else {
+                return false;
+            };
+            match el {
+                Element::Button {
+                    on_click: Some(h),
+                    disabled: false,
+                    ..
+                } => Do::Fire(*h, via("key")),
+                Element::Checkbox {
+                    on_change: Some(h),
+                    disabled: false,
+                    checked,
+                    ..
+                } => Do::Fire(*h, Value::Boolean(!checked)),
+                Element::Select {
+                    on_change: Some(h),
+                    disabled: false,
+                    segmented: true,
+                    items,
+                    value,
+                    ..
+                } if !items.is_empty() => {
+                    let at = value
+                        .as_ref()
+                        .and_then(|v| items.iter().position(|c| &c.value == v));
+                    let next = at.map_or(0, |i| (i + 1) % items.len());
+                    Do::Fire(*h, items[next].value.clone().into())
+                }
+                Element::Select {
+                    on_change: Some(h),
+                    disabled: false,
+                    items,
+                    value,
+                    ..
+                } => Do::Menu(crate::elements::select_entries(
+                    items,
+                    value.as_deref(),
+                    Some(*h),
+                )),
+                Element::Section {
+                    id,
+                    title,
+                    collapsed,
+                    on_toggle,
+                    ..
+                } => {
+                    let name = crate::elements::section_name(id.as_deref(), title);
+                    let shut = crate::elements::section_collapsed(host, widget, &name, *collapsed);
+                    Do::Section(name, !shut, *on_toggle)
+                }
+                _ => return false,
+            }
+        };
+        match what {
+            Do::Fire(h, args) => self.host.update(cx, |host, cx| host.fire(h, args, cx)),
+            Do::Menu(entries) => {
+                let Some(bounds) = self.state.borrow().stop_bounds else {
+                    return false;
+                };
+                // As a click opens it, with its choice selected.
+                let selected = entries.iter().position(|e| e.checked);
+                self.state.borrow_mut().menu = Some(super::OpenMenu {
+                    position: gpui::point(bounds.left(), bounds.bottom()),
+                    entries,
+                    keyboard: super::MenuState::new(selected),
+                });
+            }
+            Do::Section(name, shut, on_toggle) => {
+                let Some(widget) = self.active_widget(cx) else {
+                    return false;
+                };
+                self.host.update(cx, |h, cx| {
+                    h.collapsed.insert((widget, name), shut);
+                    if let Some(handler) = on_toggle {
+                        h.fire(handler, Value::Boolean(shut), cx);
+                    }
+                    cx.notify();
+                });
+            }
+        }
+        cx.notify();
+        true
+    }
+
+    /// The stops j and k move between, top to bottom: the fields drawn,
+    /// the lists with rows, and the toggles and entries.
     fn places(&self, cx: &gpui::App) -> Vec<Place> {
         let host = self.host.read(cx);
         let Some(widget) = host.layout.active(self.side) else {
@@ -337,54 +690,79 @@ impl DockView {
             return Vec::new();
         };
         let state = self.state.borrow();
-        let mut places = Vec::new();
-        tree.visit(&mut |el| match el {
-            Element::Input { key, .. } => {
-                let name = input_name(widget, key);
-                if state.inputs.contains_key(&name) {
-                    places.push(Place::Field(name));
-                }
+        let collapsed = |id: Option<&str>, title: &[Span], default: bool| {
+            let name = crate::elements::section_name(id, title);
+            crate::elements::section_collapsed(host, widget, &name, default)
+        };
+        let mut places = tree_places(tree, widget, &collapsed);
+        places.retain(|p| match p {
+            Place::Field(name) => state.inputs.contains_key(name),
+            Place::List(model) => {
+                state.lists.iter().any(|l| l.model == *model)
+                    && host
+                        .models
+                        .trees
+                        .get(model)
+                        .is_some_and(|m| !m.visible_rows().is_empty())
             }
-            Element::List { model, .. } => {
-                let drawn = state.lists.iter().find(|l| l.model == *model);
-                let has_rows = host
-                    .models
-                    .trees
-                    .get(model)
-                    .is_some_and(|m| !m.visible_rows().is_empty());
-                if let Some(list) = drawn.filter(|_| has_rows) {
-                    places.push(Place::List(list.clone()));
-                }
-            }
-            _ => {}
+            Place::Control(_) | Place::Entry(_) => true,
         });
         places
     }
 
-    /// j (`forward`) or k off a field, or off the end of a list's rows
-    /// (`from` is `Rows`, the keyboard's list): to the next or previous
-    /// field or list. Returns whether there was one.
+    /// j (`forward`) or k off a stop (`from`; `Rows` is off the end of
+    /// the keyboard's list): to the next or previous one. Returns whether
+    /// there was one.
     pub(super) fn step(&mut self, from: &Stop, forward: bool, cx: &mut Context<Self>) -> bool {
         let places = self.places(cx);
-        let keyboard = self.state.borrow().keyboard_list().map(|l| l.model);
-        let at = places.iter().position(|p| match (p, from) {
-            (Place::Field(n), Stop::Field(f)) => n == f,
-            (Place::List(l), Stop::Rows) => Some(l.model) == keyboard,
-            _ => false,
-        });
-        let Some(at) = at else {
-            return false;
+        let from = match from {
+            Stop::Field(name) => Place::Field(name.clone()),
+            Stop::Rows => match self.state.borrow().keyboard_list() {
+                Some(list) => Place::List(list.model),
+                None => return false,
+            },
+            Stop::Control(path) => Place::Control(path.clone()),
+            Stop::Entry(path) => Place::Entry(path.clone()),
         };
-        let next = if forward {
-            places.get(at + 1)
+        match next_place(&places, &from, forward).cloned() {
+            Some(place) => self.go_to(place, forward, cx),
+            None => false,
+        }
+    }
+
+    /// j or k with nothing to move in or scroll (a widget of checkboxes,
+    /// no list): onto the first stop (`forward`) or the last. Returns
+    /// whether there was one.
+    pub(super) fn step_in(&mut self, forward: bool, cx: &mut Context<Self>) -> bool {
+        let mut places = self.places(cx);
+        let place = if forward {
+            places.drain(..).next()
         } else {
-            at.checked_sub(1).and_then(|i| places.get(i))
+            places.pop()
         };
-        match next {
-            Some(Place::Field(name)) => {
-                self.set_stop(Stop::Field(name.clone()), cx);
+        place.is_some_and(|p| self.go_to(p, forward, cx))
+    }
+
+    /// Normal mode onto a place, j (`forward`) or k having moved there.
+    fn go_to(&mut self, place: Place, forward: bool, cx: &mut Context<Self>) -> bool {
+        match place {
+            Place::Field(name) => self.set_stop(Stop::Field(name), cx),
+            Place::Control(path) => self.set_stop(Stop::Control(path), cx),
+            Place::Entry(path) => {
+                self.scroll_to_entry(&path, cx);
+                self.set_stop(Stop::Entry(path), cx);
             }
-            Some(Place::List(list)) => {
+            Place::List(model) => {
+                let Some(list) = self
+                    .state
+                    .borrow()
+                    .lists
+                    .iter()
+                    .find(|l| l.model == model)
+                    .cloned()
+                else {
+                    return false;
+                };
                 self.set_stop(Stop::Rows, cx);
                 self.state.borrow_mut().active_list = Some(list.clone());
                 // Onto its selected row, or the first (last, going up).
@@ -397,38 +775,107 @@ impl DockView {
                     })
                     .flatten();
                 if let Some(key) = row {
-                    select(&self.host, list, &key, cx);
+                    select(&self.host, &list, &key, cx);
                 }
             }
-            None => return false,
         }
         cx.notify();
         true
+    }
+
+    /// Scroll the column an entry is in so the entry shows (its top, when
+    /// it's taller than the column).
+    fn scroll_to_entry(&self, path: &str, cx: &gpui::App) {
+        let Some(widget) = self.active_widget(cx) else {
+            return;
+        };
+        let Some((col, ix)) = path.rsplit_once('.') else {
+            return;
+        };
+        let Ok(ix) = ix.parse::<usize>() else {
+            return;
+        };
+        if let Some(handle) = self.state.borrow().follow.get(&format!("{widget}:{col}")) {
+            handle.scroll_to_item(ix);
+        }
     }
 
     /// After Ctrl+O's key: back to Insert mode, in the field Normal mode
     /// is on or the main field, unless the key took the keyboard away or
     /// is waiting for another key.
     pub(super) fn end_ctrl_o(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.ctrl_o {
+        if self.pending != Pending::None || self.state.borrow().menu.is_some() {
             return;
         }
-        let waiting = self.pending_wincmd
-            || self.pending_c
-            || self.state.borrow().pending_g
-            || self.state.borrow().menu.is_some();
-        if waiting {
+        let Some(from) = self.ctrl_o.take() else {
             return;
-        }
-        self.ctrl_o = false;
+        };
         if !self.focus_handle.is_focused(window) || self.find_open() {
             return;
         }
-        self.want = Some(match self.stop(cx) {
-            Stop::Field(name) => Want::Field(name, false),
-            Stop::Rows => Want::Main,
+        self.back_to_insert(from, window, cx);
+    }
+
+    /// After Ctrl+O: Insert mode in the field Normal mode is on, or the
+    /// main field. In the field Ctrl+O left, at the end of the line if
+    /// Insert mode was there and the key didn't move the cursor.
+    fn back_to_insert(&mut self, from: CtrlO, window: &mut Window, cx: &mut Context<Self>) {
+        let stop = self.stop(cx);
+        self.want = Some(match &stop {
+            Stop::Field(name) => Want::Field(name.clone(), false),
+            Stop::Rows | Stop::Control(_) | Stop::Entry(_) => Want::Main,
         });
-        self.resolve_want(window, cx);
+        let back = self.resolve_want(window, cx) && stop == Stop::Field(from.field.clone());
+        if back && let Some(at) = from.eol {
+            let field = self.state.borrow().inputs.get(&from.field).cloned();
+            if let Some(field) = field.filter(|f| f.read(cx).cursor() == at) {
+                field.update(cx, |f, cx| f.insert_at(Some(true), cx));
+            }
+        }
+        cx.notify();
+    }
+
+    /// `:` (Ctrl+O `:` from Insert mode): Neovim's command line, with the
+    /// keyboard. Lua opens it, and says when its command has run
+    /// ([`Self::end_cmdline`]).
+    pub(super) fn open_cmdline(&mut self, cx: &mut Context<Self>) {
+        let Some(widget) = self.active_widget(cx) else {
+            return;
+        };
+        // Ctrl+O ends after the command, not now.
+        self.cmdline = Some(Cmdline {
+            widget: widget.clone(),
+            ctrl_o: self.ctrl_o.take(),
+        });
+        self.host
+            .update(cx, |h, cx| h.call("_cmdline", vec![widget.into()], cx));
+        cx.emit(super::DockEvent::Cmdline);
+    }
+
+    /// The command line `:` opened from widget `id` closed, and its command
+    /// has run (`moved`: it moved the keyboard). Back to the widget, on the
+    /// stop it left in Normal mode, or in Insert mode after Ctrl+O `:`,
+    /// unless [`cmdline_back`] says otherwise.
+    pub fn end_cmdline(
+        &mut self,
+        id: &str,
+        moved: bool,
+        editor_has_keyboard: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(from) = self.cmdline.take_if(|c| c.widget == id) else {
+            return;
+        };
+        let host = self.host.read(cx);
+        let shown = host.layout.visible(self.side) && host.layout.active(self.side) == Some(id);
+        if !cmdline_back(moved, editor_has_keyboard, shown) {
+            return;
+        }
+        self.focus_handle.focus(window, cx);
+        if let Some(ctrl_o) = from.ctrl_o {
+            self.back_to_insert(ctrl_o, window, cx);
+        }
         cx.notify();
     }
 
@@ -445,16 +892,27 @@ impl DockView {
     ) {
         let m = k.modifiers;
         if m.control && !m.alt && !m.shift && !m.platform && k.key == "o" {
-            let name = self.state.borrow().inputs.iter().find_map(|(n, f)| {
-                f.read(cx)
-                    .focus_handle
-                    .is_focused(window)
-                    .then(|| n.clone())
+            let typing = self.typing_field(window, cx);
+            let field = typing.and_then(|(name, _)| {
+                let field = self.state.borrow().inputs.get(&name).cloned()?;
+                Some((name, field))
             });
-            if let Some(name) = name {
+            if let Some((name, field)) = field {
+                let eol = field.read(cx).at_line_end();
                 self.enter_normal(&name, window, cx);
-                self.ctrl_o = true;
+                self.ctrl_o = Some(CtrlO {
+                    eol: eol.then(|| field.read(cx).cursor()),
+                    field: name,
+                });
             }
+            cx.stop_propagation();
+            return;
+        }
+        if !(m.control || m.alt || m.platform)
+            && let Some(forward) = keystroke_to_nvim(k, true).as_deref().and_then(tab_step)
+            && let Some((name, false)) = self.typing_field(window, cx)
+        {
+            self.tab_out(&name, forward, window, cx);
             cx.stop_propagation();
             return;
         }
@@ -471,6 +929,32 @@ impl DockView {
         if m.control && !crate::input::is_shortcut(k) {
             cx.stop_propagation();
         }
+    }
+
+    /// The field with the keyboard (Insert mode), and whether it's of many
+    /// lines.
+    fn typing_field(&self, window: &Window, cx: &gpui::App) -> Option<(String, bool)> {
+        self.state.borrow().inputs.iter().find_map(|(n, f)| {
+            let f = f.read(cx);
+            f.focus_handle
+                .is_focused(window)
+                .then(|| (n.clone(), f.multiline))
+        })
+    }
+
+    /// Tab (`forward`) or Shift+Tab in a one-line field: Normal mode on
+    /// the next or previous stop, as j and k from the field. With none,
+    /// Insert mode goes on.
+    fn tab_out(&mut self, name: &str, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // Look before leaving Insert mode: with no stop that way, Tab does
+        // nothing, and the field keeps the keyboard.
+        let places = self.places(cx);
+        let Some(place) = next_place(&places, &Place::Field(name.to_string()), forward).cloned()
+        else {
+            return;
+        };
+        self.enter_normal(name, window, cx);
+        self.go_to(place, forward, cx);
     }
 
     /// A button that shows its key beside its label (`show_key`), which
@@ -523,5 +1007,308 @@ impl DockView {
         self.host
             .update(cx, |h, cx| h.call("_shortcut", vec![lhs.into()], cx));
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn el(t: &str, props: Vec<(&str, Value)>, children: Vec<Value>) -> Value {
+        let mut m: Vec<(Value, Value)> = vec![("t".into(), t.into())];
+        m.extend(props.into_iter().map(|(k, v)| (k.into(), v)));
+        if !children.is_empty() {
+            m.push(("c".into(), Value::Array(children)));
+        }
+        Value::Map(m)
+    }
+
+    fn handler(id: u64) -> Value {
+        Value::Map(vec![("$fn".into(), id.into())])
+    }
+
+    fn input(key: &str) -> Value {
+        el("input", vec![("key", key.into())], vec![])
+    }
+
+    fn toggle(on: bool) -> Value {
+        el(
+            "button",
+            vec![
+                ("icon", "regex".into()),
+                ("pressed", on.into()),
+                ("on_click", handler(1)),
+            ],
+            vec![],
+        )
+    }
+
+    fn button() -> Value {
+        el(
+            "button",
+            vec![("label", "Replace all".into()), ("on_click", handler(2))],
+            vec![],
+        )
+    }
+
+    fn places(tree: Value, collapsed: bool) -> Vec<Place> {
+        tree_places(&Element::decode(&tree), "w", &|_, _, default| {
+            collapsed || default
+        })
+    }
+
+    fn field(key: &str) -> Place {
+        Place::Field(input_name("w", key))
+    }
+
+    fn control(path: &str) -> Place {
+        Place::Control(path.into())
+    }
+
+    #[test]
+    fn field_keys() {
+        use FieldAction::*;
+        for (lhs, want) in [
+            ("i", Insert(None)),
+            ("<CR>", Insert(None)),
+            ("a", Insert(Some(true))),
+            ("A", Insert(Some(true))),
+            ("I", Insert(Some(false))),
+            ("S", ClearInsert),
+            ("c", WaitC),
+            ("j", Step(true)),
+            ("<Down>", Step(true)),
+            ("k", Step(false)),
+            ("<Up>", Step(false)),
+            ("w", Motion),
+            ("$", Motion),
+            ("g", Motion),
+        ] {
+            assert_eq!(field_action(lhs, Pending::None), want, "{lhs}");
+        }
+        assert_eq!(field_action("c", Pending::C), ClearInsert, "cc");
+        // `gc` isn't `cc`.
+        assert_eq!(field_action("c", Pending::G), WaitC);
+    }
+
+    #[test]
+    fn stop_keys() {
+        use StopAction::*;
+        for (lhs, want) in [
+            ("<CR>", Activate),
+            ("<Space>", Activate),
+            ("j", Step(true)),
+            ("<Down>", Step(true)),
+            ("k", Step(false)),
+            ("<Up>", Step(false)),
+            ("<C-d>", Pass),
+            ("x", Pass),
+        ] {
+            assert_eq!(stop_action(lhs), want, "{lhs}");
+        }
+    }
+
+    #[test]
+    fn tab_keys() {
+        assert_eq!(tab_step("<Tab>"), Some(true));
+        assert_eq!(tab_step("<S-Tab>"), Some(false));
+        assert_eq!(tab_step("<C-Tab>"), None);
+        assert_eq!(tab_step("j"), None);
+    }
+
+    #[test]
+    fn the_keyboard_comes_back_after_the_command_line() {
+        // `:echo 1<CR>`, or Esc: back to the panel.
+        assert!(cmdline_back(false, true, true));
+        // `:lua gui.focus_editor()`, `:Search foo`: that move wins.
+        assert!(!cmdline_back(true, true, true));
+        assert!(!cmdline_back(true, false, true));
+        // `:Gpui toggle right` hid the panel: the editor keeps it.
+        assert!(!cmdline_back(false, true, false));
+        // A click took the keyboard somewhere else meanwhile.
+        assert!(!cmdline_back(false, false, true));
+    }
+
+    #[test]
+    fn next_and_previous_place() {
+        let places = [field("q"), control("root.1"), Place::List(7)];
+        assert_eq!(
+            next_place(&places, &field("q"), true),
+            Some(&control("root.1"))
+        );
+        assert_eq!(
+            next_place(&places, &control("root.1"), true),
+            Some(&Place::List(7))
+        );
+        assert_eq!(next_place(&places, &Place::List(7), true), None);
+        assert_eq!(
+            next_place(&places, &Place::List(7), false),
+            Some(&control("root.1"))
+        );
+        assert_eq!(next_place(&places, &field("q"), false), None);
+        // Not a place any more (redrawn without it).
+        assert_eq!(next_place(&places, &field("gone"), true), None);
+    }
+
+    /// Search's layout: the query and its toggles, the replace field and its
+    /// plain button, the filters, a row of plain buttons, then the results.
+    #[test]
+    fn toggles_are_stops_in_tree_order_and_plain_buttons_are_not() {
+        let tree = el(
+            "col",
+            vec![],
+            vec![
+                el(
+                    "col",
+                    vec![],
+                    vec![
+                        el(
+                            "row",
+                            vec![],
+                            vec![input("query"), toggle(false), toggle(true), toggle(false)],
+                        ),
+                        el("row", vec![], vec![input("replace"), button()]),
+                        input("include"),
+                        input("exclude"),
+                    ],
+                ),
+                el("row", vec![], vec![button(), button()]),
+                el("tree", vec![("model", 7.into())], vec![]),
+            ],
+        );
+        assert_eq!(
+            places(tree, false),
+            [
+                field("query"),
+                control("root.0.0.1"),
+                control("root.0.0.2"),
+                control("root.0.0.3"),
+                field("replace"),
+                field("include"),
+                field("exclude"),
+                Place::List(7),
+            ]
+        );
+    }
+
+    #[test]
+    fn checkboxes_and_selects_are_stops_unless_disabled() {
+        let choice = Value::Map(vec![("value".into(), "a".into())]);
+        let tree = el(
+            "col",
+            vec![],
+            vec![
+                el(
+                    "checkbox",
+                    vec![("label", "On".into()), ("on_change", handler(1))],
+                    vec![],
+                ),
+                el(
+                    "checkbox",
+                    vec![("on_change", handler(1)), ("disabled", true.into())],
+                    vec![],
+                ),
+                el(
+                    "select",
+                    vec![
+                        ("items", Value::Array(vec![choice])),
+                        ("on_change", handler(2)),
+                    ],
+                    vec![],
+                ),
+                // No choices, or nothing to call: nothing to do there.
+                el("select", vec![("on_change", handler(2))], vec![]),
+                el("checkbox", vec![("label", "Off".into())], vec![]),
+                el(
+                    "button",
+                    vec![
+                        ("pressed", false.into()),
+                        ("on_click", handler(3)),
+                        ("disabled", true.into()),
+                    ],
+                    vec![],
+                ),
+            ],
+        );
+        assert_eq!(places(tree, false), [control("root.0"), control("root.2")]);
+    }
+
+    /// The Agent panel: entries of the scrolling thread, then the prompt.
+    #[test]
+    fn a_scrolling_columns_entries_are_stops() {
+        let thread = el(
+            "col",
+            vec![("scroll", true.into())],
+            vec![
+                el("text", vec![("text", "hi".into())], vec![]),
+                el("markdown", vec![("model", 3.into())], vec![]),
+                el("divider", vec![], vec![]),
+                // Has buttons, but plain ones: still one entry.
+                el("row", vec![], vec![button(), button()]),
+                el(
+                    "section",
+                    vec![("title", "Thinking".into()), ("collapsed", true.into())],
+                    vec![el("markdown", vec![("model", 4.into())], vec![])],
+                ),
+                // Has a stop of its own: that, not the entry.
+                el("col", vec![], vec![input("inner")]),
+            ],
+        );
+        let tree = el(
+            "col",
+            vec![],
+            vec![el("row", vec![], vec![button()]), thread, input("prompt")],
+        );
+        let entry = |p: &str| Place::Entry(p.into());
+        assert_eq!(
+            places(tree, false),
+            [
+                entry("root.1.0"),
+                entry("root.1.1"),
+                entry("root.1.3"),
+                entry("root.1.4"),
+                field("inner"),
+                field("prompt"),
+            ]
+        );
+    }
+
+    #[test]
+    fn section_actions_and_collapsed_bodies_are_not_stops() {
+        let section = el(
+            "section",
+            vec![
+                ("title", "Changes".into()),
+                ("actions", Value::Array(vec![toggle(true)])),
+            ],
+            vec![toggle(false), el("list", vec![("model", 9.into())], vec![])],
+        );
+        let tree = el("col", vec![], vec![section]);
+        assert_eq!(
+            places(tree.clone(), false),
+            [control("root.0.0"), Place::List(9)]
+        );
+        assert_eq!(places(tree, true), []);
+    }
+
+    #[test]
+    fn element_at_finds_what_tree_places_named() {
+        let tree = Element::decode(&el(
+            "col",
+            vec![],
+            vec![el("row", vec![], vec![input("q"), toggle(true)])],
+        ));
+        assert!(matches!(
+            element_at(&tree, "root.0.1"),
+            Some(Element::Button {
+                toggle: true,
+                pressed: true,
+                ..
+            })
+        ));
+        assert!(matches!(element_at(&tree, "root"), Some(Element::Col(_))));
+        assert!(element_at(&tree, "root.0.5").is_none());
+        assert!(element_at(&tree, "root.0.1.0").is_none());
+        assert!(element_at(&tree, "other.0").is_none());
     }
 }

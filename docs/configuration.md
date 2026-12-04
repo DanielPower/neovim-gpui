@@ -116,14 +116,18 @@ as shapes, so borders and statuslines join up even with `'linespace'`.
   into the field, and Esc gets you out. Ctrl+W into a dock, a click on its
   tab and `:Gpui focus` land in Normal mode; `:Search`, `:AgentPanel` and a
   click in a field start Insert mode. On a field in Normal mode, `i`, `a`,
-  `I`, `A`, `cc`, `S` or Enter start Insert mode, `h`/`l`/`w`/`b`/`e`/`0`/`$`
-  move the cursor and `j`/`k` go to the next field or list; Esc goes back
-  to the editor. In Insert mode Ctrl+O runs one Normal-mode key (Ctrl+O
-  `gt`), and the Agent panel's Alt+A and Alt+R still answer its permission
-  prompt. `:help neovim-gpui-panel-modes` has the whole list.
+  `I`, `A`, `cc`, `S` or Enter start Insert mode, `h`/`l`/`w`/`b`/`e`/`0`/`^`/`$`
+  move the cursor and `j`/`k` go to the next stop: a field, a toggle,
+  checkbox or select (Enter or Space presses it), a list, or an Agent
+  panel message; Esc goes back to the editor. In Insert mode Tab and
+  Shift+Tab in a one-line field go to Normal mode on the next or previous
+  stop, Ctrl+O runs one Normal-mode key (Ctrl+O `gt`, Ctrl+O `:`), and the Agent
+  panel's Alt+A and Alt+R still answer its permission prompt. `:help neovim-gpui-panel-modes` has the whole list.
 - In a dock: `?` lists the keys that work there, `gt`/`gT` (or
   Ctrl+Tab/Ctrl+Shift+Tab, Ctrl+PageDown/PageUp) switch its tabs, Shift+F10
-  opens the selected row's menu, and `q` or Ctrl+W c closes the dock. `/`
+  opens the selected row's menu, `:` opens Neovim's command line and
+  comes back to the panel after the command (unless the command moved
+  the keyboard or closed the dock), and `q` or Ctrl+W c closes the dock. `/`
   types in the panel's main field (Search's query, Outline's filter). In
   a panel without one, `/` opens a find field at the bottom of the dock: typing selects
   the next row that has the text (smart-case, as `'smartcase'`; rows in
@@ -131,7 +135,7 @@ as shapes, so borders and statuslines join up even with `'linespace'`.
   `n`/`N` then go to the next and previous match, or say so ("Problems:
   No match: …") and leave the selection when no row has it. Enter in an empty field
   finds the last text again, from the selected row on, as Vim's `/<CR>`
-  does. A panel that uses `q`, `/`, `n` or `N` itself keeps its own.
+  does. A panel that uses `q`, `/`, `n`, `N` or `:` itself keeps its own.
 - In a context menu (a dock row's, a buffer tab's, a status item's, or
   Neovim's mouse menu): `j`/`k`, the arrows, Ctrl+N/P or Tab/Shift+Tab
   move, `gg`/`G` or Home/End go to the first or last entry, Enter or Space
@@ -147,6 +151,14 @@ as shapes, so borders and statuslines join up even with `'linespace'`.
   ```lua
   vim.keymap.set("n", "<leader>e", "<Plug>(gpui-focus-file-tree)")
   ```
+- The wheel scrolls a window smoothly, unless you've mapped it: a mapping
+  of `<ScrollWheelDown>`, `<C-ScrollWheelUp>` and so on (any direction,
+  with any of Ctrl, Shift, Alt and Cmd) in the current mode, the buffer's
+  own included, runs instead, once per notch, as in the terminal. A
+  mapping made from Lua with no mode change counts from the next
+  `CursorHold`. Smooth-scroll plugins map the wheel too: if scrolling
+  stopped being smooth, `:verbose map <ScrollWheelDown>` shows which
+  mapping took it.
 - Cmd+= / Cmd+- / Cmd+0 zoom (Ctrl on Linux and Windows).
 - The mouse's back and forward buttons reach Neovim as `<X1Mouse>` and
   `<X2Mouse>`. Nothing is mapped to them; to walk the jumplist:
@@ -168,7 +180,7 @@ The clipboard uses Neovim's own providers (`pbcopy` on macOS, `wl-copy` or
 | Command | |
 | --- | --- |
 | `:Gpui toggle\|open\|close left\|right\|bottom` | show or hide a dock (one with panels in it) |
-| `:Gpui focus {panel}` | show a panel and give it the keyboard |
+| `:Gpui focus {panel}` | show a panel and give it the keyboard; for a panel that isn't set up or listed, says what's missing |
 | `:Gpui focus left\|right\|bottom` | open a dock and give its panel the keyboard |
 | `:Gpui layout [{module}]` | open the layout module in use, or switch to another |
 | `:Gpui window` | open another window, with its own Neovim, in the same folder |
@@ -199,9 +211,9 @@ out of your layout, or set `laststatus=0` (or `3` for one global line).
 | `NVIM_GPUI_NO_LOGIN_SHELL` | any value but empty or `0` (`1`, `true`, `yes`) runs Neovim in the environment the app was started with, without asking the login shell |
 | `RUST_LOG` | `debug` logs RPC traffic and which font drew each icon, `trace` unhandled UI events |
 
-Started without a terminal (from the Dock, Finder or a desktop launcher,
-or detached with `nohup`, `setsid`, tmux `run-shell` or a script), the app
-asks your login shell (`$SHELL -l -i`) for its environment and adds what
+On macOS and Linux, started without a terminal (from the Dock, Finder or
+a desktop launcher, or detached with `nohup`, `setsid`, tmux `run-shell`
+or a script), the app asks your login shell (`$SHELL -l -i`) for its environment and adds what
 its own lacks, so Neovim finds the same `PATH` and language servers as
 your terminal. Nothing the app was started with is replaced: its
 variables keep their values and its `PATH` keeps every entry, in order.

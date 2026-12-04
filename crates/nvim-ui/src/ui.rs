@@ -691,6 +691,9 @@ pub struct UiState {
     /// Floats showing hover docs (see [`crate::HOVER_NOTIFICATION`]), with
     /// the font scale to draw each at.
     pub hover_wins: HashMap<Handle, f32>,
+    /// The wheel keys mapped in the current mode (see
+    /// [`crate::WHEEL_NOTIFICATION`]): those go to Neovim, not the scroller.
+    pub wheel_maps: crate::wheel::WheelMaps,
 }
 
 impl UiState {
@@ -1123,6 +1126,9 @@ impl UiState {
         };
         if !sc.sideways {
             scroll.request_done(sc.requested, sc.done);
+            if let Some(g) = self.grids.get(grid) {
+                scroll.redraw_scrolls(sc.by_rows, sc.done, g);
+            }
         } else if sc.jump {
             if let Some(g) = self.grids.get(grid) {
                 scroll
