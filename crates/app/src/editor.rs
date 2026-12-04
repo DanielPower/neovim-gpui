@@ -610,11 +610,10 @@ impl Editor {
         let linespace = self.session.ui.option_i64("linespace").unwrap_or(0);
         // Resolving fonts walks the installed list, so skip it on frames
         // where nothing it depends on changed.
-        let key = (guifont.to_string(), self.zoom, linespace);
-        if !self.session.font_report_due(&key) {
+        if !self.session.font_report_due(guifont, self.zoom, linespace) {
             return;
         }
-        let guifont = key.0.clone();
+        let guifont = guifont.to_string();
         let resolve = |installed: &[String]| match FontSettings::from_guifont(&guifont) {
             Some(f) => f.split_installed(installed),
             None => (None, Vec::new()),
@@ -655,9 +654,9 @@ impl Editor {
             default,
         };
         let sent = self.send_to(|nvim| nvim.set_font_report(&report));
-        if sent {
-            self.session.font_reported(key);
-        }
+        let sent = self
+            .session
+            .record_font_report(&guifont, self.zoom, linespace, sent);
         if sent && self.session.first_check(&guifont) && !missing.is_empty() && !default {
             let message = format!(
                 "neovim-gpui: font not installed: {}. Using {}.",
