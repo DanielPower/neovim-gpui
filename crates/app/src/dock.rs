@@ -292,6 +292,9 @@ pub struct DockView {
     /// [`Host::attaches`] when `focus_reported` was told: a Neovim that
     /// attached since hasn't heard it.
     focus_attach: u64,
+    /// [`Host::hides`] for `focus_reported` when it was told: hiding it
+    /// since ran its `on_blur`, so Lua takes it to be unfocused.
+    focus_hides: u64,
     /// `/` and its field (`find.rs`).
     find: find::FindState,
 }
@@ -1525,6 +1528,7 @@ impl DockView {
             editor_seen: None,
             focus_reported: None,
             focus_attach: 0,
+            focus_hides: 0,
             find: Default::default(),
         }
     }
@@ -1542,14 +1546,21 @@ impl DockView {
                     .map(str::to_string)
             })
             .flatten();
-        let attaches = self.host.read(cx).attaches;
-        if attaches != self.focus_attach {
-            self.focus_attach = attaches;
+        let host = self.host.read(cx);
+        let hides = |id: &Option<String>| {
+            id.as_ref()
+                .and_then(|id| host.hides.get(id))
+                .copied()
+                .unwrap_or(0)
+        };
+        if host.attaches != self.focus_attach || hides(&self.focus_reported) != self.focus_hides {
+            self.focus_attach = host.attaches;
             self.focus_reported = None;
         }
         if now == self.focus_reported {
             return;
         }
+        self.focus_hides = hides(&now);
         let before = std::mem::replace(&mut self.focus_reported, now.clone());
         let host = self.host.clone();
         cx.defer(move |cx| {

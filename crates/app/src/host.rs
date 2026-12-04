@@ -121,6 +121,10 @@ pub struct Host {
     /// How many times Neovim has attached: a dock that reported focus
     /// before the last attach reports it again (see [`Host::attached`]).
     pub attaches: u64,
+    /// How many times each widget has been reported hidden: Lua runs
+    /// `on_blur` when a widget with the keyboard is hidden, so a dock that
+    /// reported focus in it before reports it again (#336).
+    pub hides: HashMap<String, u64>,
 }
 
 impl Host {
@@ -173,6 +177,7 @@ impl Host {
             editor,
             visible: HashSet::new(),
             attaches: 0,
+            hides: HashMap::new(),
             #[cfg(test)]
             test_calls: Default::default(),
         }
@@ -517,6 +522,7 @@ impl Host {
         let shown: Vec<String> = now.difference(&self.visible).cloned().collect();
         let hidden: Vec<String> = self.visible.difference(&now).cloned().collect();
         for id in hidden {
+            *self.hides.entry(id.clone()).or_default() += 1;
             self.call("_visible", vec![id.into(), false.into()], cx);
         }
         for id in shown {

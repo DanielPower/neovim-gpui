@@ -8,13 +8,14 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use futures::executor::block_on;
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyWindowHandle, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, Styled as _, TestAppContext, VisualTestContext,
     WeakEntity, Window, div, px,
 };
 use gui_model::layout::Side;
-use gui_model::protocol::{Element, FocusTo, spans_text};
+use gui_model::protocol::{Element, spans_text};
 use nvim_ui::{Neovim, Notification, SpawnConfig, UiOptions};
 use rmpv::Value;
 
@@ -27,7 +28,8 @@ const REPO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 
 /// Stands in for the workspace: the dock beside an "editor" that takes the
 /// keyboard on Esc in Normal mode, noting the dock's mode each time it
-/// draws, as the status bar's mode item does.
+/// draws, as the status bar's mode item does. As in the workspace, a
+/// closed dock isn't drawn.
 struct Root {
     dock: Entity<DockView>,
     editor: FocusHandle,
@@ -38,22 +40,16 @@ impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mode = self.dock.read(cx).mode(window, cx);
         self.modes.borrow_mut().push(mode);
+        let dock = self.dock.read(cx);
+        let open = dock.host.read(cx).layout.visible(dock.side);
         div()
             .size_full()
             .flex()
             .child(div().track_focus(&self.editor).w(px(200.)).h_full())
-            .child(div().w(px(400.)).h_full().child(self.dock.clone()))
+            .when(open, |d| {
+                d.child(div().w(px(400.)).h_full().child(self.dock.clone()))
+            })
     }
-}
-
-/// What the host asked of the workspace, in order.
-enum Asked {
-    /// A plugin's `widget:focus()`.
-    Focus(String, FocusTo),
-    /// `gui.focus_editor()`.
-    Editor,
-    /// The command line `:` opened closed.
-    CmdlineDone(String, bool),
 }
 
 struct Panels {
@@ -63,7 +59,6 @@ struct Panels {
     dock: Entity<DockView>,
     editor: FocusHandle,
     modes: Rc<RefCell<Vec<Option<PanelMode>>>>,
-    focus: Rc<RefCell<Vec<Asked>>>,
     cx: VisualTestContext,
     dir: PathBuf,
     side: Side,
@@ -124,33 +119,37 @@ fn start_in(cx: &mut TestAppContext, name: &str, side: Side) -> Option<Panels> {
         let chrome = crate::theme::Chrome::from_ui(&nvim_ui::ui::UiState::new());
         Host::with_layout_file(WeakEntity::new_invalid(), chrome, None)
     });
-    // The workspace's part: a plugin's widget:focus() reaches the dock,
-    // gui.focus_editor() the editor, and the end of a command line `:`
-    // opened the dock again.
-    let focus = Rc::new(RefCell::new(Vec::new()));
-    cx.update(|cx| {
-        let focus = focus.clone();
-        cx.subscribe(&host, move |_, event: &HostEvent, _| {
-            let asked = match event {
-                HostEvent::Focus(id, to) => Asked::Focus(id.clone(), to.clone()),
-                HostEvent::FocusEditor => Asked::Editor,
-                HostEvent::CmdlineDone { id, moved } => Asked::CmdlineDone(id.clone(), *moved),
-                _ => return,
-            };
-            focus.borrow_mut().push(asked);
-        })
-        .detach();
-    });
     let modes = Rc::new(RefCell::new(Vec::new()));
     let window = cx.add_window({
         let (host, modes) = (host.clone(), modes.clone());
         move |window, cx| {
-            let dock = cx.new(|cx| DockView::new(side, host, window, cx));
+            let dock = cx.new(|cx| DockView::new(side, host.clone(), window, cx));
             cx.subscribe_in(
                 &dock,
                 window,
                 |this: &mut Root, _, event, window, cx| match event {
                     DockEvent::FocusEditor | DockEvent::Cmdline => this.editor.focus(window, cx),
+                },
+            )
+            .detach();
+            // The workspace's part, as it hears the host (no frame drawn
+            // in between): a plugin's widget:focus() reaches the dock,
+            // gui.focus_editor() the editor, and the end of a command line
+            // `:` opened the dock again.
+            cx.subscribe_in(
+                &host,
+                window,
+                |this: &mut Root, _, event: &HostEvent, window, cx| match event {
+                    HostEvent::Focus(id, to) => this
+                        .dock
+                        .update(cx, |d, cx| d.take_focus(id, to.clone(), window, cx)),
+                    HostEvent::FocusEditor => this.editor.focus(window, cx),
+                    HostEvent::CmdlineDone { id, moved } => {
+                        let in_editor = this.editor.is_focused(window);
+                        this.dock
+                            .update(cx, |d, cx| d.end_cmdline(id, *moved, in_editor, window, cx))
+                    }
+                    _ => {}
                 },
             )
             .detach();
@@ -174,7 +173,6 @@ fn start_in(cx: &mut TestAppContext, name: &str, side: Side) -> Option<Panels> {
         dock,
         editor,
         modes,
-        focus,
         cx: VisualTestContext::from_window(any, cx),
         dir,
         side,
@@ -198,8 +196,8 @@ impl Panels {
         block_on(self.nvim.exec_lua(code, vec![])).expect(code)
     }
 
-    /// One round: the window's calls into Lua, Lua's ops into the window,
-    /// and the focus a plugin asked for.
+    /// One round: the window's calls into Lua, and Lua's ops into the
+    /// window.
     fn pump(&mut self) {
         let host = self.host.clone();
         let calls = self
@@ -222,18 +220,6 @@ impl Panels {
                 self.cx
                     .update(|_, cx| host.update(cx, |h, cx| h.apply_ops(&raw, cx)));
             }
-        }
-        let wanted: Vec<_> = self.focus.borrow_mut().drain(..).collect();
-        let (dock, editor) = (self.dock.clone(), self.editor.clone());
-        for asked in wanted {
-            self.cx.update(|window, cx| match asked {
-                Asked::Focus(id, to) => dock.update(cx, |d, cx| d.take_focus(&id, to, window, cx)),
-                Asked::Editor => editor.focus(window, cx),
-                Asked::CmdlineDone(id, moved) => {
-                    let in_editor = editor.is_focused(window);
-                    dock.update(cx, |d, cx| d.end_cmdline(&id, moved, in_editor, window, cx))
-                }
-            });
         }
         self.cx.run_until_parked();
     }
@@ -2206,4 +2192,44 @@ fn kept_docks_survive_the_resend_after_a_failed_connect(cx: &mut TestAppContext)
     assert_eq!(p.active(), "test.tree");
     assert_eq!(p.stop(), Stop::Rows, "the keyboard still on the rows");
     assert!(p.lua_true("tree:selected() == 'a2'"), "Lua's selection too");
+}
+
+/// #336: `q` closes Problems with the keyboard in it, which runs its
+/// `on_blur`. `:Problems` opens and focuses it again in one pass, and Lua
+/// hears the keyboard came in (`on_focus`) and, when it leaves, that it
+/// left (`on_blur`), which clears the browse's jump flag.
+#[gpui::test]
+fn reopening_a_closed_panel_by_its_command_reports_focus_again(cx: &mut TestAppContext) {
+    let Some(mut p) = start(cx, "reopen-focus") else {
+        return;
+    };
+    p.problems_on_the_rows();
+    let widget = "require('neovim_gpui').get_widget('problems')";
+    let marked = "require('gpui.problems')._state().marked";
+    p.wait("problems focused in Lua", |p| {
+        p.lua_true(&format!("{widget}.focused == true"))
+    });
+    p.keys("q");
+    p.wait("problems hidden and blurred in Lua", |p| {
+        p.lua_true(&format!("not {widget}.visible and not {widget}.focused"))
+    });
+
+    p.lua("vim.cmd('Problems')");
+    p.wait("problems in Normal mode again", |p| {
+        p.active() == "problems" && p.mode() == Some(PanelMode::Normal)
+    });
+    p.wait("problems focused in Lua again", |p| {
+        p.lua_true(&format!("{widget}.visible and {widget}.focused == true"))
+    });
+    p.lua("require('neovim_gpui').get_widget('problems'):focus({ list = true })");
+    p.wait("the rows", |p| p.stop() == Stop::Rows);
+    // From the file's row to its first problem.
+    p.keys("j j");
+    p.wait("the browse marked a jump", |p| p.lua_true(marked));
+
+    p.keys("ctrl-w h");
+    p.wait("<C-w>h: back to the editor", |p| p.in_editor());
+    p.wait("problems blurred in Lua, the jump flag cleared", |p| {
+        p.lua_true(&format!("not {widget}.focused and not {marked}"))
+    });
 }
