@@ -1931,7 +1931,56 @@ fn the_agent_panel_talks_to_an_acp_agent() {
         Value::from("completed")
     );
 
+    // The tool call's location button, clicked with two splits and the
+    // other one the previous window: it opens in the window being edited,
+    // keeps the buffer's unsaved text (#298, #299), and leaves the
+    // keyboard in the panel.
+    let editing = gui.lua(
+        r#"local editing = vim.api.nvim_get_current_win()
+        vim.cmd('vnew')
+        vim.cmd('wincmd p')
+        return editing"#,
+    );
+    gui.lua(
+        r#"local errors = {}
+        _G.click_errors = errors
+        local notify = vim.notify
+        vim.notify = function(msg, level, ...)
+          if level == vim.log.levels.ERROR then errors[#errors + 1] = msg end
+          return notify(msg, level, ...)
+        end
+        local function find(el)
+          if type(el) ~= 'table' then return end
+          if el.t == 'button' and type(el.label) == 'string' and el.label == 'notes.txt:1' then
+            return el
+          end
+          for _, v in pairs(el) do
+            local found = find(v)
+            if found then return found end
+          end
+        end
+        local w = require('neovim_gpui').get_widget('agent')
+        local button = assert(find(w._tree), 'no notes.txt:1 button')
+        vim.api.nvim_buf_set_lines(0, 0, -1, false, { 'in the buffer', 'two' })
+        vim.api.nvim_win_set_cursor(0, { 2, 0 })
+        button.on_click({ via = 'mouse' })
+        vim.notify = notify"#,
+    );
+    let ops = gui.ops_for(200);
+    assert_eq!(gui.lua("return _G.click_errors"), Value::Array(vec![]));
+    assert_eq!(gui.lua("return vim.api.nvim_get_current_win()"), editing);
+    assert_eq!(
+        gui.lua("return { vim.fn.expand('%:t'), vim.bo.modified, vim.fn.line('.') }"),
+        Value::Array(vec!["notes.txt".into(), true.into(), 1.into()])
+    );
+    assert!(
+        !ops.iter().any(|op| matches!(op, Op::FocusEditor)),
+        "a click gave the editor the keyboard"
+    );
+    gui.lua("vim.cmd('only')");
+
     // An edit asks first; allowing it writes the buffer.
+    gui.lua("vim.api.nvim_buf_set_lines(0, 0, -1, false, { 'in the buffer' })");
     gui.lua("vim.cmd('silent write!')");
     // The prompt's buttons answer to Alt+A and Alt+R, so it can be
     // answered from the input, and show those keys after their labels.

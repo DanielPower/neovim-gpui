@@ -1278,6 +1278,41 @@ fn registers_clear_does_nothing_on_the_field(cx: &mut TestAppContext) {
     assert_eq!(p.mode(), Some(PanelMode::Normal));
 }
 
+/// Registers' `P` (a widget key) does nothing on the register's field in
+/// Normal mode, and still pastes with Normal mode on the rows (#300).
+#[gpui::test]
+fn registers_paste_before_only_on_the_rows(cx: &mut TestAppContext) {
+    let Some(mut p) = start(cx, "field-P") else {
+        return;
+    };
+    p.focus_panel("registers");
+    p.wait("the registers", |p| p.has_rows());
+    fn find_hello(p: &mut Panels) {
+        p.keys("/");
+        p.type_text("hello");
+        p.keys("enter");
+        assert_eq!(p.stop(), Stop::Rows);
+    }
+    find_hello(&mut p);
+    p.click_field("reg:");
+    p.keys("escape");
+    assert!(p.on_field("reg:"));
+    p.keys("shift-p");
+    p.settle(300);
+    let untouched = "vim.deep_equal(vim.fn.getbufline('notes.txt', 1, '$'), { 'foo bar', 'foo' })";
+    assert!(p.lua_true(untouched), "P on the field pasted");
+    assert!(p.on_field("reg:"));
+    assert_eq!(p.mode(), Some(PanelMode::Normal));
+    // On the rows, P pastes before the cursor.
+    find_hello(&mut p);
+    p.keys("shift-p");
+    p.wait("P pasted", |p| {
+        p.lua_true(
+            "table.concat(vim.fn.getbufline('notes.txt', 1, '$'), '\\n'):find('hello') ~= nil",
+        )
+    });
+}
+
 /// `c` and a motion on a field changes that text and enters Insert mode;
 /// any other key after `c` cancels it (#237).
 #[gpui::test]

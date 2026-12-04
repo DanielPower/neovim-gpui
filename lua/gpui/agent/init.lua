@@ -2044,13 +2044,10 @@ local status_hl = {
 
 local show_output
 
-local function open_location(loc)
-  vim.cmd("wincmd p")
-  vim.cmd.edit(vim.fn.fnameescape(loc.path))
-  if loc.line then
-    pcall(vim.api.nvim_win_set_cursor, 0, { loc.line, 0 })
-  end
-  gui.focus_editor()
+-- In the window the user was editing; the editor gets the keyboard only
+-- from the keyboard, not on a click.
+local function open_location(loc, focus)
+  gui.open_location(loc.path, loc.line, nil, { focus = focus })
 end
 
 -- A command's whole output, in a scratch buffer in a new tab page.
@@ -2184,8 +2181,8 @@ local function tool_view(e)
         label = vim.fn.fnamemodify(loc.path, ":t") .. (loc.line and (":" .. loc.line) or ""),
         icon = "file",
         tooltip = loc.path,
-        on_click = function()
-          open_location(loc)
+        on_click = function(args)
+          open_location(loc, args.via == "key")
         end,
       }))
     end

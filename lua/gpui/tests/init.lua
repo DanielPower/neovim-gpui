@@ -757,7 +757,7 @@ local function show_location(path, line, col, focus)
     return
   end
   api.nvim_set_current_win(win)
-  if not pcall(vim.cmd.edit, vim.fn.fnameescape(path)) then
+  if not pcall(gui.edit_file, path) then
     return
   end
   local last = api.nvim_buf_line_count(0)

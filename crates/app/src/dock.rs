@@ -1820,10 +1820,10 @@ impl DockView {
         let host = self.host.read(cx);
         let widget = host.layout.active(self.side)?;
         let w = host.widgets.get(widget)?;
-        if w.spec.keys.iter().any(|key| key == lhs) {
+        let on = mode::keys_on(&self.stop(cx), lhs);
+        if on.controls && w.spec.keys.iter().any(|key| key == lhs) {
             return Some(KeyTarget::Widget(widget.to_string()));
         }
-        let on = mode::keys_on(&self.stop(cx), lhs);
         let keyboard = self.state.borrow().keyboard_list().map(|l| l.model);
         element_key(w.tree.as_ref()?, lhs, host, keyboard, on)
             .map(|(handler, args)| KeyTarget::Handler(handler, args))
@@ -2123,7 +2123,9 @@ impl DockView {
         let widget = host.layout.active(self.side);
         if let Some(w) = widget.and_then(|id| host.widgets.get(id)) {
             for (lhs, desc) in &w.spec.key_descs {
-                entries.push(entry(desc, lhs, None));
+                if mode::keys_on(&stop, lhs).controls {
+                    entries.push(entry(desc, lhs, None));
+                }
             }
             // Buttons', selects' and the keyboard list's row actions' keys,
             // named by their tooltips: those that act where Normal mode is.

@@ -920,6 +920,32 @@ test("text fields take a history", function()
   eq(t:find("spec.history", { t = "input" }).history, { "a", "b" })
 end)
 
+test("open_location on the file being edited keeps its unsaved changes (#298)", function()
+  local path = vim.fn.tempname() .. ".txt"
+  vim.fn.writefile({ "one", "two", "three" }, path)
+  vim.cmd.edit(vim.fn.fnameescape(path))
+  local buf = vim.api.nvim_get_current_buf()
+  vim.api.nvim_buf_set_lines(buf, 0, 1, false, { "ONE" })
+  gui.open_location(path, 3, 2)
+  eq(vim.api.nvim_get_current_buf(), buf)
+  eq(vim.bo[buf].modified, true, "modified")
+  eq(vim.api.nvim_buf_get_lines(buf, 0, 1, false), { "ONE" })
+  eq(vim.api.nvim_win_get_cursor(0), { 3, 1 })
+  -- From another file: back to the loaded buffer, with a jump to return by.
+  local other = vim.fn.tempname() .. ".txt"
+  vim.fn.writefile({ "x" }, other)
+  gui.open_location(other, 1)
+  gui.open_location(path, 2, 1)
+  eq(vim.api.nvim_get_current_buf(), buf)
+  eq(vim.api.nvim_win_get_cursor(0), { 2, 0 })
+  eq(vim.bo[buf].modified, true, "still modified")
+  vim.cmd("normal! \15")
+  eq(vim.fs.normalize(vim.api.nvim_buf_get_name(0)), vim.fs.normalize(other), "Ctrl+O goes back")
+  vim.cmd("silent! %bwipeout!")
+  vim.fn.delete(path)
+  vim.fn.delete(other)
+end)
+
 if failures > 0 then
   os.exit(1)
 end

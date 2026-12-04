@@ -556,7 +556,7 @@ function M.open_link(target, opts)
     return "open"
   end
   api.nvim_set_current_win(edit_window())
-  vim.cmd.edit(vim.fn.fnameescape(path))
+  gui.edit_file(path)
   if anchor ~= "" then
     local line = heading_line(buf_lines(0), anchor)
     if line then

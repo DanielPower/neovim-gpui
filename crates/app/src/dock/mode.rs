@@ -154,7 +154,8 @@ pub(super) fn field_action(lhs: &str, pending: Pending) -> FieldAction {
 /// Which of the keys a widget's elements declare act on a stop.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct KeysOn {
-    /// A button's, select's or checkbox's `key`.
+    /// A button's, select's or checkbox's `key`, and the widget's own
+    /// `keys`.
     pub controls: bool,
     /// A list's row action's `key`, on the selected row.
     pub row_actions: bool,
@@ -162,8 +163,8 @@ pub(super) struct KeysOn {
 
 /// Which declared keys `lhs` may be on `stop`: row actions only on the
 /// rows; on a field, a typed character is Vim's (an edit or a motion), so
-/// only a chord or a function key (Alt+C, CTRL-S, F5) is a button's. The
-/// widget's own `keys` act on every stop.
+/// only a chord or a function key (Alt+C, CTRL-S, F5) is a button's or
+/// one of the widget's own `keys` (#300).
 pub(super) fn keys_on(stop: &Stop, lhs: &str) -> KeysOn {
     KeysOn {
         controls: !(matches!(stop, Stop::Field(_)) && typed_char(lhs)),

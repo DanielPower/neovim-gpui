@@ -383,7 +383,7 @@ local function open_diff(entry)
   if entry.letter == "?" or entry.letter == "U" or entry.letter == "A" and entry.kind == "changes" then
     -- New file: nothing to compare with. A conflict: the file has the
     -- markers, and the index has no single version to compare with.
-    vim.cmd.edit(vim.fn.fnameescape(vim.fn.fnamemodify(abs, ":.")))
+    gui.edit_file(vim.fn.fnamemodify(abs, ":."))
     gui.focus_editor()
   elseif entry.kind == "staged" then
     -- HEAD against the index.
@@ -503,7 +503,7 @@ end
 function actions.open_file(key)
   local e = entries[key]
   if e and e.letter ~= "D" then
-    vim.cmd.edit(vim.fn.fnameescape(vim.fn.fnamemodify(repo.root .. "/" .. e.path, ":.")))
+    gui.edit_file(vim.fn.fnamemodify(repo.root .. "/" .. e.path, ":."))
     gui.focus_editor()
   end
 end

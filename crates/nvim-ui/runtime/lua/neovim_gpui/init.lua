@@ -1168,6 +1168,27 @@ function M.focus_editor()
   M._send({ op = "focus_editor" })
 end
 
+--- Show file `path` in the current window as `:edit {path}` does, but
+--- without `:edit`'s reload, which refuses a modified buffer (E37): when
+--- the window already shows the file, leave it; when the file is loaded
+--- in another buffer, switch to it with `:buffer`. Errors as `:edit` does.
+function M.edit_file(path)
+  local abs = vim.fs.normalize(vim.fn.fnamemodify(path, ":p"))
+  for _, b in ipairs(vim.api.nvim_list_bufs()) do
+    local name = vim.api.nvim_buf_get_name(b)
+    if name ~= "" and vim.fs.normalize(name) == abs then
+      if b == vim.api.nvim_get_current_buf() then
+        return
+      elseif vim.api.nvim_buf_is_loaded(b) then
+        vim.cmd.buffer(b)
+        return
+      end
+      break
+    end
+  end
+  vim.cmd.edit(vim.fn.fnameescape(path))
+end
+
 --- Open a file in the editor at a line (and column, from 1), in the
 --- window last used for editing, and give the editor the keyboard (unless
 --- opts.focus = false, as for a click that should leave the keyboard in
@@ -1187,7 +1208,7 @@ function M.open_location(path, line, col, opts)
     return
   end
   vim.api.nvim_set_current_win(win)
-  vim.cmd.edit(vim.fn.fnameescape(path))
+  M.edit_file(path)
   if line then
     local last = vim.api.nvim_buf_line_count(0)
     line = math.max(1, math.min(line, last))

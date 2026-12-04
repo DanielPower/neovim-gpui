@@ -131,6 +131,35 @@ t:wait(function()
   return t:selected(tree) == dir .. "/src/deep/x.lua"
 end)
 
+step("opening the current file with unsaved changes keeps them (#298)")
+-- A handler's error is reported with vim.notify, not raised.
+local errors = {}
+local notify = vim.notify
+vim.notify = function(msg, level, ...)
+  if level == vim.log.levels.ERROR then
+    errors[#errors + 1] = msg
+  end
+  return notify(msg, level, ...)
+end
+vim.api.nvim_buf_set_lines(0, 0, -1, false, { "changed" })
+vim.api.nvim_win_set_cursor(0, { 1, 3 })
+t:open(tree, dir .. "/src/deep/x.lua")
+assert(vim.fs.normalize(vim.api.nvim_buf_get_name(0)) == dir .. "/src/deep/x.lua")
+assert(vim.bo.modified, "the changes are gone")
+assert(vim.api.nvim_buf_get_lines(0, 0, -1, false)[1] == "changed")
+assert(vim.deep_equal(vim.api.nvim_win_get_cursor(0), { 1, 3 }))
+-- Another file, then back: its buffer is loaded, so :buffer, not :edit.
+t:open(tree, dir .. "/a.txt")
+assert(vim.fs.basename(vim.api.nvim_buf_get_name(0)) == "a.txt")
+t:open(tree, dir .. "/src/deep/x.lua")
+assert(vim.fs.normalize(vim.api.nvim_buf_get_name(0)) == dir .. "/src/deep/x.lua")
+assert(vim.api.nvim_buf_get_lines(0, 0, -1, false)[1] == "changed")
+vim.notify = notify
+assert(#errors == 0, table.concat(errors, "\n"))
+t:wait(function()
+  return t:selected(tree) == dir .. "/src/deep/x.lua"
+end)
+
 step("y copies the selected path")
 assert(t:key(ID, "y"))
 assert(vim.fn.getreg('"') == dir .. "/src/deep/x.lua", vim.fn.getreg('"'))

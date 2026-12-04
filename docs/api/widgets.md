@@ -111,9 +111,9 @@ The stops, in the order of the tree:
 Plain buttons, a section's actions, a tab bar's and a list's row actions
 aren't stops: they keep their `key`. A row action's `key` acts only with
 Normal mode on the rows; on a text field a key that types a character is
-Vim's, so a button's, select's or checkbox's letter `key` doesn't act
-there, though a Ctrl, Alt or function key does. The widget's own `keys`
-act on every stop.
+Vim's, so a button's, select's or checkbox's letter `key`, or one of the
+widget's own `keys`, doesn't act there, though a Ctrl, Alt or function
+key does.
 
 The field with `autofocus` is the widget's main field: `/` types in it,
 and the keyboard starts on it the first time the widget gets it.
