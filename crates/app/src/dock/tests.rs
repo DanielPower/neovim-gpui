@@ -1096,3 +1096,41 @@ fn ctrl_o_colon_comes_back_to_insert_mode(cx: &mut TestAppContext) {
     p.type_text("x");
     assert_eq!(p.text("query"), "xa:bc");
 }
+
+/// A command that asks something after its command line closes (`input()`,
+/// `:s///c`) keeps the keyboard in the editor until it's answered; then it
+/// comes back to the panel (#221).
+#[gpui::test]
+fn a_prompt_after_the_command_keeps_the_keyboard(cx: &mut TestAppContext) {
+    let Some(mut p) = start(cx, "colon-prompt") else {
+        return;
+    };
+    p.focus_panel("search");
+    let stop = p.stop();
+
+    // input(): another command line, after the first closed.
+    p.colon(":");
+    p.cmdline_input("let g:said = input('say: ')<CR>");
+    p.settle(300);
+    assert!(p.in_editor(), "input() still asking");
+    assert!(p.lua_true("vim.api.nvim_get_mode().mode == 'c'"));
+    p.cmdline_input("hi<CR>");
+    p.wait("back after input()", |p| {
+        p.mode() == Some(PanelMode::Normal)
+    });
+    assert!(p.lua_true("vim.g.said == 'hi'"));
+    assert_eq!(p.stop(), stop);
+
+    // :s///c asks at each match.
+    p.colon(":");
+    p.cmdline_input("%s/foo/baz/gc<CR>");
+    p.settle(300);
+    assert!(p.in_editor(), ":s///c still asking");
+    p.cmdline_input("y");
+    p.settle(200);
+    assert!(p.in_editor(), ":s///c asking about the second match");
+    p.cmdline_input("y");
+    p.wait("back after :s///c", |p| p.mode() == Some(PanelMode::Normal));
+    assert!(p.lua_true("vim.fn.getline(1) == 'baz bar' and vim.fn.getline(2) == 'baz'"));
+    assert_eq!(p.stop(), stop);
+}

@@ -82,7 +82,8 @@ stop, as `j` and `k` from it would (nothing, with none that way); a
 multiline field doesn't take them.
 
 `:` in Normal mode (Ctrl+O `:` from Insert mode) opens Neovim's command
-line with the keyboard. When its command has run, or Esc cancelled it, the
+line with the keyboard. When its command has run (and anything it asks,
+such as `input()` or `:s///c`, is answered), or Esc cancelled it, the
 keyboard comes back to the widget, on the stop it left (in Insert mode
 after Ctrl+O). A command that moves the keyboard itself wins: one that
 calls `w:focus()`, `gui.focus_editor()` or `gui.wincmd()`, or puts the

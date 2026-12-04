@@ -102,8 +102,9 @@ local function flush()
   end
 end
 
--- The ops that move the keyboard. Each one sent counts in focus_moves, so
--- M._cmdline can tell whether a command moved it.
+-- The ops that move the keyboard (each `Op` in gui-model's protocol.rs
+-- that does says so). Each one sent counts in focus_moves, so M._cmdline
+-- can tell whether a command moved it.
 local moves_focus = { focus = true, focus_editor = true, wincmd = true, focus_dock = true }
 local focus_moves = 0
 
@@ -2872,8 +2873,9 @@ function M._cmdline(id)
   vim.api.nvim_feedkeys(keys, "n", false)
 end
 
+local cmdline_group = vim.api.nvim_create_augroup("neovim_gpui.cmdline", { clear = true })
 vim.api.nvim_create_autocmd("CmdlineLeave", {
-  group = vim.api.nvim_create_augroup("neovim_gpui.cmdline", { clear = true }),
+  group = cmdline_group,
   callback = function()
     local from = cmdline_from
     -- A command line in that one (`input()`, CTRL-R =) isn't it.
@@ -2881,11 +2883,25 @@ vim.api.nvim_create_autocmd("CmdlineLeave", {
       return
     end
     cmdline_from = nil
-    -- The command runs after CmdlineLeave: look once it has.
-    vim.schedule(function()
-      local moved = focus_moves ~= from.moves or vim.api.nvim_get_current_win() ~= from.win
-      M._send({ op = "cmdline_done", id = from.id, moved = moved })
-    end)
+    -- The command runs after CmdlineLeave: look once it has, and once
+    -- nothing it started is still asking (`input()`, `:s///c`): when
+    -- Neovim next waits for a key outside a command line or a prompt.
+    vim.api.nvim_create_autocmd("SafeState", {
+      group = cmdline_group,
+      callback = function()
+        -- A command line, or a prompt ("r?", "rm"): still asking.
+        local m = vim.api.nvim_get_mode()
+        if m.blocking or m.mode:find("^[cr]") then
+          return
+        end
+        -- A command that moves the keyboard later (from vim.schedule, or
+        -- an answer from a server) isn't counted here, but its op comes
+        -- after this one, so its move still wins.
+        local moved = focus_moves ~= from.moves or vim.api.nvim_get_current_win() ~= from.win
+        M._send({ op = "cmdline_done", id = from.id, moved = moved })
+        return true
+      end,
+    })
   end,
 })
 

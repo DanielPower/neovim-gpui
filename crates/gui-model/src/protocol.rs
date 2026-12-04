@@ -958,11 +958,13 @@ pub enum Op {
     /// Close the widget's dock, if it's the tab showing there.
     Hide(String),
     /// Give a widget the keyboard, in the mode and place `to` says.
+    /// Moves the keyboard: `moves_focus` in the runtime's init.lua lists it.
     Focus {
         id: String,
         to: FocusTo,
     },
     /// Give the editor keyboard focus back.
+    /// Moves the keyboard: `moves_focus` in the runtime's init.lua lists it.
     FocusEditor,
     /// The command line a widget opened with `:` closed, and its command
     /// has run; `moved` if the command moved the keyboard itself.
@@ -973,11 +975,13 @@ pub enum Op {
     /// `<C-w>` and a direction (`h`, `j`, `k`, `l`, `w`, `p`, `c`) that
     /// leaves Neovim's windows toward a dock, from the editor (`widget`
     /// is `None`) or from a Neovim window a widget shows.
+    /// Moves the keyboard: `moves_focus` in the runtime's init.lua lists it.
     Wincmd {
         dir: String,
         widget: Option<String>,
     },
     /// Open a dock and give the keyboard to the widget showing in it.
+    /// Moves the keyboard: `moves_focus` in the runtime's init.lua lists it.
     FocusDock(crate::layout::Side),
     /// The keys the user mapped to the docks' and widgets' commands, by
     /// action (`toggle-left`, `focus-file-tree`), for tooltips.

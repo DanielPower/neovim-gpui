@@ -204,8 +204,10 @@ These are Normal mode's keys (|neovim-gpui-panel-modes|).
                          "{panel}: No match: {text}" when no row has it.
   ?                      The keys the dock takes now, the panel's first.
   :                      Neovim's command line, from any stop. Once the
-                         command has run, or <Esc> or CTRL-C cancelled
-                         it, the keyboard is back on the stop, in Normal
+                         command has run (and anything it asks, such as
+                         input() or :s///c, is answered), or <Esc> or
+                         CTRL-C cancelled it, the keyboard is back on
+                         the stop, in Normal
                          mode: as Vim returns you to the window you
                          typed : in. Unless the command moved it
                          (|:Gpui| focus, |:Search|, :wincmd, a plugin's
