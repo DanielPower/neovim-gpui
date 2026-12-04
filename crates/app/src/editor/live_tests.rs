@@ -24,9 +24,10 @@ use rmpv::Value;
 use super::{Editor, Prestart, default_metrics, start_neovim};
 use crate::last_size::FirstWindow;
 
-/// The window: the editor, or nothing while `shown` is off. Hidden, the
-/// editor draws no frame, as when the window holds the last Neovim's frame
-/// on screen (a layout hold) after the next one has attached.
+/// The window: the editor with its floating layer over it, as the
+/// workspace has them, or nothing while `shown` is off. Hidden, the editor
+/// draws no frame, as when the window holds the last Neovim's frame on
+/// screen (a layout hold) after the next one has attached.
 struct Root {
     editor: Entity<Editor>,
     shown: Rc<Cell<bool>>,
@@ -34,9 +35,10 @@ struct Root {
 
 impl Render for Root {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let root = div().size_full();
+        let root = div().relative().size_full();
         if self.shown.get() {
             root.child(self.editor.clone())
+                .child(super::floating_layer(&self.editor))
         } else {
             root
         }
@@ -716,6 +718,43 @@ fn a_side_button_during_a_drag_leaves_the_drag(cx: &mut TestAppContext) {
     });
     let counts = "return { vim.g.x1, vim.g.x1_releases, vim.g.drags, vim.g.releases }";
     let ones = Value::Array(vec![1.into(), 1.into(), 1.into(), 1.into()]);
+    live.wait_lua(counts, ones.clone());
+    live.settle(200);
+    assert_eq!(live.lua(counts), ones);
+}
+
+/// #194/#200: the floating layer over the buffer tab strips takes the
+/// mouse where a float covers a strip, side buttons included: a back
+/// button pressed and let go there, as the window delivers it, reaches
+/// `<X1Mouse>` and `<X1Release>`.
+#[gpui::test]
+fn a_side_button_over_a_float_on_a_tab_strip_reaches_neovim(cx: &mut TestAppContext) {
+    let keys = counting(&[("<X1Mouse>", "x1"), ("<X1Release>", "x1_releases")]);
+    let Some(mut live) = start(cx, "side-strip", &keys, false) else {
+        return;
+    };
+    // A float a row above the window: in its tab strip.
+    live.lua(
+        "local buf = vim.api.nvim_create_buf(false, true)
+         vim.api.nvim_buf_set_lines(buf, 0, -1, false, { 'over the strip', '' })
+         vim.api.nvim_open_win(buf, false, {
+           relative = 'win', row = -1, col = 4, width = 20, height = 2,
+         })",
+    );
+    live.wait("a float over the tab strip", |e| {
+        e.last_frame
+            .as_ref()
+            .is_some_and(|f| !f.strip_covers.is_empty())
+    });
+    let cover = live.read(|e| {
+        let origin = e.bounds.get().map_or(Point::default(), |b| b.origin);
+        e.last_frame.as_ref().unwrap().strip_covers[0] + origin
+    });
+    let at = cover.center();
+    live.cx.simulate_event(down(BACK, at));
+    live.cx.simulate_event(up(BACK, at));
+    let counts = "return { vim.g.x1, vim.g.x1_releases }";
+    let ones = Value::Array(vec![1.into(), 1.into()]);
     live.wait_lua(counts, ones.clone());
     live.settle(200);
     assert_eq!(live.lua(counts), ones);
