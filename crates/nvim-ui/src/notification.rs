@@ -134,6 +134,7 @@ mod tests {
                 leftcol: 7,
                 max_leftcol: None,
                 jump: false,
+                by_rows: false,
             }))
         );
         assert_eq!(
