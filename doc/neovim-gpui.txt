@@ -131,7 +131,8 @@ The bundled panels' commands (|:FileTree|, |:Terminal|, |:Problems|, ...)
 are in |neovim-gpui-plugins.txt|.
 
 |:restart| keeps the window. After |:connect|, closing the window detaches
-and leaves the server running. A |:connect| that fails leaves the window
+and leaves the server running; connecting again brings its panels and
+layout back. A |:connect| that fails leaves the window
 with the Neovim it had, and shows why as an error message.
 
 A server started with `nvim --listen` ran your config before the app set
@@ -155,9 +156,6 @@ panels. Check again on |UIEnter|: >lua
       })
     end
 <
-For now the panels come back only on the first |:connect|: after the window
-detaches, connecting again shows no docks, even though `layout()` runs (#294).
-
 |:connect| takes the path of a Unix socket (`nvim --listen /tmp/nvim.sock`),
 not a `host:port`.
 

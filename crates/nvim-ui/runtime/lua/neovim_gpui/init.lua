@@ -1792,7 +1792,7 @@ local function apply(op, widgets, module)
       end
     end
   end
-  current = { module = module, widgets = widgets, items = items, set = true }
+  current = { module = module, widgets = widgets, items = items, set = true, op = op }
   unplaced_told = {}
   if error_notice then
     error_notice:close()
@@ -3410,7 +3410,93 @@ function M._picker_removed(id, index)
   end
 end
 
---- Connect to the GUI. Called once by neovim-gpui at startup, or by
+-- A model's content, sent again as the window would have it.
+local function resend_model(m)
+  if m.kind == "text" then
+    if m.text then
+      change(m, { k = "set_text", text = m.text })
+    end
+    return
+  elseif m.kind == "log" then
+    -- What a log showed isn't kept: it starts from what comes next.
+    if m.max_lines then
+      change(m, { k = "log_max", max = m.max_lines })
+    end
+    return
+  end
+  local function items(parent)
+    local out = {}
+    for _, k in ipairs(m._kids[parent] or {}) do
+      local node = m._nodes[k]
+      if node and node.parent == parent then
+        out[#out + 1] = node.item
+      end
+    end
+    return out
+  end
+  change(m, { k = "set", items = norm_items(items(ROOT)) })
+  -- What was loaded under nodes since, parents first, and the nodes the
+  -- user opened or closed since they came.
+  local parents = { ROOT }
+  local i = 1
+  while parents[i] do
+    for _, item in ipairs(items(parents[i])) do
+      local key = tostring(item.key)
+      if m._kids[key] then
+        if not item.children then
+          change(m, { k = "children", parent = key, items = norm_items(items(key)) })
+        end
+        parents[#parents + 1] = key
+      end
+      local open = m._expanded[key] == true
+      if open ~= (item.expanded == true) then
+        change(m, { k = "expand", key = key, expanded = open })
+      end
+    end
+    i = i + 1
+  end
+  if m._current then
+    change(m, { k = "current", key = m._current })
+  end
+end
+
+-- A new window (`:connect` to a server another window drew, #294) knows
+-- nothing of what the last one was sent: send it all again. Each piece is
+-- sent only when it changes, so nothing else would.
+local function resend()
+  for name in pairs(sent_groups) do
+    pending_groups[name] = true
+  end
+  sent_groups = {}
+  pending_terminal = true
+  local ids = vim.tbl_keys(models)
+  table.sort(ids)
+  for _, id in ipairs(ids) do
+    resend_model(models[id])
+  end
+  ids = vim.tbl_keys(widgets)
+  table.sort(ids)
+  for _, id in ipairs(ids) do
+    local w = widgets[id]
+    register(w)
+    if w._tree then
+      w:set(w._tree)
+    end
+  end
+  ids = vim.tbl_keys(status_items)
+  table.sort(ids)
+  for _, id in ipairs(ids) do
+    local item = status_items[id]
+    item:set(item.content or {})
+  end
+  if current.op then
+    M._send(current.op)
+  end
+  require("neovim_gpui.tabs").refresh()
+end
+
+--- Connect to the GUI. Called by neovim-gpui each time it attaches (again
+--- for each window that `:connect`s to a server), or by
 --- neovim_gpui.testing with opts.transport, a function that gets each batch
 --- of ops instead of the GUI.
 function M._setup(channel, method, opts)
@@ -3420,6 +3506,9 @@ function M._setup(channel, method, opts)
   vim.ui.select, vim.ui.input = select, input
   chan, ui_method = channel, method
   transport = opts and opts.transport
+  if next(widgets) or next(status_items) or next(models) or current.op then
+    resend()
+  end
   vim.api.nvim_create_autocmd("WinClosed", {
     group = vim.api.nvim_create_augroup("neovim_gpui_views", { clear = true }),
     callback = function(args)

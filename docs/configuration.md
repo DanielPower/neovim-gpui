@@ -197,10 +197,11 @@ your session, your config runs again, and your layout and plugins' panels
 come back. `:connect {address}` moves the window to the Neovim server at
 `{address}` (macOS and Linux). That server isn't the window's: closing the
 window (or Cmd+Q) detaches from it and leaves it running, unsaved changes
-and all, so `:connect` can come back to it; `:qa` still quits it. If
-nothing answers at `{address}` (a typo, or a server that isn't up yet), the
-window stays with the Neovim it had and shows why as an error message.
-`:detach` closes the window.
+and all, so `:connect` can come back to it, its panels and layout as they
+were (a log, such as a task's output, shows only what comes next); `:qa`
+still quits it. If nothing answers at `{address}` (a typo, or a server
+that isn't up yet), the window stays with the Neovim it had and shows why
+as an error message. `:detach` closes the window.
 
 A server you started yourself (`nvim --listen {address}`) ran your config
 before the app attached, while `vim.g.neovim_gpui_running` was still unset,
@@ -226,10 +227,6 @@ else
   })
 end
 ```
-
-For now the panels come back only on the first `:connect`: after the window
-detaches, connecting again shows no docks, even though `layout()` runs
-([#294](https://github.com/DanielPower/neovim-gpui/issues/294)).
 
 `:connect` takes the path of a Unix socket (`nvim --listen /tmp/nvim.sock`),
 not a `host:port`.

@@ -2555,6 +2555,11 @@ fn the_lua_api_works_through_the_testing_module() {
 }
 
 #[test]
+fn a_new_window_gets_what_the_plugins_set_up() {
+    run_spec("crates/nvim-ui/tests/lua/resend_spec.lua");
+}
+
+#[test]
 fn the_agent_client_reads_messages_split_across_pieces() {
     run_spec("plugins/test/agent/acp_spec.lua");
 }
