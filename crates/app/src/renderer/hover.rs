@@ -95,6 +95,9 @@ pub struct GridBox {
     /// For the global grid: the tab strips its rows make room for (see
     /// [`Strips`]); each row is drawn lower by the strips above it.
     pub strips: Option<Strips>,
+    /// A float whose cells blend with what's under it (see
+    /// [`super::blend`]).
+    pub blended: bool,
 }
 
 impl GridBox {
@@ -184,6 +187,7 @@ pub fn grid_boxes(
                 scale: None,
                 panel: None,
                 strips: global.then_some(*strips),
+                blended: super::blend::blends(ui, grid_id, grid),
             };
             if scale.is_none() || std::ptr::eq(m, main) {
                 return plain;

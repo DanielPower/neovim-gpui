@@ -631,6 +631,9 @@ pub struct UiState {
     pub grids: HashMap<GridId, Grid>,
     pub placements: HashMap<GridId, Placement>,
     pub highlights: HashMap<HlId, HlAttrs>,
+    /// How many of `highlights` have a `blend` above zero: none, and a
+    /// frontend can skip blending altogether.
+    blending_hls: usize,
     pub default_colors: DefaultColors,
     pub cursor: Option<CursorPos>,
     pub modes: Vec<ModeInfo>,
@@ -781,7 +784,11 @@ impl UiState {
                 };
             }
             E::HlAttrDefine { id, attrs, .. } => {
-                self.highlights.insert(id, attrs);
+                let blends = |a: &HlAttrs| a.blend.is_some_and(|b| b > 0);
+                self.blending_hls += blends(&attrs) as usize;
+                if let Some(old) = self.highlights.insert(id, attrs) {
+                    self.blending_hls -= blends(&old) as usize;
+                }
             }
             E::WinPos {
                 grid,
@@ -1469,6 +1476,20 @@ impl UiState {
 
     pub fn attrs(&self, hl: HlId) -> Option<&HlAttrs> {
         self.highlights.get(&hl)
+    }
+
+    /// How transparent a highlight is (`blend`, which 'winblend' and
+    /// 'pumblend' put on a float's or the menu's cells): 0 (opaque) to 100.
+    pub fn blend(&self, hl: HlId) -> u8 {
+        if self.blending_hls == 0 {
+            return 0;
+        }
+        self.highlights.get(&hl).and_then(|a| a.blend).unwrap_or(0)
+    }
+
+    /// Whether any highlight blends (see [`UiState::blend`]).
+    pub fn any_blend(&self) -> bool {
+        self.blending_hls > 0
     }
 
     /// The cursor's look in the current mode.

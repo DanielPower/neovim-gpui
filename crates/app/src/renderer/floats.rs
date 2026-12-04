@@ -126,6 +126,9 @@ pub(super) struct Float<'a> {
     pub zindex: u64,
     pub bounds: Bounds<Pixels>,
     pub data: &'a Grid,
+    /// Its cells blend with what's under them ('winblend'): it's drawn as
+    /// Neovim draws it, with no card, which would be opaque.
+    pub blended: bool,
 }
 
 /// Padding around a float without a border, so its text isn't flush with
@@ -145,9 +148,15 @@ pub(super) fn plan(
     let mut parts: Vec<(u64, Part, HlId)> = Vec::new();
     // Text windows inside a border window, and that window's index.
     let mut content: Vec<(GridId, usize)> = Vec::new();
-    let rings: Vec<Option<Ring>> = floats.iter().map(|f| ring(f.data)).collect();
+    let rings: Vec<Option<Ring>> = floats
+        .iter()
+        .map(|f| if f.blended { None } else { ring(f.data) })
+        .collect();
     for (i, f) in floats.iter().enumerate() {
         let b = f.bounds;
+        if f.blended {
+            continue;
+        }
         if let Some(r) = &rings[i] {
             // The card's edge runs through the middle of the border cells;
             // a title row stays inside as the header.
@@ -379,6 +388,7 @@ pub(super) fn floats<'a>(ui: &'a UiState, boxes: &[GridBox]) -> Vec<Float<'a>> {
                 zindex: *zindex,
                 bounds: Bounds::new(gb.origin, gb.cells_size()),
                 data,
+                blended: gb.blended,
             })
         })
         .collect()
@@ -575,6 +585,7 @@ mod tests {
                 20. * ui.grids[&grid].height as f32,
             ),
             data: &ui.grids[&grid],
+            blended: false,
         };
         let list = [
             f(11, 0., 80.),
@@ -609,12 +620,14 @@ mod tests {
                 zindex: 50,
                 bounds: rect(0., 0., 100., 20.),
                 data: &ui.grids[&2],
+                blended: false,
             },
             Float {
                 grid: 3,
                 zindex: 50,
                 bounds: rect(400., 300., 110., 20.),
                 data: &ui.grids[&3],
+                blended: false,
             },
             // Too narrow to frame (a scrollbar).
             Float {
@@ -622,6 +635,7 @@ mod tests {
                 zindex: 50,
                 bounds: rect(600., 0., 10., 20.),
                 data: &ui.grids[&4],
+                blended: false,
             },
         ];
         let frames = plan(&list, cell, None);

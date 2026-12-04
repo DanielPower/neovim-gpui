@@ -284,6 +284,14 @@ the frame (`renderer/floats.rs`):
   shared card, the part's title is), and a shared card dims the editor
   behind it.
 - Floats narrower than 4 cells (scrollbars, markers) get no card.
+- A float whose cells blend ('winblend', or a highlight's `blend`) gets no
+  card either: an opaque card would hide what the float lets through. It's
+  composed the way Neovim composes it (`renderer/blend.rs`): a blank cell
+  is a translucent rectangle of its background, so the text under it shows
+  through, dimmed (lazy.nvim's backdrop dims the editor this way); a cell
+  with text hides the text under it and gets the mix of the two
+  backgrounds, opaque. The text itself keeps its own colour. Nothing here
+  runs for a float without blended cells.
 - Hover docs, signature help and diagnostics (anything opened with
   `vim.lsp.util.open_floating_preview`) are prose next to the code, so their
   cells are drawn smaller than the editor's (`hover.font_scale`, 0.85 by
@@ -538,7 +546,10 @@ the frame (`renderer/floats.rs`):
   default choice in `panel_fg`).
 - **Completion menu:** raised, kind icons in a coloured column, the word in
   mono, the kind or source right-aligned in `muted`. The selected item's
-  docs sit in a float beside it (see "Floating windows").
+  docs sit in a float beside it (see "Floating windows"). 'pumblend'
+  makes the panel and the selection translucent (by that percentage) and
+  drops the shadow, which would darken what shows through; the text stays
+  opaque. The command-line completion list does the same.
 - **Picker (`vim.ui.select`/`input`):** like the palette, with a footer of key
   hints ("↑↓ move", "⏎ pick", "Esc cancel", each key in a `badge_bg` chip
   like a confirm prompt's) and a count. What's typed for `input()` is in

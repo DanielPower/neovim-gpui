@@ -51,7 +51,8 @@ Set `vim.g.neovim_gpui` to a table; it's read after startup.
   picker            true   |vim.ui.select()| and |vim.ui.input()| as a quick
                            pick
   hover             { font_scale = 0.85 }  hover docs' size; false for full
-  floats            true   floating windows drawn on cards
+  floats            true   floating windows drawn on cards (not those with
+                           'winblend' above 0)
   default_mappings  true   the usual GUI shortcuts, for keys you haven't
                            mapped
   ui_font           Inter  the proportional font for the chrome
