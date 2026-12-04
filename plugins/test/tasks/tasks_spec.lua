@@ -1093,6 +1093,55 @@ do
   vim.fn.delete(b, "rf")
 end
 
+----------------------------------------------------------------------------
+-- Back in a folder, a run kept away that has to make room is stopped
+----------------------------------------------------------------------------
+do
+  local a, b = vim.fn.resolve(vim.fn.tempname()), vim.fn.resolve(vim.fn.tempname())
+  write(a .. "/Makefile", { "slow:", "\t@echo starting; sleep 30" })
+  vim.fn.mkdir(b, "p")
+  local function go(dir)
+    vim.cmd.cd(dir)
+    t:flush()
+  end
+  local function start_slow()
+    vim.cmd("Tasks run make:slow")
+    local r = state.runs["make:slow"]
+    t:wait(function()
+      return t:log(r.log)[2] == "starting"
+    end, 3000)
+    return r
+  end
+  vim.cmd.cd(a)
+  panel.setup({ tasks = {} })
+  state, list, errors = panel._state()
+  t:show(ID)
+  local first = start_slow()
+  go(b)
+  -- The panel restores a's run before another can start there, so make two
+  -- runs of one task by hand: hold the first back while the second starts.
+  eq(state.away, { first }, "a's run is away")
+  state.away = {}
+  go(a)
+  local second = start_slow()
+  state.away = { first }
+  go(b)
+  go(a)
+  check(state.runs["make:slow"] == second and second.running, "the newer run is a's, still going")
+  eq(#state.away, 0, "nothing of a's is left away")
+  -- The run that was dropped doesn't go on unseen.
+  t:wait(function()
+    return not first.running
+  end, 5000)
+  check(first.stopped and not second.stopped, "it was stopped, and only it")
+  vim.cmd("Tasks stop make:slow")
+  t:wait(function()
+    return not second.running
+  end, 5000)
+  vim.fn.delete(a, "rf")
+  vim.fn.delete(b, "rf")
+end
+
 -- No tasks at all.
 vim.cmd.cd(empty)
 panel.setup({ tasks = {} })

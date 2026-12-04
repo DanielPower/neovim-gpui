@@ -761,14 +761,17 @@ start = function(task, args)
   ensure_timer()
 end
 
-stop = function(id)
-  local r = id and state.runs[id]
+local function stop_run(r)
   if not r or not r.running or not r.job then
     return false
   end
   r.stopped = true
   r.restart = nil
   return r.job:stop()
+end
+
+stop = function(id)
+  return stop_run(id and state.runs[id])
 end
 
 local function run_in_terminal(task, args)
@@ -913,6 +916,10 @@ local function refresh()
       table.remove(state.away, i)
       if not state.runs[r.id] then
         state.runs[r.id] = r
+      else
+        -- The task has another run here: one dropped is never left going,
+        -- where it couldn't be seen or stopped.
+        stop_run(r)
       end
     end
   end
