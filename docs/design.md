@@ -552,19 +552,20 @@ the frame (`renderer/floats.rs`):
   keys a picker has beyond the usual ("Ctrl+⏎ new window", "Shift+Del
   remove"). A pinned row (an action like "Open Folder…") goes first in the
   list and stays, after the matches, whatever is typed.
-- **Messages:** toasts at the bottom right, raised, with a severity icon,
-  `×N` for repeats, and a note when lines are cut off ("… 101 more lines,
-  press g< to see them": `g<` shows the whole of the last command's
-  output, including `:!` and `:echo` output, which `:messages` doesn't
-  keep). Like everything in the bottom-right corner, they stack up from
-  `MARGIN` above the bottom edge, or `SPACE_1` above the statusline under the windows when there's
-  one (the global one, or the bottom window's, where the grid draws it,
-  below the buffer tab strips), never over it: a statusline plugin shows
-  the position, filetype and encoding at its right end. They go after a few
-  seconds, except what a command typed on the command line printed (`:ls`,
+- **Messages:** toasts at the bottom right, raised, with a severity
+  icon, `×N` for repeats, and a note when lines are cut off ("… 101 more
+  lines, press g< to see them": `g<` shows the whole of the last
+  command's output, including `:!` and `:echo` output, which `:messages`
+  doesn't keep). Like everything in the bottom-right corner, they stack
+  up from `MARGIN` above the bottom edge, or `SPACE_1` above the
+  statusline under the windows when there's one (the global one, or the
+  bottom window's, where the grid draws it, below the buffer tab
+  strips), never over it: a statusline plugin shows the position,
+  filetype and encoding at its right end. They go after a few seconds,
+  except what a command typed on the command line printed (`:ls`,
   `:echo`, `:!cmd`, or several lines of anything), which stays until the
-  next key, like Neovim's message area. `:messages` and `g<` show a raised
-  panel titled "Messages".
+  next key, like Neovim's message area. `:messages` and `g<` show a
+  raised panel titled "Messages".
 - **Notifications (`gui.notify`):** 380px cards at the bottom right (above
   the bottom statusline, as for messages), under Neovim's messages (which
   move up to make room), raised with
