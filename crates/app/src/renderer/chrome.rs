@@ -46,6 +46,26 @@ pub fn corner_bottom(edge: Pixels, statusline: Option<Pixels>) -> Pixels {
     statusline.map_or(y, |top| y.min(top - SPACE_1))
 }
 
+/// Where the plugins' notifications end: `corner` (see [`corner_bottom`]),
+/// or just above the message line `line` when their cards, `inset` tall at
+/// the right of an editor `width` wide, would cover it (#263).
+pub fn notices_bottom(
+    corner: Pixels,
+    width: Pixels,
+    inset: Pixels,
+    line: Option<Bounds<Pixels>>,
+) -> Pixels {
+    let reach = crate::notices::WIDTH;
+    let cards = Bounds::new(
+        point(width - MARGIN - reach, corner - inset),
+        size(reach, inset),
+    );
+    match line {
+        Some(line) if inset > px(0.) && cards.intersects(&line) => corner.min(line.top() - SPACE_1),
+        _ => corner,
+    }
+}
+
 /// Whether the tabline should show, following 'showtabline'.
 pub fn tabline_visible(ui: &UiState) -> bool {
     let Some(tabline) = &ui.tabline else {
@@ -1557,11 +1577,11 @@ impl Builder<'_> {
         let max_w = (self.area_right() * 0.6).clamp(px(240.), px(720.));
         let max_cols =
             ((max_w / self.m.cell_width).floor() as usize).min(self.cols.saturating_sub(8).max(10));
-        // Above the plugins' notifications, and the message line when it
-        // moved to this corner.
-        let mut y = (corner_bottom(self.area_bottom(), self.bottom_statusline())
-            - self.messages_inset)
-            .min(self.area_bottom() - MARGIN - self.messages_inset - self.message_line_room);
+        // Above the plugins' notifications.
+        let line = self.frame.message_line;
+        let corner = corner_bottom(self.area_bottom(), self.bottom_statusline());
+        let mut y = notices_bottom(corner, self.full_width, self.messages_inset, line)
+            - self.messages_inset;
         let in_cmdline = ui.active_cmdline().is_some();
 
         let shown: Vec<_> = ui
@@ -1625,11 +1645,17 @@ impl Builder<'_> {
             }
             let width = (PAD_X * 2. + icon_w + text_w + count_w).max(px(160.));
             let height = PAD_Y * 2. + ch * rows.len() as f32 + line_h * extra_lines as f32 + px(2.);
+            let x = (self.area_right() - width - MARGIN).max(px(0.));
+            // Above the message line where it would cover it (#263).
+            if let Some(line) = line
+                && Bounds::new(point(x, y - height), size(width, height)).intersects(&line)
+            {
+                y = y.min(line.top() - SPACE_1);
+            }
             if y - height < self.offset.y {
                 break;
             }
             y -= height;
-            let x = (self.area_right() - width - MARGIN).max(px(0.));
             let origin = point(x, y);
             let bounds = Bounds::new(origin, size(width, height));
             self.raised(bounds, RADIUS_POPOVER);
@@ -1681,8 +1707,9 @@ impl Builder<'_> {
     /// (never over it), over the windows rather than taking a row from
     /// them; while the cursor is on that row, at any column, it moves to
     /// the bottom right of a row above, so it never hides the cursor or the
-    /// line being edited, and the toasts stack above it
-    /// ([`Builder::messages`]). The mode is a pill in its colour, as in
+    /// line being edited. Wherever the toasts and the plugins'
+    /// notifications would cover it, they stack above it
+    /// ([`Builder::messages`], [`notices_bottom`]). The mode is a pill in its colour, as in
     /// the status bar, and recording gets its red dot. Clicks go through to
     /// the text under it.
     pub(super) fn message_line(&mut self) {
@@ -1742,6 +1769,10 @@ impl Builder<'_> {
             if top < self.offset.y || content + self.m.cell_width > self.area_right() {
                 return;
             }
+            self.frame.message_line = Some(Bounds::new(
+                point(self.m.cell_width, top),
+                size(content, ch),
+            ));
             (top, self.m.cell_width)
         } else {
             // One of the global grid's rows tall, so it never straddles two:
@@ -1784,18 +1815,14 @@ impl Builder<'_> {
                     .find(|&r| row_y(r) + height <= floor && !on_cursor_row(row_y(r)));
                 if let Some(row) = row {
                     (x, y) = (self.area_right() - MARGIN - width, row_y(row));
-                    self.message_line_room =
-                        self.area_bottom() - MARGIN - self.messages_inset - y + px(8.);
                 }
             }
             if y < self.offset.y || x < px(0.) || x + width > self.area_right() {
-                self.message_line_room = px(0.);
                 return;
             }
-            self.raised(
-                Bounds::new(point(x, y), size(width, height)),
-                RADIUS_POPOVER,
-            );
+            let strip = Bounds::new(point(x, y), size(width, height));
+            self.frame.message_line = Some(strip);
+            self.raised(strip, RADIUS_POPOVER);
             (y, x + PAD_X)
         };
         let pill_h = pill_h.min(ch);
@@ -2644,6 +2671,67 @@ mod tests {
                 if !moves {
                     assert_eq!(panel.bottom(), status, "{at}: strip not in the last row");
                 }
+            }
+        }
+    }
+
+    /// #263: Neovim's toasts and the plugins' notifications never cover the
+    /// message line, in a narrow editor where they reach it from the
+    /// right: with 'cmdheight' 0 (the strip at the bottom left) and with
+    /// 'cmdheight' 1 and no statusline (the text in Neovim's message row).
+    #[gpui::test]
+    fn toasts_stack_above_the_message_line(cx: &mut gpui::TestAppContext) {
+        let (cols, rows) = (46, 12);
+        let cx = cx.add_empty_window();
+        let line = crate::status::MessageLine {
+            mode: "INSERT".into(),
+            rest: "recording @q".into(),
+            search: "/pattern  [3/12]".into(),
+            ..Default::default()
+        };
+        for setup in [
+            "set laststatus=3 cmdheight=0",
+            "set laststatus=2 cmdheight=0",
+            "set laststatus=0 cmdheight=1",
+            "set laststatus=2 cmdheight=1",
+        ] {
+            let Some((ui, _nvim)) = echoed(setup, cols, rows) else {
+                return;
+            };
+            for inset in [px(0.), px(60.)] {
+                let at = format!("{setup}, notifications {inset:?}");
+                let (frame, _, _, height) =
+                    frame_of(cx, &ui, (cols, rows), px(0.), inset, line.clone());
+                let line_box = frame
+                    .message_line
+                    .unwrap_or_else(|| panic!("{at}: no message line"));
+                // The cards, as the workspace places them
+                // (`Editor::notices_bottom`).
+                if inset > px(0.) {
+                    let width = frame
+                        .grid_boxes
+                        .iter()
+                        .find(|b| b.grid == GLOBAL_GRID)
+                        .map(|b| b.cell_width * b.cols as f32)
+                        .expect("global grid");
+                    let corner = corner_bottom(height, frame.statusline_top);
+                    let bottom = notices_bottom(corner, width, inset, frame.message_line);
+                    let cards = Bounds::new(
+                        point(width - MARGIN - crate::notices::WIDTH, bottom - inset),
+                        size(crate::notices::WIDTH, inset),
+                    );
+                    assert!(
+                        !cards.intersects(&line_box),
+                        "{at}: cards {cards:?} over the message line {line_box:?}"
+                    );
+                }
+                for (toast, _) in &frame.message_hits {
+                    assert!(
+                        !toast.intersects(&line_box),
+                        "{at}: toast {toast:?} over the message line {line_box:?}"
+                    );
+                }
+                assert!(!frame.message_hits.is_empty(), "{at}: no toast");
             }
         }
     }

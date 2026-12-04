@@ -532,10 +532,11 @@ the frame (`renderer/floats.rs`):
     the grid's last row without one. It never straddles two rows. While the
     cursor is on its row, at any column, it moves to the bottom right of
     the lowest row above that's clear of the cursor and the plugins'
-    notifications, so it never hides the cursor or the line being edited,
-    and the toasts stack above it.
+    notifications, so it never hides the cursor or the line being edited.
 
-  Clicks go through it. With nothing to say (Normal mode, nothing pending)
+  Wherever a toast or a notification card would cover it, in either case,
+  that stack starts just above it instead (`SPACE_1` up), as it does above
+  the statusline. Clicks go through it. With nothing to say (Normal mode, nothing pending)
   it isn't drawn.
 - **Command palette:** a raised panel at least 560px wide near the top, a
   label chip ("Command", "Search", a short prompt), the typed text in mono
@@ -587,7 +588,8 @@ the frame (`renderer/floats.rs`):
   next key, like Neovim's message area. `:messages` and `g<` show a
   raised panel titled "Messages".
 - **Notifications (`gui.notify`):** 380px cards at the bottom right (above
-  the bottom statusline, as for messages), under Neovim's messages (which
+  the bottom statusline, and the message line where they'd cover it, as
+  for messages), under Neovim's messages (which
   move up to make room), raised with
   `border_strong` and the popover shadow: a severity icon for warnings and
   errors, the text, a `muted` × to close, and the buttons right-aligned

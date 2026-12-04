@@ -16,7 +16,7 @@ use crate::host::Host;
 
 /// Space between the cards and the editor's right edge, as for messages.
 const MARGIN: Pixels = px(12.);
-const WIDTH: Pixels = px(380.);
+pub(crate) const WIDTH: Pixels = px(380.);
 
 /// The cards, or `None` when there are none. `inset` gets the height they
 /// take, so the editor can draw Neovim's messages above them. `bottom` is
