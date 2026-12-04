@@ -1015,6 +1015,158 @@ fn a_help_page_has_a_tab_only_while_shown() {
     );
 }
 
+/// Every split's tabs, by tab page: (shown, tabs) file names.
+fn all_tabs(gui: &Gui) -> Vec<Vec<(String, Vec<String>)>> {
+    let v = gui.lua(
+        "local tabs = require('neovim_gpui.tabs')
+         local name = function(b) return vim.fn.fnamemodify(vim.api.nvim_buf_get_name(b), ':t') end
+         local out = {}
+         for _, tp in ipairs(vim.api.nvim_list_tabpages()) do
+           local page = {}
+           for _, w in ipairs(vim.api.nvim_tabpage_list_wins(tp)) do
+             page[#page + 1] = { name(vim.api.nvim_win_get_buf(w)), vim.tbl_map(name, tabs.list(w)) }
+           end
+           out[#out + 1] = page
+         end
+         return vim.json.encode(out)",
+    );
+    serde_json::from_str(v.as_str().unwrap()).unwrap()
+}
+
+fn page(wins: &[(&str, &[&str])]) -> Vec<(String, Vec<String>)> {
+    wins.iter()
+        .map(|(shown, tabs)| {
+            (
+                shown.to_string(),
+                tabs.iter().map(|s| s.to_string()).collect(),
+            )
+        })
+        .collect()
+}
+
+/// `neovim-gpui a.txt b.txt` opens a tab for each file (#185).
+#[test]
+fn argv_files_each_get_a_tab() {
+    let dir = temp_dir().join(format!("nvim-gpui-argv-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for f in ["a.txt", "b.txt", "c.txt"] {
+        std::fs::write(dir.join(f), "text\n").unwrap();
+    }
+    let Some(gui) = start_in(&dir, &["a.txt", "b.txt", "c.txt"]) else {
+        return;
+    };
+    gui.lua("vim.wait(50)");
+    assert_eq!(
+        all_tabs(&gui),
+        [page(&[("a.txt", &["a.txt", "b.txt", "c.txt"])])]
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Each split's buffer tabs come back with `:mksession` and `-S`, and the
+/// session's arglist doesn't add a tab to whichever split is current
+/// (#185). The file still loads in plain nvim, and `<session>x.vim` is
+/// left to the user.
+#[test]
+fn buffer_tabs_survive_a_session() {
+    let dir = temp_dir().join(format!("nvim-gpui-session-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for f in ["a.txt", "b.txt", "c.txt", "d.txt", "e.txt", "main.rs"] {
+        std::fs::write(dir.join(f), "text\n").unwrap();
+    }
+    let extra = "let g:user_extra = 1\n";
+    std::fs::write(dir.join("sx.vim"), extra).unwrap();
+    let session = dir.join("s.vim");
+    let left = ["a.txt", "b.txt", "c.txt"];
+    let right = ["main.rs", "d.txt", "a.txt"];
+    {
+        let Some(gui) = start_in(&dir, &["main.rs"]) else {
+            return;
+        };
+        gui.lua(
+            "vim.cmd.edit('a.txt'); vim.cmd.edit('b.txt'); vim.cmd.edit('c.txt')
+             vim.cmd('bdelete main.rs')
+             vim.cmd('botright vsplit main.rs'); vim.cmd.edit('d.txt'); vim.cmd.edit('a.txt')
+             vim.cmd.buffer('d.txt')
+             vim.cmd.tabnew('e.txt')
+             vim.cmd('1tabnext | 1wincmd w')",
+        );
+        let before = all_tabs(&gui);
+        assert_eq!(
+            before,
+            [
+                page(&[("c.txt", &left), ("d.txt", &right)]),
+                page(&[("e.txt", &["e.txt"])]),
+            ]
+        );
+        gui.lua(&format!(
+            "vim.cmd.mksession({{ {:?}, bang = true }})",
+            session.to_str().unwrap()
+        ));
+    }
+    assert_eq!(std::fs::read_to_string(dir.join("sx.vim")).unwrap(), extra);
+    // b.txt is a folder now: no tab for it, as #179 drops a hidden
+    // directory's tab.
+    std::fs::remove_file(dir.join("b.txt")).unwrap();
+    std::fs::create_dir(dir.join("b.txt")).unwrap();
+
+    let Some(gui) = start_in(&dir, &["-S", "s.vim"]) else {
+        return;
+    };
+    gui.lua("vim.wait(50)");
+    assert_eq!(
+        all_tabs(&gui),
+        [
+            page(&[("c.txt", &["a.txt", "c.txt"]), ("d.txt", &right)]),
+            page(&[("e.txt", &["e.txt"])]),
+        ]
+    );
+    assert_eq!(gui.lua("return vim.g.user_extra"), Value::from(1));
+    drop(gui);
+
+    // In plain nvim the block does nothing, and nothing fails.
+    let out = std::process::Command::new("nvim")
+        .args([
+            "--headless",
+            "--clean",
+            "-n",
+            "-S",
+            "s.vim",
+            "-c",
+            "call writefile([v:errmsg, string(get(w:, 'neovim_gpui_tabs', 'none')), g:user_extra], 'out')",
+            "-c",
+            "qa!",
+        ])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("out")).unwrap(),
+        "\n'none'\n1\n"
+    );
+
+    // A session without the lists: each split keeps the buffer it shows,
+    // and the arglist's main.rs lands in none of them.
+    let text = std::fs::read_to_string(&session).unwrap();
+    let cut = text.find("\" neovim-gpui:").unwrap();
+    std::fs::write(&session, &text[..cut]).unwrap();
+    let Some(gui) = start_in(&dir, &["-S", "s.vim"]) else {
+        return;
+    };
+    gui.lua("vim.wait(50)");
+    assert_eq!(
+        all_tabs(&gui),
+        [
+            page(&[("c.txt", &["c.txt"]), ("d.txt", &["d.txt"])]),
+            page(&[("e.txt", &["e.txt"])]),
+        ]
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Closing a terminal's tab asks first while something runs in it (#84):
 /// not for a shell at its prompt, nor once its job has exited.
 #[cfg(unix)]

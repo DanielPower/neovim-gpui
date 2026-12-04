@@ -11,6 +11,12 @@ split it. Opening a file in a new window (`:tabnew`, `:vnew`, then
 `:edit`) replaces the empty buffer the window started with, rather than
 leaving an empty tab beside it.
 
+`neovim-gpui a.rs b.rs` opens a tab for each file in the first window.
+`:mksession` keeps each split's tabs: the app appends a few lines to the
+session file that put them back when you load it in the app (`-S` or
+`:source`), skipping files that are gone, and that do nothing in plain
+Neovim. Your own `<session>x.vim` is left alone.
+
 A tab is named after its file, with the folder added where two different
 buffers would read the same (one buffer open in two splits doesn't count).
 Buffers of `scheme://` URLs are named after the last part of their path

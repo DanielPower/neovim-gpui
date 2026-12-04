@@ -205,7 +205,8 @@ reorder them, move them to another split, or split a window. Right-click a
 tab for its menu. Side panels (file trees, outlines) get a title instead
 of a tab; `b:neovim_gpui_tabs` decides for a buffer. Unlisted buffers
 (help, netrw's listing) and a folder's buffer keep their tab only while
-shown.
+shown. |:mksession| keeps each split's tabs (in lines added to the session
+file, which plain Neovim skips).
 
 The lists are kept in Lua: >lua
     local tabs = require("neovim_gpui").tabs

@@ -103,6 +103,7 @@ end
 -- Buffers that get a tab in `win`: anything shown in a split except the
 -- quickfix list, prompts, side panels and plugins' stand-ins, and except
 -- the empty buffer left when the last tab of the last window closes.
+-- An eligible buffer's tab can still go once it's hidden: see gone().
 local function eligible(buf, win)
   if not api.nvim_buf_is_valid(buf) then
     return false
@@ -1106,6 +1107,113 @@ function M._action(action, buf, win, a, b)
 end
 
 ---------------------------------------------------------------------------
+-- Sessions
+---------------------------------------------------------------------------
+
+-- :mksession doesn't keep window variables, so the lists go at the end of
+-- the session file (not in <session>x.vim, which is the user's), behind a
+-- guard that keeps plain nvim out. Each window is found again by tab page
+-- and window number, checked against the buffer it shows.
+local function vim_str(s)
+  return "'" .. s:gsub("'", "''") .. "'"
+end
+
+-- A file's name for the session: relative to the folder the session
+-- changes to, as the session's own names are.
+local function file_of(buf, base)
+  local name = api.nvim_buf_get_name(buf)
+  if name == "" or vim.bo[buf].buftype ~= "" or name:find("\n") then
+    return nil
+  end
+  return vim_str(base and vim.fs.relpath(base, name) or vim.fn.fnamemodify(name, ":~"))
+end
+
+local function write_session()
+  local file = vim.v.this_session
+  local ssop = vim.o.sessionoptions
+  local base = ssop:find("sesdir") and vim.fs.dirname(vim.fn.fnamemodify(file, ":p"))
+    or ssop:find("curdir") and vim.fn.getcwd(-1, -1)
+    or nil
+  local pages = ssop:find("tabpages") and api.nvim_list_tabpages()
+    or { api.nvim_get_current_tabpage() }
+  local wins = {}
+  for t, tp in ipairs(pages) do
+    for _, win in ipairs(api.nvim_tabpage_list_wins(tp)) do
+      local shown = file_of(api.nvim_win_get_buf(win), base)
+      if is_split(win) and shown then
+        local files = {}
+        for _, b in ipairs(M.list(win)) do
+          files[#files + 1] = file_of(b, base)
+        end
+        wins[#wins + 1] = ("[%d, %d, %s, [%s]]"):format(
+          t,
+          api.nvim_win_get_number(win),
+          shown,
+          table.concat(files, ", ")
+        )
+      end
+    end
+  end
+  local f = file ~= "" and #wins > 0 and io.open(file, "a")
+  if f then
+    f:write(
+      "\n\" neovim-gpui: each split's buffer tabs\n",
+      "if get(g:, 'neovim_gpui_running')\n",
+      "  call luaeval('require(\"neovim_gpui.tabs\")._restore(_A)', [",
+      table.concat(wins, ", "),
+      "])\nendif\n"
+    )
+    f:close()
+  end
+end
+
+local function find_buf(name, load)
+  local path = vim.fs.normalize(name, { expand_env = false })
+  if not vim.startswith(path, "/") and not path:match("^%a:") then
+    path = vim.fs.joinpath(vim.fn.getcwd(-1, -1), path)
+  end
+  local b = vim.fn.bufnr(path)
+  if b < 0 and load and vim.fn.filereadable(path) == 1 then
+    b = vim.fn.bufadd(path)
+    vim.bo[b].buflisted = true
+  end
+  return b > 0 and b or nil
+end
+
+-- From the session file: { { tab page, window number, shown, files }, ... }.
+function M._restore(spec)
+  local pages = api.nvim_list_tabpages()
+  local done = {}
+  for _, s in ipairs(spec) do
+    local tp, shown = pages[s[1]], find_buf(s[3])
+    local wins = tp and shown and api.nvim_tabpage_list_wins(tp) or {}
+    local function fits(w)
+      return w and not done[w] and api.nvim_win_get_buf(w) == shown
+    end
+    local win = wins[s[2]]
+    if not fits(win) then
+      win = vim.iter(wins):find(fits)
+    end
+    if win then
+      done[win] = true
+      local l = {}
+      for _, name in ipairs(s[4]) do
+        local b = find_buf(name, true)
+        if b and not index_of(l, b) and eligible(b, win) and not gone(b, win) then
+          l[#l + 1] = b
+        end
+      end
+      if not index_of(l, shown) then
+        l[#l + 1] = shown
+      end
+      set_list(win, l)
+      mru[win] = { shown }
+    end
+  end
+  schedule_sync()
+end
+
+---------------------------------------------------------------------------
 -- Keeping the lists
 ---------------------------------------------------------------------------
 
@@ -1166,15 +1274,22 @@ function M._setup()
       end
     end,
   })
-  -- `neovim-gpui a.rs b.rs` opens a tab for each file.
+  -- `neovim-gpui a.rs b.rs` opens a tab for each file, in the window that
+  -- shows the first of them. Not after `-S`: the session's arglist belongs
+  -- to no split in particular.
   on("VimEnter", function()
     local win = api.nvim_get_current_win()
     if not is_split(win) then
       return
     end
     add_current(win)
+    local args = vim.fn.argv()
+    local shown = api.nvim_win_get_buf(win)
+    if vim.v.this_session ~= "" or not vim.tbl_contains(args, vim.fn.bufname(shown)) then
+      return
+    end
     local l = M.list(win)
-    for _, arg in ipairs(vim.fn.argv()) do
+    for _, arg in ipairs(args) do
       local b = vim.fn.bufnr(arg)
       if b > 0 and eligible(b, win) and not index_of(l, b) then
         l[#l + 1] = b
@@ -1183,6 +1298,7 @@ function M._setup()
     set_list(win, l)
     schedule_sync()
   end)
+  on("SessionWritePost", write_session)
   on("OptionSet", function(args)
     if vim.tbl_contains({ "buftype", "busy", "winfixwidth", "winfixheight" }, args.match) then
       schedule_sync()
