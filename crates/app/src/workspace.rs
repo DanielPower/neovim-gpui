@@ -37,10 +37,8 @@ fn title_height(metrics: &crate::theme::UiMetrics) -> Pixels {
 }
 
 fn status_height(editor: &Editor) -> Pixels {
-    editor
-        .ui_metrics()
-        .status
-        .max(editor.cell_height() + px(4.))
+    let fonts = editor.fonts();
+    fonts.ui_metrics.status.max(fonts.cell_height + px(4.))
 }
 /// The width of the grab area of a dock's edge.
 const SPLITTER: Pixels = px(5.);
@@ -193,14 +191,15 @@ impl Workspace {
             cx.observe_in(&editor, window, |this, editor, window, cx| {
                 let e = editor.read(cx);
                 let chrome = Chrome::from_ui(e.ui());
+                let fonts = e.fonts();
                 let appearance = crate::host::Appearance {
                     chrome,
-                    font: e.ui_font(),
-                    mono: e.mono_font(),
-                    mono_size: e.mono_font_size(),
-                    icon_family: e.icon_family(),
-                    ui: e.ui_metrics(),
-                    line_height: e.cell_height(),
+                    font: fonts.ui.clone(),
+                    mono: fonts.mono.clone(),
+                    mono_size: fonts.mono_size,
+                    icon_family: fonts.icon_family.clone(),
+                    ui: fonts.ui_metrics,
+                    line_height: fonts.cell_height,
                 };
                 // Neovim wants an answer (a plugin's vim.ui.input(), a
                 // confirm(), "Press any key"): typing goes to it, even if a
@@ -878,15 +877,16 @@ impl Workspace {
     /// The title bar's height (it always shows: it has the window's
     /// controls).
     fn title_height(&self, cx: &App) -> Pixels {
-        title_height(&self.editor.read(cx).ui_metrics())
+        title_height(&self.editor.read(cx).fonts().ui_metrics)
     }
 
     /// The smallest the editor gets beside the docks.
     fn editor_min(&self, cx: &App) -> (Pixels, Pixels) {
         let e = self.editor.read(cx);
+        let fonts = e.fonts();
         (
-            e.cell_width() * MIN_EDITOR_COLUMNS,
-            e.strips().height + e.cell_height() * MIN_EDITOR_ROWS,
+            fonts.cell_width * MIN_EDITOR_COLUMNS,
+            e.strips().height + fonts.cell_height * MIN_EDITOR_ROWS,
         )
     }
 
@@ -1094,8 +1094,8 @@ impl Workspace {
         panel_mode: Option<status::ModeKind>,
     ) -> Option<AnyElement> {
         let ui = editor.ui();
-        let mono = editor.mono_font();
-        let metrics = editor.ui_metrics();
+        let mono = editor.fonts().mono.clone();
+        let metrics = editor.fonts().ui_metrics;
         let menu = host
             .status
             .get(id)
@@ -1293,7 +1293,7 @@ impl Workspace {
     /// Buttons that show and hide the left, bottom and right docks: only
     /// the docks the layout puts widgets in.
     fn dock_toggles(&self, editor: &Editor, host: &Host, chrome: Chrome) -> Option<AnyElement> {
-        let metrics = editor.ui_metrics();
+        let metrics = editor.fonts().ui_metrics;
         let button = |side: Side, icon: &'static str, label: &'static str| {
             let on = host.layout.visible(side);
             let host_entity = self.host.clone();
@@ -1357,7 +1357,7 @@ impl Workspace {
         if !shows_tabpages(editor.buffer_tabs(), tabline.tabs.len()) {
             return None;
         }
-        let metrics = editor.ui_metrics();
+        let metrics = editor.fonts().ui_metrics;
         // A tab page's own label (a worktree's branch, say) wins over the
         // name the buffer tabs give it (the title of the file it shows),
         // which wins over the name of its current buffer (a tab page the
@@ -1453,7 +1453,7 @@ impl Workspace {
         cx: &App,
     ) -> AnyElement {
         let host = self.host.read(cx);
-        let metrics = editor.ui_metrics();
+        let metrics = editor.fonts().ui_metrics;
         let top = bar == Bar::Top;
         let panel_mode = self.panel_mode(window, cx);
         let [left_zone, center_zone, right_zone] = Align::of(bar);
@@ -1597,7 +1597,7 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (font, font_size) = {
             let editor = self.editor.read(cx);
-            (editor.ui_font(), editor.ui_metrics().text)
+            (editor.fonts().ui.clone(), editor.fonts().ui_metrics.text)
         };
         crate::elements::set_tooltip_font(window, font.clone(), font_size, cx);
         let tab_menu = self.tab_menu_element(window, cx);
