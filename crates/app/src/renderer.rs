@@ -460,6 +460,25 @@ enum Item {
     Icon(Bounds<Pixels>, &'static str, Hsla),
 }
 
+impl Item {
+    /// Text and the lines under and through it, drawn over the
+    /// backgrounds they sit on.
+    fn is_text_layer(&self) -> bool {
+        match self {
+            Item::Text(..) | Item::CellText(..) | Item::Underline(..) | Item::Strikethrough(..) => {
+                true
+            }
+            Item::Rect(..)
+            | Item::Panel { .. }
+            | Item::Rounded(..)
+            | Item::Pill(..)
+            | Item::Clip(..)
+            | Item::Path(..)
+            | Item::Icon(..) => false,
+        }
+    }
+}
+
 /// A path, kept as the steps that build it so a frame can be painted
 /// again (a [`PathBuilder`] is used up by building it).
 #[derive(Clone, Debug)]
@@ -571,17 +590,7 @@ impl Frame {
                 // strips; they still work.
                 Item::Rect(_, c) if c.a < 0.5 => continue,
                 // Text alone (an emoji cluster's), clipped only at its sides.
-                Item::Clip(_, items)
-                    if items.iter().all(|i| {
-                        matches!(
-                            i,
-                            Item::Text(..)
-                                | Item::CellText(..)
-                                | Item::Underline(..)
-                                | Item::Strikethrough(..)
-                        )
-                    }) =>
-                {
+                Item::Clip(_, items) if items.iter().all(Item::is_text_layer) => {
                     continue;
                 }
                 Item::Rect(b, _)
@@ -591,11 +600,11 @@ impl Frame {
                 | Item::Icon(b, _, _) => *b,
                 Item::Panel { bounds, .. } => *bounds,
                 // Inside the backgrounds above.
-                Item::Text(..)
-                | Item::CellText(..)
-                | Item::Underline(..)
-                | Item::Strikethrough(..)
-                | Item::Path(..) => continue,
+                Item::Path(..) => continue,
+                item => {
+                    debug_assert!(item.is_text_layer());
+                    continue;
+                }
             };
             for strip in strips {
                 let cover = bounds.intersect(strip);
@@ -1690,6 +1699,9 @@ fn decorations(
     });
     let strikethrough = a.strikethrough.then(|| {
         let padding_top = (height - ascent - descent) / 2.;
+        // GPUI's `paint_line` (gpui/src/text_system/line.rs) puts its
+        // strikethrough here; it has no exported helper as it does for the
+        // underline, so check this when GPUI is bumped.
         let y = (ascent * 0.5 + padding_top + ascent) * 0.5;
         let style = StrikethroughStyle {
             thickness: px(1.0),
