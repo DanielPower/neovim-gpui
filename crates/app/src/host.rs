@@ -118,6 +118,9 @@ pub struct Host {
     /// Every key mapped to them, which a panel runs, in the notation
     /// `input::key_notation` gives: see `Op::Shortcuts`.
     pub mapped_keys: Vec<String>,
+    /// Every Ctrl or Alt chord with a Normal-mode mapping, as
+    /// `input::key_notation` gives: see `Op::Shortcuts`.
+    pub mapped_chords: HashSet<String>,
     /// 'timeoutlen', or `None` with 'notimeout': see `Op::Shortcuts`.
     pub timeoutlen: Option<u64>,
     editor: WeakEntity<Editor>,
@@ -171,6 +174,7 @@ impl Host {
             menu_reply: None,
             shortcuts: HashMap::new(),
             mapped_keys: Vec::new(),
+            mapped_chords: HashSet::new(),
             timeoutlen: Some(1000),
             notices: Vec::new(),
             notice_seq: 0,
@@ -392,10 +396,15 @@ impl Host {
                 Op::Shortcuts {
                     keys,
                     mapped,
+                    chords,
                     timeoutlen,
                 } => {
                     self.shortcuts = keys;
                     self.mapped_keys = mapped
+                        .iter()
+                        .map(|k| crate::input::key_notation(k))
+                        .collect();
+                    self.mapped_chords = chords
                         .iter()
                         .map(|k| crate::input::key_notation(k))
                         .collect();

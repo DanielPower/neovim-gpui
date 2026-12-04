@@ -1473,6 +1473,9 @@ vim.api.nvim_create_autocmd("WinEnter", {
 --- The GUI maps <C-w>h/j/k/l (and <C-w><C-h>, <C-w><Left>, ...) to this
 --- unless you've mapped them; call it from your own mappings
 --- (`<C-h>` = `function() gui.wincmd("h") end`) to keep the docks in reach.
+--- With a panel's keyboard (a panel runs a Ctrl or Alt chord you mapped
+--- that it doesn't use itself), it moves from that panel, as the panel's
+--- own <C-w> does (#375).
 --- From Visual mode, going into a dock keeps the selection (as a click
 --- does, so the agent panel still has it); anything else ends Visual mode
 --- first, as Neovim's own v_CTRL-W does.
@@ -1489,6 +1492,13 @@ function M.wincmd(dir)
     end_visual()
     M._send({ op = "wincmd", dir = dir, widget = owner.id })
     return
+  end
+  -- A panel has the keyboard: the move is from its dock, as its own <C-w>.
+  for id, w in pairs(widgets) do
+    if w.focused and w.visible then
+      M._send({ op = "wincmd", dir = dir, widget = id })
+      return
+    end
   end
   if count == 1 and is_normal_win(win)
     and vim.fn.winnr(dir) == vim.fn.winnr() then
@@ -1587,6 +1597,8 @@ end
 -- and tabs: normal-mode mappings to <Plug>(gpui-toggle-left),
 -- <Plug>(gpui-focus-{widget}) and so on, or to the same :Gpui commands.
 local shortcuts_pending = false
+-- The last shortcuts op sent.
+local last_shortcuts
 
 local function shortcut_action(rhs)
   if type(rhs) ~= "string" then
@@ -1603,13 +1615,26 @@ local function shortcut_action(rhs)
   return verb and (verb .. "-" .. arg) or nil
 end
 
+-- Whether `lhs` (as keytrans() writes it) is one Ctrl or Alt chord:
+-- `<C-H>`, `<M-x>`, `<C-S-Tab>`, not `<D-b>` or `<C-x><C-r>`.
+local function is_chord(lhs)
+  local mods = lhs:match("^<(%a%-[%a%-]*).+>$")
+  return mods ~= nil and lhs:find("><", 1, true) == nil
+    and (mods:find("[CcMmAa]%-") ~= nil)
+end
+
 local function send_shortcuts()
   shortcuts_pending = false
-  local keys, ours, mapped = {}, {}, {}
+  local keys, ours, mapped, chords = {}, {}, {}, {}
   for _, m in ipairs(vim.api.nvim_get_keymap("n")) do
+    local lhs = m.lhsraw and vim.fn.keytrans(m.lhsraw) or m.lhs
+    -- Any Normal-mode mapping of a Ctrl or Alt chord, which a panel runs
+    -- when it doesn't use the chord itself (#375).
+    if is_chord(lhs) then
+      table.insert(chords, lhs)
+    end
     local action = shortcut_action(m.rhs)
     if action then
-      local lhs = m.lhsraw and vim.fn.keytrans(m.lhsraw) or m.lhs
       -- Every key for the app's keys, which a panel runs (#369); `keys`
       -- has one per action, for the tooltips.
       table.insert(mapped, lhs)
@@ -1623,13 +1648,20 @@ local function send_shortcuts()
       end
     end
   end
-  M._send({
+  local op = {
     op = "shortcuts",
     keys = next(keys) and keys or vim.empty_dict(),
     mapped = mapped,
+    chords = chords,
     -- How long a panel waits for the rest of a key like <Leader>e.
     timeoutlen = vim.o.timeout and vim.o.timeoutlen or nil,
-  })
+  }
+  -- A panel getting the keyboard looks again: send only what changed.
+  if vim.deep_equal(op, last_shortcuts) then
+    return
+  end
+  last_shortcuts = op
+  M._send(op)
 end
 
 --- Mappings may have changed: tell the GUI the docks' and widgets' keys
@@ -3098,6 +3130,11 @@ function M._focused(widget_id, focused)
     return
   end
   w.focused = focused
+  if focused then
+    -- Mappings made since the last look (a plugin loaded late) run from
+    -- the panel too.
+    M._shortcuts_changed()
+  end
   local fn = focused and w.on_focus or w.on_blur
   if fn then
     xpcall(fn, function(e)
@@ -3721,6 +3758,9 @@ function M._setup(channel, method, opts)
   chan, ui_method = channel, method
   transport = opts and opts.transport
   detached = false
+  -- A new window has none of the shortcuts the last one was sent.
+  last_shortcuts = nil
+  M._shortcuts_changed()
   if next(widgets) or next(status_items) or next(models) or next(notices) or current.op then
     resend()
   end

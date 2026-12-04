@@ -1971,6 +1971,12 @@ impl DockView {
             cx.propagate();
             return;
         }
+        // A Ctrl or Alt chord the panel doesn't use, with a Normal-mode
+        // mapping (`<C-h>` to `gui.wincmd("h")`): it runs as in the editor
+        // (#375).
+        if self.mapped_chord(lhs, cx) {
+            return;
+        }
         match stop {
             Stop::Rows => self.list_key(lhs, pending, cx),
             // Elsewhere, the scrolling keys still scroll what the widget
@@ -2390,21 +2396,21 @@ impl DockView {
         let offset = handle.offset();
         let max = handle.max_offset().y;
         let pending_g = pending == Pending::G;
-        let y = match lhs {
-            "j" | "<Down>" | "<C-e>" => offset.y - line,
-            "k" | "<Up>" | "<C-y>" => offset.y + line,
-            "<C-d>" => offset.y - page / 2.,
-            "<C-u>" => offset.y + page / 2.,
-            "<C-f>" | "<PageDown>" | "<Space>" => offset.y - page + line,
-            "<C-b>" | "<PageUp>" => offset.y + page - line,
-            "G" | "<End>" => -max,
-            "<Home>" => px(0.),
-            "g" if pending_g => px(0.),
-            "g" => {
+        let y = match scroll_key(lhs) {
+            Some(Scroll::LineDown) => offset.y - line,
+            Some(Scroll::LineUp) => offset.y + line,
+            Some(Scroll::HalfDown) => offset.y - page / 2.,
+            Some(Scroll::HalfUp) => offset.y + page / 2.,
+            Some(Scroll::PageDown) => offset.y - page + line,
+            Some(Scroll::PageUp) => offset.y + page - line,
+            Some(Scroll::End) => -max,
+            Some(Scroll::Top) => px(0.),
+            None if lhs == "g" && pending_g => px(0.),
+            None if lhs == "g" => {
                 self.pending = Pending::G;
                 return;
             }
-            _ => return,
+            None => return,
         };
         let y = y.min(px(0.)).max(-max);
         if y != offset.y {
@@ -2471,19 +2477,19 @@ impl DockView {
         };
         let rows = m.visible_rows();
         let pending_g = pending == Pending::G;
-        let target = match lhs {
-            "j" | "<Down>" | "<C-n>" => Some(current.map_or(0, |c| (c + 1).min(last))),
-            "k" | "<Up>" | "<C-p>" => Some(current.map_or(0, |c| c.saturating_sub(1))),
-            "<C-d>" | "<PageDown>" => Some(current.map_or(0, |c| (c + page).min(last))),
-            "<C-u>" | "<PageUp>" => Some(current.map_or(0, |c| c.saturating_sub(page))),
-            "G" | "<End>" => Some(last),
-            "<Home>" => Some(0),
-            "g" if pending_g => Some(0),
-            "g" => {
+        let target = match row_move(lhs) {
+            Some(RowMove::Down) => Some(current.map_or(0, |c| (c + 1).min(last))),
+            Some(RowMove::Up) => Some(current.map_or(0, |c| c.saturating_sub(1))),
+            Some(RowMove::PageDown) => Some(current.map_or(0, |c| (c + page).min(last))),
+            Some(RowMove::PageUp) => Some(current.map_or(0, |c| c.saturating_sub(page))),
+            Some(RowMove::Last) => Some(last),
+            Some(RowMove::First) => Some(0),
+            None if lhs == "g" && pending_g => Some(0),
+            None if lhs == "g" => {
                 self.pending = Pending::G;
                 None
             }
-            _ => None,
+            None => None,
         };
         let host_entity = self.host.clone();
         if let Some(ix) = target {
@@ -2658,6 +2664,66 @@ impl DockView {
             keyboard: MenuState::new(selected),
         });
     }
+}
+
+/// How far a key moves a list's selection ([`DockView::list_key`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum RowMove {
+    Down,
+    Up,
+    PageDown,
+    PageUp,
+    Last,
+    First,
+}
+
+/// The selection move a key makes on a list's rows (`gg` aside, which
+/// takes two keys).
+fn row_move(lhs: &str) -> Option<RowMove> {
+    Some(match lhs {
+        "j" | "<Down>" | "<C-n>" => RowMove::Down,
+        "k" | "<Up>" | "<C-p>" => RowMove::Up,
+        "<C-d>" | "<PageDown>" => RowMove::PageDown,
+        "<C-u>" | "<PageUp>" => RowMove::PageUp,
+        "G" | "<End>" => RowMove::Last,
+        "<Home>" => RowMove::First,
+        _ => return None,
+    })
+}
+
+/// How far a key scrolls what a widget shows ([`DockView::md_key`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Scroll {
+    LineDown,
+    LineUp,
+    HalfDown,
+    HalfUp,
+    PageDown,
+    PageUp,
+    End,
+    Top,
+}
+
+/// The scroll a key makes in what a widget shows (`gg` aside).
+fn scroll_key(lhs: &str) -> Option<Scroll> {
+    Some(match lhs {
+        "j" | "<Down>" | "<C-e>" => Scroll::LineDown,
+        "k" | "<Up>" | "<C-y>" => Scroll::LineUp,
+        "<C-d>" => Scroll::HalfDown,
+        "<C-u>" => Scroll::HalfUp,
+        "<C-f>" | "<PageDown>" | "<Space>" => Scroll::PageDown,
+        "<C-b>" | "<PageUp>" => Scroll::PageUp,
+        "G" | "<End>" => Scroll::End,
+        "<Home>" => Scroll::Top,
+        _ => return None,
+    })
+}
+
+/// Whether a list's or the scrolling text's keys use `lhs`, wherever the
+/// keyboard is in the panel: the user's mappings of such a chord don't run
+/// from it ([`DockView::mapped_chord`]).
+fn list_or_scroll_key(lhs: &str) -> bool {
+    row_move(lhs).is_some() || scroll_key(lhs).is_some()
 }
 
 /// Whether a list's row action is shown for an item: the item names the

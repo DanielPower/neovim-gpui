@@ -110,6 +110,28 @@ as shapes, so borders and statuslines join up even with `'linespace'`.
   Ctrl+W to the shell, and Ctrl+W followed by any other key sends both. If
   you map `<C-h>` and friends to `<C-w>h`, use
   `require("neovim_gpui").wincmd("h")` instead to keep the docks in reach.
+  They then work from a panel too, leaving it as its own Ctrl+W h/j/k/l
+  does:
+
+  ```lua
+  for _, dir in ipairs({ "h", "j", "k", "l" }) do
+    vim.keymap.set("n", "<C-" .. dir .. ">", function()
+      if vim.g.neovim_gpui_running then
+        require("neovim_gpui").wincmd(dir)
+      else
+        vim.cmd.wincmd(dir)
+      end
+    end)
+  end
+  ```
+
+- In a panel's Normal mode, a Ctrl or Alt chord you've mapped in Normal
+  mode runs your mapping, as in the editor, unless the panel uses the chord
+  itself: its own keys and its buttons', Ctrl+[ (Esc), Ctrl+W,
+  Ctrl+Tab/Ctrl+Shift+Tab, Ctrl+PageUp/PageDown, and the list and
+  scrolling keys Ctrl+N, Ctrl+P, Ctrl+D, Ctrl+U, Ctrl+F, Ctrl+B, Ctrl+E and
+  Ctrl+Y. A chord you haven't mapped does nothing there. (Ctrl+O is Insert
+  mode's, so it isn't one of them.)
 - A panel is in Normal or Insert mode, as a Neovim window is, and the
   status bar's mode item (or the message line, without one) shows the mode
   of the panel with the keyboard. A panel's keys work in Normal mode. In

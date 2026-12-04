@@ -1106,8 +1106,7 @@ impl DockView {
             }
             ShortcutMatch::Whole if keys.len() > 1 => {
                 let lhs = keys.concat();
-                self.host
-                    .update(cx, |h, cx| h.call("_shortcut", vec![lhs.into()], cx));
+                self.run_shortcut(lhs, cx);
                 return;
             }
             _ => {}
@@ -1146,8 +1145,7 @@ impl DockView {
         match whole {
             Some(_) => {
                 let lhs = keys.concat();
-                self.host
-                    .update(cx, |h, cx| h.call("_shortcut", vec![lhs.into()], cx));
+                self.run_shortcut(lhs, cx);
             }
             None => self.press(&keys[0], k_first, window, cx),
         }
@@ -1188,8 +1186,30 @@ impl DockView {
             return false;
         }
         let lhs = lhs.to_string();
+        self.run_shortcut(lhs, cx);
+        true
+    }
+
+    /// Run the user's mapping of `lhs` in Neovim (`_shortcut`), as from the
+    /// editor.
+    fn run_shortcut(&mut self, lhs: String, cx: &mut Context<Self>) {
         self.host
             .update(cx, |h, cx| h.call("_shortcut", vec![lhs.into()], cx));
+    }
+
+    /// A Ctrl or Alt chord the user mapped in Normal mode, which the panel
+    /// doesn't use itself (its list and scrolling keys,
+    /// [`super::list_or_scroll_key`]; the keys before it in
+    /// [`DockView::press`] have had their turn): it
+    /// runs in Neovim, as from the editor, so the user's `<C-h>` to
+    /// `gui.wincmd("h")` leaves the panel (#375). Returns whether `lhs` is
+    /// one.
+    pub(super) fn mapped_chord(&mut self, lhs: &str, cx: &mut Context<Self>) -> bool {
+        let lhs = key_notation(lhs);
+        if super::list_or_scroll_key(&lhs) || !self.host.read(cx).mapped_chords.contains(&lhs) {
+            return false;
+        }
+        self.run_shortcut(lhs, cx);
         true
     }
 }

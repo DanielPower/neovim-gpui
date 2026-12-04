@@ -520,6 +520,7 @@ fn ctrl_w_reaches_the_docks_and_shortcuts_are_reported() {
         keys,
         mapped,
         timeoutlen,
+        ..
     }) = ops
         .iter()
         .rev()
@@ -589,6 +590,77 @@ fn ctrl_w_reaches_the_docks_and_shortcuts_are_reported() {
         }]
     );
     assert_eq!(gui.lua("return vim.fn.mode()"), Value::from("V"));
+}
+
+/// Every Normal-mode mapping of one Ctrl or Alt chord is reported, of any
+/// kind, for a panel to run (#375); and gui.wincmd() with a panel's
+/// keyboard moves from that panel, as its own Ctrl+W does, not through the
+/// editor's windows.
+#[test]
+fn chord_mappings_are_reported_and_wincmd_moves_from_a_focused_panel() {
+    let Some(gui) = start() else { return };
+    gui.lua(
+        r#"local gui = require("neovim_gpui")
+        gui.widget({ id = "files", title = "Files" })
+        gui.layout({ left = { "files" } })
+        local function nav() gui.wincmd("l") end
+        vim.keymap.set("n", "<C-l>", nav)
+        vim.keymap.set("n", "<M-x>", "<Cmd>echo<CR>")
+        vim.keymap.set("n", "<C-S-Tab>", nav)
+        vim.keymap.set("n", "<D-y>", nav)
+        vim.keymap.set("n", "<C-x><C-y>", nav)
+        vim.keymap.set("n", "<Space>y", nav)
+        vim.keymap.set("i", "<C-y>", nav)
+        vim.cmd("vsplit")
+        gui._shortcuts_changed()"#,
+    );
+    let ops = gui
+        .ops_until(|ops| {
+            ops.iter().any(
+                |op| matches!(op, Op::Shortcuts { chords, .. } if chords.iter().any(|c| c == "<M-x>")),
+            )
+        })
+        .concat();
+    let Some(Op::Shortcuts { chords, .. }) = ops
+        .iter()
+        .rev()
+        .find(|op| matches!(op, Op::Shortcuts { .. }))
+    else {
+        unreachable!()
+    };
+    for key in ["<C-L>", "<M-x>", "<C-S-Tab>"] {
+        assert!(chords.iter().any(|k| k == key), "{key} in {chords:?}");
+    }
+    for key in ["<D-y>", "<C-X><C-Y>", "<Space>y", "<C-Y>"] {
+        assert!(!chords.iter().any(|k| k == key), "{key} not in {chords:?}");
+    }
+
+    let wincmd = |keys: &str| {
+        block_on(gui.nvim.input(keys)).expect("input");
+        gui.ops_for(300)
+            .into_iter()
+            .filter(|op| matches!(op, Op::Wincmd { .. }))
+            .collect::<Vec<_>>()
+    };
+    // In the left window of two, from the editor: Neovim's move.
+    gui.lua("vim.cmd.wincmd('h')");
+    assert_eq!(wincmd("<C-l>"), []);
+    assert_eq!(gui.lua("return vim.fn.winnr()"), Value::from(2));
+    // The panel has the keyboard: from its dock.
+    gui.lua("vim.cmd.wincmd('h'); require('neovim_gpui')._visible('files', true)");
+    gui.lua("require('neovim_gpui')._focused('files', true)");
+    assert_eq!(
+        wincmd("<C-l>"),
+        [Op::Wincmd {
+            dir: "l".into(),
+            widget: Some("files".into())
+        }]
+    );
+    assert_eq!(gui.lua("return vim.fn.winnr()"), Value::from(1));
+    // Back in the editor: Neovim's again.
+    gui.lua("require('neovim_gpui')._focused('files', false)");
+    assert_eq!(wincmd("<C-l>"), []);
+    assert_eq!(gui.lua("return vim.fn.winnr()"), Value::from(2));
 }
 
 /// The bundled plugins load with no install: the GUI points `require` at them.
