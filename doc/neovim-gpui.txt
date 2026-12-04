@@ -55,7 +55,9 @@ Set `vim.g.neovim_gpui` to a table; it's read after startup.
                            'winblend' above 0)
   default_mappings  true   the usual GUI shortcuts, for keys you haven't
                            mapped
-  ui_font           Inter  the proportional font for the chrome
+  ui_font           "Neovim GPUI Sans"  the proportional font for the
+                           chrome: the bundled Inter, which "Inter" also
+                           names
   ui_font_size      13     in pixels
   lsp_progress      true   language servers' progress in the status bar
   density           "comfortable"  or "compact"

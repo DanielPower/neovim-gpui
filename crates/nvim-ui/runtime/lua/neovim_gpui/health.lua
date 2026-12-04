@@ -91,6 +91,25 @@ local function check_layout()
   elseif #info.listed > 0 then
     health.ok("Every widget the layout lists is there: " .. table.concat(info.listed, ", "))
   end
+  -- Status and title bar items: a near miss is a mistake (#305); any other
+  -- unknown id may be an item a plugin makes later.
+  local typos, waiting = {}, {}
+  for _, u in ipairs(info.unknown_items) do
+    if u.near then
+      typos[#typos + 1] = ("%s (did you mean %s?)"):format(u.id, u.near)
+    else
+      waiting[#waiting + 1] = u.id
+    end
+  end
+  if #typos > 0 then
+    health.warn("No such status items, which take no room: " .. table.concat(typos, ", ") .. ".",
+      { "The built-in items are " .. table.concat(require("neovim_gpui.options").BUILTIN_ITEMS, ", ")
+        .. "; a bundled plugin's is named after it (see :help neovim-gpui-plugins.txt)." })
+  end
+  if #waiting > 0 then
+    health.info("Waiting for these status items the bars list (fine if a plugin makes them later): "
+      .. table.concat(waiting, ", ") .. ".")
+  end
 end
 
 -- With buffer tabs on, the app takes Neovim's tabline, so the `tabpages`

@@ -198,8 +198,14 @@ impl UiSettings {
         UiMetrics::new(size, self.compact)
     }
 
+    /// The family to ask for. "Inter", which the docs called the bundled
+    /// font, names it too, so it needn't be installed (#304).
     pub fn family(&self) -> String {
-        self.font.clone().unwrap_or_else(|| UI_FAMILY.to_string())
+        match self.font.as_deref() {
+            None => UI_FAMILY.to_string(),
+            Some(f) if f.eq_ignore_ascii_case("Inter") => UI_FAMILY.to_string(),
+            Some(f) => f.to_string(),
+        }
     }
 }
 
@@ -690,15 +696,24 @@ mod tests {
     #[test]
     fn settings_from_config() {
         let v = rmpv::Value::Map(vec![
-            ("ui_font".into(), "Inter".into()),
+            ("ui_font".into(), "IBM Plex Sans".into()),
             ("ui_font_size".into(), 14.into()),
             ("density".into(), "compact".into()),
         ]);
         let s = UiSettings::from_config(&v);
-        assert_eq!(s.family(), "Inter");
+        assert_eq!(s.family(), "IBM Plex Sans");
         let m = s.metrics(2);
         assert_eq!(m.text, px(16.));
         assert!(m.compact);
         assert_eq!(UiSettings::default().family(), UI_FAMILY);
+    }
+
+    /// "Inter" is the bundled font, installed or not (#304).
+    #[test]
+    fn inter_names_the_bundled_ui_font() {
+        for name in ["Inter", "inter", UI_FAMILY] {
+            let v = rmpv::Value::Map(vec![("ui_font".into(), name.into())]);
+            assert_eq!(UiSettings::from_config(&v).family(), UI_FAMILY, "{name}");
+        }
     }
 }

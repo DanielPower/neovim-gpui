@@ -69,8 +69,11 @@ string`), and so does a key in a table of named fields one level down
 (`sources.gti`); lists and empty tables take anything. `extra` names the
 options with no default (`nil` isn't a key), or changes what one takes:
 `true` for anything, a type name, or a list of them that may have `values`
-(`{ "string", values = { "top", "cursor" } }`) or `fields`. It returns the
-problems, and never throws.
+(`{ "string", values = { "top", "cursor" } }`, or not only strings:
+`{ "string", "boolean", values = { "auto", true, false } }`) or `fields`.
+With `strings = true` any string is allowed besides the `values`
+(`{ "string", "boolean", values = { false }, strings = true }` is a key or
+`false`). It returns the problems, and never throws.
 
 When you rename an option, pass `renamed`, a table of old names to new ones,
 so your users' configs keep working. An old name warns once

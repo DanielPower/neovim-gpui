@@ -188,6 +188,22 @@ table.sort(panels)
 local bundled = vim.deepcopy(options.BUNDLED_WIDGETS)
 table.sort(bundled)
 eq(bundled, panels, "BUNDLED_WIDGETS is the README's panels")
+-- The Status items column, and docs/layout.md's built-in items (#305).
+local items = {}
+for cell in readme:gmatch("\n| %[[^%]]+%]%([^)]*%) | `gpui%.[%w_]+` |[^|]*|([^|]*)|") do
+  local id = cell:match("`([^`]+)`")
+  if id then items[#items + 1] = id end
+end
+table.sort(items)
+eq(options.BUNDLED_ITEMS, items, "BUNDLED_ITEMS is the README's status items, sorted")
+local builtin = {}
+local in_builtin = false
+for line in io.lines(root .. "/docs/layout.md") do
+  if line:match("^## ") then in_builtin = line == "## Built-in items" end
+  local id = in_builtin and line:match("^| `([%w_-]+)` |")
+  if id then builtin[#builtin + 1] = id end
+end
+eq(options.BUILTIN_ITEMS, builtin, "BUILTIN_ITEMS is docs/layout.md's built-in items")
 -- :Gpui focus names the module to set up for each of them.
 for _, id in ipairs(options.BUNDLED_WIDGETS) do
   local module = options.bundled_module(id)
@@ -223,6 +239,15 @@ require("gpui.file_tree").setup({ show_hiden = true })
 eq(take(), { "gpui.file_tree.setup: show_hiden: unknown option (did you mean show_hidden?)" })
 require("gpui.terminal").setup({ startinsert = true })
 eq(take(), { "gpui.terminal.setup: startinsert: unknown option (did you mean start_insert?)" })
+-- A key or false; "auto", true or false (#308). Neither throws.
+require("gpui.terminal").setup({ toggle_key = true, vertical_tabs = "always" })
+eq(take(), {
+  "gpui.terminal.setup: toggle_key: expected string|false, got true",
+  'gpui.terminal.setup: vertical_tabs: expected "auto"|true|false, got "always"',
+})
+require("gpui.terminal").setup({ toggle_key = false, vertical_tabs = true })
+require("gpui.terminal").setup({ toggle_key = "<C-t>", vertical_tabs = "auto" })
+eq(take(), {})
 require("gpui.problems").setup({ severity = "warning" })
 eq(take(), { 'gpui.problems.setup: severity: expected "all"|"error"|"warn"|"info", got "warning"' })
 
