@@ -208,26 +208,27 @@ so a config that checks it sets up no layout or panels. Check again when a
 UI attaches:
 
 ```lua
+local set_up = false
 local function gui_setup()
-  require("gpui.file_tree").setup()
-  require("neovim_gpui").layout("me.layout")
+  if not set_up then -- plugins once
+    set_up = true
+    require("gpui.file_tree").setup()
+  end
+  require("neovim_gpui").layout("me.layout") -- the layout on every attach
 end
 if vim.g.neovim_gpui_running then
   gui_setup()
 else
   vim.api.nvim_create_autocmd("UIEnter", {
     callback = function()
-      if vim.g.neovim_gpui_running then
-        gui_setup()
-        return true -- once
-      end
+      if vim.g.neovim_gpui_running then gui_setup() end
     end,
   })
 end
 ```
 
-This sets them up on the first `:connect` only: connecting again after the
-window detaches brings back no panels.
+`:connect` takes the path of a Unix socket (`nvim --listen /tmp/nvim.sock`),
+not a `host:port`.
 
 ## Statuslines
 
