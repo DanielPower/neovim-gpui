@@ -270,6 +270,10 @@ fn grid_area(viewport: gpui::Size<Pixels>, reserved: gpui::Size<Pixels>) -> gpui
 pub struct Editor {
     /// When messages go away, and where they were drawn.
     messages: Messages,
+    /// Which of the mode, pending keys and search count the layout has no
+    /// status item for (set by the workspace as it lays out its bars):
+    /// those show at the bottom of the editor.
+    unlisted: Rc<Cell<crate::status::Unlisted>>,
     /// The toasts' layouts, kept from frame to frame.
     message_rows: MessageRows,
     /// The attached Neovim's state, which starts over with each Neovim
@@ -511,6 +515,7 @@ impl Editor {
             _animation_task: None,
             bounds: Rc::new(Cell::new(None)),
             messages: Messages::default(),
+            unlisted: Rc::default(),
             message_rows: MessageRows::default(),
             initial_area: viewport,
             reserved,
@@ -1598,6 +1603,7 @@ impl Editor {
             messages_inset: px(0.),
             cmdline_below: false,
             message_rows: Default::default(),
+            message_line: Default::default(),
         };
         let frame = build_grid_frame(&self.session.ui, &self.metrics, grid, &layout, window)?;
         Some((grid, frame))
@@ -1607,6 +1613,12 @@ impl Editor {
     /// the workspace to set as it lays them out: messages stack above it.
     pub fn messages_inset(&self) -> Rc<Cell<Pixels>> {
         self.messages.inset()
+    }
+
+    /// Which message line pieces the layout has no item for, shared with
+    /// the workspace, which sets it from the layout.
+    pub fn unlisted(&self) -> Rc<Cell<crate::status::Unlisted>> {
+        self.unlisted.clone()
     }
 
     /// The external window's grid, if Neovim has drawn it.
@@ -2238,6 +2250,7 @@ impl Render for Editor {
             messages_inset: self.messages.inset().get(),
             cmdline_below: self.cmdline_below,
             message_rows: self.message_rows.clone(),
+            message_line: crate::status::message_line(&self.session.ui, self.unlisted.get()),
         };
         hover_metrics(
             &self.session.ui,

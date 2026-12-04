@@ -504,6 +504,17 @@ the frame (`renderer/floats.rs`):
   Progress messages (`nvim_echo` with `kind = "progress"`, and language
   servers' progress) share one busy item at the right, never a message
   card each: the newest task, capped at 60 characters, then "(+N)".
+- **Message line:** what Neovim says on its message line (the mode,
+  "recording @q", pending keys, the search count) when the layout lists no
+  `mode`, `showcmd` or `search` item for it: a raised strip, `RADIUS_POPOVER`,
+  `MARGIN` from the bottom left of the editor, one editor row tall plus
+  padding, floating over the windows rather than taking a row from them.
+  The mode is a pill in its colour like the status bar's, recording gets
+  the red dot, the pending keys are mono `panel_fg` and the search count
+  mono `muted`. It never covers the cursor: while the cursor is under it,
+  it moves to the bottom right, and the toasts stack above it. Clicks go
+  through it. With nothing to say (Normal mode, nothing pending) it isn't
+  drawn.
 - **Command palette:** a raised panel at least 560px wide near the top, a
   label chip ("Command", "Search", a short prompt), the typed text in mono
   with a bar cursor in the accent. Its completions sit directly under it,

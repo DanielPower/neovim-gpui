@@ -199,6 +199,8 @@ window stays with the Neovim it had and shows why as an error message.
 The app's status bar can show the mode, pending keys (`'showcmd'`), the
 search count and the ruler, which a statusline plugin repeats. Leave them
 out of your layout, or set `laststatus=0` (or `3` for one global line).
+Left out, the mode, pending keys and search count show at the bottom of
+the editor instead, as Neovim's message line would ([layout.md](layout.md#built-in-items)).
 
 ## Environment
 

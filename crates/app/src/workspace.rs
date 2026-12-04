@@ -1195,13 +1195,7 @@ impl Workspace {
             if label.is_empty() && rest.is_empty() {
                 return None;
             }
-            let bg = match kind {
-                status::ModeKind::Insert => chrome.ok,
-                status::ModeKind::Visual => chrome.warn,
-                status::ModeKind::Replace => chrome.error,
-                status::ModeKind::Command => chrome.info,
-                status::ModeKind::Normal => chrome.accent,
-            };
+            let bg = status::mode_color(kind, &chrome);
             let fg = crate::theme::on_color(bg, chrome);
             let row = div()
                 .flex()
@@ -1615,6 +1609,14 @@ impl Render for Workspace {
             cx,
         );
         let chrome = Chrome::from_ui(editor.ui());
+        // What the bars have no item for shows at the editor's bottom.
+        let listed = |id: &str| {
+            let layout = &self.host.read(cx).layout;
+            Align::ALL
+                .into_iter()
+                .any(|a| layout.status(a).contains(&id))
+        };
+        editor.unlisted().set(status::Unlisted::of(listed));
         let status_bar = self
             .host
             .read(cx)

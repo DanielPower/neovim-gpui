@@ -795,6 +795,11 @@ struct Builder<'a> {
     messages_inset: Pixels,
     /// See [`Layout::message_rows`].
     message_rows: MessageRows,
+    /// See [`Layout::message_line`].
+    message_line: crate::status::MessageLine,
+    /// The room the message line takes at the bottom right, when it moved
+    /// there off the cursor, for the toasts to stack above.
+    message_line_room: Pixels,
 }
 
 /// How the editor is laid out this frame.
@@ -827,6 +832,9 @@ pub struct Layout {
     /// The toasts' and `:messages` layouts from the last frame (kept by the
     /// editor).
     pub message_rows: MessageRows,
+    /// The mode, pending keys and search count the layout has no status
+    /// item for, shown at the bottom left (see [`crate::status::message_line`]).
+    pub message_line: crate::status::MessageLine,
 }
 
 /// Build the frame for the current UI state.
@@ -878,6 +886,8 @@ pub fn build_frame(
         full_width: layout.area.width,
         messages_inset: layout.messages_inset,
         message_rows: layout.message_rows.clone(),
+        message_line: layout.message_line.clone(),
+        message_line_room: px(0.),
     };
     if layout.tabline_height > px(0.) {
         b.tabline(layout.tabline_height, layout.mouse);
@@ -928,6 +938,7 @@ pub fn build_frame(
     b.frame.above = above.unwrap_or(b.frame.items.len());
     // Only what this frame lays out stays cached.
     b.message_rows.begin();
+    b.message_line();
     b.messages();
     let cmdline_anchor = b.cmdline(layout.cmdline_below);
     b.popupmenu(cmdline_anchor);
@@ -998,6 +1009,8 @@ pub fn build_grid_frame(
         full_width: layout.area.width,
         messages_inset: layout.messages_inset,
         message_rows: layout.message_rows.clone(),
+        message_line: layout.message_line.clone(),
+        message_line_room: px(0.),
     };
     let origin = point(px(0.), px(0.));
     b.grid(grid_id, grid, origin);
