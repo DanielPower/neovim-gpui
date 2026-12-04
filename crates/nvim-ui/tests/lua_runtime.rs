@@ -505,6 +505,8 @@ fn ctrl_w_reaches_the_docks_and_shortcuts_are_reported() {
         gui.layout({ left = { "files" } })
         vim.keymap.set("n", "<Leader>e", "<Plug>(gpui-focus-files)")
         vim.keymap.set("n", "<Leader>b", "<Cmd>Gpui toggle bottom<CR>")
+        vim.keymap.set("n", "<Leader>ff", "<Plug>(gpui-focus-files)")
+        vim.keymap.set("n", "<C-n>", "<Plug>(gpui-toggle-bottom)")
         vim.cmd("vsplit")"#,
     );
     let ops = gui
@@ -514,7 +516,11 @@ fn ctrl_w_reaches_the_docks_and_shortcuts_are_reported() {
             )
         })
         .concat();
-    let Some(Op::Shortcuts { keys, timeoutlen }) = ops
+    let Some(Op::Shortcuts {
+        keys,
+        mapped,
+        timeoutlen,
+    }) = ops
         .iter()
         .rev()
         .find(|op| matches!(op, Op::Shortcuts { .. }))
@@ -522,7 +528,11 @@ fn ctrl_w_reaches_the_docks_and_shortcuts_are_reported() {
         unreachable!()
     };
     assert_eq!(keys["focus-files"], "<Space>e");
-    assert_eq!(keys["toggle-bottom"], "<Space>b");
+    assert_eq!(keys["toggle-bottom"], "<C-N>");
+    // Every key for an action, which a panel runs (#369).
+    for key in ["<Space>e", "<Space>ff", "<Space>b", "<C-N>"] {
+        assert!(mapped.iter().any(|k| k == key), "{key} in {mapped:?}");
+    }
     // How long a panel waits for the `e` of <Space>e (#335).
     assert_eq!(*timeoutlen, Some(1000));
     let wincmd = |keys: &str| {
