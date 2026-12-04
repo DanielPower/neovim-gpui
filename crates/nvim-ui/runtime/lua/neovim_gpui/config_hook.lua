@@ -1,4 +1,4 @@
-local chan, method, zoom_method, platform, state_method, view_method, ui_method, runtime, hover_method, shared, plugins_dir, environment, wheel_method = ...
+local chan, method, zoom_method, platform, state_method, view_method, ui_method, runtime, hover_method, shared, plugins_dir, environment, wheel_method, session_method = ...
 vim.g.neovim_gpui_running = 1
 
 -- This runs again on a Neovim it has run on before: `:connect` back to a
@@ -412,6 +412,32 @@ local function on_enter()
   require("neovim_gpui.wheel").setup(chan, wheel_method, group)
   wait_for_extensions(plan.off)
 end
+-- A session loaded while Neovim starts (`-S`, or `source Session.vim` at
+-- VimEnter, as session plugins do) lays its windows out for the size
+-- Neovim started at. If the window's first real size differs, the app
+-- scales them to it once (neovim_gpui.proportions), so tell it. A session
+-- sourced from a VimEnter autocmd that isn't `nested` fires no
+-- SessionLoadPost, but it does set v:this_session, which UIEnter (after
+-- VimEnter, before the first screen) looks at. Nothing is sent without a
+-- session, and a server already running isn't starting.
+if vim.v.vim_did_enter == 0 then
+  local told = false
+  local function tell()
+    if not told then
+      told = true
+      vim.rpcnotify(chan, session_method)
+    end
+  end
+  vim.api.nvim_create_autocmd("SessionLoadPost", { group = group, once = true, callback = tell })
+  vim.api.nvim_create_autocmd("UIEnter", {
+    group = group,
+    once = true,
+    callback = function()
+      if vim.v.this_session ~= "" then tell() end
+    end,
+  })
+end
+
 if vim.v.vim_did_enter == 1 then
   -- A server that was already running (`:connect`): its startup is over.
   vim.schedule(on_enter)

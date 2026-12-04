@@ -1061,6 +1061,7 @@ impl Editor {
             } => self.session.ui.window_view(win, leftcol, max_leftcol),
             GuiNotification::Wheel(maps) => self.session.ui.wheel_maps = maps,
             GuiNotification::Zoom(step) => self.zoom(step, cx),
+            GuiNotification::SessionLoaded => self.sizing.session_loaded(),
         }
         Flow::Continue
     }
@@ -1877,7 +1878,17 @@ impl Editor {
         };
         let size = resize.size;
         cx.spawn(async move |this, cx| {
-            if let Err(err) = nvim.ui_try_resize(size.0, size.1).await {
+            let resized = if resize.keep_proportions {
+                log::debug!(
+                    "resizing to {}x{}, keeping the session's proportions",
+                    size.0,
+                    size.1
+                );
+                nvim.ui_try_resize_keeping_proportions(size.0, size.1).await
+            } else {
+                nvim.ui_try_resize(size.0, size.1).await
+            };
+            if let Err(err) = resized {
                 log::warn!("resize to {}x{} failed: {err}", size.0, size.1);
             }
             this.update(cx, |editor, cx| {

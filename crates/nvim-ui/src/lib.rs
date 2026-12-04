@@ -277,6 +277,10 @@ pub const RUNTIME: &[(&str, &str)] = &[
         "neovim_gpui.options",
         include_str!("../runtime/lua/neovim_gpui/options.lua"),
     ),
+    (
+        "neovim_gpui.proportions",
+        include_str!("../runtime/lua/neovim_gpui/proportions.lua"),
+    ),
 ];
 
 mod bundled {
@@ -425,6 +429,16 @@ pub const HOVER_NOTIFICATION: &str = "neovim_gpui.hover";
 /// Notification with the wheel keys mapped in the current mode, sent
 /// whenever they may have changed. See [`wheel::WheelMaps`].
 pub const WHEEL_NOTIFICATION: &str = "neovim_gpui.wheel";
+
+/// Notification, with no parameters, that a session was loaded while
+/// Neovim was starting: by `-S`, or by the user's config or a session
+/// plugin at `VimEnter` (`SessionLoadPost`, or `v:this_session` set by
+/// `UIEnter`). Sent at most once, and only by a Neovim the config hook was
+/// installed on before its startup was over. A session the user loads
+/// later also sends it; the app heeds it only until the window's first
+/// real size is known.
+/// See [`Neovim::ui_try_resize_keeping_proportions`].
+pub const SESSION_NOTIFICATION: &str = "neovim_gpui.session_loaded";
 
 /// The config hook, run with its arguments as `...` before the user's config
 /// is sourced. See [`Neovim::install_config_hook`].
@@ -1069,6 +1083,7 @@ impl Neovim {
                     .map(environment_value)
                     .unwrap_or(Value::Nil),
                 WHEEL_NOTIFICATION.into(),
+                SESSION_NOTIFICATION.into(),
             ],
         )
         .await
@@ -1137,6 +1152,30 @@ impl Neovim {
             .request("nvim_ui_try_resize", vec![width.into(), height.into()])
             .await
             .map(drop)
+    }
+
+    /// [`Neovim::ui_try_resize`], keeping the proportions of every tab
+    /// page's windows, as a session's own `resize` commands would have sized
+    /// them had Neovim started at this size (#184). 'winfixwidth' and
+    /// 'winfixheight' windows keep their size. Tab pages other than the
+    /// current one are scaled when they are next entered, since Neovim
+    /// resizes their windows only then. Only for the first resize after a
+    /// [`SESSION_NOTIFICATION`]: it costs two more requests, and later
+    /// resizes are the user's, which Neovim handles as it always does.
+    pub async fn ui_try_resize_keeping_proportions(
+        &self,
+        width: u64,
+        height: u64,
+    ) -> Result<(), RpcError> {
+        const PROPORTIONS: &str = "require('neovim_gpui.proportions')";
+        let armed = self
+            .exec_lua(&format!("{PROPORTIONS}.arm()"), Vec::new())
+            .await;
+        let resized = self.ui_try_resize(width, height).await;
+        armed?;
+        self.exec_lua(&format!("{PROPORTIONS}.finish()"), Vec::new())
+            .await?;
+        resized
     }
 
     /// Resize one grid: how the GUI sizes an external window.

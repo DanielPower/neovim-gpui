@@ -3881,6 +3881,11 @@ fn option_mistakes_warn_once() {
     run_spec("crates/nvim-ui/tests/lua/options_spec.lua");
 }
 
+#[test]
+fn a_restored_session_is_scaled_in_proportion() {
+    run_spec("crates/nvim-ui/tests/lua/proportions_spec.lua");
+}
+
 /// Messages say where they come from: `gui.message` and `gpui.message`
 /// (#128).
 #[test]

@@ -10,8 +10,9 @@ use crate::redraw::Handle;
 use crate::wheel::WheelMaps;
 use crate::{
     BufferState, CONFIG_NOTIFICATION, HOVER_NOTIFICATION, SCROLLED_NOTIFICATION,
-    STATE_NOTIFICATION, Scrolled, UI_NOTIFICATION, VIEW_NOTIFICATION, WHEEL_NOTIFICATION,
-    ZOOM_NOTIFICATION, config_disabled_extensions, decode_hover, decode_scrolled, decode_view,
+    SESSION_NOTIFICATION, STATE_NOTIFICATION, Scrolled, UI_NOTIFICATION, VIEW_NOTIFICATION,
+    WHEEL_NOTIFICATION, ZOOM_NOTIFICATION, config_disabled_extensions, decode_hover,
+    decode_scrolled, decode_view,
 };
 
 /// A decoded `neovim_gpui.*` notification.
@@ -47,6 +48,9 @@ pub enum GuiNotification {
     /// The wheel keys mapped in the current mode. See
     /// [`WHEEL_NOTIFICATION`].
     Wheel(WheelMaps),
+    /// A session was loaded while Neovim was starting. See
+    /// [`SESSION_NOTIFICATION`].
+    SessionLoaded,
 }
 
 /// Why [`GuiNotification::decode`] gave nothing.
@@ -94,6 +98,7 @@ impl GuiNotification {
                 _ => None,
             },
             WHEEL_NOTIFICATION => WheelMaps::decode(&params).map(Self::Wheel),
+            SESSION_NOTIFICATION => Some(Self::SessionLoaded),
             _ => return Err(NotGui::Unknown),
         };
         decoded.ok_or(NotGui::Malformed)
@@ -267,6 +272,14 @@ mod tests {
         assert_eq!(
             decode(WHEEL_NOTIFICATION, vec!["up".into()]),
             Err(NotGui::Malformed)
+        );
+    }
+
+    #[test]
+    fn session_loaded() {
+        assert_eq!(
+            decode(SESSION_NOTIFICATION, vec![]),
+            Ok(GuiNotification::SessionLoaded)
         );
     }
 
