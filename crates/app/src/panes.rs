@@ -96,14 +96,13 @@ pub fn buffer(win: Option<u64>, ctx: &Ctx, path: &str) -> AnyElement {
 
     let fit = editor.clone();
     let paint_editor = editor;
-    base.cursor(CursorStyle::IBeam)
-        .on_mouse_down(MouseButton::Left, mouse_down.clone())
-        .on_mouse_down(MouseButton::Right, mouse_down.clone())
-        .on_mouse_down(MouseButton::Middle, mouse_down)
-        .on_mouse_up(MouseButton::Left, mouse_up.clone())
-        .on_mouse_up(MouseButton::Right, mouse_up.clone())
-        .on_mouse_up(MouseButton::Middle, mouse_up)
-        .on_mouse_move(mouse_move)
+    let mut base = base.cursor(CursorStyle::IBeam);
+    for button in crate::editor::MOUSE_BUTTONS {
+        base = base
+            .on_mouse_down(button, mouse_down.clone())
+            .on_mouse_up(button, mouse_up.clone());
+    }
+    base.on_mouse_move(mouse_move)
         .on_scroll(scroll)
         .child(
             canvas(

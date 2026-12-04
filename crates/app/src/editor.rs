@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 use gpui::{
     AsyncWindowContext, Bounds, Context, CursorStyle, DispatchPhase, ElementInputHandler, Entity,
     EntityInputHandler, FocusHandle, FutureExt as _, Hitbox, HitboxBehavior, KeyDownEvent,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent,
-    TouchPhase, UTF16Selection, WeakEntity, Window, canvas, div, prelude::*, px,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, NavigationDirection, Pixels, Point,
+    ScrollEvent, TouchPhase, UTF16Selection, WeakEntity, Window, canvas, div, prelude::*, px,
 };
 use nvim_ui::gesture::{Axis, Phase, ScrollRequest};
 use nvim_ui::redraw::{GridId, Handle, RedrawEvent};
@@ -45,8 +45,26 @@ fn button_name(button: MouseButton) -> Option<&'static str> {
         MouseButton::Left => Some("left"),
         MouseButton::Right => Some("right"),
         MouseButton::Middle => Some("middle"),
-        MouseButton::Navigate(_) => None,
+        // The back and forward side buttons: `<X1Mouse>` and `<X2Mouse>`.
+        // Neovim ignores them unless they're mapped.
+        MouseButton::Navigate(NavigationDirection::Back) => Some("x1"),
+        MouseButton::Navigate(NavigationDirection::Forward) => Some("x2"),
     }
+}
+
+/// The buttons the editor forwards to Neovim.
+pub const MOUSE_BUTTONS: [MouseButton; 5] = [
+    MouseButton::Left,
+    MouseButton::Right,
+    MouseButton::Middle,
+    MouseButton::Navigate(NavigationDirection::Back),
+    MouseButton::Navigate(NavigationDirection::Forward),
+];
+
+/// A side (back or forward) button: held apart from the drag, so pressing
+/// one mid-drag doesn't end it, and moving with one held sends no drags.
+fn is_side_button(button: MouseButton) -> bool {
+    matches!(button, MouseButton::Navigate(_))
 }
 
 /// A mouse button being held, and the grid the press landed on. Drags keep
@@ -253,6 +271,9 @@ pub struct Editor {
     /// Uncommitted IME composition text.
     preedit: Option<String>,
     drag: Option<MouseDrag>,
+    /// A back or forward button being held, to release where it was pressed
+    /// if it's let go off the grid.
+    side_button: Option<MouseDrag>,
     /// From the last frame: where the IME popup goes, and clickable tabs.
     ime_cursor: Option<Bounds<Pixels>>,
     /// The command-line palette was at the bottom of the editor last frame.
@@ -420,6 +441,7 @@ impl Editor {
             focus_handle,
             preedit: None,
             drag: None,
+            side_button: None,
             ime_cursor: None,
             cmdline_below: false,
             mouse_menu: MouseMenuState::default(),
@@ -500,11 +522,11 @@ impl Editor {
     ///
     /// The last frame stays, so the old one stays up until the new Neovim
     /// draws, but what it hit-tests (grid boxes, tab hits, message panels)
-    /// and a drag in progress go: a click in the gap hits nothing, and the
-    /// mouse reaches the new Neovim only once a frame of its own is drawn
-    /// ([`Session::takes_mouse`], #190). The `guifont` warned about and
-    /// the font last resolved are in the [`Session`] too, so the new
-    /// Neovim gets the warning and the font report again.
+    /// and a drag or a held side button go: a click in the gap hits
+    /// nothing, and the mouse reaches the new Neovim only once a frame of
+    /// its own is drawn ([`Session::takes_mouse`], #190). The `guifont`
+    /// warned about and the font last resolved are in the [`Session`] too,
+    /// so the new Neovim gets the warning and the font report again.
     fn new_session(&mut self) {
         self.session = Session::new();
         self.sizing.new_session();
@@ -517,6 +539,7 @@ impl Editor {
         self.tab_hits.clear();
         self.tab_hover = None;
         self.drag = None;
+        self.side_button = None;
     }
 
     /// Apply a redraw batch. Returns true if it ended with `flush`, meaning the
@@ -1189,11 +1212,16 @@ impl Editor {
         if !self.send_mouse(|nvim| nvim.send_mouse(button, "press", &mods, grid, r, c)) {
             return;
         }
-        self.drag = Some(MouseDrag {
+        let held = MouseDrag {
             button,
             grid,
             last_cell: (r as i64, c as i64),
-        });
+        };
+        if is_side_button(event.button) {
+            self.side_button = Some(held);
+            return;
+        }
+        self.drag = Some(held);
         // Keep the pointer while the drag leaves the editor.
         cx.notify();
     }
@@ -1298,7 +1326,9 @@ impl Editor {
     }
 
     fn mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(drag) = self.drag.take() else { return };
+        let Some(drag) = self.take_held(event.button) else {
+            return;
+        };
         if self.session.ui.mouse_menu().is_some() {
             return;
         }
@@ -1307,6 +1337,15 @@ impl Editor {
             .cell_in_grid(drag.grid, self.local(event.position))
             .unwrap_or(drag.last_cell);
         self.release(drag, cell, event);
+    }
+
+    /// The press a button's release ends: a side button's own, or the drag.
+    fn take_held(&mut self, button: MouseButton) -> Option<MouseDrag> {
+        if is_side_button(button) {
+            self.side_button.take()
+        } else {
+            self.drag.take()
+        }
     }
 
     /// A window position as a cell of `grid`, which may lie outside it.
@@ -1557,11 +1596,16 @@ impl Editor {
         if !self.send_mouse(|nvim| nvim.send_mouse(button, "press", &mods, grid, row, col)) {
             return;
         }
-        self.drag = Some(MouseDrag {
+        let held = MouseDrag {
             button,
             grid,
             last_cell: (r, c),
-        });
+        };
+        if is_side_button(event.button) {
+            self.side_button = Some(held);
+        } else {
+            self.drag = Some(held);
+        }
     }
 
     /// The mouse moved over an external window's grid, maybe dragging.
@@ -1573,7 +1617,9 @@ impl Editor {
 
     /// A button let go over an external window's grid.
     pub fn grid_mouse_up(&mut self, event: &MouseUpEvent, grid: GridId, cell: (i64, i64)) {
-        let Some(drag) = self.drag.take() else { return };
+        let Some(drag) = self.take_held(event.button) else {
+            return;
+        };
         let cell = if drag.grid == grid {
             cell
         } else {
@@ -2191,7 +2237,7 @@ impl Editor {
         let dragging = self.drag.is_some();
         let shared_bounds = self.bounds.clone();
         let mouse_menu = self.mouse_menu_view(&frame, window.viewport_size().height, cx);
-        div()
+        let mut el = div()
             .size_full()
             .bg(frame.background)
             .track_focus(&self.focus_handle)
@@ -2224,18 +2270,15 @@ impl Editor {
             )
             .on_action(cx.listener(|e, _: &menu::ZoomIn, _, cx| e.zoom(1, cx)))
             .on_action(cx.listener(|e, _: &menu::ZoomOut, _, cx| e.zoom(-1, cx)))
-            .on_action(cx.listener(|e, _: &menu::ResetZoom, _, cx| e.zoom(0, cx)))
-            .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
-            .on_mouse_down(MouseButton::Right, cx.listener(Self::mouse_down))
-            .on_mouse_down(MouseButton::Middle, cx.listener(Self::mouse_down))
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
-            .on_mouse_up(MouseButton::Right, cx.listener(Self::mouse_up))
-            .on_mouse_up(MouseButton::Middle, cx.listener(Self::mouse_up))
-            // A drag (selecting text, resizing a split) let go over a dock.
-            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
-            .on_mouse_up_out(MouseButton::Right, cx.listener(Self::mouse_up))
-            .on_mouse_up_out(MouseButton::Middle, cx.listener(Self::mouse_up))
-            .on_mouse_move(cx.listener(Self::mouse_move))
+            .on_action(cx.listener(|e, _: &menu::ResetZoom, _, cx| e.zoom(0, cx)));
+        for button in MOUSE_BUTTONS {
+            el = el
+                .on_mouse_down(button, cx.listener(Self::mouse_down))
+                .on_mouse_up(button, cx.listener(Self::mouse_up))
+                // A drag (selecting text, resizing a split) let go over a dock.
+                .on_mouse_up_out(button, cx.listener(Self::mouse_up));
+        }
+        el.on_mouse_move(cx.listener(Self::mouse_move))
             .on_scroll(cx.listener(Self::scroll))
             .child(
                 canvas(
@@ -2323,10 +2366,7 @@ pub fn floating_layer(editor: &Entity<Editor>) -> gpui::AnyElement {
                 |covers: &[Hitbox], window: &Window| covers.iter().any(|c| c.is_hovered(window));
             let (c, e) = (covers.clone(), events.clone());
             window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
-                if phase == DispatchPhase::Bubble
-                    && !matches!(event.button, MouseButton::Navigate(_))
-                    && hovered(&c, window)
-                {
+                if phase == DispatchPhase::Bubble && hovered(&c, window) {
                     e.update(cx, |e, cx| e.mouse_down(event, window, cx)).ok();
                 }
             });
@@ -2524,7 +2564,26 @@ impl EntityInputHandler for Editor {
 
 #[cfg(test)]
 mod tests {
-    use super::StartError;
+    use super::{MOUSE_BUTTONS, StartError, button_name, is_side_button};
+    use gpui::{MouseButton, NavigationDirection};
+
+    /// The back and forward buttons go to Neovim as `x1` and `x2` (#194),
+    /// held apart from drags.
+    #[test]
+    fn side_buttons_are_x1_and_x2() {
+        let back = MouseButton::Navigate(NavigationDirection::Back);
+        let forward = MouseButton::Navigate(NavigationDirection::Forward);
+        assert_eq!(button_name(back), Some("x1"));
+        assert_eq!(button_name(forward), Some("x2"));
+        assert_eq!(button_name(MouseButton::Left), Some("left"));
+        assert!(is_side_button(back) && is_side_button(forward));
+        assert!(!is_side_button(MouseButton::Left));
+        // Every button Neovim knows has handlers.
+        for button in MOUSE_BUTTONS {
+            assert!(button_name(button).is_some(), "{button:?}");
+        }
+        assert!(MOUSE_BUTTONS.contains(&back) && MOUSE_BUTTONS.contains(&forward));
+    }
 
     #[test]
     fn install_advice_is_only_for_a_neovim_that_wont_start() {

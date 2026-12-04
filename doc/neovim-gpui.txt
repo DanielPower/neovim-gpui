@@ -160,6 +160,12 @@ CTRL-W h, k or l, CTRL-W p or <Esc> moves back, and CTRL-W c closes the
 dock. In the terminal panel this works while you type too: CTRL-W . sends
 CTRL-W to the shell.
 
+                                                 *neovim-gpui-side-buttons*
+The mouse's back and forward buttons reach Neovim as `<X1Mouse>` and
+`<X2Mouse>`. Nothing is mapped to them; to walk the jumplist: >lua
+    vim.keymap.set("n", "<X1Mouse>", "<C-o>")
+    vim.keymap.set("n", "<X2Mouse>", "<C-i>")
+<
 In a dock                                             *neovim-gpui-dock-keys*
 
 These are Normal mode's keys (|neovim-gpui-panel-modes|).
