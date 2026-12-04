@@ -38,6 +38,8 @@ pub enum HostEvent {
     Focus(String, gui_model::protocol::FocusTo),
     /// Give the editor keyboard focus.
     FocusEditor,
+    /// The command line a widget opened with `:` closed (`Op::CmdlineDone`).
+    CmdlineDone { id: String, moved: bool },
     /// Show a quick pick.
     Picker(gui_model::protocol::PickerSpec),
     /// Open another window, its Neovim started in this folder.
@@ -339,6 +341,7 @@ impl Host {
                     self.tab_page_names = names;
                 }
                 Op::FocusEditor => cx.emit(HostEvent::FocusEditor),
+                Op::CmdlineDone { id, moved } => cx.emit(HostEvent::CmdlineDone { id, moved }),
                 Op::Wincmd { dir, widget } => {
                     let from = match widget {
                         // A Neovim window a widget shows: the dock showing it.

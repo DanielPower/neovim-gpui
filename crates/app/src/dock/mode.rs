@@ -53,6 +53,34 @@ pub enum Pending {
     Wincmd,
 }
 
+/// Ctrl+O in a field, until its Normal-mode key is done.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CtrlO {
+    /// The field, by [`input_name`].
+    field: String,
+    /// Where Normal mode put the cursor, when Insert mode had it at the end
+    /// of the line: as Vim's `i_CTRL-O`, Insert mode comes back at the end
+    /// if the key didn't move it.
+    eol: Option<usize>,
+}
+
+/// The command line `:` opened from a widget, while it's open.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Cmdline {
+    /// The widget `:` was typed in.
+    widget: String,
+    /// Typed after Ctrl+O: back to Insert mode afterwards.
+    ctrl_o: Option<CtrlO>,
+}
+
+/// Whether the keyboard goes back to the widget when the command line it
+/// opened closes: not if the command moved the keyboard (`:Gpui focus`, a
+/// panel's command, `:wincmd`), if it isn't in the editor's command line
+/// any more (a click), or if the widget doesn't show (its dock closed).
+pub(super) fn cmdline_back(moved: bool, editor_has_keyboard: bool, shown: bool) -> bool {
+    !moved && editor_has_keyboard && shown
+}
+
 /// Where the keyboard goes once the widget is drawn.
 #[derive(Clone, Debug)]
 pub enum Want {
@@ -776,21 +804,78 @@ impl DockView {
     /// is on or the main field, unless the key took the keyboard away or
     /// is waiting for another key.
     pub(super) fn end_ctrl_o(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.ctrl_o {
-            return;
-        }
         if self.pending != Pending::None || self.state.borrow().menu.is_some() {
             return;
         }
-        self.ctrl_o = false;
+        let Some(from) = self.ctrl_o.take() else {
+            return;
+        };
         if !self.focus_handle.is_focused(window) || self.find_open() {
             return;
         }
-        self.want = Some(match self.stop(cx) {
-            Stop::Field(name) => Want::Field(name, false),
+        self.back_to_insert(from, window, cx);
+    }
+
+    /// After Ctrl+O: Insert mode in the field Normal mode is on, or the
+    /// main field. In the field Ctrl+O left, at the end of the line if
+    /// Insert mode was there and the key didn't move the cursor.
+    fn back_to_insert(&mut self, from: CtrlO, window: &mut Window, cx: &mut Context<Self>) {
+        let stop = self.stop(cx);
+        self.want = Some(match &stop {
+            Stop::Field(name) => Want::Field(name.clone(), false),
             Stop::Rows | Stop::Control(_) | Stop::Entry(_) => Want::Main,
         });
-        self.resolve_want(window, cx);
+        let back = self.resolve_want(window, cx) && stop == Stop::Field(from.field.clone());
+        if back && let Some(at) = from.eol {
+            let field = self.state.borrow().inputs.get(&from.field).cloned();
+            if let Some(field) = field.filter(|f| f.read(cx).cursor() == at) {
+                field.update(cx, |f, cx| f.insert_at(Some(true), cx));
+            }
+        }
+        cx.notify();
+    }
+
+    /// `:` (Ctrl+O `:` from Insert mode): Neovim's command line, with the
+    /// keyboard. Lua opens it, and says when its command has run
+    /// ([`Self::end_cmdline`]).
+    pub(super) fn open_cmdline(&mut self, cx: &mut Context<Self>) {
+        let Some(widget) = self.active_widget(cx) else {
+            return;
+        };
+        // Ctrl+O ends after the command, not now.
+        self.cmdline = Some(Cmdline {
+            widget: widget.clone(),
+            ctrl_o: self.ctrl_o.take(),
+        });
+        self.host
+            .update(cx, |h, cx| h.call("_cmdline", vec![widget.into()], cx));
+        cx.emit(super::DockEvent::Cmdline);
+    }
+
+    /// The command line `:` opened from widget `id` closed, and its command
+    /// has run (`moved`: it moved the keyboard). Back to the widget, on the
+    /// stop it left in Normal mode, or in Insert mode after Ctrl+O `:`,
+    /// unless [`cmdline_back`] says otherwise.
+    pub fn end_cmdline(
+        &mut self,
+        id: &str,
+        moved: bool,
+        editor_has_keyboard: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(from) = self.cmdline.take_if(|c| c.widget == id) else {
+            return;
+        };
+        let host = self.host.read(cx);
+        let shown = host.layout.visible(self.side) && host.layout.active(self.side) == Some(id);
+        if !cmdline_back(moved, editor_has_keyboard, shown) {
+            return;
+        }
+        self.focus_handle.focus(window, cx);
+        if let Some(ctrl_o) = from.ctrl_o {
+            self.back_to_insert(ctrl_o, window, cx);
+        }
         cx.notify();
     }
 
@@ -807,9 +892,18 @@ impl DockView {
     ) {
         let m = k.modifiers;
         if m.control && !m.alt && !m.shift && !m.platform && k.key == "o" {
-            if let Some((name, _)) = self.typing_field(window, cx) {
+            let typing = self.typing_field(window, cx);
+            let field = typing.and_then(|(name, _)| {
+                let field = self.state.borrow().inputs.get(&name).cloned()?;
+                Some((name, field))
+            });
+            if let Some((name, field)) = field {
+                let eol = field.read(cx).at_line_end();
                 self.enter_normal(&name, window, cx);
-                self.ctrl_o = true;
+                self.ctrl_o = Some(CtrlO {
+                    eol: eol.then(|| field.read(cx).cursor()),
+                    field: name,
+                });
             }
             cx.stop_propagation();
             return;
@@ -1020,6 +1114,19 @@ mod tests {
         assert_eq!(tab_step("<S-Tab>"), Some(false));
         assert_eq!(tab_step("<C-Tab>"), None);
         assert_eq!(tab_step("j"), None);
+    }
+
+    #[test]
+    fn the_keyboard_comes_back_after_the_command_line() {
+        // `:echo 1<CR>`, or Esc: back to the panel.
+        assert!(cmdline_back(false, true, true));
+        // `:lua gui.focus_editor()`, `:Search foo`: that move wins.
+        assert!(!cmdline_back(true, true, true));
+        assert!(!cmdline_back(true, false, true));
+        // `:Gpui toggle right` hid the panel: the editor keeps it.
+        assert!(!cmdline_back(false, true, false));
+        // A click took the keyboard somewhere else meanwhile.
+        assert!(!cmdline_back(false, false, true));
     }
 
     #[test]

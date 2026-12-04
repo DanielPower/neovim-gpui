@@ -81,6 +81,17 @@ Shift+Tab in a one-line field go to Normal mode on the next or previous
 stop, as `j` and `k` from it would (nothing, with none that way); a
 multiline field doesn't take them.
 
+`:` in Normal mode (Ctrl+O `:` from Insert mode) opens Neovim's command
+line with the keyboard. When its command has run (and anything it asks,
+such as `input()` or `:s///c`, is answered), or Esc cancelled it, the
+keyboard comes back to the widget, on the stop it left (in Insert mode
+after Ctrl+O). A command that moves the keyboard itself wins: one that
+calls `w:focus()`, `gui.focus_editor()` or `gui.wincmd()`, or puts the
+cursor in another Neovim window. One that closes the widget's dock leaves
+the keyboard in the editor. While the command line is open the widget
+doesn't have the keyboard, so it hears `on_blur`, then `on_focus` when the
+keyboard comes back.
+
 The stops, in the order of the tree:
 
 - text fields (`gui.input`);
@@ -137,7 +148,7 @@ buttons' and row actions' keys named by their tooltips) with the dock's own
 keys, and picking one presses it. The widget's own `keys`
 come first, then its buttons', then list movement (`j`, `k`, `gg`, ...), so
 don't take those in a widget with a list. The dock also takes `?`, `gt`,
-`gT`, `<C-w>`, Shift+F10, Esc and `q` (close the dock), and with a list `/`
+`gT`, `<C-w>`, Shift+F10, Esc, `:` (Neovim's command line) and `q` (close the dock), and with a list `/`
 (find a row) and `n`/`N`, after the widget's keys: a widget that takes one
 of them gets it instead. With a main field, `/` types in it instead of
 finding a row.
