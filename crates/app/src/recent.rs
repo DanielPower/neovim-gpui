@@ -46,15 +46,23 @@ fn parse(text: &str) -> Vec<PathBuf> {
 /// where the app starts when nobody chose a folder (from the Dock or a
 /// desktop launcher), so they say nothing about what was being worked on.
 fn worth_keeping(dir: &Path) -> bool {
-    dir.is_absolute() && dir.parent().is_some() && Some(dir) != home().as_deref()
+    dir.is_absolute() && !is_default_folder(dir, home().as_deref())
 }
 
-/// The home folder, from the environment.
+/// Whether `dir` is where the app starts when nobody chose a folder: the
+/// root or the home folder.
+fn is_default_folder(dir: &Path, home: Option<&Path>) -> bool {
+    dir.parent().is_none() || Some(dir) == home
+}
+
+/// The home folder, from the environment, with symlinks resolved as
+/// Neovim's and the process's working directories have them.
 fn home() -> Option<PathBuf> {
     std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
         .filter(|h| !h.is_empty())
         .map(PathBuf::from)
+        .map(|h| h.canonicalize().unwrap_or(h))
 }
 
 /// Whether a launch with nothing to open should reopen the last folder
@@ -67,7 +75,7 @@ fn reopens_last(cwd: Option<&Path>, home: Option<&Path>, terminal: bool) -> bool
     let Some(cwd) = cwd else {
         return true;
     };
-    !terminal || cwd.parent().is_none() || Some(cwd) == home
+    !terminal || is_default_folder(cwd, home)
 }
 
 /// Whether the app has a controlling terminal: it was started from a
@@ -90,8 +98,7 @@ fn has_terminal() -> bool {
 /// reopen the last folder (see `reopens_last`).
 pub fn launch_reopens_last() -> bool {
     let cwd = std::env::current_dir().ok();
-    // `current_dir` has symlinks resolved; $HOME may not.
-    let home = home().map(|h| h.canonicalize().unwrap_or(h));
+    let home = home();
     let terminal = has_terminal();
     let reopen = reopens_last(cwd.as_deref(), home.as_deref(), terminal);
     if !reopen && let Some(cwd) = &cwd {
@@ -315,8 +322,8 @@ mod tests {
     fn the_root_and_home_are_not_kept() {
         assert!(!worth_keeping(Path::new("/")));
         assert!(!worth_keeping(Path::new("relative")));
-        if let Some(home) = std::env::var_os("HOME") {
-            assert!(!worth_keeping(Path::new(&home)));
+        if let Some(home) = home() {
+            assert!(!worth_keeping(&home));
         }
         assert!(worth_keeping(Path::new("/tmp/project")));
     }
