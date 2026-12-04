@@ -63,7 +63,9 @@ local function kill(pid, sig)
   pcall(uv.kill, pid, sig)
 end
 
--- What the tree code asks the system: replaceable, for the spec.
+-- What the tree code asks the system: replaceable, for the spec. The
+-- code below holds this table from when the module loads, so a test
+-- replaces its fields (proctree.sys.kill = ...), never the whole table.
 M.sys = {
   is_win = vim.fn.has("win32") == 1,
   exists = M.exists,

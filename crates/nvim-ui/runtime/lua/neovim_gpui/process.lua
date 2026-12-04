@@ -11,7 +11,8 @@
 --   runs scheduled callbacks until there are none left.) Past HIGH bytes
 --   waiting, reading pauses, so the program waits for us instead of
 --   filling Neovim's memory.
--- * stdout and stderr have a line buffer each, so their lines never join.
+-- * stdout and stderr have a line buffer each (linebuf.lua), so their
+--   lines never join.
 -- * Stopping signals the whole process tree: every descendant found by
 --   parent pid, whatever its process group, and the group too. They're
 --   frozen (SIGSTOP) while they're found, so none can start another
@@ -23,6 +24,7 @@
 local M = {}
 
 local say = require("neovim_gpui.message")
+local LineBuf = require("neovim_gpui.linebuf")
 local Outq = require("neovim_gpui.outq")
 local Tree = require("neovim_gpui.proctree")
 
@@ -307,41 +309,6 @@ local function reader(job, s)
   end
 end
 
--- Whole lines of one stream to on_line.
-local function lines(job, s, text, last)
-  local parts = job.partial[s]
-  local from = 1
-  while true do
-    local nl = text:find("\n", from, true)
-    if not nl then
-      break
-    end
-    local line = text:sub(from, nl - 1)
-    if #parts > 0 then
-      parts[#parts + 1] = line
-      line = table.concat(parts):sub(1, LINE_MAX)
-      parts = {}
-      job.partial[s] = parts
-      job.partial_bytes[s] = 0
-    end
-    call(job.on_line, clean_line(line), s)
-    if job.stopped then
-      return
-    end
-    from = nl + 1
-  end
-  if from <= #text and job.partial_bytes[s] < LINE_MAX then
-    local rest = text:sub(from)
-    parts[#parts + 1] = rest
-    job.partial_bytes[s] = job.partial_bytes[s] + #rest
-  end
-  if last and #parts > 0 then
-    job.partial[s] = {}
-    job.partial_bytes[s] = 0
-    call(job.on_line, clean_line(table.concat(parts):sub(1, LINE_MAX)), s)
-  end
-end
-
 -- Hand one run of one stream's output to the log and the plugin.
 local function deliver(job, s, text)
   if job.log then
@@ -356,7 +323,7 @@ local function deliver(job, s, text)
   end
   call(job.on_output, text, s)
   if job.on_line and not job.stopped then
-    lines(job, s, text, false)
+    job.lines[s]:push(text)
   end
 end
 
@@ -423,8 +390,8 @@ finish = function(job)
     job.stdin:close()
   end
   if not job.stopped and job.on_line then
-    lines(job, "stdout", "", true)
-    lines(job, "stderr", "", true)
+    job.lines.stdout:flush()
+    job.lines.stderr:flush()
   end
   if job.log then
     job.log:flush()
@@ -522,14 +489,23 @@ function M.run(cmd, opts)
     grace = opts.grace == nil and GRACE or opts.grace,
     out = Outq.new(), -- read, not yet handed over
     open = { stdout = true, stderr = true },
-    partial = { stdout = {}, stderr = {} },
-    partial_bytes = { stdout = 0, stderr = 0 },
     pids = {},
     readers = {},
     pipes = {},
   }, Job)
   if job.log and job.log.cwd == nil and opts.cwd then
     job.log.cwd = opts.cwd
+  end
+  -- stdout's and stderr's lines apart, so they never join.
+  job.lines = {}
+  for _, s in ipairs({ "stdout", "stderr" }) do
+    job.lines[s] = LineBuf.new({
+      max = LINE_MAX,
+      on_line = function(line)
+        call(job.on_line, clean_line(line), s)
+        return job.stopped
+      end,
+    })
   end
   job.timer = uv.new_timer()
   job.pipes.stdout = uv.new_pipe(false)
