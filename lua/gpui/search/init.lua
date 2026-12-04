@@ -59,6 +59,9 @@ local widget
 local tree -- tree model
 
 local state = {
+  -- The jump back to where the editor was is in the jumplist for this
+  -- browse (cleared when the keyboard leaves the panel).
+  marked = false,
   query = "",
   replace = "",
   include = "",
@@ -1212,14 +1215,22 @@ local function open_item(item, focus)
     return
   end
   api.nvim_set_current_win(win)
+  -- One jump per browse, from where the editor was before it, so Ctrl+O
+  -- comes back there and not to each match passed with jump_on_select.
+  if not state.marked then
+    state.marked = true
+    vim.cmd("normal! m'")
+  end
   local abs = vim.fs.joinpath(state.run.root, f.path)
   local buf = find_buf(abs)
   if buf and api.nvim_win_get_buf(win) == buf then
     -- already there
   elseif buf and api.nvim_buf_is_loaded(buf) then
-    api.nvim_win_set_buf(win, buf)
+    -- keepjumps: switching buffers records a jump, and the browse has one.
+    vim.cmd("keepjumps buffer " .. buf)
   else
-    local ok, err = pcall(vim.cmd.edit, vim.fn.fnameescape(abs))
+    -- keepjumps: the jump is recorded above, once per browse.
+    local ok, err = pcall(vim.cmd, "keepjumps edit " .. vim.fn.fnameescape(abs))
     if not ok then
       say("Search", tostring(err), vim.log.levels.ERROR)
       return
@@ -1784,6 +1795,9 @@ function M.setup(opts)
     id = "search",
     title = "Search",
     icon = "search",
+    on_blur = function()
+      state.marked = false
+    end,
   })
   render()
 
