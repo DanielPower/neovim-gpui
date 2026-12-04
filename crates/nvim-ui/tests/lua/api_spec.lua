@@ -946,6 +946,33 @@ test("open_location on the file being edited keeps its unsaved changes (#298)", 
   vim.fn.delete(other)
 end)
 
+test("edit_file finds the file being edited through a symlink (#359)", function()
+  -- Neovim names a buffer with its folders' links resolved, so a path
+  -- through a link (or macOS's /var, behind /private/var) differs from it.
+  local dir = vim.fn.tempname()
+  vim.fn.mkdir(dir .. "/real", "p")
+  assert(vim.uv.fs_symlink(dir .. "/real", dir .. "/link"))
+  vim.fn.writefile({ "one" }, dir .. "/real/file.txt")
+  for _, pair in ipairs({ { "link", "real" }, { "real", "link" } }) do
+    vim.cmd.edit(vim.fn.fnameescape(dir .. "/" .. pair[1] .. "/file.txt"))
+    local buf = vim.api.nvim_get_current_buf()
+    vim.api.nvim_buf_set_lines(buf, 0, 1, false, { "ONE" })
+    gui.edit_file(dir .. "/" .. pair[2] .. "/file.txt")
+    eq(vim.api.nvim_get_current_buf(), buf, pair[2] .. " is the same buffer")
+    eq(vim.api.nvim_buf_get_lines(buf, 0, 1, false), { "ONE" })
+    eq(vim.bo[buf].modified, true, "modified")
+    vim.cmd("silent! %bwipeout!")
+  end
+  -- A file that doesn't exist yet matches through its folder.
+  vim.cmd.edit(vim.fn.fnameescape(dir .. "/real/new.txt"))
+  local buf = vim.api.nvim_get_current_buf()
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "new" })
+  gui.edit_file(dir .. "/link/new.txt")
+  eq(vim.api.nvim_get_current_buf(), buf, "new file")
+  vim.cmd("silent! %bwipeout!")
+  vim.fn.delete(dir, "rf")
+end)
+
 test("a panel's handler errors name the panel, the app's name neovim-gpui (#334)", function()
   local said = {}
   local notify = vim.notify

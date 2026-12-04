@@ -1181,23 +1181,54 @@ function M.focus_editor()
   M._send({ op = "focus_editor" })
 end
 
+-- A path with its symlinks resolved, normalized; for a file that doesn't
+-- exist yet, its folder resolved instead.
+local function real_path(path)
+  local real = vim.uv.fs_realpath(path)
+  if not real then
+    local dir = vim.uv.fs_realpath(vim.fs.dirname(path))
+    real = dir and vim.fs.joinpath(dir, vim.fs.basename(path)) or path
+  end
+  return vim.fs.normalize(real)
+end
+
+-- The buffer named for file `path`, or nil. Neovim names a buffer with its
+-- folders' symlinks resolved, so a path through a link (or macOS's /var,
+-- behind /private/var) is resolved too when no name matches as written.
+local function buf_for_file(path)
+  local abs = vim.fs.normalize(vim.fn.fnamemodify(path, ":p"))
+  local files = {}
+  for _, b in ipairs(vim.api.nvim_list_bufs()) do
+    local name = vim.api.nvim_buf_get_name(b)
+    if name ~= "" then
+      name = vim.fs.normalize(name)
+      if name == abs then
+        return b
+      elseif vim.bo[b].buftype == "" then
+        files[#files + 1] = { b, name }
+      end
+    end
+  end
+  -- Resolving looks at the disk: the target once, then each file buffer.
+  local real = real_path(abs)
+  for _, f in ipairs(files) do
+    if real_path(f[2]) == real then
+      return f[1]
+    end
+  end
+end
+
 --- Show file `path` in the current window as `:edit {path}` does, but
 --- without `:edit`'s reload, which refuses a modified buffer (E37): when
 --- the window already shows the file, leave it; when the file is loaded
 --- in another buffer, switch to it with `:buffer`. Errors as `:edit` does.
 function M.edit_file(path)
-  local abs = vim.fs.normalize(vim.fn.fnamemodify(path, ":p"))
-  for _, b in ipairs(vim.api.nvim_list_bufs()) do
-    local name = vim.api.nvim_buf_get_name(b)
-    if name ~= "" and vim.fs.normalize(name) == abs then
-      if b == vim.api.nvim_get_current_buf() then
-        return
-      elseif vim.api.nvim_buf_is_loaded(b) then
-        vim.cmd.buffer(b)
-        return
-      end
-      break
-    end
+  local b = buf_for_file(path)
+  if b == vim.api.nvim_get_current_buf() then
+    return
+  elseif b and vim.api.nvim_buf_is_loaded(b) then
+    vim.cmd.buffer(b)
+    return
   end
   vim.cmd.edit(vim.fn.fnameescape(path))
 end
