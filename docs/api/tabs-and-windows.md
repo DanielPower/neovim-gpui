@@ -122,8 +122,14 @@ none.
 
 ```lua
 local win = gui.normal_win() or vim.api.nvim_get_current_win()
-vim.api.nvim_win_call(win, function() vim.cmd.edit(path) end)
+vim.api.nvim_win_call(win, function() gui.edit_file(path) end)
 ```
+
+`gui.edit_file(path)` shows a file in the current window as `:edit` does,
+but when the window already shows it, it leaves it as it is, and when the
+file is loaded in another buffer, it switches with `:buffer`. A plain
+`:edit` of the file being edited reloads it, and refuses with E37 when it
+has unsaved changes. Like `:edit`, it raises an error when it can't.
 
 ## Other windows
 

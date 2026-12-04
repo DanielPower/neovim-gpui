@@ -280,9 +280,9 @@ the rows <Tab> goes to the panel's next list, when there's one after it.
 
 A list's row actions (Search's x and r, Registers' p) act on the selected
 row only while Normal mode is on the rows. On a field, a key that types a
-character is Vim's, so a button's letter key (Search's R, Registers' X)
-doesn't press it there; its CTRL, ALT and function keys (CTRL-S, ALT-C,
-<F5>) do. A panel's own keys work from every stop.
+character is Vim's, so a button's or the panel's own letter key (Search's
+R, Registers' X and P) doesn't act there; CTRL, ALT and function keys
+(CTRL-S, ALT-C, <F5>) do.
 
 In Normal mode on a field:
 

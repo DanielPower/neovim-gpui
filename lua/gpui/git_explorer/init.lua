@@ -387,7 +387,7 @@ local function open_diff(entry, focus)
     -- New file: nothing to compare with. A conflict: the file has the
     -- markers, and the index has no single version to compare with.
     vim.api.nvim_set_current_win(gui.normal_win() or 0)
-    vim.cmd.edit(vim.fn.fnameescape(vim.fn.fnamemodify(abs, ":.")))
+    gui.edit_file(vim.fn.fnamemodify(abs, ":."))
     if focus then
       gui.focus_editor()
     end
@@ -513,7 +513,7 @@ function actions.open_file(key)
   local e = entries[key]
   if e and e.letter ~= "D" then
     vim.api.nvim_set_current_win(gui.normal_win() or 0)
-    vim.cmd.edit(vim.fn.fnameescape(vim.fn.fnamemodify(repo.root .. "/" .. e.path, ":.")))
+    gui.edit_file(vim.fn.fnamemodify(repo.root .. "/" .. e.path, ":."))
     gui.focus_editor()
   end
 end

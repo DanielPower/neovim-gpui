@@ -359,7 +359,12 @@ local function open(path, how, focus)
     return
   end
   vim.api.nvim_set_current_win(target_window())
-  vim.cmd({ cmd = how or "edit", args = { vim.fn.fnameescape(vim.fn.fnamemodify(path, ":.")) } })
+  local rel = vim.fn.fnamemodify(path, ":.")
+  if how and how ~= "edit" then
+    vim.cmd({ cmd = how, args = { vim.fn.fnameescape(rel) } })
+  else
+    gui.edit_file(rel)
+  end
   if focus and config.focus_editor_on_open then
     gui.focus_editor()
   end
