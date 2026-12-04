@@ -1479,6 +1479,8 @@ fn reattaching_beside_another_ui_warns_on_old_neovim() {
             minor: 13,
             patch: 0,
         };
+    // The other UI gets it too: say whose it is.
+    assert!(nvim_ui::STALE_GRIDS_WARNING.starts_with("neovim-gpui: "));
     assert_eq!(
         messages(&next).contains(nvim_ui::STALE_GRIDS_WARNING),
         old,

@@ -46,8 +46,9 @@ const GRIDS_RESENT_ON_ATTACH: Version = Version {
 /// Shown after attaching to a Neovim older than [`GRIDS_RESENT_ON_ATTACH`]
 /// that another UI is attached to, which keeps
 /// [`Neovim::renew_window_grids`] from running (#109).
-pub const STALE_GRIDS_WARNING: &str = "Another UI is attached to this Neovim: some text may not \
-     draw until Neovim 0.13, or until you :connect again after it detaches";
+pub const STALE_GRIDS_WARNING: &str = "neovim-gpui: another UI is attached to \
+     this Neovim, so some text may not draw until Neovim 0.13, or until you :connect again \
+     after it detaches";
 
 /// Where the windows of a tab page are: `(window, row, col)` on the global
 /// grid.
