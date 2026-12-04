@@ -215,13 +215,8 @@ pub struct Editor {
     nvim: Option<Arc<Neovim>>,
     /// Keys typed before Neovim attached, sent once it has.
     queued_keys: Vec<String>,
-    /// The 'guifont' value last checked for missing fonts, so each is
-    /// reported once.
-    warned_guifont: Option<String>,
     /// When to list the installed fonts again for a `guifont` they lack.
     font_refresh: crate::fonts::RefreshOnMiss,
-    /// `guifont`, zoom and `linespace` that `metrics` was made for.
-    metrics_key: Option<(String, i32, i64)>,
     /// Font size change from zooming, in points.
     zoom: i32,
     /// The UI font and density from `g:neovim_gpui`.
@@ -405,9 +400,7 @@ impl Editor {
             queued_keys: Vec::new(),
             zoom: 0,
             ui_settings: Default::default(),
-            warned_guifont: None,
             font_refresh: crate::fonts::RefreshOnMiss::new(fonts_fresh),
-            metrics_key: None,
             focused: true,
             cursor_on: true,
             flushes: 0,
@@ -505,13 +498,13 @@ impl Editor {
     /// sent and the cell last reported for 'mousemoveevent'. `take_over`
     /// and `run`'s reattach both start here.
     ///
-    /// The last frame, and the grid boxes and tab hits from it, stay: the
-    /// old frame stays up until the new Neovim draws. Nothing is sent to
-    /// the new Neovim before it attaches, and no grid click before its
-    /// `mouse_on`, but from then until a frame of its own is drawn (the
-    /// next frame, or up to [`crate::sizing::HOLD_FOR_LAYOUT`] while a
-    /// layout hold shows the old one) a click is still hit-tested against
-    /// the old frame (#176).
+    /// The last frame stays, so the old one stays up until the new Neovim
+    /// draws, but what it hit-tests (grid boxes, tab hits, message panels)
+    /// and a drag in progress go: a click in the gap hits nothing, and the
+    /// mouse reaches the new Neovim only once a frame of its own is drawn
+    /// ([`Session::takes_mouse`], #190). The `guifont` warned about and
+    /// the font last resolved are in the [`Session`] too, so the new
+    /// Neovim gets the warning and the font report again.
     fn new_session(&mut self) {
         self.session = Session::new();
         self.sizing.new_session();
@@ -520,6 +513,10 @@ impl Editor {
         self.font_refresh.new_session();
         self.pum_bounds = None;
         self.last_move_cell = None;
+        self.grid_boxes.clear();
+        self.tab_hits.clear();
+        self.tab_hover = None;
+        self.drag = None;
     }
 
     /// Apply a redraw batch. Returns true if it ended with `flush`, meaning the
@@ -585,7 +582,7 @@ impl Editor {
         let linespace = self.session.ui.option_i64("linespace").unwrap_or(0);
         // Resolving fonts walks the installed list, so skip it on frames
         // where nothing it depends on changed.
-        if let Some((font, zoom, space)) = &self.metrics_key
+        if let Some((font, zoom, space)) = &self.session.metrics_key
             && font == guifont
             && *zoom == self.zoom
             && *space == linespace
@@ -593,7 +590,7 @@ impl Editor {
             return;
         }
         let guifont = guifont.to_string();
-        self.metrics_key = Some((guifont.clone(), self.zoom, linespace));
+        self.session.metrics_key = Some((guifont.clone(), self.zoom, linespace));
         let resolve = |installed: &[String]| match FontSettings::from_guifont(&guifont) {
             Some(f) => f.split_installed(installed),
             None => (None, Vec::new()),
@@ -632,16 +629,13 @@ impl Editor {
             default,
         };
         self.send(|nvim| nvim.set_font_report(&report));
-        if self.warned_guifont.as_deref() != Some(&guifont) {
-            self.warned_guifont = Some(guifont);
-            if !missing.is_empty() && !default {
-                let message = format!(
-                    "neovim-gpui: font not installed: {}. Using {}.",
-                    missing.join(", "),
-                    settings.families[0]
-                );
-                self.send(|nvim| nvim.echo_warning(&message));
-            }
+        if self.session.first_check(&guifont) && !missing.is_empty() && !default {
+            let message = format!(
+                "neovim-gpui: font not installed: {}. Using {}.",
+                missing.join(", "),
+                settings.families[0]
+            );
+            self.send(|nvim| nvim.echo_warning(&message));
         }
         let mut settings = settings;
         settings.size = (settings.size + px(self.zoom as f32)).max(px(MIN_FONT_SIZE));
@@ -674,6 +668,26 @@ impl Editor {
         {
             log::warn!("failed to send input to Neovim: {err}");
         }
+    }
+
+    /// The Neovim that mouse input goes to: every click, drag, wheel turn
+    /// and tabline click is sent through here, and none goes until the
+    /// attached Neovim's own frame is drawn ([`Session::takes_mouse`]).
+    fn mouse_target(&self) -> Option<&Arc<Neovim>> {
+        self.nvim.as_ref().filter(|_| self.session.takes_mouse())
+    }
+
+    /// Send mouse input to Neovim, if it takes it ([`Editor::mouse_target`]).
+    /// Returns whether it went, so a press that didn't starts no drag.
+    fn send_mouse(&self, f: impl FnOnce(&Neovim) -> Result<(), nvim_ui::RpcError>) -> bool {
+        let Some(nvim) = self.mouse_target() else {
+            return false;
+        };
+        if let Err(err) = f(nvim) {
+            log::warn!("failed to send mouse input to Neovim: {err}");
+            return false;
+        }
+        true
     }
 
     /// Move the window to another folder: Neovim quits (unsaved changes are
@@ -1159,7 +1173,7 @@ impl Editor {
                 (MouseButton::Left, None) if event.click_count == 2 => "tabnew".into(),
                 _ => return,
             };
-            self.send(|nvim| nvim.send_input(&format!("<Cmd>{command}<CR>")));
+            self.send_mouse(|nvim| nvim.send_input(&format!("<Cmd>{command}<CR>")));
             return;
         }
         let Some(button) = button_name(event.button) else {
@@ -1172,7 +1186,9 @@ impl Editor {
             return;
         };
         let mods = mouse_modifiers(&event.modifiers);
-        self.send(|nvim| nvim.send_mouse(button, "press", &mods, grid, r, c));
+        if !self.send_mouse(|nvim| nvim.send_mouse(button, "press", &mods, grid, r, c)) {
+            return;
+        }
         self.drag = Some(MouseDrag {
             button,
             grid,
@@ -1217,7 +1233,7 @@ impl Editor {
         }
         let mods = mouse_modifiers(&event.modifiers);
         let (row, col) = (r.max(0) as u64, c.max(0) as u64);
-        self.send(|nvim| nvim.send_mouse(drag.button, "drag", &mods, drag.grid, row, col));
+        self.send_mouse(|nvim| nvim.send_mouse(drag.button, "drag", &mods, drag.grid, row, col));
         self.drag = Some(MouseDrag {
             last_cell: (r, c),
             ..drag
@@ -1228,7 +1244,7 @@ impl Editor {
     fn release(&mut self, drag: MouseDrag, (r, c): (i64, i64), event: &MouseUpEvent) {
         let mods = mouse_modifiers(&event.modifiers);
         let (row, col) = (r.max(0) as u64, c.max(0) as u64);
-        self.send(|nvim| nvim.send_mouse(drag.button, "release", &mods, drag.grid, row, col));
+        self.send_mouse(|nvim| nvim.send_mouse(drag.button, "release", &mods, drag.grid, row, col));
     }
 
     fn tab_hit(&self, position: Point<Pixels>) -> Option<TabHit> {
@@ -1255,7 +1271,7 @@ impl Editor {
         self.last_move_cell = Some(cell);
         let (grid, r, c) = cell;
         let mods = mouse_modifiers(&event.modifiers);
-        self.send(|nvim| nvim.send_mouse("move", "", &mods, grid, r, c));
+        self.send_mouse(|nvim| nvim.send_mouse("move", "", &mods, grid, r, c));
     }
 
     /// The pointer for a window position: a text cursor over text, resize
@@ -1318,7 +1334,7 @@ impl Editor {
         c: u64,
         cx: &mut Context<Self>,
     ) {
-        if !self.session.ui.mouse_enabled {
+        if self.mouse_target().is_none() || !self.session.ui.mouse_enabled {
             return;
         }
         // Trackpads move the text with the fingers, so in a hover float's
@@ -1346,7 +1362,7 @@ impl Editor {
             let mods = mouse_modifiers(&event.modifiers);
             let send = |action: &str, n: i32| {
                 for _ in 0..n.unsigned_abs() {
-                    self.send(|nvim| nvim.send_mouse("wheel", action, &mods, grid, r, c));
+                    self.send_mouse(|nvim| nvim.send_mouse("wheel", action, &mods, grid, r, c));
                 }
             };
             send(if dy > 0 { "up" } else { "down" }, dy);
@@ -1416,7 +1432,7 @@ impl Editor {
         if request == 0 {
             return;
         }
-        let Some(nvim) = self.nvim.clone().filter(|_| self.session.attached) else {
+        let Some(nvim) = self.mouse_target().cloned() else {
             return;
         };
         // How far it went comes back as a notification, in order with the
@@ -1538,7 +1554,9 @@ impl Editor {
         }
         let (row, col) = (r.max(0) as u64, c.max(0) as u64);
         let mods = mouse_modifiers(&event.modifiers);
-        self.send(|nvim| nvim.send_mouse(button, "press", &mods, grid, row, col));
+        if !self.send_mouse(|nvim| nvim.send_mouse(button, "press", &mods, grid, row, col)) {
+            return;
+        }
         self.drag = Some(MouseDrag {
             button,
             grid,
@@ -2138,6 +2156,9 @@ impl Render for Editor {
         self.grid_boxes = std::mem::take(&mut frame.grid_boxes);
         let frame = Rc::new(frame);
         self.last_frame = Some(frame.clone());
+        // The window shows this Neovim's own frame from now: the mouse may
+        // go to it.
+        self.session.drawn = true;
         self.frame_view(frame, window, cx)
     }
 }

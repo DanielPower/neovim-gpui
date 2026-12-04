@@ -23,10 +23,9 @@ const MAX_EXTRA_LINES: u32 = 10;
 /// are in `UiState::messages`).
 ///
 /// Part of it belongs to the attached Neovim and goes with it on a
-/// reattach ([`Messages::reset`]): `timed` and `skipped_prompt` hold
-/// message serials, which a new Neovim starts over. The rest belongs to the
-/// window and stays: `hits` (where the panels were drawn) and `inset`
-/// (shared with the workspace).
+/// reattach ([`Messages::reset`]): `timed`, `skipped_prompt` and `hits`
+/// hold message serials, which a new Neovim starts over. The rest belongs
+/// to the window and stays: `inset` (shared with the workspace).
 pub struct Messages {
     /// Messages that already have a dismiss timer, by serial.
     timed: HashSet<u64>,
@@ -74,11 +73,13 @@ impl Messages {
     /// Forget the old Neovim's messages when another one attaches: its
     /// serials start over, so a new message mustn't be taken for one that
     /// already has a timer, nor a new error prompt for one already
-    /// answered (#153). The panels' bounds and the inset are about the
-    /// window rather than the Neovim, and stay.
+    /// answered (#153), nor a click on the old Neovim's panels, which may
+    /// stay up until the new one draws, dismiss a new message (#190). The
+    /// inset is about the window rather than the Neovim, and stays.
     pub fn reset(&mut self) {
         self.timed.clear();
         self.skipped_prompt = None;
+        self.hits.clear();
     }
 
     /// Start a timer for each message in `messages` that should go away
@@ -288,8 +289,13 @@ mod tests {
         // The new Neovim's serials start over.
         let shown = vec![message(1, "", "new Neovim")];
         assert_eq!(messages.new_timers(&shown).len(), 1);
-        // The window's parts stay, and the workspace's handle still works.
-        assert_eq!(messages.hits, vec![hit]);
+        // A click on the old panels hits nothing.
+        assert!(messages.hits.is_empty());
+        let mut ui = UiState::new();
+        ui.messages = vec![message(1, "", "new Neovim")];
+        assert_eq!(messages.click(point(px(5.), px(5.)), &mut ui), None);
+        assert_eq!(ui.messages.len(), 1);
+        // The inset stays, and the workspace's handle still works.
         inset.set(px(40.));
         assert_eq!(messages.inset().get(), px(40.));
     }
