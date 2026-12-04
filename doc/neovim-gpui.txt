@@ -138,9 +138,9 @@ and leaves the server running; connecting again brings its panels and
 layout back. A |:connect| that fails leaves the window
 with the Neovim it had, and shows why as an error message. Leaving the
 window's own Neovim (the one the app or |:restart| started) stops it, so
-while it has unsaved changes or a running terminal job (as |:qa| refuses),
-a plain |:connect| stays there and says so: write them (|:wall|) and stop
-the jobs, or use `:connect!` to stop it anyway. Once the window
+while it has unsaved changes or a terminal running a program (not an idle
+shell), a plain |:connect| stays there and says so: write the files
+(|:wall|) and stop the programs, or use `:connect!` to stop it anyway. Once the window
 has gone, |g:neovim_gpui_running| is unset and `vim.ui.select` and
 `vim.ui.input` are Neovim's own again.
 

@@ -217,10 +217,10 @@ that isn't up yet), the window stays with the Neovim it had and shows why
 as an error message. The Neovim the window leaves keeps running if it's a
 server you connected to, but the window's own Neovim (the one the app
 started, or the one `:restart` started) stops, so while it has unsaved
-changes or a terminal whose job still runs (what `:qa` refuses to leave), a
-plain `:connect` doesn't leave it: the window stays and an error message
-names the buffers. Write them (`:wall`) and stop the jobs, or use
-`:connect!` to stop that Neovim anyway. `:detach` closes the window. Once the window has
+changes or a terminal running a program (as for closing its tab, an idle
+shell doesn't count), a plain `:connect` doesn't leave it: the window stays
+and an error message names them. Write the files (`:wall`) and stop the
+programs, or use `:connect!` to stop that Neovim anyway. `:detach` closes the window. Once the window has
 gone, the server is as it was before: `vim.g.neovim_gpui_running` is unset,
 and `vim.ui.select` and `vim.ui.input` are Neovim's own again, for a
 terminal UI still attached or the next one.
