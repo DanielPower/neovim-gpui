@@ -4234,11 +4234,16 @@ fn health_warns_when_a_layout_hides_tab_pages() {
     let text = health("nil", None);
     assert!(!text.contains(warning), "{text}");
 
-    // A layout of one's own without it hides them.
-    let text = health(
-        "nil",
-        Some("{ left = { 'files' }, status = { left = { 'mode' } } }"),
+    // A layout of one's own without it hides them: a warning once there's
+    // a second tab page, which :tabnew made. Each shows text, so neither
+    // the helper's :bwipeout nor :checkhealth wiping its last report
+    // closes it.
+    let hiding = "{ left = { 'files' }, status = { left = { 'mode' } } }";
+    gui.lua(
+        "vim.cmd('enew') vim.api.nvim_buf_set_lines(0, 0, -1, false, { 'one' }) \
+         vim.cmd('tabnew') vim.api.nvim_buf_set_lines(0, 0, -1, false, { 'two' })",
     );
+    let text = health("nil", Some(hiding));
     let line = text
         .lines()
         .find(|l| l.contains(warning))
@@ -4253,6 +4258,26 @@ fn health_warns_when_a_layout_hides_tab_pages() {
     let layout = text.split("Layout ~").nth(1).unwrap();
     let layout = layout.split("Font ~").next().unwrap();
     assert!(layout.contains(warning), "{text}");
+
+    // With one tab page, only a note, with the same advice. The tab
+    // :checkhealth opens its report in (when the buffer isn't empty)
+    // doesn't count.
+    gui.lua("vim.cmd('tabonly | enew') vim.api.nvim_buf_set_lines(0, 0, -1, false, { 'text' })");
+    let text = health("nil", Some(hiding));
+    assert_eq!(
+        gui.lua("return #vim.api.nvim_list_tabpages()"),
+        Value::from(2)
+    );
+    let line = text
+        .lines()
+        .find(|l| l.contains(warning))
+        .unwrap_or_else(|| panic!("{text}"));
+    assert!(!line.contains("WARNING"), "{line}");
+    assert!(
+        line.contains(r#"Add "tabpages" to a titlebar or status zone"#),
+        "{line}"
+    );
+    gui.lua("vim.cmd('tabonly')");
 
     // Buffer tabs off: Neovim's tabline shows them.
     let text = health("{ tabs = false }", Some("{ left = { 'files' } }"));

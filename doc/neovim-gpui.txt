@@ -338,8 +338,8 @@ docs/plugins.md.
 
 `:checkhealth neovim_gpui` checks the Neovim version, the clipboard,
 |g:neovim_gpui|, your layout (widgets it lists that are still waiting to load, with the
-id it may have meant, and a warning when buffer tabs are on and it has no
-`tabpages` item, so tab pages can't show),
+id it may have meant, and when buffer tabs are on and it has no
+`tabpages` item, so tab pages can't show: a warning once there are two),
 the fonts 'guifont' names that aren't installed (and the one used instead),
 the app's shortcuts that something else maps (skipped because the key was
 taken, or mapped over later), with what's mapped there now, and that the

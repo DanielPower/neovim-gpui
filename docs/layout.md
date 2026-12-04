@@ -6,8 +6,8 @@ Nothing shows that your layout doesn't list. With no layout you get Neovim
 in a window with a small default: buffer tabs, and Neovim's tab pages
 (`tabpages`) at the left of the title bar when there are two or more. Your
 own layout replaces the default entirely, so list `tabpages` in it if you
-want them; `:checkhealth neovim_gpui` warns when buffer tabs are on and it
-doesn't.
+want them; `:checkhealth neovim_gpui` says so when buffer tabs are on and it
+doesn't, with a warning once there are two tab pages.
 
 Put the layout in a Lua module of its own, and name it from your config:
 
