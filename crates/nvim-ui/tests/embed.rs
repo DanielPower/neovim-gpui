@@ -2117,7 +2117,10 @@ fn plain_connect_keeps_an_embedded_neovim_with_unsaved_changes() {
     let home = block_on(nvim.server_address()).expect("its server");
     let pid = pid_of(&nvim);
     let (back, rx2, message) = connect_from_ours(&nvim, &rx, &home, "connect").expect("it stays");
-    assert!(message.contains("unsaved changes ([No Name])"), "{message}");
+    assert!(
+        message.contains("unsaved changes or running programs ([No Name])"),
+        "{message}"
+    );
     assert!(message.contains(":connect!"), "{message}");
 
     // Back to it, as the app goes back after a failed `:connect`.
@@ -2206,6 +2209,61 @@ fn plain_connect_leaves_a_neovim_with_nothing_unsaved() {
     assert!(process_alive(pid), "plain `:connect` leaves it running");
     // The app lets go of it, which stops it.
     drop(nvim);
+    assert!(ends(pid), "left running");
+}
+
+/// #356: a terminal running a program counts as unsaved, by the rule
+/// closing a terminal's tab asks by: a plain `:connect` from the window's
+/// own Neovim stays there, with no modified file, naming the program, and
+/// the program keeps running. An idle shell doesn't count, and once the
+/// program has finished nothing holds `:connect` back.
+#[cfg(target_os = "linux")]
+#[test]
+fn plain_connect_keeps_a_neovim_running_a_program_in_a_terminal() {
+    let Some((nvim, rx)) = spawn() else { return };
+    // As the app does: the rule comes with the config hook's modules.
+    let info = block_on(nvim.get_api_info()).unwrap();
+    block_on(nvim.install_config_hook(info.channel_id)).expect("config hook");
+    block_on(nvim.ui_attach(60, 15, &UiOptions::default())).expect("ui_attach");
+    // An idle shell, and a program running in another terminal.
+    nvim.send_input(":set shell=sh<CR>:terminal<CR>:terminal sleep 600<CR>")
+        .unwrap();
+    drain(&rx, &mut nvim_ui::ui::UiState::new(), &mut Vec::new(), 500);
+    let job = block_on(nvim.exec_lua("return vim.b.terminal_job_pid", vec![]))
+        .unwrap()
+        .as_u64()
+        .expect("the terminal's job");
+    let term = block_on(nvim.exec_lua("return vim.api.nvim_get_current_buf()", vec![])).unwrap();
+    let terminals = "return #vim.tbl_filter(function(b) return vim.bo[b].buftype == 'terminal' \
+                     end, vim.api.nvim_list_bufs())";
+    let count = block_on(nvim.exec_lua(terminals, vec![])).unwrap();
+    assert_eq!(count.as_u64(), Some(2), "both terminals are open");
+    assert!(process_alive(job));
+    let home = block_on(nvim.server_address()).expect("its server");
+    let pid = pid_of(&nvim);
+    let (back, rx2, message) = connect_from_ours(&nvim, &rx, &home, "connect").expect("it stays");
+    assert!(
+        message.contains("running programs (sleep in a terminal)"),
+        "the idle shell isn't listed: {message}"
+    );
+    back.take_over(&nvim);
+    drop(nvim);
+    let version = block_on(back.get_api_info()).unwrap().version;
+    block_on(back.ui_attach_shared(60, 15, &UiOptions::default(), version)).expect("attach");
+    drain(&rx2, &mut nvim_ui::ui::UiState::new(), &mut Vec::new(), 200);
+    assert_eq!(pid_of(&back), pid, "the same Neovim");
+    assert!(process_alive(job), "the program keeps running");
+
+    // Once it has finished, the idle shell left doesn't hold `:connect` back.
+    let stop =
+        "local chan = vim.bo[...].channel vim.fn.jobstop(chan) vim.fn.jobwait({ chan }, 2000)";
+    block_on(back.exec_lua(stop, vec![term])).unwrap();
+    assert!(ends(job), "the program stops");
+    let count = block_on(back.exec_lua(terminals, vec![])).unwrap();
+    assert_eq!(count.as_u64(), Some(2), "the shell is still open");
+    assert!(connect_from_ours(&back, &rx2, &home, "connect").is_none());
+    assert!(process_alive(pid), "plain `:connect` leaves it running");
+    drop(back);
     assert!(ends(pid), "left running");
 }
 
