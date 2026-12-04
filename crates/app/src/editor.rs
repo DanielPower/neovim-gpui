@@ -780,6 +780,23 @@ impl Editor {
         self.side_button = None;
     }
 
+    /// Get ready for the next Neovim connection, and return the size it
+    /// attaches at: the size last asked for, so resizes from here on go to
+    /// it, whatever the last one left in flight.
+    ///
+    /// The docks' panels are its config's: they go with a new Neovim, which
+    /// sends its own. `same_neovim` is going back to the one a failed
+    /// `:connect` left, whose Lua state still has its panels and won't send
+    /// them again, so they stay (#290).
+    fn next_session(&mut self, same_neovim: bool, cx: &mut Context<Self>) -> (u64, u64) {
+        self.new_session();
+        if !same_neovim {
+            cx.emit(EditorEvent::Reattaching);
+        }
+        cx.notify();
+        self.sizing.requested()
+    }
+
     /// Apply a redraw batch. Returns true if it ended with `flush`, meaning the
     /// state is consistent and worth drawing.
     fn apply(&mut self, events: Vec<RedrawEvent>) -> bool {
@@ -1995,6 +2012,8 @@ async fn run(
     // starts in its place should too. One we `:connect` to is the user's.
     loop {
         let ended = session(&nvim, notifications, attach, notice.take(), &this, cx).await;
+        // Going back to the Neovim a failed `:connect` left (#290).
+        let mut same_neovim = false;
         let (next, rx, next_attach) = match ended {
             Ended::Stop => return,
             Ended::Exited => {
@@ -2073,6 +2092,7 @@ async fn run(
                                 log::info!("going back to the Neovim we left");
                                 home.take_over(&nvim);
                                 notice = Some(message);
+                                same_neovim = true;
                                 (home, rx, None)
                             }
                             failed => {
@@ -2094,12 +2114,7 @@ async fn run(
         let next = Arc::new(next);
         let Ok(next_size) = this.update(cx, |editor, cx| {
             editor.nvim = Some(next.clone());
-            // The new Neovim attaches at the size last asked for; resizes
-            // from here on go to it, whatever the last one left in flight.
-            editor.new_session();
-            cx.emit(EditorEvent::Reattaching);
-            cx.notify();
-            editor.sizing.requested()
+            editor.next_session(same_neovim, cx)
         }) else {
             return;
         };
@@ -3117,5 +3132,122 @@ mod title_tests {
             assert_eq!(window, item, "the window's title");
         }
         std::fs::remove_dir_all(&dir).ok();
+    }
+}
+
+#[cfg(test)]
+mod connect_tests {
+    use gpui::{
+        AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _,
+        TestAppContext, VisualTestContext, Window, div, px, size,
+    };
+    use gui_model::layout::Side;
+    use nvim_ui::SpawnConfig;
+    use rmpv::Value;
+
+    use super::{Editor, EditorEvent, Prestart, default_metrics};
+    use crate::host::Host;
+    use crate::last_size::FirstWindow;
+    use crate::theme::Chrome;
+
+    /// An editor and the host of its docks, wired as the workspace wires
+    /// them, with no layout file.
+    struct Window2 {
+        editor: Entity<Editor>,
+        host: Entity<Host>,
+        _subscription: gpui::Subscription,
+    }
+
+    impl Render for Window2 {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(self.editor.clone())
+        }
+    }
+
+    fn op(pairs: &[(&str, Value)]) -> Value {
+        Value::Map(
+            pairs
+                .iter()
+                .map(|(k, v)| ((*k).into(), v.clone()))
+                .collect(),
+        )
+    }
+
+    /// #290: a `:connect` that fails goes back to the Neovim it left, whose
+    /// Lua still has its panels and doesn't send them again: the docks keep
+    /// them. Moving to another Neovim drops them, as that one sends its own.
+    #[gpui::test]
+    fn going_back_after_a_failed_connect_keeps_the_docks(cx: &mut TestAppContext) {
+        let window = cx.add_window(|window, cx| {
+            // A Neovim that never starts: the test plays its part.
+            let (default_font, metrics) = default_metrics(&[], window.text_system());
+            let prestart = Prestart {
+                default_font,
+                metrics,
+                fonts_fresh: true,
+                size: (80, 24),
+                attach: None,
+                first_window: FirstWindow::new(None, size(px(800.), px(600.))),
+                task: cx.background_executor().spawn(futures::future::pending()),
+            };
+            let editor = cx.new(|cx| {
+                Editor::new(
+                    SpawnConfig::default(),
+                    size(px(0.), px(0.)),
+                    Some(prestart),
+                    window,
+                    cx,
+                )
+            });
+            let chrome = Chrome::from_ui(editor.read(cx).ui());
+            let host = cx.new(|_| Host::with_layout_file(editor.downgrade(), chrome, None));
+            let _subscription = cx.subscribe(&editor, {
+                let host = host.clone();
+                move |_, _, event: &EditorEvent, cx| match event {
+                    EditorEvent::Ui(ops) => host.update(cx, |h, cx| h.apply_ops(ops, cx)),
+                    EditorEvent::Reattaching => host.update(cx, |h, cx| h.reset_session(cx)),
+                    EditorEvent::Attached => {}
+                }
+            });
+            Window2 {
+                editor,
+                host,
+                _subscription,
+            }
+        });
+        let (editor, host) = window
+            .root(cx)
+            .unwrap()
+            .read_with(cx, |w, _| (w.editor.clone(), w.host.clone()));
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        // The config's layout: the file tree in the left dock.
+        let ops = vec![
+            op(&[
+                ("op", "layout".into()),
+                ("left", Value::Array(vec!["files".into()])),
+            ]),
+            op(&[("op", "widget".into()), ("id", "files".into())]),
+        ];
+        cx.update(|_, cx| editor.update(cx, |_, cx| cx.emit(EditorEvent::Ui(ops))));
+        cx.run_until_parked();
+        let docked = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                host.read(cx)
+                    .layout
+                    .widgets(Side::Left)
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(docked(&mut cx), ["files"]);
+
+        cx.update(|_, cx| editor.update(cx, |e, cx| e.next_session(true, cx)));
+        cx.run_until_parked();
+        assert_eq!(docked(&mut cx), ["files"], "back to the same Neovim");
+
+        cx.update(|_, cx| editor.update(cx, |e, cx| e.next_session(false, cx)));
+        cx.run_until_parked();
+        assert!(docked(&mut cx).is_empty(), "another Neovim sends its own");
     }
 }
