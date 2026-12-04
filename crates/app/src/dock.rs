@@ -1971,6 +1971,12 @@ impl DockView {
             cx.propagate();
             return;
         }
+        // A Ctrl or Alt chord the panel doesn't use, with a Normal-mode
+        // mapping (`<C-h>` to `gui.wincmd("h")`): it runs as in the editor
+        // (#375).
+        if self.mapped_chord(lhs, cx) {
+            return;
+        }
         match stop {
             Stop::Rows => self.list_key(lhs, pending, cx),
             // Elsewhere, the scrolling keys still scroll what the widget

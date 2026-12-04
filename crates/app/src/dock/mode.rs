@@ -1192,7 +1192,31 @@ impl DockView {
             .update(cx, |h, cx| h.call("_shortcut", vec![lhs.into()], cx));
         true
     }
+
+    /// A Ctrl or Alt chord the user mapped in Normal mode, which the panel
+    /// doesn't use itself (its scrolling and list keys, [`PANEL_CHORDS`];
+    /// the keys before it in [`DockView::press`] have had their turn): it
+    /// runs in Neovim, as from the editor, so the user's `<C-h>` to
+    /// `gui.wincmd("h")` leaves the panel (#375). Returns whether `lhs` is
+    /// one.
+    pub(super) fn mapped_chord(&mut self, lhs: &str, cx: &mut Context<Self>) -> bool {
+        let lhs = key_notation(lhs);
+        if PANEL_CHORDS.contains(&lhs.as_str()) || !self.host.read(cx).mapped_chords.contains(&lhs)
+        {
+            return false;
+        }
+        self.host
+            .update(cx, |h, cx| h.call("_shortcut", vec![lhs.into()], cx));
+        true
+    }
 }
+
+/// The Ctrl chords a panel's lists and scrolling text use in Normal mode,
+/// in `key_notation`'s notation: the user's mappings of them don't run
+/// from a panel ([`DockView::mapped_chord`]).
+pub(super) const PANEL_CHORDS: [&str; 8] = [
+    "<C-e>", "<C-y>", "<C-d>", "<C-u>", "<C-f>", "<C-b>", "<C-n>", "<C-p>",
+];
 
 /// How keys typed so far go with the user's keys for the app's docks and
 /// panels.

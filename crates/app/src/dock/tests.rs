@@ -2353,3 +2353,146 @@ fn ctrl_and_every_mapping_to_an_action_run_from_a_panel(cx: &mut TestAppContext)
     p.keys("ctrl-x ctrl-r");
     p.wait("<C-x><C-r>", |p| p.active() == "registers");
 }
+
+/// The user's window moves from the issue (#375): `<C-h>`, `<C-j>`,
+/// `<C-k>` and `<C-l>` mapped to Lua functions that call `gui.wincmd`.
+const NAV_MAPPINGS: &str = r#"
+    local function nav(dir)
+      return function()
+        if vim.g.neovim_gpui_running then
+          require("neovim_gpui").wincmd(dir)
+        else
+          vim.cmd.wincmd(dir)
+        end
+      end
+    end
+    for _, d in ipairs({ "h", "j", "k", "l" }) do
+      vim.keymap.set("n", "<C-" .. d .. ">", nav(d))
+    end
+    local gui = require("neovim_gpui")
+    local focus = gui._focus
+    gui._focus = function(id) _G.went_to = id; return focus(id) end
+    gui._shortcuts_changed()"#;
+
+impl Panels {
+    fn chords_mapped(&mut self, n: usize) {
+        self.wait("the mapped chords", |p| {
+            let host = p.host.clone();
+            p.cx.read(|cx| host.read(cx).mapped_chords.len() >= n)
+        });
+    }
+}
+
+/// A user's own Normal-mode window moves, Lua functions calling
+/// `gui.wincmd`, leave a focused panel as its Ctrl+W h/j/k/l do: from the
+/// bottom dock up to the editor and across to the side dock, from a field
+/// and from the rows (#375).
+#[gpui::test]
+fn user_window_moves_leave_a_panel(cx: &mut TestAppContext) {
+    let Some(mut p) = start_in(cx, "nav-375", Side::Bottom) else {
+        return;
+    };
+    p.lua(
+        "require('neovim_gpui').layout({ bottom = { 'search', 'outline', 'registers' }, left = { 'agent' } })",
+    );
+    p.lua(NAV_MAPPINGS);
+    p.chords_mapped(4);
+
+    // From the editor: <C-j> into the bottom dock.
+    p.lua("vim.api.nvim_input('<C-j>')");
+    p.wait("<C-j> from the editor", |p| {
+        p.lua_true("_G.went_to == 'search'") && !p.in_editor()
+    });
+    p.wait("search in Normal mode", |p| {
+        p.mode() == Some(PanelMode::Normal)
+    });
+
+    // From the panel: <C-k> up to the editor, as Ctrl+W k.
+    p.keys("ctrl-k");
+    p.wait("<C-k> from the panel", |p| p.in_editor());
+
+    // <C-h> across to the left dock, as Ctrl+W h.
+    p.focus_panel("search");
+    p.lua("_G.went_to = nil");
+    p.keys("ctrl-h");
+    p.wait("<C-h> to the left dock", |p| {
+        p.lua_true("_G.went_to == 'agent'")
+    });
+    p.focus_panel("search");
+    p.lua("_G.went_to = nil");
+    p.keys("ctrl-w h");
+    p.wait("Ctrl+W h, the same", |p| {
+        p.lua_true("_G.went_to == 'agent'")
+    });
+
+    // From a list's rows.
+    p.focus_panel("registers");
+    p.lua("require('neovim_gpui').get_widget('registers'):focus({ list = true })");
+    p.wait("the rows", |p| p.stop() == Stop::Rows);
+    p.keys("ctrl-k");
+    p.wait("<C-k> from the rows", |p| p.in_editor());
+}
+
+/// From the right dock, the user's `<C-h>` goes back to the editor, and
+/// `<C-l>` (nothing that way) leaves the keyboard in the panel, as Ctrl+W
+/// h and l do there; the editor's own windows aren't moved through (#375).
+#[gpui::test]
+fn user_window_moves_from_a_side_dock(cx: &mut TestAppContext) {
+    let Some(mut p) = start(cx, "nav-side-375") else {
+        return;
+    };
+    p.lua("vim.cmd('vsplit')");
+    p.lua(NAV_MAPPINGS);
+    p.chords_mapped(4);
+    p.lua("_G.win = vim.api.nvim_get_current_win()");
+    p.focus_panel("outline");
+    p.keys("ctrl-l");
+    p.settle(100);
+    assert!(!p.in_editor(), "<C-l> from the right dock goes nowhere");
+    assert_eq!(p.active(), "outline");
+    assert!(
+        p.lua_true("vim.api.nvim_get_current_win() == _G.win"),
+        "no :wincmd l"
+    );
+    p.keys("ctrl-h");
+    p.wait("<C-h> back to the editor", |p| p.in_editor());
+    assert!(
+        p.lua_true("vim.api.nvim_get_current_win() == _G.win"),
+        "no :wincmd h"
+    );
+}
+
+/// Only the Ctrl and Alt chords the user mapped run from a panel, and the
+/// panel's own (Ctrl+N on the rows, Ctrl+D) keep priority over a mapping of
+/// them (#375).
+#[gpui::test]
+fn a_panels_own_chords_win_over_mappings(cx: &mut TestAppContext) {
+    let Some(mut p) = start(cx, "own-chords-375") else {
+        return;
+    };
+    p.lua(
+        r#"_G.ran = {}
+        for _, lhs in ipairs({ "<C-n>", "<C-d>", "<C-s>", "<M-x>" }) do
+          vim.keymap.set("n", lhs, function() table.insert(_G.ran, lhs) end)
+        end
+        require('neovim_gpui')._shortcuts_changed()"#,
+    );
+    p.chords_mapped(4);
+    p.focus_panel("registers");
+    p.lua("require('neovim_gpui').get_widget('registers'):focus({ list = true })");
+    p.wait("the rows", |p| p.stop() == Stop::Rows);
+    p.keys("ctrl-n ctrl-d ctrl-g");
+    p.settle(100);
+    assert!(
+        p.lua_true("#_G.ran == 0"),
+        "the panel's chords ran a mapping"
+    );
+    assert_eq!(p.active(), "registers");
+    assert!(!p.in_editor());
+    p.keys("ctrl-s");
+    p.wait("<C-s> ran", |p| p.lua_true("_G.ran[1] == '<C-s>'"));
+    assert!(
+        !p.in_editor(),
+        "a mapping that doesn't move the keyboard keeps it"
+    );
+}

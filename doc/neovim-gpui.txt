@@ -209,7 +209,15 @@ CTRL-W h, j or l at the edge of your windows moves into the dock that way
 (the bottom dock is below), from Visual mode too, keeping the selection;
 CTRL-W h, k or l, CTRL-W p or <Esc> moves back, and CTRL-W c closes the
 dock. In the terminal panel this works while you type too: CTRL-W . sends
-CTRL-W to the shell.
+CTRL-W to the shell. If you map CTRL-H and friends to window moves, call
+`require("neovim_gpui").wincmd("h")` from them to keep the docks in reach:
+from a panel they then leave it as its CTRL-W h does. >lua
+    for _, dir in ipairs({ "h", "j", "k", "l" }) do
+      vim.keymap.set("n", "<C-" .. dir .. ">", function()
+        require("neovim_gpui").wincmd(dir)
+      end)
+    end
+<
 
                                                  *neovim-gpui-side-buttons*
 The mouse's back and forward buttons reach Neovim as `<X1Mouse>` and
@@ -259,6 +267,12 @@ These are Normal mode's keys (|neovim-gpui-panel-modes|).
                          closes the panel's dock leaves it in the editor.
 
 A panel that uses q, /, n, N or : itself keeps it.
+
+A CTRL or ALT chord you've mapped in Normal mode runs your mapping from a
+panel, as in the editor, unless the panel uses it: its own keys, the ones
+above, and CTRL-N, CTRL-P, CTRL-D, CTRL-U, CTRL-F, CTRL-B, CTRL-E and
+CTRL-Y for its lists and scrolling. A chord you haven't mapped does
+nothing there.
 
 Whichever way a dock with the keyboard in it closes (CTRL-W c, q, its
 toggle shortcut or title bar button, |:Gpui| toggle or close), the editor

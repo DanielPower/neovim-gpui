@@ -986,11 +986,14 @@ pub enum Op {
     /// The keys the user mapped to the docks' and widgets' commands, by
     /// action (`toggle-left`, `focus-file-tree`), for tooltips; every key
     /// mapped to one of them (`mapped`, as `keytrans()` writes them), which
-    /// a panel runs; and 'timeoutlen' (`None` with 'notimeout'): how long a
-    /// panel waits for the rest of one of more than one key.
+    /// a panel runs; every Ctrl or Alt chord with a Normal-mode mapping
+    /// of any kind (`chords`), which a panel runs when it doesn't use the
+    /// chord itself (#375); and 'timeoutlen' (`None` with 'notimeout'): how
+    /// long a panel waits for the rest of one of more than one key.
     Shortcuts {
         keys: HashMap<String, String>,
         mapped: Vec<String>,
+        chords: Vec<String>,
         timeoutlen: Option<u64>,
     },
     Status(StatusSpec),
@@ -1147,13 +1150,8 @@ impl Op {
                         .collect(),
                     _ => HashMap::new(),
                 },
-                mapped: match get(v, "mapped") {
-                    Some(Value::Array(keys)) => keys
-                        .iter()
-                        .filter_map(|k| Some(k.as_str()?.to_string()))
-                        .collect(),
-                    _ => Vec::new(),
-                },
+                mapped: strings(v, "mapped"),
+                chords: strings(v, "chords"),
                 timeoutlen: get(v, "timeoutlen").and_then(Value::as_u64),
             },
             "layout" => Op::Layout(crate::layout::Composition::from_value(v)),
