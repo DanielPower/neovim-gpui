@@ -69,9 +69,9 @@ impl Drop for Live {
 /// before Neovim says (#201).
 const ARGS: [&str; 4] = ["--clean", "-n", "--cmd", "set guifont="];
 
-fn config() -> SpawnConfig {
+fn config(extra: &[&str]) -> SpawnConfig {
     SpawnConfig {
-        args: ARGS.map(Into::into).to_vec(),
+        args: ARGS.iter().chain(extra).map(|a| (*a).into()).collect(),
         ..Default::default()
     }
 }
@@ -81,13 +81,26 @@ fn config() -> SpawnConfig {
 /// attached until [`Live::release`]: until then it draws frames for a
 /// Neovim that hasn't.
 pub(super) fn start(cx: &mut TestAppContext, name: &str, setup: &str, hold: bool) -> Option<Live> {
+    start_with(cx, name, setup, hold, &[], (80, 24))
+}
+
+/// [`start`], with more arguments for Neovim, attached at `grid` (columns,
+/// rows).
+pub(super) fn start_with(
+    cx: &mut TestAppContext,
+    name: &str,
+    setup: &str,
+    hold: bool,
+    args: &[&str],
+    grid: (u64, u64),
+) -> Option<Live> {
     // Neovim's replies and notifications wake the editor's tasks from the
     // RPC reader's thread.
     cx.executor().allow_parking();
     let dir = std::env::temp_dir().join(format!("nvg-live-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let started = match block_on(start_neovim(config(), (80, 24), None, || async {})) {
+    let started = match block_on(start_neovim(config(args), grid, None, || async {})) {
         Ok(started) => started,
         Err(err) => {
             eprintln!("skipping: {}", err.message);
@@ -102,6 +115,7 @@ pub(super) fn start(cx: &mut TestAppContext, name: &str, setup: &str, hold: bool
         Ok(started)
     });
     let shown = Rc::new(Cell::new(true));
+    let spawn_config = config(args);
     let window = cx.add_window({
         let shown = shown.clone();
         move |window, cx| {
@@ -110,14 +124,19 @@ pub(super) fn start(cx: &mut TestAppContext, name: &str, setup: &str, hold: bool
                 default_font,
                 metrics,
                 fonts_fresh: true,
-                size: (80, 24),
+                size: grid,
                 attach: None,
                 first_window: FirstWindow::new(None, window.viewport_size()),
                 task,
             };
             let editor = cx.new(|cx| {
-                let mut editor =
-                    Editor::new(config(), size(px(0.), px(0.)), Some(prestart), window, cx);
+                let mut editor = Editor::new(
+                    spawn_config,
+                    size(px(0.), px(0.)),
+                    Some(prestart),
+                    window,
+                    cx,
+                );
                 // Not the first window: nothing to wait for or keep.
                 editor.first_window = None;
                 editor
@@ -590,4 +609,169 @@ fn the_font_report_goes_once_neovim_has_attached(cx: &mut TestAppContext) {
     live.wait_lua("return #_G.font_reports", 1);
     live.settle(300);
     assert_eq!(live.lua("return #_G.font_reports"), Value::from(1), "once");
+}
+
+/// #195/#208: a wheel the user mapped goes to Neovim as wheel events, so
+/// the mapping runs, rather than scrolling the window smoothly.
+#[gpui::test]
+fn a_mapped_wheel_runs_the_mapping(cx: &mut TestAppContext) {
+    let setup = "vim.g.wheel = 0\nvim.fn.setline(1, vim.fn.range(1, 100))";
+    let Some(mut live) = start(cx, "wheel", setup, false) else {
+        return;
+    };
+    // Leaving the command line tells the GUI at once.
+    live.nvim()
+        .send_input(":nnoremap <lt>ScrollWheelDown> <lt>Cmd>let g:wheel += 1<lt>CR><CR>")
+        .unwrap();
+    live.wait("the mapped wheel and the window", |e| {
+        e.session.ui.wheel_maps.contains("down", "")
+            && window_box(e).is_some_and(|(grid, _)| {
+                e.session
+                    .ui
+                    .scroll
+                    .get(&grid)
+                    .is_some_and(|s| s.win.is_some())
+            })
+    });
+    let (at, cell_height) = live.read(|e| {
+        let (grid, at) = window_box(e).unwrap();
+        let b = e.grid_boxes.iter().find(|b| b.grid == grid).unwrap();
+        (at, b.cell_height)
+    });
+    // One notch down (three rows and a bit).
+    let event = gpui::ScrollEvent {
+        position: at,
+        delta: gpui::ScrollDelta::Pixels(point(px(0.), -cell_height * 3.5)),
+        ..Default::default()
+    };
+    live.update(|e, window, cx| e.scroll(&event, window, cx));
+    live.wait_lua("return vim.g.wheel", 1);
+    live.settle(200);
+    assert_eq!(live.lua("return vim.g.wheel"), Value::from(1), "one notch");
+    assert_eq!(
+        live.lua("return vim.fn.line('w0')"),
+        Value::from(1),
+        "the mapping ran instead of a scroll"
+    );
+}
+
+/// #253/#254: a mouse menu entry past the rows of Neovim's menu grid is
+/// picked with the keys that move Neovim's menu to it, not a click on a
+/// row that isn't there.
+#[gpui::test]
+fn a_mouse_menu_entry_past_the_grid_is_picked(cx: &mut TestAppContext) {
+    let setup = r#"
+vim.o.mouse = 'a'
+vim.o.mousemodel = 'popup_setpos'
+for i = 1, 60 do
+  vim.cmd(('amenu PopUp.Item%d :let g:picked = "%d"<CR>'):format(i, i))
+end
+"#;
+    let Some(mut live) = start(cx, "mouse-menu", setup, false) else {
+        return;
+    };
+    let (_, at) = live.read(window_box).unwrap();
+    live.update(|e, window, cx| e.mouse_down(&down(MouseButton::Right, at), window, cx));
+    live.wait("the mouse menu", |e| {
+        e.session
+            .ui
+            .mouse_menu()
+            .is_some_and(|m| m.items.len() > 60)
+    });
+    let (index, item) = live.update(|e, _, _| {
+        let menu = e.open_mouse_menu().expect("open");
+        assert!(menu.rows < menu.items.len(), "entries past the grid");
+        (menu.rows, menu.items[menu.rows].clone().expect("an entry"))
+    });
+    live.update(|e, _, cx| {
+        e.pick_mouse_menu(index);
+        cx.notify();
+    });
+    live.wait("the menu to close", |e| e.session.ui.mouse_menu().is_none());
+    let want = item.strip_prefix("Item").expect("one of ours");
+    live.wait_lua("return vim.g.picked", want);
+}
+
+/// #194/#200: a side button pressed and let go during a left drag leaves
+/// the drag alone: it goes on, and ends, in Neovim.
+#[gpui::test]
+fn a_side_button_during_a_drag_leaves_the_drag(cx: &mut TestAppContext) {
+    let keys = counting(&[
+        ("<LeftDrag>", "drags"),
+        ("<LeftRelease>", "releases"),
+        ("<X1Mouse>", "x1"),
+        ("<X1Release>", "x1_releases"),
+    ]);
+    let Some(mut live) = start(cx, "side-drag", &keys, false) else {
+        return;
+    };
+    let (_, at) = live.read(window_box).unwrap();
+    let further = at + point(px(40.), px(0.));
+    live.update(|e, window, cx| {
+        e.mouse_down(&down(MouseButton::Left, at), window, cx);
+        e.mouse_down(&down(BACK, at), window, cx);
+        e.mouse_up(&up(BACK, at), window, cx);
+        e.mouse_move(&moved(further, Some(MouseButton::Left)), window, cx);
+        e.mouse_up(&up(MouseButton::Left, further), window, cx);
+    });
+    let counts = "return { vim.g.x1, vim.g.x1_releases, vim.g.drags, vim.g.releases }";
+    let ones = Value::Array(vec![1.into(), 1.into(), 1.into(), 1.into()]);
+    live.wait_lua(counts, ones.clone());
+    live.settle(200);
+    assert_eq!(live.lua(counts), ones);
+}
+
+/// A session saved in a 160-column window, two windows side by side.
+fn session_at_160_columns(dir: &std::path::Path) -> Option<PathBuf> {
+    let session = dir.join("s.vim");
+    let made = std::process::Command::new(SpawnConfig::default().program)
+        .args(["--clean", "--headless", "-n"])
+        .args(["-c", "set columns=160 lines=40", "-c", "vsplit", "-c"])
+        .arg(format!("mksession! {}", session.display()))
+        .args(["-c", "qa!"])
+        .status();
+    match made {
+        Ok(status) if status.success() && session.exists() => Some(session),
+        other => {
+            eprintln!("skipping: couldn't make a session with nvim: {other:?}");
+            None
+        }
+    }
+}
+
+/// #184/#252: Neovim tells the editor it loaded a session as it started
+/// (`GuiNotification::SessionLoaded`), so the first resize to the window's
+/// size keeps the session's windows in proportion, rather than giving the
+/// rightmost one every new column.
+#[gpui::test]
+fn a_session_keeps_its_proportions_at_the_windows_size(cx: &mut TestAppContext) {
+    let dir = std::env::temp_dir().join(format!("nvg-session-file-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let Some(session) = session_at_160_columns(&dir) else {
+        return;
+    };
+    let args = ["-S", session.to_str().unwrap()];
+    // Started at 60 columns, in a window with room for more.
+    let Some(mut live) = start_with(cx, "session", "", false, &args, (60, 20)) else {
+        return;
+    };
+    let columns = "return vim.o.columns";
+    live.wait("the window's size", |e| {
+        e.sizing.requested().0 > 100 && e.sizing.settled(Some(e.sizing.requested()))
+    });
+    let wanted = live.read(|e| e.sizing.requested().0 as i64);
+    live.wait_lua(columns, wanted);
+    let widths = live.lua("return { vim.fn.winwidth(1), vim.fn.winwidth(2) }");
+    let widths: Vec<i64> = widths
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|w| w.as_i64().unwrap())
+        .collect();
+    // Both near half, as saved: not the rightmost taking every new column.
+    assert!(
+        widths.iter().all(|w| w * 10 >= wanted * 4),
+        "{widths:?} in {wanted} columns"
+    );
+    std::fs::remove_dir_all(&dir).ok();
 }
