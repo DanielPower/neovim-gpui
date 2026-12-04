@@ -23,12 +23,13 @@ local M = {}
 local S = vim.diagnostic.severity
 local uv = vim.uv
 
+local strip_escapes = require("neovim_gpui.process").strip_ansi
+
+-- A line without its terminal escapes (gui.strip_ansi's) and one trailing
+-- "\r" (a "\r\n" line ending, or a CR just before an escape at the end).
 local function strip_ansi(s)
-  -- Most lines have no escapes: then only a trailing "\r" can go.
-  if not s:find("\27", 1, true) then
-    return s:byte(-1) == 13 and s:sub(1, -2) or s
-  end
-  return (s:gsub("\27%[[%d;?]*[%a@`]", ""):gsub("\27%][^\7\27]*\7", ""):gsub("\27%][^\7\27]*\27\\", ""):gsub("\r$", ""))
+  s = strip_escapes(s)
+  return s:byte(-1) == 13 and s:sub(1, -2) or s
 end
 M.strip_ansi = strip_ansi
 

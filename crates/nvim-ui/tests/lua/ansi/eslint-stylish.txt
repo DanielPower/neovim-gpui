@@ -1,0 +1,6 @@
+[0m[0m
+[0m[4m/home/user/demo/a.js[24m[0m
+[0m  [2m1:5[22m  [31merror[39m  'a' is assigned a value but never used  [2mno-unused-vars[22m[0m
+[0m[0m
+[0m[31m[1m✖ 1 problem (1 error, 0 warnings)[22m[39m[0m
+[0m[31m[1m[22m[39m[0m

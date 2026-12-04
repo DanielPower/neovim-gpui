@@ -1,0 +1,9 @@
+[01m[Ka.c:[m[K In function ‘[01m[Kmain[m[K’:
+[01m[Ka.c:1:25:[m[K [01;31m[Kerror: [m[K‘[01m[Ky[m[K’ undeclared (first use in this function)
+    1 | int main(void){ int x = [01;31m[Ky[m[K; return 0 }
+      |                         [01;31m[K^[m[K
+[01m[Ka.c:1:25:[m[K [01;36m[Knote: [m[Keach undeclared identifier is reported only once for each function it appears in
+[01m[Ka.c:1:36:[m[K [01;31m[Kerror: [m[Kexpected ‘[01m[K;[m[K’ before ‘[01m[K}[m[K’ token
+    1 | int main(void){ int x = y; return 0[01;31m[K [m[K[32m[K}[m[K
+      |                                    [01;31m[K^[m[K[32m[K~[m[K
+      |                                    [32m[K;[m[K

@@ -3955,6 +3955,11 @@ fn a_line_buffer_hands_over_whole_lines() {
 }
 
 #[test]
+fn strip_ansi_takes_out_terminal_escapes() {
+    run_spec("crates/nvim-ui/tests/lua/strip_ansi_spec.lua");
+}
+
+#[test]
 fn a_jobs_process_tree_is_signalled_whole() {
     run_spec("crates/nvim-ui/tests/lua/proctree_spec.lua");
 }

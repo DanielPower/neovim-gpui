@@ -1,0 +1,11 @@
+[1m[91merror[E0308][0m[1m: mismatched types[0m
+ [1m[94m--> [0ma.rs:1:25
+  [1m[94m|[0m
+[1m[94m1[0m [1m[94m|[0m fn main(){ let x: i32 = "a"; }
+  [1m[94m|[0m                   [1m[94m---[0m   [1m[91m^^^[0m [1m[91mexpected `i32`, found `&str`[0m
+  [1m[94m|[0m                   [1m[94m|[0m
+  [1m[94m|[0m                   [1m[94mexpected due to this[0m
+
+[1m[91merror[0m[1m: aborting due to 1 previous error[0m
+
+[1mFor more information about this error, try `rustc --explain E0308`.[0m
