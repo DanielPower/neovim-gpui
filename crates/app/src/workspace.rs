@@ -1661,6 +1661,7 @@ impl Render for Workspace {
                 .children(crate::notices::overlay(
                     &self.host,
                     self.editor.read(cx).messages_inset(),
+                    self.editor.read(cx).notices_bottom(),
                     cx,
                 )),
         );

@@ -347,6 +347,9 @@ pub struct Editor {
     hover_metrics: Vec<(f32, Metrics)>,
     /// Where each grid was drawn in the last frame, bottom to top.
     grid_boxes: Vec<GridBox>,
+    /// The top of the statusline under the windows in the last frame (see
+    /// [`crate::renderer::Frame::statusline_top`]).
+    statusline_top: Option<Pixels>,
     /// The grid sizes asked of Neovim, resizes in flight and the hold on
     /// the last frame while Neovim lays its windows out again.
     sizing: Sizing,
@@ -529,6 +532,7 @@ impl Editor {
             metrics,
             hover_metrics: Vec::new(),
             grid_boxes: Vec::new(),
+            statusline_top: None,
             sizing: Sizing::new(started.as_ref().map_or(initial_size, |(size, ..)| *size)),
             strips: Strips::none(),
             last_frame: None,
@@ -1730,6 +1734,16 @@ impl Editor {
         self.messages.inset()
     }
 
+    /// How far up from the editor's bottom the plugins' notifications
+    /// start: above the statusline under the windows, like the toasts.
+    pub fn notices_bottom(&self) -> Pixels {
+        let height = self
+            .bounds
+            .get()
+            .map_or(self.initial_area.height, |b| b.size.height);
+        height - crate::renderer::corner_bottom(height, self.statusline_top)
+    }
+
     /// Which message line pieces the layout has no item for, shared with
     /// the workspace, which sets it from the layout.
     pub fn unlisted(&self) -> Rc<Cell<crate::status::Unlisted>> {
@@ -2396,9 +2410,12 @@ impl Render for Editor {
         // renders before this view does: when they move (a tab page closed,
         // say, bringing back windows it hid), draw once more so the strips
         // follow, rather than waiting for the next redraw from Neovim.
-        if self.grid_boxes != frame.grid_boxes {
+        // The same for the plugins' notifications, which stay above the
+        // statusline.
+        if self.grid_boxes != frame.grid_boxes || self.statusline_top != frame.statusline_top {
             cx.on_next_frame(window, |_, _, cx| cx.notify());
         }
+        self.statusline_top = frame.statusline_top;
         self.grid_boxes = std::mem::take(&mut frame.grid_boxes);
         let frame = Rc::new(frame);
         self.last_frame = Some(frame.clone());

@@ -33,7 +33,7 @@ mod chrome;
 mod floats;
 mod hover;
 mod strips;
-pub use chrome::{MessageRows, tab_names, tabline_height};
+pub use chrome::{MessageRows, corner_bottom, tab_names, tabline_height};
 pub use hover::{Fonts, GridBox, box_at, grid_boxes, hover_metrics};
 pub use strips::Strips;
 
@@ -438,6 +438,10 @@ pub struct Frame {
     /// to the editor's origin. Its grid isn't drawn: the editor shows the
     /// GUI's own menu here instead.
     pub mouse_menu_at: Option<Point<Pixels>>,
+    /// The top of the statusline under the windows, relative to the
+    /// editor's origin, or `None` without one: the plugins' notifications
+    /// stay above it (see [`corner_bottom`]).
+    pub statusline_top: Option<Pixels>,
 }
 
 enum Item {
@@ -889,6 +893,7 @@ pub fn build_frame(
             strip_covers: Vec::new(),
             cmdline_below: false,
             mouse_menu_at,
+            statusline_top: None,
         },
         offset,
         cols: cols as usize,
@@ -949,6 +954,7 @@ pub fn build_frame(
     // Only what this frame lays out stays cached.
     b.message_rows.begin();
     b.message_line();
+    b.frame.statusline_top = b.bottom_statusline();
     b.messages();
     let cmdline_anchor = b.cmdline(layout.cmdline_below);
     b.popupmenu(cmdline_anchor);
@@ -1012,6 +1018,7 @@ pub fn build_grid_frame(
             strip_covers: Vec::new(),
             cmdline_below: false,
             mouse_menu_at: None,
+            statusline_top: None,
         },
         offset: point(px(0.), px(0.)),
         cols: grid.width,
