@@ -553,7 +553,9 @@ the frame (`renderer/floats.rs`):
   the top doesn't. It never moves while it covers nothing, so it doesn't
   jump as you type; each command line starts at the top. A prompt longer
   than the chip goes on its own line above the input (the chip then says
-  "Input"). A prompt that asks for one key (`confirm()`, `:s///c`) shows its
+  "Input"). A prompt with several lines shows the lines before its last
+  above the input, wrapped like a confirm question, and only its last line
+  becomes the chip or the line above. A prompt that asks for one key (`confirm()`, `:s///c`) shows its
   question above the input, a "Confirm" chip, and its choices as a footer
   of key hints: the key in a `badge_bg` chip, its name in `muted` (the
   default choice in `panel_fg`).

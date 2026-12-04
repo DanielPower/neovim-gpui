@@ -114,6 +114,45 @@ fn cmdline_label(firstc: &str, prompt: &str) -> String {
     .to_string()
 }
 
+/// What the command-line palette shows for a prompt: the lines before its
+/// last (shown above the input line), the question above the input line,
+/// the label's chip, and the choices' key hints.
+#[derive(Debug, Default, PartialEq)]
+struct PromptParts {
+    above: String,
+    question: String,
+    label: String,
+    choices: Vec<Choice>,
+}
+
+/// Split a prompt into what the palette shows (#340). An `input()` prompt
+/// can have newlines (`"Delete these?\n a.txt\n(y/n): "`): the lines before
+/// the last go above the input line, laid out like a confirm question, and
+/// only the last is the label, question or choices, which are shaped as one
+/// line and so must have no newline.
+fn prompt_parts(firstc: &str, prompt: &str) -> PromptParts {
+    let (above, last) = match prompt.rfind('\n') {
+        Some(i) => (prompt[..i].trim_end_matches('\r'), &prompt[i + 1..]),
+        None => ("", prompt),
+    };
+    let (question, choices) = match prompt_choices(last) {
+        Some(qc) => qc,
+        None if last.trim().chars().count() > CHIP_MAX => (last.trim().to_string(), Vec::new()),
+        None => (String::new(), Vec::new()),
+    };
+    let label = if choices.is_empty() {
+        cmdline_label(firstc, last)
+    } else {
+        "Confirm".to_string()
+    };
+    PromptParts {
+        above: above.to_string(),
+        question,
+        label,
+        choices,
+    }
+}
+
 /// A prompt that asks for one key, split into its question and choices:
 /// `replace with X? (y)es/(n)o/...` from `:s///c`, or `[Y]es, (N)o: ` from
 /// `confirm()`. Returns the question (maybe empty) and each choice's key and
@@ -622,6 +661,9 @@ impl Builder<'_> {
         size: Pixels,
         weight: FontWeight,
     ) -> (gpui::ShapedLine, Pixels) {
+        // GPUI shapes one line: a newline here would be drawn as nothing,
+        // and debug builds assert.
+        debug_assert!(!text.contains('\n'), "a UI line with a newline: {text:?}");
         font.weight = weight;
         // Icons go to the icon font by name, not through the UI font's
         // fallbacks, which can't reach the bundled font on macOS.
@@ -952,19 +994,12 @@ impl Builder<'_> {
         let c = self.chrome;
 
         // What the prompt asks, shown above the input line, and its choices.
-        let choices = prompt_choices(&cmdline.prompt);
-        let (question, choices) = match choices {
-            Some((q, ch)) => (q, ch),
-            None if cmdline.prompt.trim().chars().count() > CHIP_MAX => {
-                (cmdline.prompt.trim().to_string(), Vec::new())
-            }
-            None => (String::new(), Vec::new()),
-        };
-        let label = if choices.is_empty() {
-            cmdline_label(&cmdline.firstc, &cmdline.prompt)
-        } else {
-            "Confirm".to_string()
-        };
+        let PromptParts {
+            above,
+            question,
+            label,
+            choices,
+        } = prompt_parts(&cmdline.firstc, &cmdline.prompt);
 
         let mut chunks: Vec<StyledChunk> = Vec::new();
         let indent = " ".repeat(cmdline.indent);
@@ -1000,11 +1035,14 @@ impl Builder<'_> {
                 px(0.)
             };
         let max_cols = (((max_w - text_x0 - PAD_X) / self.m.cell_width).floor() as usize).max(10);
-        // A confirm question goes with its answer, above the prompt.
+        // A confirm question goes with its answer, above the prompt, and so
+        // do the lines of a prompt before its last.
         let confirm = self.ui.messages.iter().filter(|m| m.is_confirm());
+        let above = (!above.is_empty()).then(|| vec![StyledChunk { hl: 0, text: above }]);
         let block: Vec<Vec<Cell>> = confirm
             .map(|m| &m.content[..])
             .chain(self.ui.cmdline_block.iter().map(Vec::as_slice))
+            .chain(above.as_deref())
             .flat_map(|line| layout_words(line, max_cols))
             .collect();
         let (lines, cursor) = layout_cells(&chunks, max_cols, Some(cursor_byte));
@@ -2038,6 +2076,54 @@ mod tests {
             "Input"
         );
         assert_eq!(cmdline_label("/", ""), "Search");
+    }
+
+    #[test]
+    fn multi_line_prompts_show_every_line() {
+        let rows = |text: &str| -> Vec<String> {
+            layout_words(&[chunk(text)], 80)
+                .iter()
+                .map(|r| r.iter().map(|c| c.text.as_str()).collect())
+                .collect()
+        };
+        // Short: the last line is the chip, the first goes above.
+        let p = prompt_parts("", "Line one\nLine two: ");
+        assert_eq!(rows(&p.above), ["Line one"]);
+        assert_eq!(p.label, "Line two");
+        assert_eq!(p.question, "");
+        // Three lines, the last too long for the chip: it's the question.
+        let p = prompt_parts(
+            "",
+            "First line\nSecond line\nA rather long prompt that goes on and on: ",
+        );
+        assert_eq!(rows(&p.above), ["First line", "Second line"]);
+        assert_eq!(p.question, "A rather long prompt that goes on and on:");
+        assert_eq!(p.label, "Input");
+        // A long line before the last still goes above, whole.
+        let long = "Delete these files from the project, which cannot be undone";
+        let p = prompt_parts("", &format!("{long}\r\n a.txt\n b.txt\nSure? "));
+        assert_eq!(rows(&p.above), [long, " a.txt", " b.txt"]);
+        assert_eq!(p.label, "Sure?");
+        // A key prompt's last line still gives choices.
+        let p = prompt_parts("", "Delete a.txt?\n(y)es/(n)o: ");
+        assert_eq!(rows(&p.above), ["Delete a.txt?"]);
+        assert_eq!(keys(&p.choices), [("y", "yes", false), ("n", "no", false)]);
+        assert_eq!(p.label, "Confirm");
+        // Nothing that's shaped as one line has a newline.
+        for prompt in [
+            "Line one\nLine two: ",
+            "a\nb\nA rather long prompt that goes on and on: ",
+            "Ends with a newline\n",
+            "\n\n",
+        ] {
+            let p = prompt_parts("@", prompt);
+            for line in [&p.question, &p.label] {
+                assert!(!line.contains(['\n', '\r']), "{prompt:?}: {line:?}");
+            }
+        }
+        // One line is as before.
+        let p = prompt_parts("", "Name: ");
+        assert_eq!((p.above.as_str(), p.label.as_str()), ("", "Name"));
     }
 
     #[test]
