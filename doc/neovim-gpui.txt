@@ -228,8 +228,8 @@ In Normal mode on a field:
   I                      Insert mode at the start.
   cc, S                  Clear the field, Insert mode.
   h, l, w, b, e, 0, ^, $ Move the cursor, as in Vim.
-  j, k                   The next or previous stop. With none (the Agent
-                         prompt of an empty thread), scroll the thread.
+  j, k                   The next or previous stop. With none, scroll
+                         what the panel shows.
   <Esc>                  Back to the editor.
 
 In Normal mode on a toggle, checkbox or select (it has the accent edge):
