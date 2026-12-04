@@ -75,7 +75,8 @@ impl Sizing {
     /// X11 draws once the window is mapped, Wayland once it's configured.
     /// Neovim waits no more than [`ATTACH_HOLD`] for it, so a window that
     /// is slow to show (or doesn't draw: hidden, fully covered) costs
-    /// startup that much at most. True if the window has drawn already:
+    /// startup that much at most, which is why only a launch with `-S`
+    /// waits (see `start_neovim`). True if the window has drawn already:
     /// release it now.
     pub fn hold_attach(&mut self, attach: AttachSize) -> bool {
         self.attach = Some(attach);

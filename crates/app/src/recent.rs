@@ -236,11 +236,20 @@ pub fn send_to(editor: &crate::editor::Editor, cx: &App) {
 /// tag, a quickfix file, a session): then the app doesn't reopen the last
 /// folder, since those are relative to where it was started.
 pub fn opens_something(args: &[OsString]) -> bool {
-    !windows::file_args(args).is_empty()
-        || windows::option_args(args).iter().any(|a| {
-            let a = a.to_string_lossy();
-            a == "-t" || a == "-q" || a == "-S" || a == "-r" || a == "-L"
-        })
+    !windows::file_args(args).is_empty() || has_option(args, &["-t", "-q", "-S", "-r", "-L"])
+}
+
+/// Whether a command line loads a session (`-S`, with or without a file),
+/// which lays its windows out for the grid Neovim attaches at (#184).
+pub fn loads_session(args: &[OsString]) -> bool {
+    has_option(args, &["-S"])
+}
+
+/// Whether a command line has one of `options` before any `--`.
+fn has_option(args: &[OsString], options: &[&str]) -> bool {
+    windows::option_args(args)
+        .iter()
+        .any(|a| options.contains(&a.to_string_lossy().as_ref()))
 }
 
 #[cfg(test)]
@@ -262,6 +271,17 @@ mod tests {
         assert!(opens_something(&args(&["-t", "main"])));
         assert!(opens_something(&args(&["-q", "errors.txt"])));
         assert!(opens_something(&args(&["-S"])));
+    }
+
+    #[test]
+    fn only_dash_s_loads_a_session() {
+        assert!(loads_session(&args(&["-S"])));
+        assert!(loads_session(&args(&["-S", "s.vim"])));
+        assert!(loads_session(&args(&["--clean", "-S", "s.vim", "a.txt"])));
+        assert!(!loads_session(&args(&[])));
+        assert!(!loads_session(&args(&["a.txt", "-u", "init.lua"])));
+        // A file after `--` isn't one.
+        assert!(!loads_session(&args(&["--", "-S"])));
     }
 
     #[test]

@@ -145,16 +145,20 @@ struct Started {
 
 /// Find, start and attach to Neovim, off the UI thread: the login shell's
 /// environment, `nvim --embed`, and `nvim_ui_attach` (which is when an
-/// embedded Neovim runs the user's config). Only the attach needs the
-/// window: once Neovim is ready for it, it waits for the grid size from
-/// `attach_at` (see [`Sizing::hold_attach`]) until `hold()` (a timer for
-/// [`ATTACH_HOLD`]) is done, and attaches at `size` if none came.
+/// embedded Neovim runs the user's config). None of it needs the window,
+/// except a session's: with `-S` (which lays its windows out for the grid
+/// Neovim attaches at), once Neovim is ready to attach it waits for the
+/// grid size from `attach_at` (see [`Sizing::hold_attach`]) until `hold()`
+/// (a timer for [`ATTACH_HOLD`]) is done. Otherwise, and if no size came,
+/// it attaches at `size`. Waiting costs every launch the time the window
+/// takes to show, which only a session is worth (#184).
 async fn start_neovim<H: Future<Output = ()>>(
     config: SpawnConfig,
     size: (u64, u64),
     attach_at: async_channel::Receiver<(u64, u64)>,
     hold: impl FnOnce() -> H,
 ) -> Result<Started, StartError> {
+    let session = crate::recent::loads_session(&config.args);
     // Reading the login shell's environment can take a moment.
     let (nvim, notifications) = config
         .resolve()
@@ -163,6 +167,9 @@ async fn start_neovim<H: Future<Output = ()>>(
     let nvim = Arc::new(nvim);
     // Not polled, so the hold not started, until Neovim is ready to attach.
     let size = async move {
+        if !session {
+            return size;
+        }
         let real = std::pin::pin!(attach_at.recv());
         match futures::future::select(real, std::pin::pin!(hold())).await {
             Either::Left((Ok(real), _)) => real,
@@ -2709,14 +2716,14 @@ mod tests {
     }
 
     /// The widths of 'columns' and each window, once startup is done.
-    fn widths(nvim: &nvim_ui::Neovim) -> Vec<u64> {
+    fn widths(nvim: &nvim_ui::Neovim) -> Vec<i64> {
         let code = "return { vim.o.columns, vim.fn.winwidth(1), vim.fn.winwidth(2) }";
         let value = block_on(nvim.exec_lua(code, Vec::new())).expect("exec_lua");
         value
             .as_array()
             .expect("a list")
             .iter()
-            .map(|v| v.as_u64().expect("a number"))
+            .map(|v| v.as_i64().expect("a number"))
             .collect()
     }
 
@@ -2754,5 +2761,28 @@ mod tests {
         assert_eq!(*size, (134, 35));
         assert_eq!(widths(&started.nvim)[0], 134);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_launch_without_a_session_attaches_without_waiting() {
+        // No `-S`: Neovim attaches at the size the window asked for as soon
+        // as it's ready, without starting the hold or waiting for the
+        // window, which hasn't sent a size.
+        let config = SpawnConfig {
+            args: vec!["--clean".into(), "-n".into()],
+            ..Default::default()
+        };
+        let (_attach, attach_at) = attach_channel();
+        let hold = || -> futures::future::Pending<()> { panic!("a launch without -S waited") };
+        let started = match block_on(start_neovim(config, (134, 35), attach_at, hold)) {
+            Ok(started) => started,
+            Err(err) => {
+                eprintln!("skipping: {}", err.message);
+                return;
+            }
+        };
+        let (_, size) = started.attach.as_ref().expect("attached");
+        assert_eq!(*size, (134, 35));
+        assert_eq!(widths(&started.nvim)[0], 134);
     }
 }
