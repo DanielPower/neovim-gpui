@@ -1592,7 +1592,7 @@ impl Builder<'_> {
                     .1
                     + px(22.)
             });
-            let note = (hidden > 0).then(|| format!("\u{2026} {hidden} more lines, see :messages"));
+            let note = (hidden > 0).then(|| truncation_note(hidden));
             let extra_lines = note.is_some() as usize;
             let line_h = self.uim.small + px(8.);
             let cols = rows.iter().map(|r| r.len()).max().unwrap_or(1).max(1);
@@ -1861,6 +1861,18 @@ fn insert_special(content: &mut Vec<StyledChunk>, pos: usize, c: &str, shift: bo
     }
     text.insert_str(pos, c);
     *content = vec![StyledChunk { hl: 0, text }];
+}
+
+/// The note over a toast cut to its last rows: how many lines were left
+/// out, and where to read them. `g<` shows the last command's output again
+/// in the Messages panel whatever its kind (`:!` output, `:echo`,
+/// `:lua print()`, errors), while `:messages` has only what Neovim keeps in
+/// its history, which leaves out `:!` and `:echo` output (#213). What a
+/// typed command printed goes at the next key, so its cut toast is always
+/// the last command's output; a plugin's long message is in `g<` too until
+/// the next command.
+fn truncation_note(hidden: usize) -> String {
+    format!("\u{2026} {hidden} more lines, press g< to see them")
 }
 
 #[cfg(test)]
@@ -2463,5 +2475,13 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_truncation_note_points_at_g_less_than() {
+        assert_eq!(
+            truncation_note(101),
+            "\u{2026} 101 more lines, press g< to see them"
+        );
     }
 }

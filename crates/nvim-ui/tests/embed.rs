@@ -1959,3 +1959,66 @@ fn the_message_line_follows_showmode_showcmd_and_shortmess() {
     step("<Esc>n", &mut ui);
     assert!(ui.search_count().is_none(), "{:?}", ui.messages);
 }
+
+/// A toast cut to its last lines says to press `g<` for the rest (#213):
+/// for every kind of long output a typed command can print, `g<` brings
+/// back all of it, where `:messages` leaves out `:!` and `:echo` output.
+#[test]
+fn g_less_than_shows_all_of_every_kind_of_long_output() {
+    let Some((nvim, rx)) = spawn() else { return };
+    block_on(nvim.ui_attach(80, 30, &UiOptions::default())).expect("ui_attach");
+    let mut ui = nvim_ui::ui::UiState::new();
+    let mut pending = Vec::new();
+    // Feeds `ui` until `done`, then `settle` milliseconds more.
+    let mut pump = |ui: &mut nvim_ui::ui::UiState,
+                    settle: u64,
+                    done: &dyn Fn(&nvim_ui::ui::UiState) -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
+            drain(&rx, ui, &mut pending, 20);
+            if done(ui) {
+                drain(&rx, ui, &mut pending, settle);
+                return;
+            }
+        }
+        panic!("timed out; messages={:?}", ui.messages);
+    };
+    pump(&mut ui, 0, &|ui| !ui.grids.is_empty());
+    let mut cases = vec![
+        ("echo", r#":echo join(range(1, 60), "\n")<CR>"#),
+        (
+            "lua_print",
+            r":lua print(table.concat(vim.fn.range(1, 60), '\n'))<CR>",
+        ),
+        // An error over many lines, with Lua's traceback after it.
+        (
+            "lua_error",
+            r":lua error(table.concat(vim.fn.range(1, 60), '\n'))<CR>",
+        ),
+        // A listing, sent a line at a time and merged into one toast.
+        ("list_cmd", ":highlight<CR>"),
+    ];
+    if cfg!(unix) {
+        // The command and its output, in one toast.
+        cases.push(("shell_cmd", ":!seq 1 60<CR>"));
+    }
+    for (kind, cmd) in cases {
+        ui.messages.clear();
+        nvim.send_input(cmd).unwrap();
+        // Waits a little more for the rest of a listing.
+        pump(&mut ui, 200, &|ui| {
+            ui.messages
+                .iter()
+                .any(|m| m.kind == kind && m.content.lines() > 50)
+        });
+        let toast = ui.messages.iter().find(|m| m.kind == kind).unwrap();
+        let toast = toast.content.plain();
+        let shown = ui.message_history_serial;
+        nvim.send_input("<Esc>g<lt>").unwrap();
+        pump(&mut ui, 0, &|ui| ui.message_history_serial > shown);
+        let history = ui.message_history.take().unwrap();
+        let again: String = history.iter().map(|(_, t)| t.plain()).collect();
+        assert_eq!(again.trim_end(), toast.trim_end(), "{cmd}");
+        nvim.send_input("<Esc>").unwrap();
+    }
+}
