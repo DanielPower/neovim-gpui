@@ -160,6 +160,45 @@ t:wait(function()
   return #t:ops("focus_editor") == before + 2
 end)
 
+-- Opening a new file that is the current buffer, edited and not saved
+-- (#298), from the row and from its menu's "Open file": no E37, and the
+-- text is kept.
+vim.cmd.tabnew()
+vim.fn.writefile({ "five" }, dir .. "/c.txt")
+require("gpui.git_explorer").refresh()
+t:wait(function()
+  local m = t:models("git-explorer")[1]
+  return m and m:get("changes:c.txt") ~= nil
+end)
+changes = t:models("git-explorer")[1]
+vim.cmd.edit(dir .. "/c.txt")
+local c_buf = vim.api.nvim_get_current_buf()
+vim.api.nvim_buf_set_lines(c_buf, -1, -1, false, { "not saved" })
+-- A handler's error is reported with vim.notify, not raised.
+local errors = {}
+local notify = vim.notify
+vim.notify = function(msg, level, ...)
+  if level == vim.log.levels.ERROR then
+    errors[#errors + 1] = msg
+  end
+  return notify(msg, level, ...)
+end
+local function kept(what)
+  assert(#errors == 0, what .. ": " .. table.concat(errors, "\n"))
+  assert(vim.api.nvim_get_current_buf() == c_buf, what .. ": not the same buffer")
+  assert(vim.bo[c_buf].modified, what .. ": the buffer isn't modified")
+  assert(
+    vim.deep_equal(vim.api.nvim_buf_get_lines(c_buf, 0, -1, false), { "five", "not saved" }),
+    what .. ": the text wasn't kept"
+  )
+end
+t:open(changes, "changes:c.txt", "mouse")
+kept("opening the edited new file")
+t:menu_click(changes, "changes:c.txt", "Open file")
+kept("Open file on the edited file")
+vim.notify = notify
+vim.bo[c_buf].modified = false
+
 -- Unstaging before the first commit (restore --staged can't: no HEAD).
 local fresh = vim.fn.tempname()
 vim.fn.mkdir(fresh, "p")
