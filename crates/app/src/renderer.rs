@@ -374,9 +374,12 @@ impl Metrics {
 
     /// How many cells fit in `bounds`.
     pub fn grid_size(&self, bounds: gpui::Size<Pixels>) -> (u64, u64) {
-        let cols = (bounds.width / self.cell_width).floor().max(1.0) as u64;
-        let rows = (bounds.height / self.cell_height).floor().max(1.0) as u64;
-        (cols, rows)
+        crate::last_size::cells_in(bounds, self.cell_size())
+    }
+
+    /// One cell's width and height.
+    pub fn cell_size(&self) -> gpui::Size<Pixels> {
+        gpui::size(self.cell_width, self.cell_height)
     }
 
     pub(crate) fn cell_origin(&self, row: f64, col: f64) -> Point<Pixels> {

@@ -12,6 +12,7 @@ mod fonts;
 mod host;
 mod icons;
 mod input;
+mod last_size;
 mod markdown;
 mod measured;
 mod menu;

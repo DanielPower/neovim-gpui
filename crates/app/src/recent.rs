@@ -245,9 +245,10 @@ pub fn loads_session(args: &[OsString]) -> bool {
     has_option(args, &["-S"])
 }
 
-/// Whether a command line has one of `options` before any `--`.
+/// Whether a command line has one of `options` before any `--`, not as
+/// another option's value.
 fn has_option(args: &[OsString], options: &[&str]) -> bool {
-    windows::option_args(args)
+    windows::option_flags(args)
         .iter()
         .any(|a| options.contains(&a.to_string_lossy().as_ref()))
 }
@@ -280,8 +281,12 @@ mod tests {
         assert!(loads_session(&args(&["--clean", "-S", "s.vim", "a.txt"])));
         assert!(!loads_session(&args(&[])));
         assert!(!loads_session(&args(&["a.txt", "-u", "init.lua"])));
-        // A file after `--` isn't one.
+        // A file after `--` isn't one, nor is another option's value.
         assert!(!loads_session(&args(&["--", "-S"])));
+        assert!(!loads_session(&args(&["-c", "-S"])));
+        assert!(!loads_session(&args(&["--cmd", "-S", "-u", "-S"])));
+        assert!(loads_session(&args(&["-c", "set nu", "-S"])));
+        assert!(!opens_something(&args(&["-c", "-t"])));
     }
 
     #[test]
