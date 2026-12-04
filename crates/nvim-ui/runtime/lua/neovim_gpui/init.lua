@@ -2036,6 +2036,7 @@ end
 ---------------------------------------------------------------------------
 
 local notices = {} -- [id] = the owner of its handlers
+local notice_ops = {} -- [id] = its op, to send a new window again (#314)
 local next_notice = 1
 
 local Notice = {}
@@ -2069,14 +2070,15 @@ function M.notify(msg, level, opts)
       actions[#actions + 1] = serialize(owner, a)
     end
   end
-  M._send({
+  notice_ops[id] = {
     op = "notify",
     id = id,
     text = tostring(msg),
     level = level or vim.log.levels.INFO,
     actions = actions,
     timeout = opts.timeout,
-  })
+  }
+  M._send(notice_ops[id])
   return setmetatable({ id = id }, Notice)
 end
 
@@ -2939,6 +2941,7 @@ function M._unnotify(id)
     release(owner)
     owner_handlers[owner] = nil
     notices[id] = nil
+    notice_ops[id] = nil
   end
 end
 
@@ -3581,6 +3584,16 @@ local function resend()
   table.sort(ids)
   for _, id in ipairs(ids) do
     local w = widgets[id]
+    -- The new window hasn't shown it, and the keyboard is in its editor
+    -- (#313). Hidden the way a closed dock hides it, so that on_blur and
+    -- on_hide follow the on_focus and on_show the last window ran (Search
+    -- and Problems clear their jump flag in on_blur), its gui.buffer
+    -- windows close, and the new window's show and focus count as changes.
+    if w.visible then
+      M._visible(id, false)
+    elseif w.focused then
+      M._focused(id, false)
+    end
     register(w)
     if w._tree then
       w:set(w._tree)
@@ -3594,6 +3607,12 @@ local function resend()
   end
   if current.op then
     M._send(current.op)
+  end
+  -- Notifications still open: their buttons can still be answered (#314).
+  ids = vim.tbl_keys(notice_ops)
+  table.sort(ids)
+  for _, id in ipairs(ids) do
+    M._send(notice_ops[id])
   end
   require("neovim_gpui.tabs").refresh()
 end
@@ -3609,7 +3628,7 @@ function M._setup(channel, method, opts)
   vim.ui.select, vim.ui.input = select, input
   chan, ui_method = channel, method
   transport = opts and opts.transport
-  if next(widgets) or next(status_items) or next(models) or current.op then
+  if next(widgets) or next(status_items) or next(models) or next(notices) or current.op then
     resend()
   end
   vim.api.nvim_create_autocmd("WinClosed", {

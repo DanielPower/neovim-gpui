@@ -48,6 +48,9 @@ hidden:set({ { key = "p", expanded = true, children = { { key = "p/1" } } } })
 gui.widget({ id = "hidden", title = "Hidden" }):set({ t = "tree", model = hidden })
 first:select(hidden, "p/1")
 first:expand(hidden, "p", false)
+-- #313: the first window shows the panel with the keyboard in it.
+first:show("panel")
+first:focus("panel")
 first:flush()
 
 -- The next window: nothing it gets is left over from the first.
@@ -85,6 +88,9 @@ for _, what in ipairs({ "widgets", "trees", "status" }) do
   eq(without_handlers(next[what]), without_handlers(first[what]), what)
 end
 eq(next.widgets.panel and next.widgets.panel.title, "Panel", "the panel")
+-- The next window hasn't shown the panel, and has the keyboard in its
+-- editor (#313).
+eq({ panel.visible, panel.focused }, { false, false }, "the panel's visible and focused")
 assert(next.trees.panel, "the panel's tree")
 eq(next.status.count and next.status.count.text[1][1], "3 items", "the status item")
 local layout = find("layout")

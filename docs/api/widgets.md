@@ -47,7 +47,10 @@ its dock. Name a panel after your plugin (`my-plugin`, or
 The keyboard comes into a widget when its dock gets focus, a text field in
 it does, or the cursor goes into a Neovim window it shows
 ([`gui.buffer`](layout.md#neovim-windows)). Closing its dock or switching to
-another of its tabs is a blur.
+another of its tabs is a blur. When the window detaches and another one
+`:connect`s, a widget the old window showed hears `on_blur` (if it had the
+keyboard) and `on_hide`: the new window starts with its docks as it draws
+them and the keyboard in the editor.
 
 ## Methods
 
