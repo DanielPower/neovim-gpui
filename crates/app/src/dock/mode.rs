@@ -852,6 +852,8 @@ impl DockView {
     /// the next or previous stop, as j and k from the field. With none,
     /// Insert mode goes on.
     fn tab_out(&mut self, name: &str, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // Look before leaving Insert mode: with no stop that way, Tab does
+        // nothing, and the field keeps the keyboard.
         let places = self.places(cx);
         let Some(place) = next_place(&places, &Place::Field(name.to_string()), forward).cloned()
         else {
