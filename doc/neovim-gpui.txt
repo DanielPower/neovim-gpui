@@ -203,7 +203,9 @@ the menu opened.
 Each split has a strip of tabs for the buffers opened in it. Drag tabs to
 reorder them, move them to another split, or split a window. Right-click a
 tab for its menu. Side panels (file trees, outlines) get a title instead
-of a tab; `b:neovim_gpui_tabs` decides for a buffer.
+of a tab; `b:neovim_gpui_tabs` decides for a buffer. Unlisted buffers
+(help, netrw's listing) and a folder's buffer keep their tab only while
+shown.
 
 The lists are kept in Lua: >lua
     local tabs = require("neovim_gpui").tabs

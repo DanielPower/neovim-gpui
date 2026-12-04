@@ -120,6 +120,38 @@ local function eligible(buf, win)
   return true
 end
 
+-- Whether a name is a directory, remembered per buffer while its name
+-- stays the same: sync asks for each hidden tab, and a stat each time
+-- adds up.
+local dirs = {} -- buf -> { name, is_dir }
+local function is_dir(buf)
+  local name = api.nvim_buf_get_name(buf)
+  if name == "" or name:match("^%a[%w+.-]*://") then
+    return false
+  end
+  local d = dirs[buf]
+  if not d or d[1] ~= name then
+    d = { name, vim.fn.isdirectory(name) == 1 }
+    dirs[buf] = d
+  end
+  return d[2]
+end
+
+-- Tabs that go once their buffer isn't shown, though it's still loaded:
+-- an unlisted buffer (netrw's listing, a help page, an explorer's view)
+-- while no window shows it, and a directory's buffer once something (an
+-- explorer) has taken its place in `win`, as `:ls` doesn't count them
+-- either (#179).
+local function gone(buf, win)
+  if api.nvim_win_get_buf(win) == buf then
+    return false
+  end
+  if not vim.bo[buf].buflisted then
+    return #vim.fn.win_findbuf(buf) == 0
+  end
+  return is_dir(buf)
+end
+
 --- The buffers with tabs in `win` (default: the current window), in order.
 function M.list(win)
   win = win or api.nvim_get_current_win()
@@ -529,7 +561,7 @@ sync = function()
       add_current(win)
       local l = {}
       for _, b in ipairs(M.list(win)) do
-        if eligible(b, win) then
+        if eligible(b, win) and not gone(b, win) then
           l[#l + 1] = b
         end
       end
@@ -1095,6 +1127,7 @@ function M._setup()
   end)
   on({ "BufDelete", "BufWipeout" }, function(args)
     remove_everywhere(args.buf)
+    dirs[args.buf] = nil
     schedule_sync()
   end)
   on("WinClosed", function(args)
