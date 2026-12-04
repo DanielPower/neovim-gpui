@@ -23,9 +23,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macOS runners are scarce: pull requests run Linux only, and macOS
-        # runs after merges to main and on manual runs.
-        os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-latest"]') || fromJSON('["ubuntu-latest", "macos-latest"]') }}
+        # macOS runners are scarce: pull requests and pushes to main run Linux
+        # only. The daily release builds and starts macOS, so it is the macOS
+        # check; run this workflow by hand to check a branch on macOS.
+        os: ${{ github.event_name == 'workflow_dispatch' && fromJSON('["ubuntu-latest", "macos-latest"]') || fromJSON('["ubuntu-latest"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
