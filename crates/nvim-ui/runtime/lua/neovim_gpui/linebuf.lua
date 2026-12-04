@@ -1,4 +1,5 @@
--- One stream's line buffer, behind gui.run's on_line (process.lua): output
+-- One stream's line buffer, behind gui.run's on_line (process.lua) and the
+-- Tasks panel's output (lua/gpui/tasks): output
 -- goes in as it was read, in chunks that start and end anywhere, and comes
 -- out as whole lines. The line not yet ended is kept here until its
 -- newline, or until flush at exit. No libuv, no timers: when to push and
@@ -22,11 +23,11 @@ B.__index = B
 --- An empty line buffer. opts:
 ---   on_line(line): each whole line. Returning true stops the push it came
 ---     from: the rest of that chunk is dropped (gui.run's job stopped).
----   on_partial(piece, buf): after a push that leaves a line unfinished,
----     with the part of the chunk after its last newline; buf:partial()
----     has the line so far. Past max the piece is still passed though it
----     isn't kept, so pieces shown as they come can add up to more than
----     partial() holds.
+---   on_partial(piece): after a push that leaves a line unfinished, with
+---     the part of the chunk after its last newline (to show the line as it
+---     comes). Past max the piece is still passed though it isn't kept, so
+---     pieces shown as they come can add up to more than the line on_line
+---     gets.
 ---   max: bytes at which a line is cut (nil: no cap).
 function B.new(opts)
   opts = opts or {}
@@ -76,22 +77,9 @@ function B:push(text)
       self.bytes = self.bytes + #rest
     end
     if self.on_partial then
-      self.on_partial(rest, self)
+      self.on_partial(rest)
     end
   end
-end
-
---- The unfinished line so far ("" if none), cut at max. Joins its pieces
---- (and keeps them joined), so call it when needed, not on every push.
-function B:partial()
-  local parts = self.parts
-  if #parts > 1 then
-    parts[1] = table.concat(parts)
-    for i = #parts, 2, -1 do
-      parts[i] = nil
-    end
-  end
-  return cut(self, parts[1] or "")
 end
 
 --- Whether a line has begun and not ended.

@@ -27,14 +27,14 @@ local function check(cond, what)
   end
 end
 
--- A buffer that records its lines (and partials, as { piece, partial }).
+-- A buffer that records its lines (and on_partial's pieces).
 local function rec(opts)
   opts = opts or {}
   local got, partials = {}, {}
   local on_partial
   if not opts.no_partial then
-    on_partial = function(piece, buf)
-      partials[#partials + 1] = { piece, buf:partial() }
+    on_partial = function(piece)
+      partials[#partials + 1] = piece
     end
   end
   local b = LineBuf.new({
@@ -66,7 +66,6 @@ test("a chunk ending exactly at a newline leaves nothing", function()
   local b, got = rec()
   b:push("a\n")
   check(not b:pending(), "nothing pending")
-  eq(b:partial(), "")
   b:flush()
   eq(got, { "a" })
 end)
@@ -110,19 +109,7 @@ test("on_partial gets what a push left unfinished", function()
   b:push("\n")
   b:push("h\n")
   eq(got, { "abcde", "fg", "h" })
-  eq(partials, { { "ab", "ab" }, { "cd", "abcd" }, { "fg", "fg" } })
-end)
-
-test("partial keeps its pieces joined and the line goes on", function()
-  local b, got = rec({ no_partial = true })
-  b:push("a")
-  b:push("b")
-  eq(b:partial(), "ab")
-  eq(b.parts, { "ab" })
-  b:push("c")
-  eq(b:partial(), "abc")
-  b:push("\n")
-  eq(got, { "abc" })
+  eq(partials, { "ab", "cd", "fg" })
 end)
 
 test("a line over max is cut and the rest of it dropped", function()
@@ -134,7 +121,6 @@ test("a line over max is cut and the rest of it dropped", function()
   b:push("def")
   b:push("ghi")
   eq(b.parts, { "abc", "def" })
-  eq(b:partial(), "abcd")
   -- And the cut applies at flush too.
   eq(lines_of({ "abc", "def" }, { max = 4 }), { "abcd" })
 end)

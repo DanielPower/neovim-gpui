@@ -720,6 +720,113 @@ check(vim.iter(t:log(state.runs["user:flood"].log)):any(function(l)
   return l:find("not shown", 1, true) ~= nil
 end), "and says what it skipped")
 
+-- Output in chunks we choose, through a stand-in for gui.run: what the log
+-- is given, append by append, and what's parsed.
+do
+  local gui = require("neovim_gpui")
+  local run = gui.run
+  -- chunks: { stream, data } each. Returns the appends made while they
+  -- were fed, those made at exit (without the "Finished" line), and the run.
+  local function feed(chunks, ended)
+    local opts
+    gui.run = function(_, o)
+      opts = o
+      return {
+        stop = function()
+          return true
+        end,
+      }
+    end
+    vim.cmd("Tasks run user:pieces")
+    gui.run = run
+    local fr = state.runs["user:pieces"]
+    local appends = {}
+    local append = fr.log.append
+    fr.log.append = function(self, text)
+      appends[#appends + 1] = text
+      return append(self, text)
+    end
+    for _, c in ipairs(chunks) do
+      opts.on_output(c[2], c[1])
+    end
+    local fed = appends
+    appends = {}
+    opts.on_exit({ code = 0 })
+    fr.log.append = nil
+    check(appends[#appends]:match("^\n\27%[2mFinished"), "the last append is the end", appends)
+    appends[#appends] = nil
+    if ended then
+      ended(fr)
+    end
+    return fed, appends, fr
+  end
+  local function pieces(stream, text, n)
+    local out = {}
+    for i = 1, #text, n do
+      out[#out + 1] = { stream, text:sub(i, i + n - 1) }
+    end
+    return out
+  end
+
+  -- A partial line shows as it comes and is parsed when it ends.
+  local fed, at_exit, fr = feed({
+    { "stdout", "50%\r" },
+    { "stdout", "100%\nsrc/lib.rs:2:1: " },
+    { "stdout", "error: slow" },
+    { "stdout", "\nnext" },
+    { "stdout", " one\n" },
+  })
+  eq(fed, { "50%\r", "100%\nsrc/lib.rs:2:1: ", "error: slow", "\nnext", " one\n" }, "a partial line shows as it comes")
+  eq(at_exit, {}, "nothing left at exit")
+  eq(#fr.items, 1, "and is parsed whole", fr.items)
+  eq(fr.items[1].message, "slow")
+
+  -- A line on each stream in many pieces, interleaved: each shown as it
+  -- comes and parsed whole, on its own.
+  local outs = pieces("stdout", "src/lib.rs:1:1: warning: from stdout\n", 3)
+  local errs = pieces("stderr", "src/lib.rs:2:1: error: from stderr\n", 2)
+  local mixed, want = {}, {}
+  for i = 1, math.max(#outs, #errs) do
+    for _, c in pairs({ outs[i] or false, errs[i] or false }) do
+      if c then
+        mixed[#mixed + 1] = c
+        want[#want + 1] = c[2]
+      end
+    end
+  end
+  fed, at_exit, fr = feed(mixed)
+  eq(fed, want, "pieces on both streams show as they come")
+  eq(at_exit, {})
+  eq(#fr.items, 2, "both lines parsed whole", fr.items)
+
+  -- cargo's JSON waits until its line is whole, and shows as rendered.
+  local json = pieces("stdout", msg, 7)
+  json[#json + 1] = { "stdout", '\n{"not":' }
+  json[#json + 1] = { "stdout", '"cargo"}\nafter\n' }
+  fed, at_exit, fr = feed(json)
+  eq(fed, {
+    "warning: unused variable: `x`\n --> src/main.rs:1:5\n",
+    '{"not":"cargo"}\nafter\n',
+  }, "JSON is held until whole")
+  eq(at_exit, {})
+  eq(#fr.items, 1, "a problem from JSON", fr.items)
+
+  -- At exit, a line without its newline is ended and parsed.
+  fed, at_exit, fr = feed({ { "stdout", "a\nsrc/lib.rs:2:1: " }, { "stdout", "error: last" } })
+  eq(fed, { "a\nsrc/lib.rs:2:1: ", "error: last" })
+  eq(at_exit, { "\n" }, "the shown line is ended at exit")
+  eq(#fr.items, 1, "and parsed", fr.items)
+  fed, at_exit, fr = feed({ { "stdout", "a\nb\n" }, { "stderr", "c\n" } })
+  eq(at_exit, {}, "with trailing newlines, nothing at exit")
+  fed, at_exit = feed({ { "stderr", msg:sub(1, 20) }, { "stderr", msg:sub(21) } })
+  eq(fed, {}, "unended JSON is held")
+  eq(at_exit, { "warning: unused variable: `x`\n --> src/main.rs:1:5\n" }, "and shown at exit")
+  fed, at_exit, fr = feed({ { "stdout", "out" }, { "stderr", "src/lib.rs:2:1: error: err" } })
+  eq(fed, { "out", "src/lib.rs:2:1: error: err" })
+  eq(at_exit, { "\n", "\n" }, "each stream's line ended at exit")
+  eq(#fr.items, 1, "the stderr line parsed alone", fr.items)
+end
+
 -- Many problems: output only marks them changed, and they're sorted at
 -- most five times a second, so a batch costs the same with 20,000
 -- problems listed as with 2,000 (before, the sort made it 6 ms and
