@@ -2637,3 +2637,35 @@ fn no_session_is_reported_without_one() {
     let (_nvim, session) = start_at_last_size("let g:plain = 1");
     assert!(!session);
 }
+
+/// #293: `:connect` attaches once, so the server fires `UIEnter` once (and
+/// `UILeave` not at all), even when it has a helper UI redraw the windows
+/// first (Neovim before 0.13): a config that sets up its GUI part on
+/// `UIEnter` runs it once.
+#[cfg(unix)]
+#[test]
+fn connecting_fires_ui_enter_once() {
+    let count = "lua vim.g.enter, vim.g.leave = 0, 0 \
+        vim.api.nvim_create_autocmd('UIEnter', { callback = function() vim.g.enter = vim.g.enter + 1 end }) \
+        vim.api.nvim_create_autocmd('UILeave', { callback = function() vim.g.leave = vim.g.leave + 1 end })";
+    let Some(server) = listen("uienter", &["--cmd", count]) else {
+        return;
+    };
+    let addr = server.1.to_str().unwrap();
+    let (nvim, _rx) = Neovim::connect(addr).expect("connect");
+    assert!(nvim.drawn_before(), "a server we connected to");
+    // As the app attaches.
+    let info = block_on(nvim.get_api_info()).unwrap();
+    block_on(nvim.install_config_hook(info.channel_id)).unwrap();
+    let version = info.version;
+    block_on(nvim.ui_attach_shared(60, 16, &UiOptions::default(), version)).unwrap();
+    let counts = lua(
+        &nvim,
+        "return { vim.g.enter, vim.g.leave, vim.o.eventignore }",
+    );
+    assert_eq!(
+        counts,
+        rmpv::Value::Array(vec![1.into(), 0.into(), "".into()]),
+        "UIEnter, UILeave and 'eventignore' after attaching (Neovim {version})"
+    );
+}

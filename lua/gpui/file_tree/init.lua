@@ -630,6 +630,9 @@ function M.setup(opts)
       y = { function() actions.copy_path() end, desc = "Copy the selected file's path" },
     },
   })
+  -- A new widget starts empty: load the tree again even if the folder is
+  -- the same, as when a config calls setup() twice (#293).
+  root = nil
   M.set_root()
   local group = vim.api.nvim_create_augroup("gpui.file_tree", { clear = true })
   vim.api.nvim_create_autocmd("DirChanged", {

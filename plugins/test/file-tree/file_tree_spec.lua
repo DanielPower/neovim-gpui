@@ -97,13 +97,16 @@ t._take = function(self, op)
   end
 end
 
-local function shown(key)
-  for _, r in ipairs(t:rows(tree)) do
+local function shown_in(model, key)
+  for _, r in ipairs(t:rows(model)) do
     if r.key == key then
       return true
     end
   end
   return false
+end
+local function shown(key)
+  return shown_in(tree, key)
 end
 
 require("gpui.file_tree").setup()
@@ -218,6 +221,14 @@ watcher_on = true
 vim.fn.writefile({}, dir .. "/outside.txt")
 t:wait(function()
   return shown(dir .. "/outside.txt")
+end)
+
+step("setup() again keeps the tree (#293: a config run on each UIEnter)")
+require("gpui.file_tree").setup()
+t:show(ID)
+t:wait(function()
+  local again = t:models(ID)[1]
+  return again and shown_in(again, dir .. "/outside.txt")
 end)
 
 vim.fn.delete(dir, "rf")
