@@ -66,6 +66,7 @@ struct Panels {
     focus: Rc<RefCell<Vec<Asked>>>,
     cx: VisualTestContext,
     dir: PathBuf,
+    side: Side,
 }
 
 impl Drop for Panels {
@@ -77,6 +78,11 @@ impl Drop for Panels {
 /// Neovim with Search, Outline, Registers and the Agent panel in the right
 /// dock, in that order, and a window drawing that dock.
 fn start(cx: &mut TestAppContext, name: &str) -> Option<Panels> {
+    start_in(cx, name, Side::Right)
+}
+
+/// [`start`], with the panels in the dock on `side`.
+fn start_in(cx: &mut TestAppContext, name: &str, side: Side) -> Option<Panels> {
     let config = SpawnConfig {
         args: ["--clean", "-n"].map(Into::into).to_vec(),
         ..Default::default()
@@ -104,12 +110,13 @@ fn start(cx: &mut TestAppContext, name: &str) -> Option<Panels> {
           agents = {{ Fake = {{ cmd = {{ vim.v.progpath, '-l', {fake:?} }} }} }},
           store = {store:?},
         }})
-        require('neovim_gpui').layout({{ right = {{ 'search', 'outline', 'registers', 'agent' }} }})
+        require('neovim_gpui').layout({{ {side} = {{ 'search', 'outline', 'registers', 'agent' }} }})
         vim.fn.setreg('a', 'hello')
         vim.cmd.edit('notes.txt')"#,
         dir = dir.to_str().unwrap(),
         fake = format!("{REPO}/plugins/test/agent/fake_agent.lua"),
         store = dir.join("threads").to_str().unwrap(),
+        side = side.name(),
     );
     block_on(nvim.exec_lua(&code, vec![])).expect("setup");
 
@@ -138,7 +145,7 @@ fn start(cx: &mut TestAppContext, name: &str) -> Option<Panels> {
     let window = cx.add_window({
         let (host, modes) = (host.clone(), modes.clone());
         move |window, cx| {
-            let dock = cx.new(|cx| DockView::new(Side::Right, host, window, cx));
+            let dock = cx.new(|cx| DockView::new(side, host, window, cx));
             cx.subscribe_in(
                 &dock,
                 window,
@@ -170,6 +177,7 @@ fn start(cx: &mut TestAppContext, name: &str) -> Option<Panels> {
         focus,
         cx: VisualTestContext::from_window(any, cx),
         dir,
+        side,
     };
     // Start in the editor, with every panel drawn once.
     let editor = p.editor.clone();
@@ -263,11 +271,11 @@ impl Panels {
     }
 
     fn active(&mut self) -> String {
-        let host = self.host.clone();
+        let (host, side) = (self.host.clone(), self.side);
         self.cx.read(|cx| {
             host.read(cx)
                 .layout
-                .active(Side::Right)
+                .active(side)
                 .unwrap_or_default()
                 .to_string()
         })
@@ -1380,4 +1388,56 @@ fn ctrl_o_find_comes_back_to_insert_mode(cx: &mut TestAppContext) {
     assert!(p.on_field("reg:"));
     p.keys("l");
     assert_eq!(p.mode(), Some(PanelMode::Normal), "no Ctrl+O left over");
+}
+
+/// A dock closed with the keyboard in it gives it back to the editor,
+/// however it closed: the toggle shortcut or the title bar's button (both
+/// `Host::toggle_dock`), `:Gpui toggle`, `:Gpui close` and a plugin's
+/// `widget:hide()`, as `q` does (#218). Every dock. Closed without the
+/// keyboard in it, the dock leaves the keyboard where it is.
+#[gpui::test]
+fn closing_a_focused_dock_gives_the_editor_the_keyboard(cx: &mut TestAppContext) {
+    for side in Side::ALL {
+        let name = side.name();
+        let Some(mut p) = start_in(cx, &format!("close-{name}"), side) else {
+            return;
+        };
+        let shown = |p: &mut Panels| p.cx.read(|cx| p.host.read(cx).layout.visible(side));
+        let toggle = |p: &mut Panels| {
+            let host = p.host.clone();
+            p.cx.update(|_, cx| host.update(cx, |h, cx| h.toggle_dock(side, cx)));
+            p.pump();
+        };
+        let closes = [
+            "the toggle shortcut",
+            ":Gpui toggle",
+            ":Gpui close",
+            "widget:hide()",
+            "q",
+        ];
+        for how in closes {
+            p.focus_panel("search");
+            match how {
+                "the toggle shortcut" => toggle(&mut p),
+                "q" => p.keys("q"),
+                "widget:hide()" => {
+                    p.lua("require('neovim_gpui').get_widget('search'):hide()");
+                }
+                cmd => {
+                    p.lua(&format!("vim.cmd('{} {name}')", &cmd[1..]));
+                }
+            }
+            p.wait(&format!("{name}: closed by {how}"), |p| !shown(p));
+            assert!(p.in_editor(), "{name}: {how} left the keyboard in the dock");
+            assert_eq!(p.mode(), None, "{name}: {how}");
+            // Open again, the editor keeping the keyboard.
+            toggle(&mut p);
+            p.wait(&format!("{name}: open again"), shown);
+            assert!(p.in_editor(), "{name}: opening took the keyboard");
+        }
+        // Closed from the editor: the keyboard stays there.
+        toggle(&mut p);
+        assert!(!shown(&mut p));
+        assert!(p.in_editor(), "{name}: a dock without the keyboard took it");
+    }
 }
