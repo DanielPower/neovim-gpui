@@ -3296,7 +3296,7 @@ end
 function M._open_folder_failed(_err)
   say("neovim-gpui", "The system's folder picker isn't available. Type the folder instead.", vim.log.levels.WARN)
   vim.ui.input({
-    prompt = "Open folder",
+    prompt = "Open folder: ",
     default = vim.fn.fnamemodify(vim.fn.getcwd(), ":~") .. "/",
     completion = "dir",
   }, function(dir)
@@ -3379,7 +3379,12 @@ local function input(opts, on_confirm)
   opts = opts or {}
   if opts.completion then
     -- The quick pick can't complete (#306): Neovim's own prompt can, with
-    -- Tab.
+    -- Tab. Give the editor the keyboard first, or keys typed with a panel
+    -- focused go to the panel while input() waits. The prompt blocks until
+    -- answered, so never reach this from an RPC request: the requester
+    -- would wait too. The app's only entry point, _open_folder_failed,
+    -- comes through notify_lua, so the app never waits on it.
+    M.focus_editor()
     return builtin_input(opts, on_confirm)
   end
   local id = next_picker

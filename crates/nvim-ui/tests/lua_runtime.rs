@@ -3678,6 +3678,15 @@ fn open_folder_asks_the_gui_or_opens_the_folder_given() {
     // Tab completes folders (#306). It starts at the current folder.
     // Scheduled: the prompt waits for keys, and so would this call.
     gui.lua("vim.schedule(function() require('neovim_gpui')._open_folder_failed('no portal') end)");
+    // The editor gets the keyboard before the prompt waits for it, in case
+    // a panel had it.
+    gui.ops_until(|ops| ops.iter().any(|op| matches!(op, Op::FocusEditor)));
+    // The prompt ends with ": ", or it runs into the default on the
+    // command line.
+    assert_eq!(
+        gui.lua("return vim.fn.getcmdprompt()"),
+        Value::from("Open folder: ")
+    );
     block_on(gui.nvim.input("su<Tab><CR>")).expect("input");
     let ops = gui.ops_until(|ops| new_window(ops).is_some()).concat();
     assert!(!ops.iter().any(|op| matches!(op, Op::Picker(_))));
