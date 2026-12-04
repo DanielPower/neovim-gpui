@@ -10,6 +10,7 @@ pub mod redraw;
 pub mod rpc;
 pub mod scroll;
 pub mod ui;
+pub mod wheel;
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -244,6 +245,10 @@ pub const RUNTIME: &[(&str, &str)] = &[
         include_str!("../runtime/lua/neovim_gpui/process.lua"),
     ),
     (
+        "neovim_gpui.wheel",
+        include_str!("../runtime/lua/neovim_gpui/wheel.lua"),
+    ),
+    (
         "neovim_gpui.tabs",
         include_str!("../runtime/lua/neovim_gpui/tabs.lua"),
     ),
@@ -403,6 +408,10 @@ fn environment_value(report: &env::EnvReport) -> Value {
 /// Notification naming a floating window that shows hover docs (or another
 /// `open_floating_preview` float), with the font scale to draw it at.
 pub const HOVER_NOTIFICATION: &str = "neovim_gpui.hover";
+
+/// Notification with the wheel keys mapped in the current mode, sent
+/// whenever they may have changed. See [`wheel::WheelMaps`].
+pub const WHEEL_NOTIFICATION: &str = "neovim_gpui.wheel";
 
 /// The config hook, run with its arguments as `...` before the user's config
 /// is sourced. See [`Neovim::install_config_hook`].
@@ -1031,6 +1040,7 @@ impl Neovim {
                     .as_ref()
                     .map(environment_value)
                     .unwrap_or(Value::Nil),
+                WHEEL_NOTIFICATION.into(),
             ],
         )
         .await

@@ -12,6 +12,7 @@ use nvim_ui::gesture::{Phase, ScrollRequest, Scroller};
 use nvim_ui::redraw::{GridId, Handle};
 use nvim_ui::scroll::WindowScroll;
 use nvim_ui::ui::UiState;
+use nvim_ui::wheel::WheelMaps;
 
 /// Wheels report notches: Linux as 3 lines each, macOS as about 1.
 const LINES_PER_NOTCH: f32 = if cfg!(target_os = "macos") { 1.0 } else { 3.0 };
@@ -72,6 +73,42 @@ impl ScrollInput {
         let dy = steps(&mut self.remainder.y);
         let dx = steps(&mut self.remainder.x);
         (dy, dx)
+    }
+
+    /// Split a scroll of a window into the wheel events the user mapped
+    /// (see [`WheelMaps`]) with modifiers `mods` held, in whole notches as
+    /// `(action, count)`, and the distance left to scroll smoothly. An
+    /// axis whose direction isn't mapped is left whole.
+    pub fn take_mapped(
+        &mut self,
+        maps: WheelMaps,
+        mods: &str,
+        down: f32,
+        right: f32,
+    ) -> (Vec<(&'static str, u32)>, (f32, f32)) {
+        let mapped = |amount: f32, back, on| {
+            amount != 0.0 && maps.contains(if amount < 0.0 { back } else { on }, mods)
+        };
+        let (mapped_y, mapped_x) = (mapped(down, "up", "down"), mapped(right, "left", "right"));
+        if !mapped_y && !mapped_x {
+            return (Vec::new(), (down, right));
+        }
+        let (dy, dx) = self.notches(
+            if mapped_y { down } else { 0.0 },
+            if mapped_x { right } else { 0.0 },
+        );
+        let wheel = [
+            (if dy > 0 { "up" } else { "down" }, dy.unsigned_abs()),
+            (if dx > 0 { "left" } else { "right" }, dx.unsigned_abs()),
+        ]
+        .into_iter()
+        .filter(|(_, n)| *n > 0)
+        .collect();
+        let rest = (
+            if mapped_y { 0.0 } else { down },
+            if mapped_x { 0.0 } else { right },
+        );
+        (wheel, rest)
     }
 
     /// The user scrolled a window: see [`Scroller::scroll`].
@@ -277,6 +314,73 @@ mod tests {
         // Going back uses up the half left over before going up.
         assert_eq!(input.notches(-3.0, -12.0), (0, 2));
         assert_eq!(input.notches(-1.5, 0.0), (1, 0));
+    }
+
+    fn wheel_maps(keys: &[&str]) -> WheelMaps {
+        let keys = keys.iter().map(|k| rmpv::Value::from(*k)).collect();
+        WheelMaps::decode(&[rmpv::Value::Array(keys)]).unwrap()
+    }
+
+    #[test]
+    fn with_no_wheel_mapped_everything_scrolls_smoothly() {
+        let mut input = ScrollInput::default();
+        let none = WheelMaps::default();
+        assert_eq!(
+            input.take_mapped(none, "", 3.0, -6.0),
+            (vec![], (3.0, -6.0))
+        );
+        assert_eq!(
+            input.take_mapped(none, "C", -1.5, 0.0),
+            (vec![], (-1.5, 0.0))
+        );
+        // Nor did it touch the notch remainder plain wheel events use.
+        assert_eq!(input.notches(1.5, 0.0), (0, 0));
+    }
+
+    #[test]
+    fn a_mapped_wheel_goes_to_neovim_in_whole_notches() {
+        let mut input = ScrollInput::default();
+        let maps = wheel_maps(&["down"]);
+        assert_eq!(
+            input.take_mapped(maps, "", 6.0, 0.0),
+            (vec![("down", 2)], (0.0, 0.0))
+        );
+        // A trackpad's small movements add up to a notch, and are taken
+        // even before they do.
+        assert_eq!(input.take_mapped(maps, "", 1.5, 0.0), (vec![], (0.0, 0.0)));
+        assert_eq!(
+            input.take_mapped(maps, "", 1.5, 0.0),
+            (vec![("down", 1)], (0.0, 0.0))
+        );
+        // Up isn't mapped, nor is down with Shift: those scroll smoothly.
+        assert_eq!(
+            input.take_mapped(maps, "", -3.0, 0.0),
+            (vec![], (-3.0, 0.0))
+        );
+        assert_eq!(input.take_mapped(maps, "S", 3.0, 0.0), (vec![], (3.0, 0.0)));
+    }
+
+    #[test]
+    fn a_wheel_mapped_with_modifiers_needs_them_held() {
+        let mut input = ScrollInput::default();
+        let maps = wheel_maps(&["C-up", "S-right"]);
+        assert_eq!(
+            input.take_mapped(maps, "C", -3.0, 0.0),
+            (vec![("up", 1)], (0.0, 0.0))
+        );
+        assert_eq!(
+            input.take_mapped(maps, "", -3.0, 0.0),
+            (vec![], (-3.0, 0.0))
+        );
+        assert_eq!(
+            input.take_mapped(maps, "CS", -3.0, 0.0),
+            (vec![], (-3.0, 0.0))
+        );
+        // Only the mapped axis is taken; the other still scrolls.
+        assert_eq!(
+            input.take_mapped(maps, "S", 3.0, 12.0),
+            (vec![("right", 2)], (3.0, 0.0))
+        );
     }
 
     #[test]

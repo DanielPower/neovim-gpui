@@ -691,6 +691,9 @@ pub struct UiState {
     /// Floats showing hover docs (see [`crate::HOVER_NOTIFICATION`]), with
     /// the font scale to draw each at.
     pub hover_wins: HashMap<Handle, f32>,
+    /// The wheel keys mapped in the current mode (see
+    /// [`crate::WHEEL_NOTIFICATION`]): those go to Neovim, not the scroller.
+    pub wheel_maps: crate::wheel::WheelMaps,
 }
 
 impl UiState {
