@@ -274,7 +274,7 @@ end })
 (`key` is only a hint shown at the right). When the entries depend on the
 item, make `menu` a function: it gets `{ key, item }` when an item is
 right-clicked and returns that item's entries (an empty list shows no
-menu):
+menu, and so does an error, which is reported like a handler's):
 
 ```lua
 menu = function(args)

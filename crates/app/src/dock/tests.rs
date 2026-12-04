@@ -1826,3 +1826,50 @@ fn ctrl_o_row_menu_from_lua_takes_the_keyboard(cx: &mut TestAppContext) {
     assert_eq!(p.mode(), Some(PanelMode::Insert), "back to Insert mode");
     assert!(p.on_field("query"));
 }
+
+/// Ctrl+O then Shift+F10 on a row whose Lua `menu` function throws: the
+/// runtime still answers, with no entries, so Ctrl+O ends and the query
+/// is back in Insert mode instead of waiting for a menu that never comes.
+#[gpui::test]
+fn ctrl_o_row_menu_that_throws_comes_back_to_insert_mode(cx: &mut TestAppContext) {
+    let Some(mut p) = start(cx, "ctrl-o-menu-throws") else {
+        return;
+    };
+    p.lua(
+        "local gui = require('neovim_gpui'); local tree = gui.tree
+        gui.tree = function(el)
+          if type(el.menu) == 'function' then
+            el.menu = function() error('boom') end
+          end
+          return tree(el)
+        end",
+    );
+    p.focus_panel("search");
+    p.lua("require('gpui.search').open({ query = 'foo' })");
+    p.wait("results", |p| {
+        p.lua_true("(function() local s = require('gpui.search')._state(); return s.run ~= nil and s.run.status ~= 'running' and #s.run.files > 0 end)()")
+    });
+    p.click_field("query");
+    p.keys("escape");
+    for _ in 0..20 {
+        if p.stop() == Stop::Rows {
+            break;
+        }
+        p.keys("j");
+    }
+    assert_eq!(p.stop(), Stop::Rows, "on the rows");
+    p.keys("j");
+    p.click_field("query");
+    p.keys("ctrl-o shift-f10");
+    p.settle(300);
+    let dock = p.dock.clone();
+    let open = |p: &mut Panels| {
+        p.cx.read(|cx| {
+            let state = dock.read(cx).state.borrow();
+            state.menu.is_some() || state.pending_menu.is_some()
+        })
+    };
+    assert!(!open(&mut p), "no menu, and none on its way");
+    assert_eq!(p.mode(), Some(PanelMode::Insert), "back to Insert mode");
+    assert!(p.on_field("query"));
+}
