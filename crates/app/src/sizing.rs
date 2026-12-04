@@ -1,4 +1,5 @@
-//! Sizing Neovim's grids to the window: the size asked for, keeping to one
+//! Sizing Neovim's grids to the window: the size a new Neovim attaches at,
+//! once the window has its real size (#184), keeping to one
 //! `nvim_ui_try_resize` in flight (#5), not waiting on a Neovim the window
 //! has left (#78), holding the last frame while Neovim lays its windows out
 //! again, and the sizes asked for external windows' grids. The decisions
@@ -12,6 +13,21 @@ use nvim_ui::redraw::GridId;
 /// How long to wait for Neovim to lay its windows out again at the size
 /// asked for, before drawing what it has.
 pub const HOLD_FOR_LAYOUT: Duration = Duration::from_millis(150);
+
+/// How long a new window's Neovim waits to attach for the window to show
+/// at its real size, before attaching at the size the window asked for.
+/// See [`Sizing::hold_attach`].
+pub const ATTACH_HOLD: Duration = Duration::from_millis(150);
+
+/// Where a Neovim waiting to attach is sent the grid size to attach at.
+pub type AttachSize = async_channel::Sender<(u64, u64)>;
+
+/// A channel for a Neovim to wait on for its attach size (see
+/// [`Sizing::hold_attach`]). It attaches at the size it was started with if
+/// the sender goes away unused.
+pub fn attach_channel() -> (AttachSize, async_channel::Receiver<(u64, u64)>) {
+    async_channel::bounded(1)
+}
 
 /// How one view sizes Neovim's grids.
 #[derive(Debug)]
@@ -29,6 +45,10 @@ pub struct Sizing {
     hold_first_screen: bool,
     /// The size last asked for each external window's grid.
     external: HashMap<GridId, (u64, u64)>,
+    /// A Neovim waiting to attach (see [`Sizing::hold_attach`]).
+    attach: Option<AttachSize>,
+    /// The window has drawn a frame, so it has its real size.
+    shown: bool,
 }
 
 impl Sizing {
@@ -40,7 +60,50 @@ impl Sizing {
             hold_until: None,
             hold_first_screen: false,
             external: HashMap::new(),
+            attach: None,
+            shown: false,
         }
+    }
+
+    /// A Neovim is waiting on `attach` for the grid size to attach at,
+    /// which is when it runs the user's config, `-S` and `VimEnter`. Sizing
+    /// windows then (a session's splits, a side panel) works on that grid,
+    /// and when the window comes out bigger Neovim gives every new column
+    /// to the rightmost window (#184). A window manager can give a window
+    /// another size than it asked for (maximized, tiled) before it maps
+    /// it, so the size goes once the window has drawn its first frame:
+    /// X11 draws once the window is mapped, Wayland once it's configured.
+    /// Neovim waits no more than [`ATTACH_HOLD`] for it, so a window that
+    /// is slow to show (or doesn't draw: hidden, fully covered) costs
+    /// startup that much at most. True if the window has drawn already:
+    /// release it now.
+    pub fn hold_attach(&mut self, attach: AttachSize) -> bool {
+        self.attach = Some(attach);
+        self.shown
+    }
+
+    /// The window has drawn its first frame.
+    pub fn shown(&mut self) {
+        self.shown = true;
+    }
+
+    /// Send the Neovim waiting to attach `size` (the window's grid area
+    /// now). False if none was waiting.
+    pub fn release_attach(&mut self, size: (u64, u64)) -> bool {
+        let Some(attach) = self.attach.take() else {
+            return false;
+        };
+        // Fails only if that Neovim stopped waiting; then it doesn't matter.
+        let _ = attach.try_send(size);
+        true
+    }
+
+    /// Neovim attached at `size`: the size asked for, which the window's
+    /// resizes go from. It may not be the one released, if the hold ran
+    /// out first.
+    pub fn attached_at(&mut self, size: (u64, u64)) {
+        self.attach = None;
+        self.requested = size;
     }
 
     /// The grid size last asked for: the one a new Neovim attaches at.
@@ -199,7 +262,7 @@ impl Resizes {
 mod tests {
     use std::time::{Duration, Instant};
 
-    use super::{HOLD_FOR_LAYOUT, Resize, Resizes, Sizing};
+    use super::{HOLD_FOR_LAYOUT, Resize, Resizes, Sizing, attach_channel};
 
     fn sizes(r: Option<Resize>) -> Option<(u64, u64)> {
         r.map(|r| r.size)
@@ -299,6 +362,55 @@ mod tests {
         assert_eq!(s.external(2, (40, 10), live), Some((40, 10)));
         // The size the new Neovim attaches at is kept.
         assert_eq!(s.requested(), (80, 24));
+    }
+
+    #[test]
+    fn attach_waits_for_the_window_to_draw() {
+        // Started at the size the window asked for.
+        let mut s = Sizing::new((134, 35));
+        let (tx, rx) = attach_channel();
+        assert!(!s.hold_attach(tx));
+        assert!(rx.try_recv().is_err());
+        // The window manager made it bigger, and it drew at that size.
+        s.shown();
+        assert!(s.release_attach((160, 40)));
+        assert_eq!(rx.try_recv(), Ok((160, 40)));
+        // Once only.
+        assert!(!s.release_attach((161, 40)));
+        assert!(rx.try_recv().is_err());
+        s.attached_at((160, 40));
+        assert_eq!(s.requested(), (160, 40));
+        // Resizes go from there.
+        assert_eq!(s.want((160, 40), true), None);
+        // A later Neovim (Retry) attaches at once at the size it has.
+        let (tx, rx) = attach_channel();
+        assert!(s.hold_attach(tx));
+        assert!(s.release_attach((160, 40)));
+        assert_eq!(rx.try_recv(), Ok((160, 40)));
+    }
+
+    #[test]
+    fn a_hold_that_ran_out_resizes_to_the_window() {
+        let mut s = Sizing::new((134, 35));
+        let (tx, _rx) = attach_channel();
+        s.hold_attach(tx);
+        // Neovim stopped waiting and attached at the size asked for; the
+        // window drew at another size afterwards.
+        s.attached_at((134, 35));
+        s.shown();
+        assert!(!s.release_attach((160, 40)));
+        assert_eq!(s.want((160, 40), true).map(|r| r.size), Some((160, 40)));
+    }
+
+    #[test]
+    fn attach_goes_at_the_size_asked_for_if_no_one_sends_one() {
+        let mut s = Sizing::new((134, 35));
+        let (tx, rx) = attach_channel();
+        s.hold_attach(tx);
+        // The window went away before drawing.
+        drop(s);
+        assert!(rx.try_recv().is_err());
+        assert!(rx.is_closed());
     }
 
     #[test]

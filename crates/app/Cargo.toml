@@ -22,6 +22,7 @@ winresource = "0.1"
 anyhow.workspace = true
 async-channel.workspace = true
 env_logger.workspace = true
+futures.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
 log.workspace = true
