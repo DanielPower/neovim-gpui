@@ -236,14 +236,10 @@ impl TextField {
     }
 
     /// `c` and a motion (`cw`, `c$`): delete that text, the cursor where
-    /// it was. Returns whether `key` is a motion `c` takes.
-    pub fn change(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
-        match vim_change(&self.text, self.cursor(), key) {
-            Some(range) => {
-                self.insert(Some(range), "", cx);
-                true
-            }
-            None => false,
+    /// it was. Nothing for a key not in [`CHANGE_MOTIONS`].
+    pub fn change(&mut self, key: &str, cx: &mut Context<Self>) {
+        if let Some(range) = vim_change(&self.text, self.cursor(), key) {
+            self.insert(Some(range), "", cx);
         }
     }
 
@@ -889,6 +885,9 @@ pub fn vim_motion(text: &str, at: usize, key: &str) -> Option<usize> {
     };
     Some(to)
 }
+
+/// The motions `c` takes in a field: [`vim_change`] has a span for each.
+pub const CHANGE_MOTIONS: &[&str] = &["w", "e", "b", "0", "^", "$"];
 
 /// The text `c` and a motion change, from the cursor at `at` in `text`:
 /// `cw` to the end of the word (or of the blanks) it's on, as Vim's `cw`;

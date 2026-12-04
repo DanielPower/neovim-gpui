@@ -20,6 +20,7 @@ use rmpv::Value;
 
 use super::{DockView, input_name, select, via, widget_of};
 use crate::input::keystroke_to_nvim;
+use crate::textfield::CHANGE_MOTIONS;
 
 /// Which mode a dock with the keyboard is in, for the status bar.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -133,7 +134,7 @@ pub(super) fn field_action(lhs: &str, pending: Pending) -> FieldAction {
     if pending == Pending::C {
         return match lhs {
             "c" => FieldAction::ClearInsert,
-            "w" | "e" | "b" | "0" | "^" | "$" => FieldAction::Change,
+            m if CHANGE_MOTIONS.contains(&m) => FieldAction::Change,
             _ => FieldAction::Cancel,
         };
     }
@@ -1146,8 +1147,10 @@ mod tests {
         // `gc` isn't `cc`.
         assert_eq!(field_action("c", Pending::G), WaitC);
         // `c` and a motion changes that text; any other key cancels it.
-        for lhs in ["w", "e", "b", "0", "^", "$"] {
+        for lhs in CHANGE_MOTIONS {
             assert_eq!(field_action(lhs, Pending::C), Change, "c{lhs}");
+            // vim_change has a span for every motion field_action takes.
+            assert!(crate::textfield::vim_change("ab cd", 1, lhs).is_some());
         }
         for lhs in ["x", "j", "<Tab>", "i", "<Esc>", "R"] {
             assert_eq!(field_action(lhs, Pending::C), Cancel, "c{lhs}");
