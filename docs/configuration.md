@@ -113,9 +113,8 @@ as shapes, so borders and statuslines join up even with `'linespace'`.
 - A panel is in Normal or Insert mode, as a Neovim window is, and the
   status bar's mode item (or the message line, without one) shows the mode
   of the panel with the keyboard. A panel's keys work in Normal mode. In
-  Insert mode they don't: keys type
-  into the field, and Esc gets you out. Ctrl+W into a dock, a click on its
-  tab and `:Gpui focus` land in Normal mode; `:Search`, `:AgentPanel` and a
+  Insert mode they don't: keys type into the field, and Esc gets you out.
+  Ctrl+W into a dock, a click on its tab and `:Gpui focus` land in Normal mode; `:Search`, `:AgentPanel` and a
   click in a field start Insert mode. On a field in Normal mode, `i`, `a`,
   `I`, `A`, `cc`, `S`, `c` and a motion (`cw`, `c$`) or Enter start Insert
   mode, `h`/`l`/`w`/`b`/`e`/`0`/`^`/`$` move the cursor and `j`/`k` (or
