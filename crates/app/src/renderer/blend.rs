@@ -166,7 +166,7 @@ mod frame_tests {
     use std::collections::HashMap;
 
     use gpui::{Hsla, TestAppContext, point, px, size};
-    use nvim_ui::redraw::{GridLineCell, Handle, HlAttrs, RedrawEvent};
+    use nvim_ui::redraw::{GridLineCell, Handle, HlAttrs, PopupmenuItem, RedrawEvent};
     use nvim_ui::ui::{Placement, UiState};
 
     use super::rgb_blend;
@@ -349,5 +349,84 @@ mod frame_tests {
             assert!(rects.iter().all(|c| c.a == 1.));
             assert_eq!(panels(&f), 1);
         }
+    }
+
+    /// An 80x24 editor with the completion menu open under its first row,
+    /// the first entry selected, at 'pumblend' `blend`.
+    fn ui_with_pum(blend: i64) -> UiState {
+        let mut ui = UiState::new();
+        ui.apply(RedrawEvent::DefaultColorsSet {
+            fg: Some(0xc8d3f5),
+            bg: Some(BG),
+            sp: None,
+        });
+        ui.apply(RedrawEvent::GridResize {
+            grid: 1,
+            width: 80,
+            height: 24,
+        });
+        ui.apply(line(1, 0, "hello world", 0));
+        ui.apply(RedrawEvent::OptionSet {
+            name: "pumblend".into(),
+            value: blend.into(),
+        });
+        ui.apply(RedrawEvent::PopupmenuShow {
+            items: ["hello", "help"]
+                .map(|word| PopupmenuItem {
+                    word: word.into(),
+                    kind: String::new(),
+                    menu: String::new(),
+                    info: String::new(),
+                })
+                .to_vec(),
+            selected: 0,
+            row: 1,
+            col: 0,
+            grid: 1,
+        });
+        ui
+    }
+
+    /// The completion menu's card and its selected row: their colours, and
+    /// the card's shadow.
+    fn pum_colors(frame: &Frame) -> (Hsla, Option<Hsla>, Hsla) {
+        let (card, shadow) = frame
+            .items
+            .iter()
+            .find_map(|i| match i {
+                Item::Panel {
+                    background, shadow, ..
+                } => Some((*background, *shadow)),
+                _ => None,
+            })
+            .expect("no completion menu");
+        let selected = frame
+            .items
+            .iter()
+            .find_map(|i| match i {
+                Item::Rounded(_, _, c) => Some(*c),
+                _ => None,
+            })
+            .expect("no selected row");
+        (card, shadow, selected)
+    }
+
+    /// #245: 'pumblend' makes the completion menu translucent, as Neovim
+    /// blends its own menu with what's under it, and drops the card's
+    /// shadow, which would darken what shows through.
+    #[gpui::test]
+    fn the_completion_menu_honours_pumblend(cx: &mut TestAppContext) {
+        let (card, shadow, selected) = pum_colors(&frame(cx, &ui_with_pum(0)));
+        assert_eq!(card.a, 1., "opaque without 'pumblend'");
+        assert!(shadow.is_some(), "a shadow without 'pumblend'");
+        let (blended, shadow, blended_selected) = pum_colors(&frame(cx, &ui_with_pum(30)));
+        assert!((blended.a - 0.7 * card.a).abs() < 1e-4, "{blended:?}");
+        assert!(
+            (blended_selected.a - 0.7 * selected.a).abs() < 1e-4,
+            "{blended_selected:?}"
+        );
+        assert_eq!(shadow, None, "no shadow with 'pumblend'");
+        // The colours themselves are the menu's own.
+        assert_eq!((blended.h, blended.s, blended.l), (card.h, card.s, card.l));
     }
 }
