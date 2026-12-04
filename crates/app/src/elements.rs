@@ -1372,8 +1372,9 @@ fn keyboard_entry(el: AnyElement, chrome: Chrome) -> AnyElement {
 
 /// While the dock has the keyboard, note where each of a container's
 /// children that's a stop is drawn, by its path (`{path}.{i}`), for hjkl,
-/// which go by the layout (#376). Not for a scrolling column, whose
-/// handle has where its children are.
+/// which go by the layout (#376). Every container that can hold a stop
+/// (a column or row, a section's body, tabs, a split) calls it, but not a
+/// scrolling column, whose handle has where its children are.
 pub fn note_places<'e>(
     d: gpui::Div,
     ctx: &Ctx,
@@ -1384,17 +1385,7 @@ pub fn note_places<'e>(
         return d;
     }
     let paths: Vec<Option<String>> = children
-        .map(|(i, child)| {
-            let stop = matches!(
-                child,
-                Element::Input { .. }
-                    | Element::List { .. }
-                    | Element::Button { toggle: true, .. }
-                    | Element::Checkbox { .. }
-                    | Element::Select { .. }
-            );
-            stop.then(|| format!("{path}.{i}"))
-        })
+        .map(|(i, child)| crate::dock::stop_kind(child).then(|| format!("{path}.{i}")))
         .collect();
     if paths.iter().all(Option::is_none) {
         return d;

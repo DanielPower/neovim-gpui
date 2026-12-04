@@ -446,6 +446,25 @@ fn walk(
         } if !items.is_empty() => out.push((path.to_string(), Place::Control(path.to_string()))),
         _ => {}
     }
+    // A leaf stop is of a kind the dock notes the bounds of, for hjkl.
+    debug_assert!(
+        out.last().is_none_or(|(p, _)| p != path) || stop_kind(el),
+        "{path} is a stop of a kind whose bounds aren't noted"
+    );
+}
+
+/// Whether an element is of a kind that can be a stop (the leaves
+/// [`tree_places`] gives, whatever their state): the dock notes where
+/// these are drawn, for hjkl.
+pub(crate) fn stop_kind(el: &Element) -> bool {
+    matches!(
+        el,
+        Element::Input { .. }
+            | Element::List { .. }
+            | Element::Button { toggle: true, .. }
+            | Element::Checkbox { .. }
+            | Element::Select { .. }
+    )
 }
 
 /// The element at a path [`tree_places`] gave.
@@ -762,8 +781,9 @@ impl DockView {
                 let before = field.read(cx).cursor();
                 let known = field.update(cx, |f, cx| f.normal_motion(lhs, cx));
                 // h and l at the start or end of the line: to the stop on
-                // that side, if there's one (#376).
+                // that side, if there's one (#376), but not on a repeat.
                 if let Some(to) = step_key(lhs).filter(|m| m.sideways())
+                    && !self.repeat
                     && field.read(cx).cursor() == before
                 {
                     self.step(&Stop::Field(name.to_string()), to, cx);

@@ -776,8 +776,22 @@ fn h_and_l_leave_a_field_at_its_ends(cx: &mut TestAppContext) {
     p.keys("h");
     assert!(p.on_field("query"), "h at the start: nothing to the left");
     assert_eq!(p.cursor("query"), 0);
-    p.keys("l");
-    assert!(p.on_field("query"), "l moves in the text");
+    // Held down, l repeats to the end of the text and stops there.
+    let held = |p: &mut Panels, key: &'static str| {
+        p.cx.simulate_event(gpui::KeyDownEvent {
+            keystroke: gpui::Keystroke {
+                key_char: Some(key.to_string()),
+                ..gpui::Keystroke::parse(key).unwrap()
+            },
+            is_held: true,
+            prefer_character_input: false,
+        });
+        p.pump();
+    };
+    held(&mut p, "l");
+    assert_eq!(p.cursor("query"), 1, "l moves in the text");
+    held(&mut p, "l");
+    assert!(p.on_field("query"), "a repeat of l stays in the field");
     assert_eq!(p.cursor("query"), 1);
     p.keys("l");
     assert_eq!(

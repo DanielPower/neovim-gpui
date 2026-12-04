@@ -325,7 +325,8 @@ In Normal mode on a field:
                          in Vim. Any other key after c cancels it.
   h, l, w, b, e, 0, ^, $ Move the cursor, as in Vim. h at the start of
                          the line and l at the end go to the stop on
-                         that side.
+                         that side (on a fresh press: holding l
+                         stops at the end of the text).
   j, k                   The stop below or above. With none, they scroll
                          what the panel shows.
   <Tab>, <S-Tab>         The next or previous stop in order.
@@ -356,8 +357,9 @@ In Insert mode only Vim's Insert-mode keys act:
   Arrows, <Home>, <End>  Move in the text. <Up> and <Down> walk Search's
                          history.
   <Tab>, <S-Tab>         Normal mode on the next or previous stop in
-                         order (from Search's query, Match case). With none that way, nothing. A field of
-                         many lines (the Agent prompt) doesn't take them.
+                         order (from Search's query, Match case). With
+                         none that way, nothing. A field of many lines
+                         (the Agent prompt) doesn't take them.
   CTRL-O {key}           Run one Normal-mode key, then back to Insert
                          mode: CTRL-O gt, CTRL-O ?. In the field CTRL-O
                          left, unless the key went to another field.

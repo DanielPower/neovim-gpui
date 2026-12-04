@@ -30,6 +30,7 @@ mod mode;
 mod tests;
 
 pub use mode::PanelMode;
+pub(crate) use mode::stop_kind;
 use mode::{Cmdline, CtrlO, Pending, Stop, Want};
 
 /// What a dock asks of the window.
@@ -285,6 +286,10 @@ pub struct DockView {
     ctrl_o: Option<CtrlO>,
     /// The first key of a two-key command (`gt`, `cc`, `<C-w>l`).
     pending: Pending,
+    /// The key being handled is the key held down, repeating: h and l
+    /// move in a field's text and a flat list's rows don't leave them on
+    /// a repeat, so holding l doesn't run on past the field (#376).
+    repeat: bool,
     /// The keys so far of one of the user's keys for the app's docks and
     /// panels that's more than one key long (`<Space>` of `<Space>e`),
     /// and the 'timeoutlen' timer that lets them go to the panel.
@@ -1534,6 +1539,7 @@ impl DockView {
             stops: HashMap::new(),
             ctrl_o: None,
             pending: Pending::None,
+            repeat: false,
             held: Vec::new(),
             held_timer: None,
             cmdline: None,
@@ -1920,9 +1926,11 @@ impl DockView {
             _ => lhs,
         };
         cx.stop_propagation();
+        self.repeat = event.is_held;
         if self.state.borrow().menu.is_none() || self.menu_key(&lhs, window, cx) {
             self.press_mapped(&lhs, Some(k), window, cx);
         }
+        self.repeat = false;
         // After Ctrl+O, Insert mode comes back once the key is done.
         self.end_ctrl_o(window, cx);
     }
@@ -2530,7 +2538,9 @@ impl DockView {
             _ => false,
         };
         if out && let Some(to) = mode::step_key(lhs) {
-            self.step(&Stop::Rows, to, cx);
+            if !self.repeat {
+                self.step(&Stop::Rows, to, cx);
+            }
             return;
         }
         match lhs {
