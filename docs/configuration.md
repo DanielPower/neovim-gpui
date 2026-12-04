@@ -29,7 +29,7 @@ end
 | `ext_messages` | `true` | messages in the bottom right. `false` brings back Neovim's message line (`cmdheight` 1) |
 | `ext_tabline` | `true` | the native tabline, for when buffer tabs are off. Turn it off for bufferline.nvim or your own `'tabline'` |
 | `tabs` | `true` | a strip of buffer tabs above each split. `false` brings back the tabline for tab pages. Side panels in splits (file trees, outlines, diffview's file list) get a title instead; set `vim.b.neovim_gpui_tabs` to `true` or `false` in a buffer to decide for it |
-| `tabs_close` | | a buffer whose last tab closes is deleted; `"hide"` keeps it loaded instead. Deleting asks first about unsaved changes, and about a terminal with something running in it ("Stop python3?"); an idle shell or an exited job closes without asking |
+| `tabs_close` | | a buffer whose last tab closes is deleted; `"hide"` keeps it loaded instead, with any unsaved changes, and closing the tab asks nothing. Deleting asks first about unsaved changes, and about a terminal with something running in it ("Stop python3?"); an idle shell or an exited job closes without asking |
 | `picker` | `true` | `vim.ui.select()` and `vim.ui.input()` as a quick pick at the top of the window (an input with `completion` stays on the command line, so Tab completes) |
 | `hover` | `{ font_scale = 0.85 }` | the font size of hover docs, signature help and completion docs; `false` for full size |
 | `floats` | `true` | draw floating windows on cards; `false` draws them as Neovim does. A float with 'winblend' above 0 gets no card, since it shows what's under it: a config that sets a small 'winblend' everywhere (`vim.o.winblend = 10`, or Telescope's or nvim-cmp's `winblend`) loses every card, and 'winblend' 0 keeps them |

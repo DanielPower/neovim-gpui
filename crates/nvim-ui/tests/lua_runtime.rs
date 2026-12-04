@@ -909,6 +909,116 @@ fn buffer_tabs_follow_edits_moves_splits_and_closes() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Closing the last file tab of the editor split keeps the split, showing
+/// an empty buffer, when a side panel or the quickfix list is open beside
+/// it (#365); with two editor splits, the emptied one still closes.
+#[test]
+fn the_last_editor_split_stays_beside_a_sidebar_or_quickfix() {
+    let Some(gui) = start() else { return };
+    let dir = temp_dir().join(format!("nvim-gpui-last-split-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for f in ["a.txt", "b.txt"] {
+        std::fs::write(dir.join(f), "text\n").unwrap();
+    }
+    gui.lua(&format!("vim.cmd.cd({:?})", dir.to_str().unwrap()));
+    gui.lua(
+        "_G.tabs = require('neovim_gpui.tabs')
+         _G.close_all = function(win)
+           for _, b in ipairs(tabs.list(win)) do tabs.close(b, win) end
+         end
+         -- Whether `win` is open, whether it shows the empty buffer, and
+         -- how many windows the tab page has.
+         _G.state = function(win)
+           local valid = vim.api.nvim_win_is_valid(win)
+           return {
+             valid,
+             valid and vim.b[vim.api.nvim_win_get_buf(win)].neovim_gpui_placeholder == true,
+             #vim.api.nvim_tabpage_list_wins(0),
+           }
+         end",
+    );
+    let state = |win: &Value| gui.call_lua("return state(...)", vec![win.clone()]);
+    let kept = Value::Array(vec![true.into(), true.into(), 2.into()]);
+
+    // An nvim-tree-like panel on the left.
+    gui.lua("vim.cmd.edit('a.txt')");
+    let w1 = gui.lua("return vim.api.nvim_get_current_win()");
+    gui.lua(
+        "vim.cmd('topleft vnew')
+         vim.bo.buftype = 'nofile'
+         vim.bo.filetype = 'NvimTree'
+         vim.cmd('wincmd p')",
+    );
+    gui.call_lua("close_all(...)", vec![w1.clone()]);
+    assert_eq!(state(&w1), kept, "beside a sidebar");
+    gui.lua("vim.cmd('only')");
+
+    // The quickfix list below.
+    gui.lua("vim.cmd.edit('a.txt'); vim.cmd('copen'); vim.cmd('wincmd p')");
+    gui.call_lua("close_all(...)", vec![w1.clone()]);
+    assert_eq!(state(&w1), kept, "above the quickfix list");
+
+    // Two editor splits beside the quickfix list: the emptied one closes.
+    gui.lua("vim.cmd.edit('a.txt'); vim.cmd('vsplit b.txt')");
+    let w2 = gui.lua("return vim.api.nvim_get_current_win()");
+    gui.call_lua("close_all(...)", vec![w2.clone()]);
+    let s = state(&w2);
+    assert_eq!(
+        s,
+        Value::Array(vec![false.into(), false.into(), 2.into()]),
+        "one of two editor splits"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// With `tabs_close = "hide"`, closing a modified tab hides it without
+/// asking, and the buffer keeps its changes; deleting still asks (#366).
+#[test]
+fn hiding_a_modified_tab_asks_nothing() {
+    let Some(gui) = start() else { return };
+    let dir = temp_dir().join(format!("nvim-gpui-hide-modified-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for f in ["a.txt", "b.txt", "c.txt"] {
+        std::fs::write(dir.join(f), "text\n").unwrap();
+    }
+    gui.lua(&format!("vim.cmd.cd({:?})", dir.to_str().unwrap()));
+    gui.lua(
+        "_G.asked = 0
+         vim.fn.confirm = function() asked = asked + 1 return 3 end
+         vim.g.neovim_gpui = { tabs_close = 'hide' }
+         vim.cmd.edit('a.txt'); vim.cmd.edit('b.txt')
+         vim.api.nvim_buf_set_lines(0, 0, -1, false, {'changed'})",
+    );
+    let win = gui.lua("return vim.api.nvim_get_current_win()");
+    let buf = |name: &str| gui.lua(&format!("return vim.fn.bufnr('{name}')"));
+    let b = buf("b.txt");
+    gui.call("_tab", vec!["close".into(), b.clone(), win.clone()]);
+    gui.lua("vim.wait(50)");
+    assert_eq!(gui.lua("return asked"), Value::from(0));
+    assert_eq!(tab_names(&gui), ["a.txt"]);
+    assert_eq!(
+        gui.call_lua(
+            "local b = ... return { vim.api.nvim_buf_is_loaded(b), vim.bo[b].modified }",
+            vec![b]
+        ),
+        Value::Array(vec![true.into(), true.into()])
+    );
+
+    // The default deletes the buffer, so it asks (Cancel keeps the tab).
+    gui.lua(
+        "vim.g.neovim_gpui = {}
+         vim.cmd.edit('c.txt')
+         vim.api.nvim_buf_set_lines(0, 0, -1, false, {'changed'})",
+    );
+    gui.call("_tab", vec!["close".into(), buf("c.txt"), win]);
+    gui.lua("vim.wait(50)");
+    assert_eq!(gui.lua("return asked"), Value::from(1));
+    assert_eq!(tab_names(&gui), ["a.txt", "c.txt"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Tab names in the current window's strip.
 fn tab_names(gui: &Gui) -> Vec<String> {
     let win = gui.lua("return vim.api.nvim_get_current_win()").as_u64();
