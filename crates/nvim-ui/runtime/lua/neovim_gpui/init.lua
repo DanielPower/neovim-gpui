@@ -352,7 +352,7 @@ local function view_win(w, el)
     -- The GUI resizes it to fit as soon as it's drawn.
     local ok, win = pcall(vim.api.nvim_open_win, buf, false, M._view_config)
     if not ok then
-      report("can't show a buffer in " .. w.id .. ": " .. tostring(win))
+      report("can't show a buffer in " .. w.id .. ": " .. tostring(win), w)
       return nil
     end
     v.win = win
@@ -382,6 +382,8 @@ local serialize
 -- and a `menu` function is called on right-click to make that item's menu.
 local function with_items(owner, el)
   local model = el.model
+  -- Its load and on_expand errors name the panel that shows it.
+  model._widget = owner
   local function wrap(fn)
     if type(fn) ~= "function" then
       return fn
@@ -445,14 +447,14 @@ local function with_items(owner, el)
     local make = el.menu
     copy.menu = function(args)
       -- The entries' handlers live until the next menu opens.
-      local menu_owner = owner._menu_owner or {}
+      local menu_owner = owner._menu_owner or { _widget = owner }
       owner._menu_owner = menu_owner
       release(menu_owner)
       local item = model:get(args.key)
       -- An error still answers, with no entries, so the GUI isn't left
       -- waiting for the menu (a Ctrl+O there would never end).
       local ok, entries = xpcall(make, function(e)
-        report(debug.traceback(e, 2))
+        report(debug.traceback(e, 2), owner)
       end, { key = args.key, item = item })
       entries = ok and entries or {}
       local list = {}
@@ -2762,8 +2764,23 @@ end
 -- Called by the GUI
 ---------------------------------------------------------------------------
 
-report = function(err)
-  say("neovim-gpui", tostring(err), vim.log.levels.ERROR)
+-- Where an error comes from: the title of the panel that owns the handler
+-- (a widget, its menu, or a model it shows), or the app itself (#334).
+local function source_of(owner)
+  if type(owner) ~= "table" then
+    return "neovim-gpui"
+  end
+  if owner._widget then
+    owner = owner._widget
+  end
+  if widgets[owner.id] == owner and type(owner.title) == "string" and owner.title ~= "" then
+    return owner.title
+  end
+  return "neovim-gpui"
+end
+
+report = function(err, owner)
+  say(source_of(owner), tostring(err), vim.log.levels.ERROR)
 end
 
 -- Before a widget acts on a click or key: if the cursor is in another
@@ -2801,7 +2818,7 @@ function M._event(id, args)
   if fn then
     leave_views(owner)
     xpcall(fn, function(e)
-      report(debug.traceback(e, 2))
+      report(debug.traceback(e, 2), owner)
     end, args)
   end
 end
@@ -2821,7 +2838,7 @@ function M._key(widget_id, lhs)
   if fn then
     leave_views(w)
     xpcall(fn, function(e)
-      report(debug.traceback(e, 2))
+      report(debug.traceback(e, 2), w)
     end, w)
   end
 end
@@ -2873,7 +2890,7 @@ function M._load(model_id, key)
     m:children(key, items or {})
   end)
   if not ok then
-    report(err)
+    report(err, m._widget)
     if not answered then
       m:children(key, {})
     end
@@ -2890,7 +2907,7 @@ function M._expanded(model_id, key, expanded, via)
   m._expanded[key] = expanded and true or nil
   if m.on_expand then
     xpcall(m.on_expand, function(e)
-      report(debug.traceback(e, 2))
+      report(debug.traceback(e, 2), m._widget)
     end, { key = key, expanded = expanded, via = via or "user", item = m:get(key) })
   end
 end
@@ -2919,7 +2936,7 @@ function M._link(model_id, link)
   link.abs = resolve(link.path, cwd)
   if m.on_link then
     xpcall(m.on_link, function(e)
-      report(debug.traceback(e, 2))
+      report(debug.traceback(e, 2), m._widget)
     end, link)
   elseif link.abs then
     M.open_location(link.abs, link.line, link.col)
@@ -3030,7 +3047,7 @@ function M._focused(widget_id, focused)
   local fn = focused and w.on_focus or w.on_blur
   if fn then
     xpcall(fn, function(e)
-      report(debug.traceback(e, 2))
+      report(debug.traceback(e, 2), w)
     end, w)
   end
 end
@@ -3052,7 +3069,7 @@ function M._visible(widget_id, visible)
   local fn = visible and w.on_show or w.on_hide
   if fn then
     xpcall(fn, function(e)
-      report(debug.traceback(e, 2))
+      report(debug.traceback(e, 2), w)
     end, w)
   end
   -- Open its Neovim windows (unless on_show just did, rendering).
@@ -3086,7 +3103,7 @@ local function view_closed(win)
           end
           if v.el.on_close then
             xpcall(v.el.on_close, function(e)
-              report(debug.traceback(e, 2))
+              report(debug.traceback(e, 2), w)
             end, info)
           elseif w.visible and w._tree then
             w:set(w._tree)

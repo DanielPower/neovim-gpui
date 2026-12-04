@@ -495,13 +495,25 @@ impl Host {
         cx.notify();
     }
 
-    /// `on_show` / `on_hide` for widgets whose tab came into or out of view.
-    fn report_visibility(&mut self, cx: &mut Context<Self>) {
-        let now: HashSet<String> = Side::ALL
+    /// The widgets whose tab is in view: the active one of each dock that's
+    /// drawn. An open dock the window has no room for isn't (#337).
+    fn shown(&self) -> HashSet<String> {
+        Side::ALL
             .into_iter()
-            .filter(|&side| self.layout.visible(side))
+            .filter(|&side| self.layout.drawn(side))
             .filter_map(|side| self.layout.active(side).map(str::to_string))
-            .collect();
+            .collect()
+    }
+
+    /// Whether the widgets in view changed since Lua last heard: the window
+    /// was resized and squeezed a dock out, or made room for it again.
+    pub fn visibility_changed(&self) -> bool {
+        self.shown() != self.visible
+    }
+
+    /// `on_show` / `on_hide` for widgets whose tab came into or out of view.
+    pub fn report_visibility(&mut self, cx: &mut Context<Self>) {
+        let now = self.shown();
         let shown: Vec<String> = now.difference(&self.visible).cloned().collect();
         let hidden: Vec<String> = self.visible.difference(&now).cloned().collect();
         for id in hidden {
@@ -615,5 +627,85 @@ fn wincmd_dir(lhs: &str) -> &str {
         "<C-t>" => "t",
         "<C-b>" => "b",
         other => other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{AppContext as _, TestAppContext, WeakEntity};
+    use gui_model::layout::{Composition, Side};
+    use rmpv::Value;
+
+    use super::Host;
+
+    /// The `_visible` calls the host made since the last look, as
+    /// (widget, visible).
+    fn visible_calls(host: &gpui::Entity<Host>, cx: &mut TestAppContext) -> Vec<(String, bool)> {
+        cx.read(|cx| std::mem::take(&mut *host.read(cx).test_calls.borrow_mut()))
+            .into_iter()
+            .filter(|(f, _)| f == "_visible")
+            .map(|(_, args)| {
+                (
+                    args[0].as_str().unwrap().to_string(),
+                    args[1] == Value::from(true),
+                )
+            })
+            .collect()
+    }
+
+    // #337: a dock that's open but squeezed out of a narrow window isn't
+    // drawn, so its widget isn't visible (no on_show), and `:Panel toggle`
+    // shows it instead of closing it unseen.
+    #[gpui::test]
+    fn a_squeezed_out_dock_is_not_visible(cx: &mut TestAppContext) {
+        let host = cx.new(|_| {
+            let chrome = crate::theme::Chrome::from_ui(&nvim_ui::ui::UiState::new());
+            Host::with_layout_file(WeakEntity::new_invalid(), chrome, None)
+        });
+        cx.update(|cx| {
+            host.update(cx, |h, cx| {
+                h.layout.set_composition(Composition {
+                    docks: [vec!["a".into()], vec!["b".into()], Vec::new()],
+                    ..Default::default()
+                });
+                h.layout.register_widget("a");
+                h.layout.register_widget("b");
+                // A window with room for one side dock: the one opened
+                // last, the right.
+                h.layout.fit(500., 400., (300., 200.), 5.);
+                h.layout.set_open(Side::Left, true);
+                h.layout.set_open(Side::Right, true);
+                h.layout_changed(cx);
+            })
+        });
+        assert_eq!(visible_calls(&host, cx), [("b".to_string(), true)]);
+        // The window grows: the left one comes in.
+        cx.update(|cx| {
+            host.update(cx, |h, cx| {
+                h.layout.fit(1280., 800., (300., 200.), 5.);
+                assert!(h.visibility_changed());
+                h.report_visibility(cx);
+                assert!(!h.visibility_changed());
+            })
+        });
+        assert_eq!(visible_calls(&host, cx), [("a".to_string(), true)]);
+        // And shrinks again: it goes.
+        cx.update(|cx| {
+            host.update(cx, |h, cx| {
+                h.layout.fit(500., 400., (300., 200.), 5.);
+                h.report_visibility(cx);
+            })
+        });
+        assert_eq!(visible_calls(&host, cx), [("a".to_string(), false)]);
+        // Showing it (as `:Panel toggle` does for a widget that isn't
+        // visible) brings it in, and the right one makes way.
+        let show = Value::Map(vec![
+            ("op".into(), "show".into()),
+            ("id".into(), "a".into()),
+        ]);
+        cx.update(|cx| host.update(cx, |h, cx| h.apply_ops(&[show], cx)));
+        let mut calls = visible_calls(&host, cx);
+        calls.sort();
+        assert_eq!(calls, [("a".to_string(), true), ("b".to_string(), false)]);
     }
 }
