@@ -4089,7 +4089,7 @@ fn a_layout_table_names_widgets_by_id_or_by_reference() {
     assert_eq!(status(Align::TopCenter), ["title"]);
     let _ = Side::Left;
 
-    // Mistakes are plain Lua errors when the layout is a table.
+    // A mistake in a table is reported in a notice, as for a module (#307).
     for (bad, says) in [
         ("{ top = {} }", "unknown key"),
         (
@@ -4102,13 +4102,15 @@ fn a_layout_table_names_widgets_by_id_or_by_reference() {
             "is a widget",
         ),
     ] {
-        let got = gui.lua(&format!(
-            "local ok, err = pcall(require('neovim_gpui').layout, {bad}) return {{ ok, tostring(err) }}"
-        ));
-        let Value::Array(got) = got else { panic!() };
-        assert_eq!(got[0], Value::from(false), "{bad} should fail");
-        let err = got[1].as_str().unwrap();
-        assert!(err.contains(says), "{bad}: {err}");
+        gui.lua(&format!("require('neovim_gpui').layout({bad})"));
+        let ops = gui
+            .ops_until(|ops| ops.iter().any(|op| matches!(op, Op::Notify(_))))
+            .concat();
+        assert!(layout_of(&ops).is_none(), "{bad} should fail");
+        let Some(Op::Notify(notice)) = ops.iter().find(|op| matches!(op, Op::Notify(_))) else {
+            unreachable!()
+        };
+        assert!(notice.text.contains(says), "{bad}: {}", notice.text);
     }
 }
 
@@ -4278,6 +4280,93 @@ fn health_suggests_the_widget_id_a_layout_meant() {
     let layout = text.split("Layout ~").nth(1).unwrap();
     let layout = layout.split("Font ~").next().unwrap();
     assert!(!layout.contains("WARNING"), "{text}");
+}
+
+/// A mistake in a layout table keeps the last good layout and says what in a
+/// notice, as for a module, rather than throwing and stopping the rest of
+/// init.lua (#307).
+#[test]
+fn a_mistake_in_a_layout_table_is_reported_not_thrown() {
+    let Some(gui) = start() else { return };
+    gui.lua("require('neovim_gpui').layout({ left = { 'files' } })");
+    gui.ops_until(|ops| layout_of(ops).is_some());
+    let ran = gui.lua(
+        "require('neovim_gpui').layout({ statusbar = { left = { 'mode' } } }) \
+         return 'the rest of init.lua'",
+    );
+    assert_eq!(ran, Value::from("the rest of init.lua"));
+    let ops = gui
+        .ops_until(|ops| ops.iter().any(|op| matches!(op, Op::Notify(_))))
+        .concat();
+    assert!(layout_of(&ops).is_none(), "{ops:#?}");
+    let Some(Op::Notify(notice)) = ops.iter().find(|op| matches!(op, Op::Notify(_))) else {
+        unreachable!()
+    };
+    assert!(
+        notice.text.contains("unknown key \"statusbar\""),
+        "{}",
+        notice.text
+    );
+    // Fixed, it applies and the notice goes.
+    gui.lua("require('neovim_gpui').layout({ bottom = { 'files' } })");
+    let ops = gui.ops_until(|ops| layout_of(ops).is_some()).concat();
+    assert_eq!(layout_of(&ops).unwrap().docks[2], ["files"]);
+    assert!(ops.iter().any(|op| matches!(op, Op::Unnotify(_))));
+}
+
+/// A status or title bar id that's a near miss of a known item warns, and
+/// `:checkhealth neovim_gpui` flags it; an id a plugin may make later only
+/// waits (#305).
+#[test]
+fn a_mistyped_bar_item_warns_and_health_flags_it() {
+    let Some(gui) = start() else { return };
+    let warnings = gui.lua(
+        "_G.warnings = {} \
+         vim.notify = function(msg, level) \
+           if level == vim.log.levels.WARN then table.insert(warnings, msg) end \
+         end \
+         require('neovim_gpui').status_item({ id = 'mine' }) \
+         require('neovim_gpui').layout({ \
+           status = { left = { 'Mode', 'branch_picker', 'mine', 'later' } }, \
+           titlebar = { left = { 'tabpages', 'tittle' }, right = { 'problems' } } }) \
+         return warnings",
+    );
+    let Value::Array(warnings) = warnings else {
+        panic!("{warnings:?}")
+    };
+    let warnings: Vec<&str> = warnings.iter().map(|w| w.as_str().unwrap()).collect();
+    assert_eq!(
+        warnings,
+        [
+            "neovim-gpui: layout: no status item \"Mode\". Did you mean \"mode\"?",
+            "neovim-gpui: layout: no status item \"branch_picker\". Did you mean \"branch-picker\"?",
+            "neovim-gpui: layout: no status item \"tittle\". Did you mean \"title\"?",
+        ]
+    );
+    gui.lua("vim.cmd('checkhealth neovim_gpui')");
+    let text = gui.lua("return table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), '\\n')");
+    let text = text.as_str().unwrap();
+    let line = text
+        .lines()
+        .find(|l| l.contains("No such status items"))
+        .unwrap_or_else(|| panic!("{text}"));
+    assert!(line.contains("WARNING"), "{line}");
+    assert!(
+        line.contains(
+            "Mode (did you mean mode?), branch_picker (did you mean branch-picker?), \
+             tittle (did you mean title?)."
+        ),
+        "{line}"
+    );
+    // A bundled plugin's item not set up yet, or one of the user's own to
+    // come, only waits.
+    assert!(
+        text.contains(
+            "Waiting for these status items the bars list (fine if a plugin makes them later): \
+             later, problems."
+        ),
+        "{text}"
+    );
 }
 
 /// `:checkhealth neovim_gpui` warns when buffer tabs take the tabline and

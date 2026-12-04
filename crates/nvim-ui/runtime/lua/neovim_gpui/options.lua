@@ -45,6 +45,30 @@ M.BUNDLED_WIDGETS = {
   "undo-history",
 }
 
+-- The built-in status and title bar items (docs/layout.md), and the
+-- bundled plugins' (plugins/README.md): what a bar's ids are checked
+-- against for a near miss.
+M.BUILTIN_ITEMS = {
+  "mode",
+  "showcmd",
+  "search",
+  "ruler",
+  "progress",
+  "project",
+  "title",
+  "tabpages",
+  "docks",
+}
+M.BUNDLED_ITEMS = {
+  "agent",
+  "branch-picker",
+  "debug",
+  "lsp-status",
+  "problems",
+  "tasks",
+  "tests",
+}
+
 --- The module of the bundled plugin that makes widget `id`, under gpui.:
 --- the id's part before any ".", with "-" as "_" ("file-tree" is
 --- "file_tree", "debug.console" is "debug").
@@ -106,6 +130,9 @@ end
 
 -- The problems with `opts` against `spec` (key -> { types..., values =,
 -- fields =, any = }), each "<label><key>: <what>", appended to `out`.
+-- `values` lists the values allowed (strings or not); with `strings = true`
+-- any string is allowed too ({ "string", "boolean", values = { false },
+-- strings = true } is a string or false).
 local function validate(label, spec, opts, out)
   for _, key in ipairs(sorted_keys(opts)) do
     local value = opts[key]
@@ -117,8 +144,10 @@ local function validate(label, spec, opts, out)
     elseif not s.any then
       if #s > 0 and not vim.tbl_contains(s, type(value)) then
         out[#out + 1] = ("%s: expected %s, got %s"):format(at, table.concat(s, "|"), type(value))
-      elseif s.values and not vim.tbl_contains(s.values, value) then
-        local quoted = vim.tbl_map(function(v) return ("%q"):format(v) end, s.values)
+      elseif s.values and not vim.tbl_contains(s.values, value)
+        and not (s.strings and type(value) == "string") then
+        local quoted = vim.tbl_map(vim.inspect, s.values)
+        if s.strings then table.insert(quoted, 1, "string") end
         out[#out + 1] = ("%s: expected %s, got %s"):format(at, table.concat(quoted, "|"), vim.inspect(value))
       elseif s.fields and type(value) == "table" then
         validate(at .. ".", s.fields, value, out)

@@ -99,6 +99,9 @@ item shows it.
 
 The bundled plugins' panels and items are named after the plugin
 (`problems`, `tests`); see [plugins/README.md](../plugins/README.md).
+A bar id that's a near miss of a known item (`Mode`, `branch_picker`)
+warns with the one you probably meant, and `:checkhealth neovim_gpui`
+lists the bar ids no plugin has made.
 
 ## When it changes
 

@@ -125,7 +125,8 @@ local function render()
     })
   end
   local vertical = config.vertical_tabs
-  if vertical == "auto" then
+  if type(vertical) ~= "boolean" then
+    -- "auto", or a wrong value setup() warned about.
     vertical = nil
   end
   widget:set(gui.tab_view({
@@ -354,8 +355,8 @@ function M.setup(opts)
   if has_gui and gpui.check_opts then
     gpui.check_opts("gpui.terminal.setup", config, opts, {
       shell = { "string", "table" },
-      toggle_key = { "string", "boolean" },
-      vertical_tabs = { "string", "boolean" },
+      toggle_key = { "string", "boolean", values = { false }, strings = true },
+      vertical_tabs = { "string", "boolean", values = { "auto", true, false } },
     })
   end
   config = vim.tbl_deep_extend("force", config, opts or {})
@@ -437,7 +438,8 @@ function M.setup(opts)
   -- Through a <Plug>, so the app knows the key and it works from the
   -- other panels too, even while typing in one.
   vim.keymap.set({ "n", "i", "t", "x" }, "<Plug>(gpui-terminal-toggle)", M.toggle, { desc = "Toggle the terminal panel" })
-  if config.toggle_key then
+  -- Not true, which setup() warned about.
+  if type(config.toggle_key) == "string" then
     vim.keymap.set({ "n", "i", "t", "x" }, config.toggle_key, "<Plug>(gpui-terminal-toggle)", { desc = "Toggle the terminal panel" })
   end
   require("gpui.panel_command")("Terminal", {

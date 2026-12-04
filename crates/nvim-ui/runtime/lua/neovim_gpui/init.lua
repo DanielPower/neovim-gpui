@@ -1668,9 +1668,31 @@ function M._ext_plan(config)
   return plan
 end
 
+-- The ids the bars list (a set) that are neither a built-in item nor one a
+-- plugin has made, sorted, each with the id it's a near miss of, if any
+-- (#305). A bundled plugin's item may just not be made yet, so it's no
+-- near miss of anything.
+local function unknown_items(items)
+  local options = require("neovim_gpui.options")
+  local known = vim.list_extend(vim.tbl_keys(status_items), options.BUILTIN_ITEMS)
+  vim.list_extend(known, options.BUNDLED_ITEMS)
+  local out = {}
+  for id in pairs(items or {}) do
+    if not status_items[id] and not vim.tbl_contains(options.BUILTIN_ITEMS, id) then
+      local near = not vim.tbl_contains(options.BUNDLED_ITEMS, id) and options.closest(id, known) or nil
+      out[#out + 1] = { id = id, near = near }
+    end
+  end
+  table.sort(out, function(a, b)
+    return a.id < b.id
+  end)
+  return out
+end
+
 --- For :checkhealth: whether a layout is set (and its module), the widget
---- ids it lists, which of those no plugin has made, and whether its bars
---- list the `tabpages` item.
+--- ids it lists, which of those no plugin has made, the status items its
+--- bars list that no plugin has made (with a near miss), and whether its
+--- bars list the `tabpages` item.
 function M._layout_health()
   local listed = vim.tbl_keys(current.widgets)
   table.sort(listed)
@@ -1682,6 +1704,7 @@ function M._layout_health()
     module = current.module,
     listed = listed,
     missing = missing,
+    unknown_items = unknown_items(current.items),
     tabpages = (current.items or {}).tabpages == true,
   }
 end
@@ -1820,6 +1843,29 @@ local function apply(op, widgets, module)
     error_notice = nil
   end
   M._send(op)
+  -- A bar item that's a near miss of a known one ("Mode", "branch_picker")
+  -- would take no room with no sign: say so, once plugins have made their
+  -- items at startup.
+  local function check_items()
+    if current.items ~= items then
+      return
+    end
+    for _, u in ipairs(unknown_items(items)) do
+      if u.near then
+        say("neovim-gpui", ('layout: no status item "%s". Did you mean "%s"?'):format(u.id, u.near),
+          vim.log.levels.WARN)
+      end
+    end
+  end
+  if vim.v.vim_did_enter == 1 then
+    check_items()
+  else
+    vim.api.nvim_create_autocmd("VimEnter", {
+      group = vim.api.nvim_create_augroup("neovim_gpui_layout_items", { clear = true }),
+      once = true,
+      callback = check_items,
+    })
+  end
 end
 
 -- Something's wrong with the layout: keep the last good one and say what,
@@ -1949,9 +1995,15 @@ function M.layout(layout)
     end
     return
   end
+  -- A mistake keeps the last layout that worked and says what, as for a
+  -- module, rather than stopping the rest of init.lua (#307).
+  local ok, op, widgets = pcall(compose, layout)
+  if not ok then
+    report_error(op)
+    return
+  end
   stop_watching()
   pcall(vim.api.nvim_del_augroup_by_name, "neovim_gpui_layout")
-  local op, widgets = compose(layout)
   apply(op, widgets, nil)
 end
 
