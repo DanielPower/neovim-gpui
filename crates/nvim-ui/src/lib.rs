@@ -6,6 +6,7 @@
 
 pub mod env;
 pub mod gesture;
+pub mod notification;
 pub mod redraw;
 pub mod rpc;
 pub mod scroll;
@@ -22,6 +23,7 @@ use rmpv::Value;
 
 use crate::redraw::Handle;
 
+pub use notification::{GuiNotification, NotGui};
 pub use rpc::{Client, Notification, RpcError};
 
 /// The oldest Neovim we support. 0.12 is the first to say exactly where each

@@ -17,12 +17,8 @@ use gpui::{
 use nvim_ui::gesture::{Axis, Phase, ScrollRequest};
 use nvim_ui::redraw::{GridId, Handle, RedrawEvent};
 use nvim_ui::ui::{Border, GLOBAL_GRID, UiState};
-use nvim_ui::wheel::WheelMaps;
 use nvim_ui::{
-    BufferState, CONFIG_NOTIFICATION, HOVER_NOTIFICATION, MIN_VERSION, Neovim, Notification,
-    SCROLLED_NOTIFICATION, STATE_NOTIFICATION, SpawnConfig, UI_NOTIFICATION, UiOptions,
-    VIEW_NOTIFICATION, WHEEL_NOTIFICATION, ZOOM_NOTIFICATION, config_disabled_extensions,
-    decode_hover, decode_scrolled, decode_view,
+    BufferState, GuiNotification, MIN_VERSION, Neovim, NotGui, Notification, SpawnConfig, UiOptions,
 };
 
 use crate::animation;
@@ -879,72 +875,63 @@ impl Editor {
         mid_redraw: bool,
         cx: &mut Context<Self>,
     ) -> Flow {
-        match note.method.as_str() {
-            "redraw" => {
-                if self.apply(note.redraw) {
-                    // Only a cursor that moved or changed shape restarts
-                    // the blink, not every redraw (#39).
-                    self.blink.flushed(&self.session.ui, Instant::now());
-                    cx.notify();
-                }
+        if note.method == "redraw" {
+            if self.apply(note.redraw) {
+                // Only a cursor that moved or changed shape restarts
+                // the blink, not every redraw (#39).
+                self.blink.flushed(&self.session.ui, Instant::now());
+                cx.notify();
             }
-            UI_NOTIFICATION => {
-                if let Some(rmpv::Value::Array(ops)) = note.params.into_iter().next() {
-                    cx.emit(EditorEvent::Ui(ops));
-                }
+            return Flow::Continue;
+        }
+        let gui = match GuiNotification::decode(&note.method, note.params) {
+            Ok(gui) => gui,
+            Err(NotGui::Unknown) => {
+                log::debug!("ignoring notification {}", note.method);
+                return Flow::Continue;
             }
-            CONFIG_NOTIFICATION => {
-                let Some(config) = note.params.first() else {
-                    return Flow::Continue;
-                };
-                self.ui_settings = crate::theme::UiSettings::from_config(config);
+            Err(NotGui::Malformed) => return Flow::Continue,
+        };
+        match gui {
+            GuiNotification::Ui(ops) => cx.emit(EditorEvent::Ui(ops)),
+            GuiNotification::Config {
+                config,
+                disabled_extensions,
+            } => {
+                self.ui_settings = crate::theme::UiSettings::from_config(&config);
                 self.refresh_fonts();
                 self.session.config_loaded = true;
                 cx.notify();
-                return Flow::TurnOff(config_disabled_extensions(&note.params));
+                return Flow::TurnOff(disabled_extensions);
             }
-            STATE_NOTIFICATION => {
-                if let Some(state) = note.params.first().and_then(BufferState::from_value) {
-                    self.session.ui.modified_tabs = state.modified_tabs.clone();
-                    if state.cwd != self.buffer_state.cwd {
-                        crate::recent::used(&state.cwd, cx);
-                    }
-                    self.buffer_state = state;
-                    cx.notify();
+            GuiNotification::State(state) => {
+                self.session.ui.modified_tabs = state.modified_tabs.clone();
+                if state.cwd != self.buffer_state.cwd {
+                    crate::recent::used(&state.cwd, cx);
                 }
+                self.buffer_state = state;
+                cx.notify();
             }
-            SCROLLED_NOTIFICATION => {
-                if let Some(sc) = decode_scrolled(&note.params) {
-                    if mid_redraw {
-                        // Neovim finishes a redraw before running our
-                        // request, so this shouldn't happen.
-                        log::debug!("scroll reported mid-redraw");
-                    }
-                    self.session.ui.scrolled(sc);
-                    cx.notify();
+            GuiNotification::Scrolled(sc) => {
+                if mid_redraw {
+                    // Neovim finishes a redraw before running our
+                    // request, so this shouldn't happen.
+                    log::debug!("scroll reported mid-redraw");
                 }
+                self.session.ui.scrolled(sc);
+                cx.notify();
             }
-            HOVER_NOTIFICATION => {
-                if let Some((win, scale)) = decode_hover(&note.params) {
-                    self.session.ui.hover_wins.insert(win, scale);
-                    cx.notify();
-                }
+            GuiNotification::Hover { win, scale } => {
+                self.session.ui.hover_wins.insert(win, scale);
+                cx.notify();
             }
-            VIEW_NOTIFICATION => {
-                if let Some((win, leftcol, max)) = decode_view(&note.params) {
-                    self.session.ui.window_view(win, leftcol, max);
-                }
-            }
-            WHEEL_NOTIFICATION => {
-                if let Some(maps) = WheelMaps::decode(&note.params) {
-                    self.session.ui.wheel_maps = maps;
-                }
-            }
-            ZOOM_NOTIFICATION => {
-                let step = note.params.first().and_then(|v| v.as_i64()).unwrap_or(0);
-                self.zoom(step, cx);
-            }
-            other => log::debug!("ignoring notification {other}"),
+            GuiNotification::View {
+                win,
+                leftcol,
+                max_leftcol,
+            } => self.session.ui.window_view(win, leftcol, max_leftcol),
+            GuiNotification::Wheel(maps) => self.session.ui.wheel_maps = maps,
+            GuiNotification::Zoom(step) => self.zoom(step, cx),
         }
         Flow::Continue
     }
