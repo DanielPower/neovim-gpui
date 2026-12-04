@@ -19,7 +19,7 @@ use gui_model::protocol::{Element, FocusTo, Span};
 use rmpv::Value;
 
 use super::{DockView, input_name, select, via, widget_of};
-use crate::input::keystroke_to_nvim;
+use crate::input::{key_notation, keystroke_to_nvim};
 use crate::textfield::CHANGE_MOTIONS;
 
 /// Which mode a dock with the keyboard is in, for the status bar.
@@ -1098,7 +1098,7 @@ impl DockView {
         self.held_timer = None;
         let mut keys = std::mem::take(&mut self.held);
         keys.push(lhs.to_string());
-        match shortcut_match(&keys, self.host.read(cx).shortcuts.values()) {
+        match shortcut_match(&keys, &self.host.read(cx).mapped_keys) {
             ShortcutMatch::Prefix => {
                 self.held = keys;
                 self.hold_timer(window, cx);
@@ -1135,10 +1135,10 @@ impl DockView {
             return;
         }
         let whole = {
-            let shortcuts = &self.host.read(cx).shortcuts;
+            let mapped = &self.host.read(cx).mapped_keys;
             (1..=keys.len()).rev().find(|&n| {
-                let lhs = keys[..n].concat();
-                shortcuts.values().any(|s| *s == lhs)
+                let lhs = key_notation(&keys[..n].concat());
+                mapped.contains(&lhs)
             })
         };
         let mut rest = keys.split_off(whole.unwrap_or(1));
@@ -1184,7 +1184,7 @@ impl DockView {
     /// (`<Plug>(gpui-toggle-left)`, `<Plug>(gpui-focus-search)`): it runs
     /// from a panel as from the editor. Returns whether `lhs` is one.
     pub(super) fn app_key(&mut self, lhs: &str, cx: &mut Context<Self>) -> bool {
-        if !self.host.read(cx).shortcuts.values().any(|k| k == lhs) {
+        if !self.host.read(cx).mapped_keys.contains(&key_notation(lhs)) {
             return false;
         }
         let lhs = lhs.to_string();
@@ -1206,13 +1206,14 @@ pub(super) enum ShortcutMatch {
 }
 
 /// How `keys`, one key each (`<Space>`, `e`), go with `shortcuts`, each a
-/// whole mapping's keys as `keytrans()` writes them (`<Space>e`). Matching
+/// whole mapping's keys in `key_notation`'s notation (`<space>e`). Matching
 /// the text is enough: a key is one character or a whole `<...>` name, and
 /// `<` alone is `<lt>`, so a key never matches half of a name.
 pub(super) fn shortcut_match<'a>(
     keys: &[String],
     shortcuts: impl IntoIterator<Item = &'a String>,
 ) -> ShortcutMatch {
+    let keys: Vec<String> = keys.iter().map(|k| key_notation(k)).collect();
     let mut whole = false;
     for shortcut in shortcuts {
         let mut rest = shortcut.as_str();
@@ -1587,8 +1588,9 @@ mod tests {
 
     #[test]
     fn keys_so_far_against_the_users_shortcuts() {
-        let shortcuts: Vec<String> = ["<Space>e", "<D-b>", "\\tb", "<Space>"]
-            .map(String::from)
+        // As the host keeps them: keytrans()'s keys, in key_notation's.
+        let shortcuts: Vec<String> = ["<Space>e", "<D-b>", "\\tb", "<Space>", "<C-N><C-W>"]
+            .map(key_notation)
             .to_vec();
         let m = |keys: &[&str]| {
             let keys: Vec<String> = keys.iter().map(|k| k.to_string()).collect();
@@ -1603,6 +1605,9 @@ mod tests {
         assert_eq!(m(&["\\", "t"]), ShortcutMatch::Prefix);
         assert_eq!(m(&["\\", "t", "b"]), ShortcutMatch::Whole);
         assert_eq!(m(&["e"]), ShortcutMatch::None);
+        // keytrans() writes <C-N> for the dock's <C-n> (#369).
+        assert_eq!(m(&["<C-n>"]), ShortcutMatch::Prefix);
+        assert_eq!(m(&["<C-n>", "<C-w>"]), ShortcutMatch::Whole);
         // `<` is `<lt>`, never half of `<Space>`.
         assert_eq!(m(&["<lt>"]), ShortcutMatch::None);
     }

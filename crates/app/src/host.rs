@@ -115,6 +115,9 @@ pub struct Host {
     /// Keys mapped to the docks' and widgets' commands, by action
     /// (`toggle-left`, `focus-file-tree`): see `Op::Shortcuts`.
     pub shortcuts: HashMap<String, String>,
+    /// Every key mapped to them, which a panel runs, in the notation
+    /// `input::key_notation` gives: see `Op::Shortcuts`.
+    pub mapped_keys: Vec<String>,
     /// 'timeoutlen', or `None` with 'notimeout': see `Op::Shortcuts`.
     pub timeoutlen: Option<u64>,
     editor: WeakEntity<Editor>,
@@ -167,6 +170,7 @@ impl Host {
             collapsed: HashMap::new(),
             menu_reply: None,
             shortcuts: HashMap::new(),
+            mapped_keys: Vec::new(),
             timeoutlen: Some(1000),
             notices: Vec::new(),
             notice_seq: 0,
@@ -385,8 +389,16 @@ impl Host {
                         }
                     }
                 }
-                Op::Shortcuts { keys, timeoutlen } => {
+                Op::Shortcuts {
+                    keys,
+                    mapped,
+                    timeoutlen,
+                } => {
                     self.shortcuts = keys;
+                    self.mapped_keys = mapped
+                        .iter()
+                        .map(|k| crate::input::key_notation(k))
+                        .collect();
                     self.timeoutlen = timeoutlen;
                 }
                 Op::Picker(spec) => cx.emit(HostEvent::Picker(spec)),

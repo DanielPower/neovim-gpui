@@ -131,6 +131,74 @@ pub fn keystroke_to_nvim(k: &Keystroke, alt_is_meta: bool) -> Option<String> {
     Some(format!("<{prefix}{key}>"))
 }
 
+/// Keys (`<C-N><Space>e`, as `keytrans()` writes them, or `<C-n>`, as
+/// `keystroke_to_nvim` does) in one notation, so that two ways of writing
+/// the same keys compare equal the way Neovim compares them: modifiers in
+/// one order (`<M-C-x>` is `<C-M-x>`, `<A-x>` is `<M-x>`), a letter's case
+/// doesn't matter with Ctrl (`<C-N>` is `<C-n>`), Shift on a letter without
+/// Ctrl is the capital (`<S-D-b>` is `<D-B>`), and key names are in lower
+/// case (`<space>` is `<Space>`). For comparing only: Neovim is given the
+/// keys as they were.
+pub fn key_notation(keys: &str) -> String {
+    let mut out = String::with_capacity(keys.len());
+    let mut rest = keys;
+    while let Some(start) = rest.find('<') {
+        out.push_str(&rest[..start]);
+        rest = &rest[start..];
+        let Some(end) = rest.find('>').filter(|&e| e > 1) else {
+            break;
+        };
+        // `<C->>` is Ctrl and `>`.
+        let end = if rest[1..end].ends_with('-') && rest[end + 1..].starts_with('>') {
+            end + 1
+        } else {
+            end
+        };
+        out.push_str(&one_key(&rest[1..end]));
+        rest = &rest[end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// What's between the `<` and `>` of a key, in `key_notation`'s notation.
+fn one_key(inner: &str) -> String {
+    let (mut ctrl, mut shift, mut meta, mut cmd) = (false, false, false, false);
+    let mut other = String::new();
+    let mut name = inner;
+    while name.len() > 2 && name.as_bytes()[1] == b'-' {
+        match name.as_bytes()[0].to_ascii_uppercase() {
+            b'C' => ctrl = true,
+            b'S' => shift = true,
+            b'M' | b'A' => meta = true,
+            b'D' => cmd = true,
+            b'T' => other.push_str("T-"),
+            _ => break,
+        }
+        name = &name[2..];
+    }
+    let mut chars = name.chars();
+    let name = match (chars.next(), chars.next()) {
+        (Some(c), None) if c.is_ascii_alphabetic() && ctrl => c.to_ascii_lowercase().to_string(),
+        (Some(c), None) if c.is_ascii_alphabetic() && shift => {
+            shift = false;
+            c.to_ascii_uppercase().to_string()
+        }
+        (Some(_), None) => name.to_string(),
+        _ => name.to_ascii_lowercase(),
+    };
+    let mut s = String::from("<");
+    for (on, m) in [(ctrl, "C-"), (shift, "S-"), (meta, "M-"), (cmd, "D-")] {
+        if on {
+            s.push_str(m);
+        }
+    }
+    s.push_str(&other);
+    s.push_str(&name);
+    s.push('>');
+    s
+}
+
 /// Whether a key press is an app shortcut, which works wherever the
 /// keyboard is: Cmd (Super on Linux) chords, and Ctrl+Shift chords outside
 /// macOS, where GUI apps put theirs. The dock, text fields and palettes
@@ -240,6 +308,37 @@ mod tests {
         assert!(!is_shortcut(&key("x", "a")));
         assert!(!is_shortcut(&key("j", "")));
         assert_eq!(is_shortcut(&key("n", "cs")), !cfg!(target_os = "macos"));
+    }
+
+    /// keytrans() and the dock write some keys differently (#369).
+    #[test]
+    fn key_notation_compares_as_neovim_does() {
+        let same = [
+            ("<C-N><C-W>", "<C-n><C-w>"),
+            ("<M-C-X>", "<C-M-x>"),
+            ("<A-x>", "<M-x>"),
+            ("<C-S-N>", "<C-S-n>"),
+            ("<D-B>", "<S-D-b>"),
+            ("<Space>e", "<space>e"),
+            ("<C-Space>", "<c-space>"),
+            ("<C->>", "<c->>"),
+            ("\\tb", "\\tb"),
+        ];
+        for (a, b) in same {
+            assert_eq!(key_notation(a), key_notation(b), "{a} and {b}");
+        }
+        let different = [
+            ("<M-x>", "<M-X>"),
+            ("<C-n>", "<C-S-n>"),
+            ("<D-b>", "<D-B>"),
+            ("e", "E"),
+            ("<C-n>", "<C-m>"),
+        ];
+        for (a, b) in different {
+            assert_ne!(key_notation(a), key_notation(b), "{a} and {b}");
+        }
+        assert_eq!(key_notation("<lt>a"), key_notation("<lt>a"));
+        assert_eq!(key_notation("a<b"), "a<b");
     }
 
     #[test]

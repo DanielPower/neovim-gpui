@@ -2319,3 +2319,37 @@ fn a_mapping_that_starts_a_longer_one_runs_after_the_wait(cx: &mut TestAppContex
     p.keys("? e");
     p.wait("?e", |p| p.active() == "registers");
 }
+
+/// A Ctrl+letter mapping to the app's keys runs from a panel, though
+/// keytrans() writes it `<C-N>` and the panel `<C-n>`, and so does each of
+/// an action's keys, not only the one its tooltip shows (#369).
+#[gpui::test]
+fn ctrl_and_every_mapping_to_an_action_run_from_a_panel(cx: &mut TestAppContext) {
+    let Some(mut p) = start(cx, "ctrl-mappings") else {
+        return;
+    };
+    p.lua(
+        r#"vim.g.mapleader = " "
+        vim.keymap.set("n", "<C-n>", "<Plug>(gpui-focus-outline)")
+        vim.keymap.set("n", "<leader>e", "<Plug>(gpui-focus-outline)")
+        vim.keymap.set("n", "<C-x><C-r>", "<Plug>(gpui-focus-registers)")
+        require('neovim_gpui')._shortcuts_changed()"#,
+    );
+    p.wait("the shortcuts", |p| {
+        let host = p.host.clone();
+        p.cx.read(|cx| host.read(cx).mapped_keys.len() >= 3)
+    });
+    p.focus_panel("search");
+    p.keys("ctrl-n");
+    p.wait("<C-n>", |p| p.active() == "outline");
+
+    p.focus_panel("search");
+    p.keys("space e");
+    p.wait("<leader>e, the action's other key", |p| {
+        p.active() == "outline"
+    });
+
+    p.focus_panel("search");
+    p.keys("ctrl-x ctrl-r");
+    p.wait("<C-x><C-r>", |p| p.active() == "registers");
+}

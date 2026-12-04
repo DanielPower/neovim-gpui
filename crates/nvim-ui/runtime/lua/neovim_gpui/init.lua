@@ -1605,11 +1605,14 @@ end
 
 local function send_shortcuts()
   shortcuts_pending = false
-  local keys, ours = {}, {}
+  local keys, ours, mapped = {}, {}, {}
   for _, m in ipairs(vim.api.nvim_get_keymap("n")) do
     local action = shortcut_action(m.rhs)
     if action then
       local lhs = m.lhsraw and vim.fn.keytrans(m.lhsraw) or m.lhs
+      -- Every key for the app's keys, which a panel runs (#369); `keys`
+      -- has one per action, for the tooltips.
+      table.insert(mapped, lhs)
       -- The user's own key wins over the app's default, then the shortest:
       -- <D-b> over <Leader>tb.
       local default = (m.desc or ""):find("^neovim%-gpui: ") ~= nil
@@ -1623,6 +1626,7 @@ local function send_shortcuts()
   M._send({
     op = "shortcuts",
     keys = next(keys) and keys or vim.empty_dict(),
+    mapped = mapped,
     -- How long a panel waits for the rest of a key like <Leader>e.
     timeoutlen = vim.o.timeout and vim.o.timeoutlen or nil,
   })
