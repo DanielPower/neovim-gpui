@@ -1676,11 +1676,13 @@ impl Builder<'_> {
     /// The mode, pending keys and search count that the layout has no
     /// status item for, where Neovim's message line would show them. With
     /// 'cmdheight' 1 or more that's Neovim's empty message row, flat on the
-    /// editor's background. With 'cmdheight' 0 it's a raised strip at the
-    /// bottom left, just above the bottom statusline (never over it), over
-    /// the windows rather than taking a row from them; when it would hide
-    /// the cursor it moves to the bottom right, and the toasts stack above
-    /// it ([`Builder::messages`]). The mode is a pill in its colour, as in
+    /// editor's background. With 'cmdheight' 0 it's a raised strip one row
+    /// tall at the bottom left, in the last row above the bottom statusline
+    /// (never over it), over the windows rather than taking a row from
+    /// them; while the cursor is on that row, at any column, it moves to
+    /// the bottom right of a row above, so it never hides the cursor or the
+    /// line being edited, and the toasts stack above it
+    /// ([`Builder::messages`]). The mode is a pill in its colour, as in
     /// the status bar, and recording gets its red dot. Clicks go through to
     /// the text under it.
     pub(super) fn message_line(&mut self) {
@@ -1742,31 +1744,46 @@ impl Builder<'_> {
             }
             (top, self.m.cell_width)
         } else {
-            let height = ch + PAD_Y;
+            // One of the global grid's rows tall, so it never straddles two:
+            // the last row above the statusline under the windows (or the
+            // grid's last row without one), over the windows' text.
+            let height = ch;
             let width = content + PAD_X * 2.;
-            // Just above the statusline when there's one under the windows
-            // (it's Neovim's, or a plugin's with its own mode), else off the
-            // bottom edge like the toasts.
-            let statusline = self.bottom_statusline();
-            let bottom = match statusline {
-                Some(top) => top - SPACE_1,
-                None => self.area_bottom() - MARGIN,
+            let (below, _) = self.ui.bottom_rows();
+            let Some((global, gb)) = self
+                .ui
+                .grids
+                .get(&GLOBAL_GRID)
+                .zip(self.grid_box(GLOBAL_GRID).copied())
+            else {
+                return;
+            };
+            let Some(last) = global.height.checked_sub(below + 1) else {
+                return;
+            };
+            let row_y = |row: usize| gb.at(row as f32, 0.).y;
+            // Whether a strip at `y` is on the cursor's row, at any column:
+            // over the cursor or the line being edited.
+            let on_cursor_row = |y: Pixels| {
+                self.cursor_box()
+                    .is_some_and(|(cb, at)| at.y < y + height && at.y + cb.cell_height > y)
             };
             let mut x = MARGIN;
-            let mut y = bottom - height;
-            let covers_cursor = |x: Pixels, y: Pixels| {
-                self.cursor_box().is_some_and(|(gb, at)| {
-                    Bounds::new(point(x, y), size(width, height))
-                        .intersects(&Bounds::new(at, size(gb.cell_width, gb.cell_height)))
-                })
-            };
-            if covers_cursor(x, y) {
-                // Above the plugins' notifications, like the toasts.
-                let corner = corner_bottom(self.area_bottom(), statusline);
-                let ry = y.min(corner - self.messages_inset - height);
-                let rx = self.area_right() - MARGIN - width;
-                if !covers_cursor(rx, ry) {
-                    (x, y) = (rx, ry);
+            let mut y = row_y(last);
+            if on_cursor_row(y) {
+                // To the bottom right, on the lowest row off the cursor's
+                // and above the plugins' notifications, like the toasts.
+                let corner = corner_bottom(self.area_bottom(), self.bottom_statusline());
+                let floor = if self.messages_inset > px(0.) {
+                    corner - self.messages_inset
+                } else {
+                    y + height
+                };
+                let row = (0..last)
+                    .rev()
+                    .find(|&r| row_y(r) + height <= floor && !on_cursor_row(row_y(r)));
+                if let Some(row) = row {
+                    (x, y) = (self.area_right() - MARGIN - width, row_y(row));
                     self.message_line_room =
                         self.area_bottom() - MARGIN - self.messages_inset - y + px(8.);
                 }
@@ -1779,7 +1796,7 @@ impl Builder<'_> {
                 Bounds::new(point(x, y), size(width, height)),
                 RADIUS_POPOVER,
             );
-            (y + PAD_Y / 2., x + PAD_X)
+            (y, x + PAD_X)
         };
         let pill_h = pill_h.min(ch);
         let baseline = top + (ch - self.m.cell_height) / 2.;
@@ -2550,6 +2567,83 @@ mod tests {
                 });
                 let mode = mode.unwrap_or_else(|| panic!("{at}: no message line"));
                 assert_eq!(mode.y, row, "{at}: message line off Neovim's row");
+            }
+        }
+    }
+
+    /// #255: with 'cmdheight' 0 the strip sits within one text row, the
+    /// last one above the statusline, and moves off that row to the
+    /// bottom right whenever the cursor is on it, at any column, so it
+    /// never hides the cursor or the line being edited. Elsewhere it stays.
+    #[gpui::test]
+    fn the_message_strip_keeps_off_the_cursor_row(cx: &mut gpui::TestAppContext) {
+        let (cols, rows) = (60, 12);
+        let cx = cx.add_empty_window();
+        let line = crate::status::MessageLine {
+            mode: "INSERT".into(),
+            ..Default::default()
+        };
+        let fill = "call setline(1, map(range(40), 'repeat(\"x\", 50)'))";
+        // With 'cmdheight' 0 the window's statusline is the global grid's
+        // last row, and `L` puts the cursor in the row above it, the
+        // strip's. Column 1 is left of the strip and column 40 right of it.
+        for (keys, moves) in [
+            ("normal! L0", true),
+            ("normal! L40|", true),
+            ("normal! gg", false),
+            ("normal! Lk0", false),
+        ] {
+            let setup = format!("set cmdheight=0 nowrap | {fill} | {keys}");
+            let Some((ui, _nvim)) = echoed(&setup, cols, rows) else {
+                return;
+            };
+            for (strip, inset) in [(px(0.), px(0.)), (px(30.), px(0.)), (px(0.), px(50.))] {
+                let at = format!("{keys}, strips {strip:?}, notifications {inset:?}");
+                let (frame, ch, _, height) =
+                    frame_of(cx, &ui, (cols, rows), strip, inset, line.clone());
+                let status = frame
+                    .statusline_top
+                    .unwrap_or_else(|| panic!("{at}: no statusline"));
+                let panel = frame
+                    .items
+                    .iter()
+                    .find_map(|item| match item {
+                        crate::renderer::Item::Panel { bounds, .. } => Some(*bounds),
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| panic!("{at}: no strip"));
+                let global = frame
+                    .grid_boxes
+                    .iter()
+                    .find(|b| b.grid == GLOBAL_GRID)
+                    .unwrap_or_else(|| panic!("{at}: no global grid"));
+                let cursor = ui.cursor.expect("cursor");
+                let cb = frame
+                    .grid_boxes
+                    .iter()
+                    .find(|b| b.grid == cursor.grid)
+                    .expect("cursor's grid");
+                let cell = cb.at(cursor.row as f32, cursor.col as f32);
+                let cursor_row = cell.y..cell.y + cb.cell_height;
+                // Within one of the global grid's rows.
+                let row = (0..rows as usize)
+                    .map(|r| global.at(r as f32, 0.).y)
+                    .find(|&y| y <= panel.top() && panel.bottom() <= y + ch);
+                assert!(row.is_some(), "{at}: strip {panel:?} straddles rows");
+                assert!(panel.bottom() <= status, "{at}: strip over the statusline");
+                assert!(
+                    panel.bottom() <= cursor_row.start || panel.top() >= cursor_row.end,
+                    "{at}: strip {panel:?} on the cursor's row {cursor_row:?}"
+                );
+                let left = panel.left() < global.at(0., 10.).x;
+                assert_eq!(!left, moves, "{at}: strip at {panel:?}");
+                if moves && inset > px(0.) {
+                    let notices = corner_bottom(height, Some(status)) - inset;
+                    assert!(panel.bottom() <= notices, "{at}: strip over notifications");
+                }
+                if !moves {
+                    assert_eq!(panel.bottom(), status, "{at}: strip not in the last row");
+                }
             }
         }
     }

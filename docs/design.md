@@ -525,11 +525,14 @@ the frame (`renderer/floats.rs`):
   mono `panel_fg` and the search count mono `muted`. Where it goes:
   - With 'cmdheight' 1 or more, in the last row of Neovim's message area
     (empty with `ext_messages`), flat on the editor background, a column in.
-  - With 'cmdheight' 0, a raised strip (`RADIUS_POPOVER`), `MARGIN` from
-    the left, floating over the windows rather than taking a row: just
-    above the bottom statusline (never over it, since a statusline plugin
-    shows its own mode at its left end), or `MARGIN` up from the bottom
-    without one. While the cursor is under it, it moves to the bottom right
+  - With 'cmdheight' 0, a raised strip (`RADIUS_POPOVER`) one editor row
+    tall, `MARGIN` from the left, floating over the windows rather than
+    taking a row: in the last row above the bottom statusline (never over
+    it, since a statusline plugin shows its own mode at its left end), or
+    the grid's last row without one. It never straddles two rows. While the
+    cursor is on its row, at any column, it moves to the bottom right of
+    the lowest row above that's clear of the cursor and the plugins'
+    notifications, so it never hides the cursor or the line being edited,
     and the toasts stack above it.
 
   Clicks go through it. With nothing to say (Normal mode, nothing pending)
