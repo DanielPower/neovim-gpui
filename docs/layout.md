@@ -2,7 +2,8 @@
 
 You decide what goes around the editor: which panels sit in the left, right
 and bottom docks, and which items sit in the status bar and the title bar.
-Nothing shows that your layout doesn't list. With no layout you get Neovim
+Nothing shows that your layout doesn't list, except what Neovim prints on
+its message line ([below](#built-in-items)). With no layout you get Neovim
 in a window with a small default: buffer tabs, and Neovim's tab pages
 (`tabpages`) at the left of the title bar when there are two or more. Your
 own layout replaces the default entirely, so list `tabpages` in it if you

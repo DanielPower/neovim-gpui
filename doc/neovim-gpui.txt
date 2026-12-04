@@ -83,7 +83,9 @@ warns, as Neovim's ext_messages needs it.
 What sits in the docks, the status bar and the title bar is up to your
 layout; nothing shows that it doesn't list. Without one, the title bar has
 only Neovim's tab pages (`tabpages`, when there are two or more); your own
-layout replaces that entirely. Put it in a module and name it:
+layout replaces that entirely. The mode, pending keys and search count
+(`mode`, `showcmd`, `search`) are the exception: one your layout leaves
+out shows at the bottom left of the editor, as on Neovim's message line. Put it in a module and name it:
 >lua
     require("neovim_gpui").layout("me.layout")   -- lua/me/layout.lua
 <
@@ -229,8 +231,8 @@ gets the keyboard back.
 Modes in a dock                                     *neovim-gpui-panel-modes*
 
 A panel is in Normal or Insert mode, as a Neovim window is. The status
-bar's mode item shows the mode of the panel with the keyboard, in
-Neovim's words and colours; a field in Normal mode has a block cursor and
+bar's mode item (or the message line, without one) shows the mode of the
+panel with the keyboard, in Neovim's words and colours; a field in Normal mode has a block cursor and
 the selected row's look, and in Insert mode a bar cursor and an accent
 edge.
 

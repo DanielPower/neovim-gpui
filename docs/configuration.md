@@ -111,7 +111,8 @@ as shapes, so borders and statuslines join up even with `'linespace'`.
   you map `<C-h>` and friends to `<C-w>h`, use
   `require("neovim_gpui").wincmd("h")` instead to keep the docks in reach.
 - A panel is in Normal or Insert mode, as a Neovim window is, and the
-  status bar's mode item shows the mode of the panel with the keyboard. A
+  status bar's mode item (or the message line, without one) shows the mode
+  of the panel with the keyboard. A
   panel's keys work in Normal mode. In Insert mode they don't: keys type
   into the field, and Esc gets you out. Ctrl+W into a dock, a click on its
   tab and `:Gpui focus` land in Normal mode; `:Search`, `:AgentPanel` and a

@@ -117,6 +117,7 @@ On top of Neovim's keys:
 | Move into a dock and back (Normal or Visual mode) | Ctrl+W h/j/l, then Ctrl+W h/k/l or Esc | the same |
 | Leave a panel's text field, then the panel | Esc, then Esc again | the same |
 | See the keys a panel takes | ? in the panel (Normal mode) | the same |
+| Run a command from a panel, then come back to it | : in the panel (Normal mode) | the same |
 | New window | Cmd+N | Ctrl+Shift+N |
 | Open a folder in a new window | Cmd+O | Ctrl+Shift+O |
 | Copy, paste | Cmd+C, Cmd+V | Ctrl+Shift+C, Ctrl+Shift+V |
