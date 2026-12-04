@@ -112,6 +112,34 @@ end)
 -- Applying them to real windows is tested against `nvim --embed`, which
 -- can be resized (crates/nvim-ui/tests/embed.rs).
 
+-- A tab page whose windows changed before it was entered is left as
+-- Neovim lays it out: the old sizes no longer fit it.
+test("a tab page changed before it's entered is left alone", function()
+  local api = vim.api
+  local function widths(tab)
+    local got = {}
+    for i, win in ipairs(api.nvim_tabpage_list_wins(tab)) do
+      got[i] = api.nvim_win_get_width(win)
+    end
+    return got
+  end
+  local function run(armed)
+    vim.cmd("silent! tabonly")
+    vim.cmd("silent! only")
+    vim.o.columns = 100
+    vim.cmd("tabnew | vsplit | vsplit | wincmd =")
+    local tab = api.nvim_get_current_tabpage()
+    vim.cmd("tabfirst")
+    if armed then P.arm() end
+    vim.o.columns = 140
+    if armed then P.finish() end
+    api.nvim_win_close(api.nvim_tabpage_list_wins(tab)[3], true)
+    vim.cmd("tabnext 2")
+    return widths(tab)
+  end
+  eq(run(true), run(false), "as Neovim has it")
+end)
+
 if failures > 0 then
   io.stderr:write(failures .. " failed\n")
   os.exit(1)
