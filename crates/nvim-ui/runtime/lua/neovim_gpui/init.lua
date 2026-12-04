@@ -1697,7 +1697,8 @@ end
 --- For :checkhealth: whether a layout is set (and its module), the widget
 --- ids it lists, which of those no plugin has made, the status items its
 --- bars list that no plugin has made (with a near miss), and whether its
---- bars list the `tabpages` item.
+--- bars list the `tabpages` item, and the last layout rejected since one
+--- applied, if any.
 function M._layout_health()
   local listed = vim.tbl_keys(current.widgets)
   table.sort(listed)
@@ -1711,6 +1712,7 @@ function M._layout_health()
     missing = missing,
     unknown_items = unknown_items(current.items),
     tabpages = (current.items or {}).tabpages == true,
+    error = current.error,
   }
 end
 
@@ -1897,6 +1899,8 @@ local function report_error(msg, files)
   else
     msg = vim.fn.fnamemodify(file, ":~") .. msg:sub(#named + 1)
   end
+  -- For :checkhealth, until a layout applies (#329).
+  current.error = msg
   if error_notice then
     error_notice:close()
   end

@@ -64,6 +64,17 @@ local function check_layout()
   health.start("Layout")
   local gui = require("neovim_gpui")
   local info = gui._layout_health()
+  if info.error then
+    -- The same message as the notice, which may have been missed (#329).
+    health.error("The layout was rejected: " .. info.error, {
+      info.set and "The last layout that worked is in use until it's fixed."
+        or "The built-in default is in use until it's fixed.",
+      "See :help neovim-gpui-layout",
+    })
+    if not info.set then
+      return
+    end
+  end
   if not info.set then
     -- Supported, not a mistake: the app is also a plain Neovim front end.
     -- No full stop after the tag, which :checkhealth would take into its link.

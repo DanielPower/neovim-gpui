@@ -390,7 +390,8 @@ docs/plugins.md.
 8. Health                                                *neovim-gpui-health*
 
 `:checkhealth neovim_gpui` checks the Neovim version, the clipboard,
-|g:neovim_gpui|, your layout (widgets it lists that are still waiting to load, with the
+|g:neovim_gpui|, your layout (one it rejected, until another applies;
+widgets it lists that are still waiting to load, with the
 id it may have meant, and when buffer tabs are on and it has no
 `tabpages` item, so tab pages can't show: a warning once there are two),
 the fonts 'guifont' names that aren't installed (and the one used instead),

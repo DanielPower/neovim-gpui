@@ -85,20 +85,25 @@ end
 -- so the config hook running again (:connect) doesn't say it twice.
 local warned = {}
 
--- Levenshtein distance, ignoring case and taking - and _ as the same.
+-- Edit distance, ignoring case and taking - and _ as the same. Swapping two
+-- letters next to each other is one edit ("titel" for "title"), as is
+-- adding, dropping or changing one (optimal string alignment, #330).
 local function distance(a, b)
   a = a:lower():gsub("%-", "_")
   b = b:lower():gsub("%-", "_")
   if a == b then return 0 end
-  local prev = {}
+  local before, prev = nil, {}
   for j = 0, #b do prev[j] = j end
   for i = 1, #a do
     local cur = { [0] = i }
     for j = 1, #b do
       local cost = a:byte(i) == b:byte(j) and 0 or 1
       cur[j] = math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost)
+      if i > 1 and j > 1 and a:byte(i) == b:byte(j - 1) and a:byte(i - 1) == b:byte(j) then
+        cur[j] = math.min(cur[j], before[j - 2] + 1)
+      end
     end
-    prev = cur
+    before, prev = prev, cur
   end
   return prev[#b]
 end
