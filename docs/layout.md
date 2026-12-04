@@ -67,7 +67,7 @@ panel when there's an error) gets a one-time notice telling you to add it.
 
 | Id | |
 | --- | --- |
-| `mode` | the mode, as a coloured pill, and "recording @q" |
+| `mode` | the mode, as a coloured pill, and "recording @q"; while a panel has the keyboard, the panel's mode (Normal or Insert) |
 | `showcmd` | keys typed so far of a command (`'showcmd'`) |
 | `search` | the search count, `[3/12]` |
 | `ruler` | the cursor's line and column (`'ruler'`) |

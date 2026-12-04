@@ -104,7 +104,8 @@ Saving the module changes the window straight away. See docs/layout.md.
                                                                        *:Gpui*
 :Gpui toggle|open|close {left|right|bottom}
                         Show or hide a dock.
-:Gpui focus {panel}     Show a panel and give it the keyboard.
+:Gpui focus {panel}     Show a panel and give it the keyboard. For a panel
+                        that isn't set up or listed, says what's missing.
 :Gpui focus {left|right|bottom}
                         Open a dock with the keyboard in it.
 :Gpui layout [{module}] Open the layout module in use, or switch to
@@ -203,8 +204,18 @@ These are Normal mode's keys (|neovim-gpui-panel-modes|).
   n, N                   The next or previous match after a find, or
                          "{panel}: No match: {text}" when no row has it.
   ?                      The keys the dock takes now, the panel's first.
+  :                      Neovim's command line, from any stop. Once the
+                         command has run (and anything it asks, such as
+                         input() or :s///c, is answered), or <Esc> or
+                         CTRL-C cancelled it, the keyboard is back on
+                         the stop, in Normal
+                         mode: as Vim returns you to the window you
+                         typed : in. Unless the command moved it
+                         (|:Gpui| focus, |:Search|, :wincmd, a plugin's
+                         widget:focus()): that move wins. A command that
+                         closes the panel's dock leaves it in the editor.
 
-A panel that uses q, /, n or N itself keeps it.
+A panel that uses q, /, n, N or : itself keeps it.
 
 Modes in a dock                                     *neovim-gpui-panel-modes*
 
@@ -263,8 +274,15 @@ In Insert mode only Vim's Insert-mode keys act:
   <BS>, <Del>, CTRL-H    Delete a character.
   Arrows, <Home>, <End>  Move in the text. <Up> and <Down> walk Search's
                          history.
+  <Tab>, <S-Tab>         Normal mode on the next or previous stop, as j
+                         and k from the field (from Search's query, Match
+                         case). With none that way, nothing. A field of
+                         many lines (the Agent prompt) doesn't take them.
   CTRL-O {key}           Run one Normal-mode key, then back to Insert
-                         mode: CTRL-O gt, CTRL-O ?.
+                         mode: CTRL-O gt, CTRL-O ?. From the end of the
+                         text, back at the end, as Vim's |i_CTRL-O|.
+  CTRL-O :               Run one command line, then back to Insert mode
+                         in the field (|neovim-gpui-dock-keys|). : types.
 
 The one exception: while the Agent panel asks for permission, Alt-A
 allows and Alt-R rejects from its prompt too. The window's own keys work
@@ -330,16 +348,16 @@ why (|neovim-gpui-environment|).
 ==============================================================================
 9. Environment                                      *neovim-gpui-environment*
 
-Started without a terminal (a desktop launcher, the Dock, `nohup`,
-`setsid`, tmux `run-shell`, a script), the app asks your login shell
-(`$SHELL -l -i`) for its environment and fills in what the app's own
-environment lacks. Variables it was started with keep their values, and
-every `PATH` entry it had stays, in its order. The login shell starts from
-the system's default `PATH` (`getconf PATH`), and each entry only it has
-goes just before the next entry the two share (or at the end), so a
-launcher's bare `/usr/bin:/bin` gets your `~/.local/bin` in front, and a
-virtualenv, `nix develop` or direnv still comes first. Where the two order
-the same entries differently, the app's own order wins.
+On macOS and Linux, started without a terminal (a desktop launcher, the
+Dock, `nohup`, `setsid`, tmux `run-shell`, a script), the app asks your
+login shell (`$SHELL -l -i`) for its environment and fills in what the
+app's own environment lacks. Variables it was started with keep their
+values, and every `PATH` entry it had stays, in its order. The login
+shell starts from the system's default `PATH` (`getconf PATH`), and each
+entry only it has goes just before the next entry the two share (or at
+the end), so a launcher's bare `/usr/bin:/bin` gets your `~/.local/bin` in
+front, and a virtualenv, `nix develop` or direnv still comes first. Where
+the two order the same entries differently, the app's own order wins.
 `:checkhealth neovim_gpui` says which environment Neovim got and why.
 
                                                   *$NVIM_GPUI_NO_LOGIN_SHELL*

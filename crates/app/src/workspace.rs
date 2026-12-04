@@ -232,7 +232,7 @@ impl Workspace {
         for dock in &docks {
             subscriptions.push(cx.subscribe_in(dock, window, |this, _, event, window, cx| {
                 match event {
-                    DockEvent::FocusEditor => this.focus_editor(window, cx),
+                    DockEvent::FocusEditor | DockEvent::Cmdline => this.focus_editor(window, cx),
                 }
             }));
         }
@@ -546,6 +546,12 @@ impl Workspace {
                 // The plugin decided where focus goes after its question.
                 self.answering_for = None;
                 self.focus_editor(window, cx);
+            }
+            HostEvent::CmdlineDone { id, moved } => {
+                let editor = self.editor.read(cx).focus_handle().is_focused(window);
+                for dock in self.docks.clone() {
+                    dock.update(cx, |d, cx| d.end_cmdline(id, *moved, editor, window, cx));
+                }
             }
             HostEvent::Picker(spec) => {
                 // A new question replaces an open one, which is cancelled.

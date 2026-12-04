@@ -30,12 +30,16 @@ mod mode;
 mod tests;
 
 pub use mode::PanelMode;
-use mode::{Pending, Stop, Want};
+use mode::{Cmdline, CtrlO, Pending, Stop, Want};
 
 /// What a dock asks of the window.
 pub enum DockEvent {
     /// Escape: give the keyboard back to the editor.
     FocusEditor,
+    /// `:`: the keyboard to the editor, for the command line the dock
+    /// asked Neovim to open. It comes back with
+    /// [`DockView::end_cmdline`].
+    Cmdline,
 }
 
 impl gpui::EventEmitter<DockEvent> for DockView {}
@@ -274,9 +278,11 @@ pub struct DockView {
     stops: HashMap<String, Stop>,
     /// Ctrl+O in a field: the next Normal-mode key runs, then Insert mode
     /// comes back.
-    ctrl_o: bool,
+    ctrl_o: Option<CtrlO>,
     /// The first key of a two-key command (`gt`, `cc`, `<C-w>l`).
     pending: Pending,
+    /// The command line `:` opened, until its command has run.
+    cmdline: Option<Cmdline>,
     /// The editor's [`Editor::external_redraw_key`] when this dock last
     /// drew a Neovim window.
     editor_seen: Option<u64>,
@@ -1482,7 +1488,7 @@ impl DockView {
         // are forgotten.
         cx.on_focus_out(&focus_handle, window, |this: &mut Self, _, _, _| {
             this.want = None;
-            this.ctrl_o = false;
+            this.ctrl_o = None;
             this.pending = Pending::None;
         })
         .detach();
@@ -1497,8 +1503,9 @@ impl DockView {
             fields_synced: None,
             want: None,
             stops: HashMap::new(),
-            ctrl_o: false,
+            ctrl_o: None,
             pending: Pending::None,
+            cmdline: None,
             editor_seen: None,
             focus_reported: None,
             find: Default::default(),
@@ -1964,6 +1971,7 @@ impl DockView {
             "<C-PageUp>" | "<C-S-Tab>" => self.cycle_tab(false, cx),
             "<S-F10>" => self.row_menu(cx),
             "?" => self.key_help(cx),
+            ":" => self.open_cmdline(cx),
             "q" => {
                 let side = self.side;
                 self.host.update(cx, |h, cx| h.wincmd(Some(side), "c", cx));
@@ -2147,12 +2155,25 @@ impl DockView {
         let stop = self.stop(cx);
         let off_rows = !matches!(stop, Stop::Rows);
         match &stop {
-            Stop::Field(_) => {
+            Stop::Field(name) => {
                 entries.push(entry("Insert mode", "i", None));
                 entries.push(entry("Insert at the end", "a", None));
                 entries.push(entry("Insert at the start", "I", None));
                 entries.push(entry("Clear and insert", "cc", Some("S")));
                 entries.push(entry("Move in the text", "h/l w/b/e 0/$", Some("l")));
+                // Insert mode's way out to the next stop, in a one-line
+                // field; picked here, it's j.
+                let one_line = state
+                    .inputs
+                    .get(name)
+                    .is_some_and(|f| !f.read(cx).multiline);
+                if one_line {
+                    entries.push(entry(
+                        "From Insert mode: next/previous stop",
+                        "<Tab>/<S-Tab>",
+                        Some("j"),
+                    ));
+                }
             }
             Stop::Control(_) => {
                 entries.push(entry("Toggle or choose", "<CR>/<Space>", Some("<CR>")));
@@ -2215,6 +2236,9 @@ impl DockView {
             Side::Right => "<C-w>h",
             Side::Bottom => "<C-w>k",
         };
+        if !self.takes_key(":", cx) {
+            entries.push(entry("Command line", ":", None));
+        }
         entries.push(entry("Back to the editor", "<Esc>", None));
         entries.push(entry("Editor", toward_editor, None));
         if !self.takes_key("q", cx) {

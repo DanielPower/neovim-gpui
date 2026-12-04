@@ -6,6 +6,7 @@
 
 pub mod env;
 pub mod gesture;
+pub mod notification;
 pub mod redraw;
 pub mod rpc;
 pub mod scroll;
@@ -22,6 +23,7 @@ use rmpv::Value;
 
 use crate::redraw::Handle;
 
+pub use notification::{GuiNotification, NotGui};
 pub use rpc::{Client, Notification, RpcError};
 
 /// The oldest Neovim we support. 0.12 is the first to say exactly where each
@@ -468,6 +470,10 @@ pub struct Scrolled {
     /// Neovim moved sideways on its own, during a vertical scroll, rather
     /// than for a sideways scroll we asked for.
     pub jump: bool,
+    /// Vertical: the window scrolls by screen rows rather than lines
+    /// ('smoothscroll' with 'wrap'), and Neovim redraws it rather than
+    /// sending `grid_scroll`.
+    pub by_rows: bool,
 }
 
 /// Decode a [`SCROLLED_NOTIFICATION`]'s params.
@@ -483,6 +489,7 @@ pub fn decode_scrolled(params: &[Value]) -> Option<Scrolled> {
         leftcol: int(5)?,
         max_leftcol: max_leftcol(int(6)?),
         jump: flag(7).unwrap_or(false),
+        by_rows: flag(8).unwrap_or(false),
     })
 }
 
