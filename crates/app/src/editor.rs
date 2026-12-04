@@ -704,15 +704,10 @@ impl Editor {
         let linespace = self.session.ui.option_i64("linespace").unwrap_or(0);
         // Resolving fonts walks the installed list, so skip it on frames
         // where nothing it depends on changed.
-        if let Some((font, zoom, space)) = &self.session.metrics_key
-            && font == guifont
-            && *zoom == self.zoom
-            && *space == linespace
-        {
+        if !self.session.font_report_due(guifont, self.zoom, linespace) {
             return;
         }
         let guifont = guifont.to_string();
-        self.session.metrics_key = Some((guifont.clone(), self.zoom, linespace));
         let resolve = |installed: &[String]| match FontSettings::from_guifont(&guifont) {
             Some(f) => f.split_installed(installed),
             None => (None, Vec::new()),
@@ -742,7 +737,9 @@ impl Editor {
         let default = FontSettings::is_neovim_default(&guifont);
         // For `:checkhealth neovim_gpui`, which can't see the installed
         // fonts. Sent on every resolve (a new guifont, zoom or linespace,
-        // or a new Neovim), so it's never stale.
+        // or a new Neovim), so it's never stale. Until it has gone, the font
+        // is resolved again each frame: one resolved before Neovim attached
+        // is reported once it has (#201).
         let report = nvim_ui::FontReport {
             guifont: guifont.clone(),
             resolved,
@@ -750,8 +747,11 @@ impl Editor {
             using: settings.families[0].clone(),
             default,
         };
-        self.send(|nvim| nvim.set_font_report(&report));
-        if self.session.first_check(&guifont) && !missing.is_empty() && !default {
+        let sent = self.send_to(|nvim| nvim.set_font_report(&report));
+        let sent = self
+            .session
+            .record_font_report(&guifont, self.zoom, linespace, sent);
+        if sent && self.session.first_check(&guifont) && !missing.is_empty() && !default {
             let message = format!(
                 "neovim-gpui: font not installed: {}. Using {}.",
                 missing.join(", "),
@@ -785,12 +785,20 @@ impl Editor {
 
     /// Send something to Neovim if it's running, logging failures.
     fn send(&self, f: impl FnOnce(&Neovim) -> Result<(), nvim_ui::RpcError>) {
-        if let Some(nvim) = &self.nvim
-            && self.session.attached
-            && let Err(err) = f(nvim)
-        {
+        self.send_to(f);
+    }
+
+    /// [`Editor::send`], returning whether it went: not before Neovim has
+    /// attached, nor when the request failed.
+    fn send_to(&self, f: impl FnOnce(&Neovim) -> Result<(), nvim_ui::RpcError>) -> bool {
+        let Some(nvim) = self.nvim.as_ref().filter(|_| self.session.attached) else {
+            return false;
+        };
+        if let Err(err) = f(nvim) {
             log::warn!("failed to send input to Neovim: {err}");
+            return false;
         }
+        true
     }
 
     /// The Neovim that mouse input goes to: every click, drag, wheel turn
