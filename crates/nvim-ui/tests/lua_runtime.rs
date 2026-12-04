@@ -435,6 +435,49 @@ fn gpui_command_focuses_widgets() {
     assert_eq!(completions, Value::Array(vec!["files".into()]));
 }
 
+/// `:Gpui focus` on a panel that isn't there says why: a bundled one that
+/// isn't set up gets a warning saying how, anything else an error with the
+/// closest id.
+#[test]
+fn gpui_focus_explains_missing_panels() {
+    let Some(gui) = start() else { return };
+    let said = gui.lua(
+        r#"require("neovim_gpui").widget({ id = "files", title = "Files" })
+        local said = {}
+        local notify = vim.notify
+        vim.notify = function(msg, level) said[#said + 1] = { msg, level } end
+        for _, id in ipairs({ "file-tree", "debug.console", "file_tree", "filez", "nothing-like-it" }) do
+          vim.cmd("Gpui focus " .. id)
+        end
+        vim.notify = notify
+        return said"#,
+    );
+    let note = |msg: &str, level: i64| Value::Array(vec![msg.into(), level.into()]);
+    let (warn, error) = (3, 4);
+    assert_eq!(
+        said,
+        Value::Array(vec![
+            note(
+                r#"neovim-gpui: the "file-tree" panel isn't set up. Call require("gpui.file_tree").setup() and add it to your layout (:help neovim-gpui-bundled)"#,
+                warn
+            ),
+            note(
+                r#"neovim-gpui: the "debug.console" panel isn't set up. Call require("gpui.debug").setup() and add it to your layout (:help neovim-gpui-bundled)"#,
+                warn
+            ),
+            note(
+                r#"neovim-gpui: no panel "file_tree". Did you mean "file-tree"?"#,
+                error
+            ),
+            note(
+                r#"neovim-gpui: no panel "filez". Did you mean "files"?"#,
+                error
+            ),
+            note(r#"neovim-gpui: no panel "nothing-like-it"."#, error),
+        ])
+    );
+}
+
 /// Ctrl+W at the edge of Neovim's windows goes on into the docks, and a
 /// key mapped to a dock's or widget's <Plug> shows in its tooltip.
 #[test]

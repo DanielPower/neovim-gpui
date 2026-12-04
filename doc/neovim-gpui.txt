@@ -104,7 +104,7 @@ Saving the module changes the window straight away. See docs/layout.md.
                                                                        *:Gpui*
 :Gpui toggle|open|close {left|right|bottom}
                         Show or hide a dock.
-:Gpui focus {widget}    Show a panel and give it the keyboard.
+:Gpui focus {panel}     Show a panel and give it the keyboard.
 :Gpui focus {left|right|bottom}
                         Open a dock with the keyboard in it.
 :Gpui layout [{module}] Open the layout module in use, or switch to

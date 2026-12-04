@@ -45,6 +45,15 @@ M.BUNDLED_WIDGETS = {
   "undo-history",
 }
 
+--- The module of the bundled plugin that makes widget `id`, under gpui.:
+--- the id's part before any ".", with "-" as "_" ("file-tree" is
+--- "file_tree", "debug.console" is "debug").
+---@param id string
+---@return string
+function M.bundled_module(id)
+  return (id:match("^[^.]*"):gsub("%-", "_"))
+end
+
 -- What has been warned about in this Neovim. It lives as long as the module,
 -- so the config hook running again (:connect) doesn't say it twice.
 local warned = {}
