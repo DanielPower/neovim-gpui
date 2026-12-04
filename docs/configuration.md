@@ -202,6 +202,38 @@ nothing answers at `{address}` (a typo, or a server that isn't up yet), the
 window stays with the Neovim it had and shows why as an error message.
 `:detach` closes the window.
 
+A server you started yourself (`nvim --listen {address}`) ran your config
+before the app attached, while `vim.g.neovim_gpui_running` was still unset,
+so a config that checks it sets up no layout or panels. Check again when a
+UI attaches:
+
+```lua
+local set_up = false
+local function gui_setup()
+  if not set_up then -- plugins once
+    set_up = true
+    require("gpui.file_tree").setup()
+  end
+  require("neovim_gpui").layout("me.layout") -- the layout on every attach
+end
+if vim.g.neovim_gpui_running then
+  gui_setup()
+else
+  vim.api.nvim_create_autocmd("UIEnter", {
+    callback = function()
+      if vim.g.neovim_gpui_running then gui_setup() end
+    end,
+  })
+end
+```
+
+For now the panels come back only on the first `:connect`: after the window
+detaches, connecting again shows no docks, even though `layout()` runs
+([#294](https://github.com/DanielPower/neovim-gpui/issues/294)).
+
+`:connect` takes the path of a Unix socket (`nvim --listen /tmp/nvim.sock`),
+not a `host:port`.
+
 ## Statuslines
 
 The app's status bar can show the mode, pending keys (`'showcmd'`), the

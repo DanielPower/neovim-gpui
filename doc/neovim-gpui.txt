@@ -134,6 +134,33 @@ are in |neovim-gpui-plugins.txt|.
 and leaves the server running. A |:connect| that fails leaves the window
 with the Neovim it had, and shows why as an error message.
 
+A server started with `nvim --listen` ran your config before the app set
+|g:neovim_gpui_running|, so a config that checks it sets up no layout or
+panels. Check again on |UIEnter|: >lua
+    local set_up = false
+    local function gui_setup()
+      if not set_up then -- plugins once
+        set_up = true
+        require("gpui.file_tree").setup()
+      end
+      require("neovim_gpui").layout("me.layout") -- the layout on every attach
+    end
+    if vim.g.neovim_gpui_running then
+      gui_setup()
+    else
+      vim.api.nvim_create_autocmd("UIEnter", {
+        callback = function()
+          if vim.g.neovim_gpui_running then gui_setup() end
+        end,
+      })
+    end
+<
+For now the panels come back only on the first |:connect|: after the window
+detaches, connecting again shows no docks, even though `layout()` runs (#294).
+
+|:connect| takes the path of a Unix socket (`nvim --listen /tmp/nvim.sock`),
+not a `host:port`.
+
 ==============================================================================
 5. Keys                                                    *neovim-gpui-keys*
 
