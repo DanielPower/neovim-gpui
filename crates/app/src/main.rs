@@ -87,9 +87,9 @@ fn main() {
 
             recent::load(cx);
             // Started with nothing to open from somewhere that chose no
-            // folder (a desktop launcher, the Dock, or a terminal at home or
-            // `/`): carry on in the last folder used. From a terminal in a
-            // project, stay there, as `nvim` does.
+            // folder (home or `/`, where a desktop launcher, the Dock and a
+            // new terminal start): carry on in the last folder used. From
+            // any other folder, stay there, as `nvim` does.
             let mut config = config.clone();
             if config.cwd.is_none()
                 && !recent::opens_something(&config.args)
