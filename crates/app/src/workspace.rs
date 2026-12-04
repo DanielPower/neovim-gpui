@@ -1623,6 +1623,7 @@ impl Render for Workspace {
                 .any(|a| layout.status(a).contains(&id))
         };
         editor.unlisted().set(status::Unlisted::of(listed));
+        editor.panel_mode().set(self.panel_mode(window, cx));
         let status_bar = self
             .host
             .read(cx)

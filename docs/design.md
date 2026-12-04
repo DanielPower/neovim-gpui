@@ -518,7 +518,8 @@ the frame (`renderer/floats.rs`):
   Progress messages (`nvim_echo` with `kind = "progress"`, and language
   servers' progress) share one busy item at the right, never a message
   card each: the newest task, capped at 60 characters, then "(+N)".
-- **Message line:** what Neovim says on its message line (the mode,
+- **Message line:** what Neovim says on its message line (the mode, or a
+  panel's while it has the keyboard, as the `mode` item;
   "recording @q", pending keys, the search count) when the layout lists no
   `mode`, `showcmd` or `search` item for it. The mode is a pill in its colour
   like the status bar's, recording gets the red dot, the pending keys are
