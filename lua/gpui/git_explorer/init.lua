@@ -1,4 +1,4 @@
--- A Source Control panel, like VS Code's: staged and unstaged changes
+-- A Git explorer panel, like VS Code's: staged and unstaged changes
 -- (click one to see its diff), and the commit history of the current file.
 --
 -- Works in neovim-gpui only; elsewhere setup() does nothing.
@@ -50,7 +50,7 @@ local function git(args, on_done, opts)
 end
 
 local function notify_err(what, err)
-  say("Source control", what .. ": " .. err, vim.log.levels.ERROR)
+  say("Git explorer", what .. ": " .. err, vim.log.levels.ERROR)
 end
 
 -- Highlight groups for status letters.
@@ -520,7 +520,7 @@ end
 
 function actions.commit()
   if state.n_staged == 0 then
-    say("Source control", "Nothing staged to commit", vim.log.levels.WARN)
+    say("Git explorer", "Nothing staged to commit", vim.log.levels.WARN)
     return
   end
   vim.ui.input({ prompt = "Commit message: " }, function(msg)
@@ -542,11 +542,11 @@ function actions.commit()
       on_exit = function(res)
         local out = vim.trim(table.concat(lines, "\n"))
         if res.stopped then
-          say("Source control", "Commit cancelled", vim.log.levels.WARN)
+          say("Git explorer", "Commit cancelled", vim.log.levels.WARN)
         elseif res.code ~= 0 then
           notify_err("git commit", out ~= "" and out or (res.error or ("exit code " .. res.code)))
         else
-          say("Source control", vim.split(out, "\n")[1])
+          say("Git explorer", vim.split(out, "\n")[1])
         end
         M.refresh()
         -- The history of the current file may have a new commit.
@@ -714,7 +714,7 @@ function M.setup(opts)
   staged, changes, history = gui.list_model(), gui.list_model(), gui.list_model()
   widget = gui.widget({
     id = "git-explorer",
-    title = "Source control",
+    title = "Git explorer",
     icon = "git-branch",
     on_show = function()
       M.refresh()
@@ -736,9 +736,9 @@ function M.setup(opts)
     end,
   })
   require("gpui.panel_command")("GitExplorer", {
-    title = "Source control",
+    title = "Git explorer",
     widget = widget,
-    desc = "Source control panel: focus it, or toggle, close",
+    desc = "Git explorer panel: focus it, or toggle, close",
   })
   M.refresh()
 end

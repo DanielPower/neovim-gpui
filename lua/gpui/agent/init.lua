@@ -3016,8 +3016,8 @@ function M.setup(opts)
       widget:focus({ insert = true })
     end,
     range = true,
-    desc = "Focus the agent panel (new, worktree, threads, switch, rename, archive, delete, review, commit, merge, "
-      .. "stop, agent, browse, toggle, close, or a prompt to send); with a range, attach those lines",
+    desc = "Agent panel: focus it, or new, worktree, threads, switch, rename, archive, delete, review, commit, merge, "
+      .. "stop, agent, browse, toggle, close, or a prompt to send; with a range, attach those lines",
   })
 end
 

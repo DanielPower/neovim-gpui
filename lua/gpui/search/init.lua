@@ -1835,7 +1835,7 @@ function M.setup(opts)
       end
     end
     M.open(text ~= "" and { query = text } or nil)
-  end, { nargs = "*", range = true, desc = "Search the project (neovim-gpui search panel)" })
+  end, { nargs = "*", range = true, desc = "Search panel: open it, searching for the text given or the selection" })
 end
 
 return M

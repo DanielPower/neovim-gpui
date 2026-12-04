@@ -1,6 +1,7 @@
 -- Every bundled panel's command takes the same verbs: bare, it focuses the
 -- panel; `toggle` shows or hides it; `close` hides it; and it completes
--- toggle and close with its own subcommands. Run from the repository's root:
+-- toggle and close with its own subcommands. And every panel is called what
+-- its command is (#162). Run from the repository's root:
 --   nvim --headless --clean -l plugins/test/panel-commands/panel_commands_spec.lua
 
 local root = vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h:h:h")
@@ -77,17 +78,65 @@ local panels = {
 for _, p in ipairs(panels) do
   require(p.mod).setup(p.opts)
 end
+-- :Search takes a query rather than the verbs, so it's only in the titles.
+require("gpui.search").setup()
 t:flush()
+
+-- A panel's title (its tab, and the prefix of its messages) is its command's
+-- name in words, in sentence case, without a trailing "Panel" (which is
+-- only there so the command doesn't clash with another). The table spells
+-- each one out, so a rename shows up here too.
+local titles = {
+  AgentPanel = "Agent",
+  DebugPanel = "Debug",
+  FileTree = "File tree",
+  GitExplorer = "Git explorer",
+  LspStatus = "LSP status",
+  MarkdownPreview = "Markdown preview",
+  Outline = "Outline",
+  Problems = "Problems",
+  Registers = "Registers",
+  Search = "Search",
+  Tasks = "Tasks",
+  Terminal = "Terminal",
+  Tests = "Tests",
+  UndoHistory = "Undo history",
+}
+local acronyms = { Lsp = "LSP" }
+local function title_for(cmd)
+  local words = {}
+  for word in cmd:gsub("Panel$", ""):gmatch("%u%l*") do
+    words[#words + 1] = acronyms[word] or (#words > 0 and word:lower() or word)
+  end
+  return table.concat(words, " ")
+end
+
+local function is(have, want, what)
+  assert(vim.deep_equal(have, want), what .. ": want " .. vim.inspect(want) .. ", have " .. vim.inspect(have))
+end
+
+step("titles match commands")
+local ids = { Search = "search" }
+for _, p in ipairs(panels) do
+  ids[p.cmd] = p.id
+end
+local commands = vim.api.nvim_get_commands({})
+for cmd, title in pairs(titles) do
+  assert(ids[cmd], "the titles list a panel the spec doesn't set up: " .. cmd)
+  is(title_for(cmd), title, ":" .. cmd .. "'s title by the rule")
+  is(widgets[ids[cmd]].title, title, ":" .. cmd .. "'s widget title")
+  local desc = commands[cmd] and commands[cmd].definition or ""
+  assert(desc:find(title .. " panel: ", 1, true) == 1, ":" .. cmd .. "'s description names its panel: " .. desc)
+end
+for _, p in ipairs(panels) do
+  assert(titles[p.cmd], "no title listed for :" .. p.cmd)
+end
 
 local function run(p, args)
   calls[p.id] = {}
   vim.cmd(p.cmd .. (args and (" " .. args) or ""))
   t:flush()
   return calls[p.id]
-end
-
-local function is(have, want, what)
-  assert(vim.deep_equal(have, want), what .. ": want " .. vim.inspect(want) .. ", have " .. vim.inspect(have))
 end
 
 for _, p in ipairs(panels) do
@@ -126,6 +175,8 @@ for _, p in ipairs(panels) do
     errors = {}
     run(p, "bogus")
     assert(#errors == 1 and errors[1]:match("toggle") and errors[1]:match("close"), vim.inspect(errors))
+    -- Its messages start with the panel's title.
+    assert(errors[1]:find(titles[p.cmd] .. ": ", 1, true) == 1, vim.inspect(errors))
   end
 end
 
