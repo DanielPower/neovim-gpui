@@ -185,7 +185,8 @@ Keys ~
   <CR>          Send the prompt
   <S-CR>        A new line in the prompt
   <Esc>         From the prompt, Normal mode; again, back to the editor
-  j, k          From the prompt in Normal mode, scroll the thread
+  j, k          In Normal mode, from message to message and onto the
+                prompt (|neovim-gpui-panel-modes|)
   CTRL-N        New thread
   CTRL-T        All threads
   ALT-A, ALT-R  Allow or reject, while the agent asks permission (Option
@@ -441,6 +442,8 @@ Keys ~
   ALT-C         Match case (Option on macOS; CTRL-O ALT-C while typing)
   ALT-W         Match whole word
   ALT-R         Use regular expression
+                Or j to a toggle and <CR> or <Space>: the toggles are
+                stops between the search and replace fields.
   r             Replace the line, or in the file
   x             Dismiss the row
   R             Replace all

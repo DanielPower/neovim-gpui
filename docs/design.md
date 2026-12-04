@@ -202,6 +202,17 @@ The keyboard's location must always be visible.
   `selection_fg`, `accent_line` hairline) with a block cursor (`accent` at
   half alpha, under the text) on the character at the cursor. The mode's
   name is the status bar's mode item, never text in the panel.
+- **Other Normal-mode stops** (`dock/mode.rs`): a toggle button or a select
+  the keyboard is on gets a 1px `accent` edge, the "keyboard is here" of a
+  focused field, and a toggle that's off also gets `hover_bg`. They don't
+  take the selected row's fill, since on a toggle that fill already means
+  "on". A checkbox, which is a row, takes the selected row's look
+  (`selection_bg`, `selection_fg`, `accent_line` hairline; a checked box
+  gets a `selection_fg` edge so it stays visible on the fill). An entry of
+  a scrolling column (an Agent message) gets the selected row's fill and
+  `accent_line` hairline behind it, reaching 2px into the column's
+  padding. In each case the edge takes the padding's place, so nothing
+  moves when the keyboard arrives.
 - **A dock's find field** (`/` in a list): a text field across the bottom
   of the dock, inset like the rows, with a `muted` `/` before the text, both
   in the editor's font (it's typed, like the command line). When no row

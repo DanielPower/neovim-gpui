@@ -30,7 +30,7 @@ mod mode;
 mod tests;
 
 pub use mode::PanelMode;
-use mode::{Stop, Want};
+use mode::{Pending, Stop, Want};
 
 /// What a dock asks of the window.
 pub enum DockEvent {
@@ -124,8 +124,12 @@ pub struct DockState {
     active_list: Option<ListInfo>,
     /// Lists drawn this frame, in order.
     lists: Vec<ListInfo>,
-    /// The first key of a two-key sequence (`gg`).
-    pending_g: bool,
+    /// Where the keyboard is in Normal mode when it's on a toggle,
+    /// checkbox, select or entry: its path, for drawing it so.
+    pub keyboard_at: Option<String>,
+    /// Where that stop was drawn, for a select's menu opened with the
+    /// keyboard.
+    pub stop_bounds: Option<gpui::Bounds<Pixels>>,
     /// Where each list's selected row was drawn, by model, for a menu
     /// opened from the keyboard.
     row_bounds: HashMap<u64, gpui::Bounds<Pixels>>,
@@ -244,6 +248,11 @@ pub fn input_name(widget: &str, key: &str) -> String {
     format!("{widget}\u{0}{key}")
 }
 
+/// The widget a field's [`input_name`] is in: its inverse.
+pub(crate) fn widget_of(name: &str) -> &str {
+    name.split('\u{0}').next().unwrap_or(name)
+}
+
 pub struct DockView {
     pub side: Side,
     host: Entity<Host>,
@@ -266,15 +275,13 @@ pub struct DockView {
     /// Ctrl+O in a field: the next Normal-mode key runs, then Insert mode
     /// comes back.
     ctrl_o: bool,
-    /// `c` was pressed on a field in Normal mode: `cc` clears it.
-    pending_c: bool,
+    /// The first key of a two-key command (`gt`, `cc`, `<C-w>l`).
+    pending: Pending,
     /// The editor's [`Editor::external_redraw_key`] when this dock last
     /// drew a Neovim window.
     editor_seen: Option<u64>,
     /// The widget last told it has the keyboard (`on_focus`), if any.
     focus_reported: Option<String>,
-    /// `<C-w>` was pressed: the next key is a window command.
-    pending_wincmd: bool,
     /// `/` and its field (`find.rs`).
     find: find::FindState,
 }
@@ -1476,7 +1483,7 @@ impl DockView {
         cx.on_focus_out(&focus_handle, window, |this: &mut Self, _, _, _| {
             this.want = None;
             this.ctrl_o = false;
-            this.pending_c = false;
+            this.pending = Pending::None;
         })
         .detach();
         DockView {
@@ -1491,10 +1498,9 @@ impl DockView {
             want: None,
             stops: HashMap::new(),
             ctrl_o: false,
-            pending_c: false,
+            pending: Pending::None,
             editor_seen: None,
             focus_reported: None,
-            pending_wincmd: false,
             find: Default::default(),
         }
     }
@@ -1869,18 +1875,20 @@ impl DockView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Every key ends a two-key command, or is its second key.
+        let pending = std::mem::take(&mut self.pending);
         // The second key of `<C-w>l` or `gt`.
-        if self.prefix_key(lhs, cx) {
-            self.pending_c = false;
+        if self.prefix_key(lhs, pending, cx) {
             return;
         }
-        // On a text field: its Normal-mode keys (motions, `i`, `cc`, j/k).
-        if let Stop::Field(name) = self.stop(cx)
-            && self.field_normal_key(lhs, &name, window, cx)
-        {
-            return;
+        // On a stop: its Normal-mode keys (a field's motions, `i`, `cc`;
+        // Enter on a toggle; j/k).
+        let stop = self.stop(cx);
+        match &stop {
+            Stop::Field(name) if self.field_normal_key(lhs, name, pending, window, cx) => return,
+            Stop::Control(_) | Stop::Entry(_) if self.stop_key(lhs, &stop, cx) => return,
+            _ => {}
         }
-        self.pending_c = false;
         // The widget's own keys first, then its buttons', selects' and row
         // actions'.
         if self.widget_key(lhs, cx) {
@@ -1892,7 +1900,7 @@ impl DockView {
         }
         // Then the dock's own: back to the editor, switching tabs, menus,
         // the key help.
-        if self.dock_key(lhs, window, cx) {
+        if self.dock_key(lhs, pending, window, cx) {
             return;
         }
         // The user's keys for the app's docks and panels.
@@ -1905,39 +1913,46 @@ impl DockView {
             cx.propagate();
             return;
         }
-        match self.stop(cx) {
-            Stop::Rows => self.list_key(lhs, cx),
-            // On a field, the scrolling keys still scroll what the widget
+        match stop {
+            Stop::Rows => self.list_key(lhs, pending, cx),
+            // Elsewhere, the scrolling keys still scroll what the widget
             // shows (the Agent panel's thread above its prompt).
-            Stop::Field(_) => self.md_key(lhs, cx),
+            Stop::Field(_) | Stop::Control(_) | Stop::Entry(_) => self.md_key(lhs, pending, cx),
         }
     }
 
     /// The second key of a dock command: `<C-w>` and a direction, `gt` and
     /// `gT`. Returns whether the key was one.
-    fn prefix_key(&mut self, lhs: &str, cx: &mut Context<Self>) -> bool {
-        if std::mem::take(&mut self.pending_wincmd) {
-            let side = self.side;
-            self.host.update(cx, |h, cx| h.wincmd(Some(side), lhs, cx));
-            return true;
+    fn prefix_key(&mut self, lhs: &str, pending: Pending, cx: &mut Context<Self>) -> bool {
+        match pending {
+            Pending::Wincmd => {
+                let side = self.side;
+                self.host.update(cx, |h, cx| h.wincmd(Some(side), lhs, cx));
+                true
+            }
+            Pending::G if matches!(lhs, "t" | "T") => {
+                self.cycle_tab(lhs == "t", cx);
+                true
+            }
+            _ => false,
         }
-        if self.state.borrow().pending_g && matches!(lhs, "t" | "T") {
-            self.state.borrow_mut().pending_g = false;
-            self.cycle_tab(lhs == "t", cx);
-            return true;
-        }
-        false
     }
 
     /// Keys every dock has, after the widget's own. Returns whether the key
     /// was one.
-    fn dock_key(&mut self, lhs: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    fn dock_key(
+        &mut self,
+        lhs: &str,
+        pending: Pending,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         match lhs {
             "<Esc>" => cx.emit(DockEvent::FocusEditor),
-            "<C-w>" => self.pending_wincmd = true,
+            "<C-w>" => self.pending = Pending::Wincmd,
             // The start of `gt` (and of a list's `gg`, which the list
             // finishes).
-            "g" if !self.state.borrow().pending_g => self.state.borrow_mut().pending_g = true,
+            "g" if pending != Pending::G => self.pending = Pending::G,
             "<C-PageDown>" | "<C-Tab>" => self.cycle_tab(true, cx),
             "<C-PageUp>" | "<C-S-Tab>" => self.cycle_tab(false, cx),
             "<S-F10>" => self.row_menu(cx),
@@ -2120,21 +2135,43 @@ impl DockView {
                 });
             }
         }
-        // Then the dock's own: a field's in Normal mode, or the rows'.
-        let on_field = matches!(self.stop(cx), Stop::Field(_));
-        if on_field {
-            entries.push(entry("Insert mode", "i", None));
-            entries.push(entry("Insert at the end", "a", None));
-            entries.push(entry("Insert at the start", "I", None));
-            entries.push(entry("Clear and insert", "cc", Some("S")));
-            entries.push(entry("Move in the text", "h/l w/b/e 0/$", Some("l")));
-            entries.push(entry("Next/previous field or list", "j/k", Some("j")));
+        // Then the dock's own: a field's in Normal mode, a toggle's, an
+        // entry's, or the rows'.
+        let stop = self.stop(cx);
+        let off_rows = !matches!(stop, Stop::Rows);
+        match &stop {
+            Stop::Field(_) => {
+                entries.push(entry("Insert mode", "i", None));
+                entries.push(entry("Insert at the end", "a", None));
+                entries.push(entry("Insert at the start", "I", None));
+                entries.push(entry("Clear and insert", "cc", Some("S")));
+                entries.push(entry("Move in the text", "h/l w/b/e 0/$", Some("l")));
+            }
+            Stop::Control(_) => {
+                entries.push(entry("Toggle or choose", "<CR>/<Space>", Some("<CR>")));
+            }
+            Stop::Entry(path) => {
+                let section = widget
+                    .and_then(|id| host.widgets.get(id))
+                    .and_then(|w| w.tree.as_ref())
+                    .and_then(|tree| mode::element_at(tree, path))
+                    .is_some_and(|el| matches!(el, Element::Section { .. }));
+                if section {
+                    entries.push(entry("Expand or collapse", "<CR>", None));
+                }
+                entries.push(entry("Scroll half a page", "<C-d>/<C-u>", Some("<C-d>")));
+                entries.push(entry("Top/bottom", "gg/G", Some("G")));
+            }
+            Stop::Rows => {}
+        }
+        if off_rows {
+            entries.push(entry("Next/previous stop", "j/k", Some("j")));
         }
         let main = self.main_field.is_some() && !self.takes_key("/", cx);
         if main {
             entries.push(entry("Type in the main field", "/", None));
         }
-        if let Some(list) = state.keyboard_list().filter(|_| !on_field) {
+        if let Some(list) = state.keyboard_list().filter(|_| !off_rows) {
             entries.push(entry("Move down", "j", None));
             entries.push(entry("Move up", "k", None));
             entries.push(entry("Open", "<CR>", None));
@@ -2221,7 +2258,7 @@ impl DockView {
                     self.host.update(cx, |h, cx| h.wincmd(Some(side), dir, cx));
                 }
                 None => {
-                    self.state.borrow_mut().pending_g = false;
+                    self.pending = Pending::None;
                     self.press(&lhs, None, window, cx);
                 }
             }
@@ -2265,7 +2302,7 @@ impl DockView {
     /// Vim-style movement in the focused list or tree.
     /// With no list to move in, the keys scroll the Markdown: j/k a line,
     /// Ctrl+D/U half a page, gg/G to the top and the bottom.
-    fn md_key(&mut self, lhs: &str, cx: &mut Context<Self>) {
+    fn md_key(&mut self, lhs: &str, pending: Pending, cx: &mut Context<Self>) {
         let Some(handle) = self.state.borrow().md_drawn.first().cloned() else {
             return;
         };
@@ -2273,7 +2310,7 @@ impl DockView {
         let page = handle.bounds().size.height;
         let offset = handle.offset();
         let max = handle.max_offset().y;
-        let pending_g = std::mem::take(&mut self.state.borrow_mut().pending_g);
+        let pending_g = pending == Pending::G;
         let y = match lhs {
             "j" | "<Down>" | "<C-e>" => offset.y - line,
             "k" | "<Up>" | "<C-y>" => offset.y + line,
@@ -2285,7 +2322,7 @@ impl DockView {
             "<Home>" => px(0.),
             "g" if pending_g => px(0.),
             "g" => {
-                self.state.borrow_mut().pending_g = true;
+                self.pending = Pending::G;
                 return;
             }
             _ => return,
@@ -2297,14 +2334,24 @@ impl DockView {
         }
     }
 
-    fn list_key(&mut self, lhs: &str, cx: &mut Context<Self>) {
+    fn list_key(&mut self, lhs: &str, pending: Pending, cx: &mut Context<Self>) {
         if matches!(lhs, "<Tab>" | "<S-Tab>") {
             self.next_list(lhs == "<Tab>", cx);
             return;
         }
         let list = self.state.borrow().keyboard_list().cloned();
         let Some(list) = list else {
-            self.md_key(lhs, cx);
+            // No list. With nothing to scroll either, j and k go to the
+            // widget's toggles and entries.
+            let scrolls = !self.state.borrow().md_drawn.is_empty();
+            if let Some(down) = matches!(lhs, "j" | "<Down>" | "k" | "<Up>")
+                .then_some(matches!(lhs, "j" | "<Down>"))
+                && !scrolls
+                && self.step_in(down, cx)
+            {
+                return;
+            }
+            self.md_key(lhs, pending, cx);
             return;
         };
         let model = list.model;
@@ -2336,7 +2383,7 @@ impl DockView {
             return;
         };
         let rows = m.visible_rows();
-        let pending_g = std::mem::take(&mut self.state.borrow_mut().pending_g);
+        let pending_g = pending == Pending::G;
         let target = match lhs {
             "j" | "<Down>" | "<C-n>" => Some(current.map_or(0, |c| (c + 1).min(last))),
             "k" | "<Up>" | "<C-p>" => Some(current.map_or(0, |c| c.saturating_sub(1))),
@@ -2346,7 +2393,7 @@ impl DockView {
             "<Home>" => Some(0),
             "g" if pending_g => Some(0),
             "g" => {
-                self.state.borrow_mut().pending_g = true;
+                self.pending = Pending::G;
                 None
             }
             _ => None,
@@ -2640,10 +2687,19 @@ impl Render for DockView {
             // In Normal mode on a field, the rows' selection is quiet.
             !self.focus_handle.is_focused(window) || self.stop(cx) == Stop::Rows
         };
+        // A toggle or entry the keyboard is on, drawn so.
+        let keyboard_at = match self.stop(cx) {
+            Stop::Control(path) | Stop::Entry(path) if self.focus_handle.is_focused(window) => {
+                Some(path)
+            }
+            _ => None,
+        };
         {
             let mut state = self.state.borrow_mut();
             state.focused = focused;
             state.rows_focused = rows_focused;
+            state.stop_bounds = None;
+            state.keyboard_at = keyboard_at;
         }
         self.report_focus(focused, cx);
         let tab_bar = self.tab_bar(focused, cx);

@@ -14,11 +14,11 @@ use gpui::{
     WeakEntity, Window, div, px,
 };
 use gui_model::layout::Side;
-use gui_model::protocol::FocusTo;
+use gui_model::protocol::{Element, FocusTo, spans_text};
 use nvim_ui::{Neovim, Notification, SpawnConfig, UiOptions};
 use rmpv::Value;
 
-use super::mode::widget_of as widget_of_name;
+use super::widget_of as widget_of_name;
 use super::{DockEvent, DockView, PanelMode, Stop};
 use crate::host::{Host, HostEvent};
 use crate::textfield::TextField;
@@ -325,6 +325,34 @@ impl Panels {
         assert_eq!(self.mode(), Some(PanelMode::Insert), "clicked into {key}");
     }
 
+    /// The element Normal mode is on, when it's a toggle or an entry, and
+    /// whether the dock draws it as the keyboard's.
+    fn stop_element(&mut self) -> Option<(Element, bool)> {
+        let (Stop::Control(path) | Stop::Entry(path)) = self.stop() else {
+            return None;
+        };
+        let (dock, host, id) = (self.dock.clone(), self.host.clone(), self.active());
+        self.cx.read(|cx| {
+            let tree = host.read(cx).widgets.get(&id)?.tree.as_ref()?;
+            let el = super::mode::element_at(tree, &path)?.clone();
+            let drawn = dock.read(cx).state.borrow().keyboard_at.as_deref() == Some(path.as_str());
+            Some((el, drawn))
+        })
+    }
+
+    /// The icon of the toggle Normal mode is on.
+    fn on_toggle(&mut self) -> Option<String> {
+        match self.stop_element()? {
+            (
+                Element::Button {
+                    icon, toggle: true, ..
+                },
+                true,
+            ) => icon,
+            _ => None,
+        }
+    }
+
     fn lua_true(&self, cond: &str) -> bool {
         self.lua(&format!("return {cond}")) == Value::Boolean(true)
     }
@@ -462,10 +490,10 @@ fn normal_mode_on_a_field(cx: &mut TestAppContext) {
     assert!(p.in_field("query"));
     p.type_text("foo");
     p.keys("escape");
-    // j and k: the next field down, and back.
-    p.keys("j");
+    // j and k: past the query's toggles to the next field down, and back.
+    p.keys("j j j j");
     assert!(p.on_field("replace"), "j to the next field");
-    p.keys("k");
+    p.keys("k k k k");
     assert!(p.on_field("query"), "k back");
 
     // `/` from anywhere: Insert mode in the main field, its text selected.
@@ -563,4 +591,216 @@ fn alt_a_allows_from_the_agent_prompt(cx: &mut TestAppContext) {
         "edited by agent\n"
     );
     assert!(p.in_field("prompt-"), "still typing");
+}
+
+/// Search's toggles are stops between its fields, in tree order, and Enter
+/// or Space presses them. Its plain buttons (Replace all) aren't stops.
+#[gpui::test]
+fn search_toggles_are_stops(cx: &mut TestAppContext) {
+    let Some(mut p) = start(cx, "toggles") else {
+        return;
+    };
+    let search = "require('gpui.search')._state()";
+    p.focus_panel("search");
+    assert!(p.on_field("query"));
+    p.keys("j");
+    assert_eq!(
+        p.on_toggle().as_deref(),
+        Some("case-sensitive"),
+        "j to Match case"
+    );
+    assert_eq!(p.mode(), Some(PanelMode::Normal));
+    let dock = p.dock.clone();
+    let help = p.cx.read(|cx| dock.read(cx).help_entries(cx));
+    assert!(
+        help.iter()
+            .any(|e| e.press.as_deref() == Some("<CR>")
+                && spans_text(&e.label) == "Toggle or choose"),
+        "? lists Enter on a toggle"
+    );
+    p.keys("enter");
+    p.wait("Match case on", |p| p.lua_true(&format!("{search}.case")));
+    assert_eq!(
+        p.on_toggle().as_deref(),
+        Some("case-sensitive"),
+        "Enter stays on it"
+    );
+    p.keys("space");
+    p.wait("Match case off", |p| {
+        p.lua_true(&format!("not {search}.case"))
+    });
+    p.keys("j");
+    assert_eq!(p.on_toggle().as_deref(), Some("whole-word"));
+    p.keys("j");
+    assert_eq!(p.on_toggle().as_deref(), Some("regex"));
+    p.keys("space");
+    p.wait("regex on", |p| p.lua_true(&format!("{search}.regex")));
+    // Past Replace all, a plain button, to the next field.
+    p.keys("j");
+    assert!(p.on_field("replace"), "j past Replace all");
+    p.keys("j j");
+    assert!(p.on_field("exclude"));
+    p.keys("k k k");
+    assert_eq!(
+        p.on_toggle().as_deref(),
+        Some("regex"),
+        "k back onto the toggles"
+    );
+    p.keys("k k k");
+    assert!(p.on_field("query"));
+    // `/` from a toggle: Insert mode in the query. Esc, and Esc from a
+    // toggle: the editor.
+    p.keys("j /");
+    assert!(p.in_field("query"), "/ from a toggle");
+    p.keys("escape j escape");
+    assert_eq!(p.mode(), None, "Esc from a toggle goes to the editor");
+}
+
+/// The Agent panel's entries are stops above its prompt: k goes up
+/// through them, j back down to the prompt, and Enter opens a Thinking
+/// section.
+#[gpui::test]
+fn agent_entries_are_stops(cx: &mut TestAppContext) {
+    let Some(mut p) = start(cx, "entries") else {
+        return;
+    };
+    let state = "require('gpui.agent')._state()";
+    p.lua("require('gpui.agent').send('hello')");
+    p.wait("the answer", |p| {
+        p.lua_true(&format!(
+            "{state}.status == 'idle' and #{state}.entries >= 3"
+        ))
+    });
+    p.lua("vim.cmd('AgentPanel')");
+    p.wait("the Agent prompt", |p| {
+        p.active() == "agent" && p.in_field("prompt-")
+    });
+    p.keys("escape");
+    assert!(p.on_field("prompt-"));
+    // Up through the entries, each drawn as the keyboard's, to the first.
+    let mut seen = Vec::new();
+    loop {
+        p.keys("k");
+        match p.stop() {
+            // The first entry, with no stop above it: k stays.
+            Stop::Entry(path) if seen.last() == Some(&path) => break,
+            Stop::Entry(path) => {
+                assert!(!seen.contains(&path), "k moves up: {path} again");
+                let (_, drawn) = p.stop_element().expect("the entry");
+                assert!(drawn, "{path} drawn as the keyboard's");
+                seen.push(path);
+            }
+            _ => break,
+        }
+        assert!(seen.len() < 20, "k never left the entries");
+    }
+    assert!(seen.len() >= 3, "the thread's entries are stops: {seen:?}");
+    // Back down: j goes over the same entries, then onto the prompt.
+    if !matches!(p.stop(), Stop::Entry(_)) {
+        // k left the entries for a stop above them.
+        p.keys("j");
+    }
+    for path in seen.iter().rev() {
+        assert_eq!(p.stop(), Stop::Entry(path.clone()));
+        p.keys("j");
+    }
+    assert!(p.on_field("prompt-"), "j from the last entry to the prompt");
+    assert_eq!(p.mode(), Some(PanelMode::Normal));
+
+    // Enter on the Thinking section opens it.
+    let thinking = seen.iter().find(|path| {
+        let dock = p.dock.clone();
+        p.cx.read(|cx| {
+            let host = dock.read(cx).host.read(cx);
+            host.widgets["agent"]
+                .tree
+                .as_ref()
+                .and_then(|t| super::mode::element_at(t, path))
+                .is_some_and(|el| matches!(el, Element::Section { .. }))
+        })
+    });
+    let thinking = thinking.expect("a Thinking entry").clone();
+    while p.stop() != Stop::Entry(thinking.clone()) {
+        p.keys("k");
+    }
+    let open = |p: &mut Panels| {
+        let host = p.host.clone();
+        p.cx.read(|cx| {
+            host.read(cx)
+                .collapsed
+                .iter()
+                .any(|((w, _), shut)| w == "agent" && !shut)
+        })
+    };
+    assert!(!open(&mut p));
+    p.keys("enter");
+    assert!(open(&mut p), "Enter opens the section");
+    assert_eq!(p.mode(), Some(PanelMode::Normal));
+}
+
+/// A panel with no list and no main field: j goes onto its first stop, a
+/// checkbox, where Space ticks it; Enter on a dropdown opens its menu, and
+/// picking from it keeps the keyboard there.
+#[gpui::test]
+fn checkbox_and_dropdown_stops(cx: &mut TestAppContext) {
+    let Some(mut p) = start(cx, "controls") else {
+        return;
+    };
+    p.lua(
+        r#"local gui = require('neovim_gpui')
+        vim.g.cb, vim.g.drop = false, 'x'
+        local w = gui.widget({ id = 'demo', title = 'Demo' })
+        local function draw()
+          w:set(gui.col({
+            gui.checkbox({ label = 'Wrap', checked = vim.g.cb,
+              on_change = function(v) vim.g.cb = v; draw() end }),
+            gui.button({ label = 'Plain', on_click = function() end }),
+            gui.select({ items = { { value = 'x' }, { value = 'y' } }, value = vim.g.drop,
+              on_change = function(v) vim.g.drop = v; draw() end }),
+          }))
+        end
+        draw()
+        gui.layout({ right = { 'search', 'demo' } })"#,
+    );
+    p.wait("the demo panel", |p| {
+        let host = p.host.clone();
+        p.cx.read(|cx| {
+            host.read(cx)
+                .widgets
+                .get("demo")
+                .is_some_and(|w| w.tree.is_some())
+        })
+    });
+    p.focus_panel("demo");
+    assert_eq!(p.stop(), Stop::Rows, "nowhere yet");
+    p.keys("j");
+    assert!(
+        matches!(p.stop_element(), Some((Element::Checkbox { .. }, true))),
+        "j onto the checkbox"
+    );
+    p.keys("space");
+    p.wait("ticked", |p| p.lua_true("vim.g.cb"));
+    p.keys("j");
+    assert!(
+        matches!(p.stop_element(), Some((Element::Select { .. }, true))),
+        "j past the plain button to the select"
+    );
+    p.keys("enter");
+    let dock = p.dock.clone();
+    assert!(
+        p.cx.read(|cx| dock.read(cx).state.borrow().menu.is_some()),
+        "Enter opens the dropdown's menu"
+    );
+    p.keys("j enter");
+    p.wait("the choice", |p| p.lua_true("vim.g.drop == 'y'"));
+    assert!(matches!(
+        p.stop_element(),
+        Some((Element::Select { .. }, _))
+    ));
+    p.keys("k");
+    assert!(matches!(
+        p.stop_element(),
+        Some((Element::Checkbox { .. }, _))
+    ));
+    assert_eq!(p.mode(), Some(PanelMode::Normal));
 }

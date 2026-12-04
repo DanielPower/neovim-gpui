@@ -698,7 +698,13 @@ pub fn element(el: &Element, ctx: &Ctx, path: &str) -> AnyElement {
                     .iter()
                     .enumerate()
                     .map(|(i, child)| {
-                        element(child, inner.as_ref().unwrap_or(ctx), &format!("{path}.{i}"))
+                        let path = format!("{path}.{i}");
+                        let el = element(child, inner.as_ref().unwrap_or(ctx), &path);
+                        if scrolls && keyboard_on(ctx, &path) {
+                            keyboard_entry(el, chrome)
+                        } else {
+                            el
+                        }
                     })
                     .collect();
                 let d = surface(container(c, row), c.surface.as_deref(), chrome).children(children);
@@ -780,6 +786,7 @@ pub fn element(el: &Element, ctx: &Ctx, path: &str) -> AnyElement {
                 pressed,
                 key,
                 show_key,
+                toggle: _,
             } => {
                 let id = SharedString::from(format!("{}:{path}", ctx.widget));
                 let icon_only = label.is_empty();
@@ -836,6 +843,18 @@ pub fn element(el: &Element, ctx: &Ctx, path: &str) -> AnyElement {
                         fg = color(c);
                         b = b.text_color(fg);
                     }
+                }
+                if keyboard_on(ctx, path) {
+                    // The keyboard is on this toggle (Normal mode): the
+                    // accent edge, as a field with the keyboard has (the
+                    // selected fill already means "on"), and a toggle
+                    // that's off gets hover's fill.
+                    b = b
+                        .relative()
+                        .border_1()
+                        .border_color(chrome.accent)
+                        .when(!pressed && !primary, |b| b.bg(chrome.hover_bg))
+                        .child(note_stop_bounds(ctx));
                 }
                 let group = SharedString::from(format!("{}:{path}:button", ctx.widget));
                 b = b.group(group.clone());
@@ -1173,6 +1192,21 @@ pub fn element(el: &Element, ctx: &Ctx, path: &str) -> AnyElement {
     }
 }
 
+/// What remembers whether a section is collapsed: its `id`, else its
+/// title.
+pub fn section_name(id: Option<&str>, title: &[Span]) -> String {
+    id.map_or_else(|| gui_model::protocol::spans_text(title), str::to_string)
+}
+
+/// Whether a section is collapsed: as the user left it, else as the
+/// plugin drew it.
+pub fn section_collapsed(host: &Host, widget: &str, name: &str, default: bool) -> bool {
+    host.collapsed
+        .get(&(widget.to_string(), name.to_string()))
+        .copied()
+        .unwrap_or(default)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn section(
     ctx: &Ctx,
@@ -1185,14 +1219,9 @@ fn section(
     body: &Container,
 ) -> AnyElement {
     let chrome = ctx.chrome;
-    let name = id.map_or_else(|| gui_model::protocol::spans_text(title), str::to_string);
+    let name = section_name(id, title);
+    let collapsed = section_collapsed(ctx.host, ctx.widget, &name, default_collapsed);
     let state_key = (ctx.widget.to_string(), name);
-    let collapsed = ctx
-        .host
-        .collapsed
-        .get(&state_key)
-        .copied()
-        .unwrap_or(default_collapsed);
     let chevron = if collapsed {
         CHEVRON_RIGHT
     } else {
@@ -1284,12 +1313,78 @@ struct Select<'a> {
     key: Option<&'a str>,
 }
 
+/// A dropdown's menu: its choices, the current one checked.
+pub fn select_entries(
+    items: &[Choice],
+    value: Option<&str>,
+    on_change: Option<HandlerId>,
+) -> Vec<crate::dock::MenuEntry> {
+    items
+        .iter()
+        .map(|c| crate::dock::MenuEntry {
+            label: c.label.clone(),
+            icon: c.icon.clone(),
+            disabled: false,
+            key: None,
+            checked: value == Some(c.value.as_str()),
+            fire: on_change.map(|h| (h, c.value.clone().into())),
+            press: None,
+        })
+        .collect()
+}
+
+/// An entry of a scrolling column the keyboard is on (Normal mode): the
+/// selected row's fill behind it and an `accent` edge, reaching into the
+/// column's padding, so its content doesn't move. The edge is the accent,
+/// not the row's `accent_line`, since an entry that's a raised card hides
+/// most of the fill.
+fn keyboard_entry(el: AnyElement, chrome: Chrome) -> AnyElement {
+    div()
+        .relative()
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .absolute()
+                .top(px(-2.))
+                .bottom(px(-2.))
+                .left(px(-2.))
+                .right(px(-2.))
+                .rounded(crate::theme::RADIUS_ROW)
+                .bg(chrome.selection_bg)
+                .border_1()
+                .border_color(chrome.accent),
+        )
+        .child(el)
+        .into_any_element()
+}
+
+/// Whether the keyboard is on the stop at `path` (Normal mode on a
+/// toggle, checkbox, select or entry): it's drawn so, and where it's drawn
+/// is noted, for a select's menu.
+fn keyboard_on(ctx: &Ctx, path: &str) -> bool {
+    ctx.state.borrow().keyboard_at.as_deref() == Some(path)
+}
+
+/// Note where the keyboard's stop is drawn: a child of a `relative`
+/// element.
+fn note_stop_bounds(ctx: &Ctx) -> impl IntoElement {
+    let state = ctx.state.clone();
+    gpui::canvas(
+        move |bounds, _, _| state.borrow_mut().stop_bounds = Some(bounds),
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .size_full()
+}
+
 /// A choice of one value: a dropdown that opens a menu of the choices, or
 /// a segmented control.
 fn select(ctx: &Ctx, path: &str, s: Select) -> AnyElement {
     let chrome = ctx.chrome;
     let ui = ctx.host.ui;
     let id = format!("{}:{path}", ctx.widget);
+    let on_keyboard = keyboard_on(ctx, path);
     let fire = |value: String| {
         let host = ctx.entity.clone();
         let handler = s.on_change;
@@ -1313,7 +1408,16 @@ fn select(ctx: &Ctx, path: &str, s: Select) -> AnyElement {
             .h(ui.row)
             .rounded(crate::theme::RADIUS_ROW)
             .bg(chrome.badge_bg)
-            .when(s.disabled, |d| d.opacity(0.45));
+            .when(s.disabled, |d| d.opacity(0.45))
+            // The keyboard's on it: the accent edge, in the padding's
+            // place so the segments don't move.
+            .when(on_keyboard, |d| {
+                d.p(px(1.))
+                    .border_1()
+                    .border_color(chrome.accent)
+                    .relative()
+                    .child(note_stop_bounds(ctx))
+            });
         if tip.is_some() || s.key.is_some() {
             group = group.tooltip(tooltip_with_key(tip.unwrap_or_default(), s.key, chrome));
         }
@@ -1387,7 +1491,12 @@ fn select(ctx: &Ctx, path: &str, s: Select) -> AnyElement {
         .rounded(crate::theme::RADIUS_SM)
         .bg(chrome.raised_bg)
         .border_1()
-        .border_color(chrome.border_strong)
+        .border_color(if on_keyboard {
+            chrome.accent
+        } else {
+            chrome.border_strong
+        })
+        .when(on_keyboard, |b| b.relative().child(note_stop_bounds(ctx)))
         .child(
             label
                 .flex_1()
@@ -1403,19 +1512,7 @@ fn select(ctx: &Ctx, path: &str, s: Select) -> AnyElement {
     if s.disabled {
         return b.opacity(0.45).into_any_element();
     }
-    let entries: Vec<crate::dock::MenuEntry> = s
-        .items
-        .iter()
-        .map(|c| crate::dock::MenuEntry {
-            label: c.label.clone(),
-            icon: c.icon.clone(),
-            disabled: false,
-            key: None,
-            checked: s.value == Some(c.value.as_str()),
-            fire: s.on_change.map(|h| (h, c.value.clone().into())),
-            press: None,
-        })
-        .collect();
+    let entries = select_entries(s.items, s.value, s.on_change);
     let (state, dock) = (ctx.state.clone(), ctx.dock.clone());
     b.cursor_pointer()
         .hover(move |d| d.bg(chrome.hover_bg))
@@ -2062,6 +2159,8 @@ fn checkbox(ctx: &Ctx, path: &str, c: Checkbox) -> AnyElement {
     let chrome = ctx.chrome;
     let ui = ctx.host.ui;
     let line = (ui.text * 1.25).round();
+    // The keyboard's on it (Normal mode): the selected row's look.
+    let on_keyboard = keyboard_on(ctx, path);
     let mut b = div()
         .size(px(14.))
         .flex_none()
@@ -2072,7 +2171,11 @@ fn checkbox(ctx: &Ctx, path: &str, c: Checkbox) -> AnyElement {
         .border_1();
     b = if c.checked {
         b.bg(chrome.selection_bg)
-            .border_color(chrome.selection_bg)
+            .border_color(if on_keyboard {
+                chrome.selection_fg
+            } else {
+                chrome.selection_bg
+            })
             .child(icon_sized(ctx.host, "check", px(12.), chrome.selection_fg))
     } else {
         b.bg(chrome.raised_bg).border_color(chrome.border_strong)
@@ -2087,6 +2190,17 @@ fn checkbox(ctx: &Ctx, path: &str, c: Checkbox) -> AnyElement {
         .py(px(3.))
         .rounded(crate::theme::RADIUS_ROW)
         .line_height(line)
+        .when(on_keyboard, |d| {
+            // The edge takes the padding's place, so the text stays put.
+            d.px(px(3.))
+                .py(px(2.))
+                .bg(chrome.selection_bg)
+                .text_color(chrome.selection_fg)
+                .border_1()
+                .border_color(chrome.accent_line)
+                .relative()
+                .child(note_stop_bounds(ctx))
+        })
         .child(div().h(line).flex().items_center().flex_none().child(b))
         .child(
             div()
