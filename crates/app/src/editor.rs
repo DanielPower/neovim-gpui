@@ -2134,32 +2134,51 @@ async fn run(
                 let Ok(size) = this.update(cx, |editor, _| editor.sizing.requested()) else {
                     return;
                 };
-                log::info!("attaching to the Neovim at {addr}");
-                match connect_ui(&addr, size, cx.background_executor()).await {
-                    Ok((next, rx, info, layout)) => {
-                        (next, rx, Some(Attach::Connected(info, layout)))
+                // Plain `:connect` leaves the Neovim it came from running,
+                // but letting go of one of ours stops it: go back to it
+                // instead if that would lose unsaved changes (#350).
+                let refused = match back.as_deref() {
+                    Some(back) if !nvim.is_shared() => {
+                        refuse_connect(back, &addr, cx.background_executor()).await
                     }
-                    Err(err) => {
-                        let message = format!("Couldn't connect to {addr}: {err:#}");
-                        log::error!("{message}");
-                        match back.as_deref().map(connect) {
-                            Some(Ok((home, rx))) => {
-                                log::info!("going back to the Neovim we left");
-                                home.take_over(&nvim);
-                                notice = Some(message);
-                                same_neovim = true;
-                                (home, rx, None)
-                            }
-                            failed => {
-                                if let Some(Err(err)) = failed {
-                                    log::error!("could not go back to the Neovim we left: {err}");
+                    _ => None,
+                };
+                if let Some((home, rx, message)) = refused {
+                    log::info!("{message}");
+                    home.take_over(&nvim);
+                    notice = Some(message);
+                    same_neovim = true;
+                    (home, rx, None)
+                } else {
+                    log::info!("attaching to the Neovim at {addr}");
+                    match connect_ui(&addr, size, cx.background_executor()).await {
+                        Ok((next, rx, info, layout)) => {
+                            (next, rx, Some(Attach::Connected(info, layout)))
+                        }
+                        Err(err) => {
+                            let message = format!("Couldn't connect to {addr}: {err:#}");
+                            log::error!("{message}");
+                            match back.as_deref().map(connect) {
+                                Some(Ok((home, rx))) => {
+                                    log::info!("going back to the Neovim we left");
+                                    home.take_over(&nvim);
+                                    notice = Some(message);
+                                    same_neovim = true;
+                                    (home, rx, None)
                                 }
-                                this.update(cx, |editor, cx| {
-                                    editor.error = Some(StartError::unreachable(message));
-                                    cx.notify();
-                                })
-                                .ok();
-                                return;
+                                failed => {
+                                    if let Some(Err(err)) = failed {
+                                        log::error!(
+                                            "could not go back to the Neovim we left: {err}"
+                                        );
+                                    }
+                                    this.update(cx, |editor, cx| {
+                                        editor.error = Some(StartError::unreachable(message));
+                                        cx.notify();
+                                    })
+                                    .ok();
+                                    return;
+                                }
                             }
                         }
                     }
@@ -2199,6 +2218,35 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 // A restarted Neovim we left for `:connect` mustn't quit before we can go
 // back to it (#333).
 const _: () = assert!(CONNECT_TIMEOUT.as_secs() * 2 <= nvim_ui::QUIT_WITHOUT_UI_AFTER.as_secs());
+
+/// [`Neovim::refuse_connect`], giving up (and going ahead) if the Neovim
+/// we left doesn't answer.
+#[cfg(unix)]
+async fn refuse_connect(
+    back: &str,
+    addr: &str,
+    executor: &gpui::BackgroundExecutor,
+) -> Option<(Neovim, async_channel::Receiver<Notification>, String)> {
+    match Neovim::refuse_connect(back, addr)
+        .with_timeout(CONNECT_TIMEOUT, executor)
+        .await
+    {
+        Ok(refused) => refused,
+        Err(_) => {
+            log::warn!("the Neovim we left didn't say whether it has unsaved changes");
+            None
+        }
+    }
+}
+
+#[cfg(not(unix))]
+async fn refuse_connect(
+    _back: &str,
+    _addr: &str,
+    _executor: &gpui::BackgroundExecutor,
+) -> Option<(Neovim, async_channel::Receiver<Notification>, String)> {
+    None
+}
 
 /// `:connect`: reach the Neovim at `addr` and attach to it, before the
 /// window lets go of the one it has.

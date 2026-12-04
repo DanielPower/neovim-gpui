@@ -2069,6 +2069,146 @@ fn a_failed_connect_can_go_back_to_a_restarted_neovim() {
     assert!(!process_alive(pid), "left running");
 }
 
+/// Type `command` (`:connect` or `:connect!` to an address) in `nvim`, our
+/// UI, and once Neovim has detached us, ask the Neovim we left at `home`, as
+/// the app does before it lets go of one of its own (#350): the connection
+/// back to it and why the window stays, or `None` to go ahead.
+#[cfg(target_os = "linux")]
+fn connect_from_ours(
+    nvim: &Neovim,
+    rx: &async_channel::Receiver<Notification>,
+    home: &str,
+    command: &str,
+) -> Option<(Neovim, async_channel::Receiver<Notification>, String)> {
+    let dir = temp_dir().join(format!("nvim-gpui-unsaved-{}", std::process::id()));
+    let addr = dir.join("other.sock");
+    let addr = addr.to_str().unwrap();
+    nvim.send_input(&format!(":{command} {addr}<CR>")).unwrap();
+    redraw_until(rx, |e| {
+        e.iter().any(|e| matches!(e, RedrawEvent::Connect { .. }))
+    });
+    assert!(
+        !nvim.is_shared(),
+        "the app stops this Neovim when it leaves"
+    );
+    block_on(Neovim::refuse_connect(home, addr))
+}
+
+/// Wait up to 5 s for the process `pid` to end; whether it did.
+#[cfg(target_os = "linux")]
+fn ends(pid: u64) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while process_alive(pid) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    !process_alive(pid)
+}
+
+/// #350: a plain `:connect` from the window's embedded Neovim, which the app
+/// stops when it leaves, stays there while it has unsaved changes, and
+/// says why and how to go on: its buffer and window are still there.
+#[cfg(target_os = "linux")]
+#[test]
+fn plain_connect_keeps_an_embedded_neovim_with_unsaved_changes() {
+    let Some((nvim, rx)) = spawn() else { return };
+    block_on(nvim.ui_attach(60, 15, &UiOptions::default())).expect("ui_attach");
+    nvim.send_input("iunsaved<Esc>").unwrap();
+    drain(&rx, &mut nvim_ui::ui::UiState::new(), &mut Vec::new(), 200);
+    let home = block_on(nvim.server_address()).expect("its server");
+    let pid = pid_of(&nvim);
+    let (back, rx2, message) = connect_from_ours(&nvim, &rx, &home, "connect").expect("it stays");
+    assert!(message.contains("unsaved changes ([No Name])"), "{message}");
+    assert!(message.contains(":connect!"), "{message}");
+
+    // Back to it, as the app goes back after a failed `:connect`.
+    back.take_over(&nvim);
+    drop(nvim);
+    let version = block_on(back.get_api_info()).unwrap().version;
+    block_on(back.ui_attach_shared(60, 15, &UiOptions::default(), version)).expect("attach");
+    drain(&rx2, &mut nvim_ui::ui::UiState::new(), &mut Vec::new(), 200);
+    assert_eq!(pid_of(&back), pid, "the same Neovim");
+    let line = block_on(back.exec_lua("return vim.api.nvim_get_current_line()", vec![])).unwrap();
+    assert_eq!(line.as_str(), Some("unsaved"));
+    let modified = block_on(back.exec_lua("return vim.bo.modified", vec![])).unwrap();
+    assert_eq!(modified, rmpv::Value::from(true));
+    let windows = block_on(back.exec_lua("return #vim.api.nvim_list_wins()", vec![])).unwrap();
+    assert_eq!(windows.as_u64(), Some(1));
+    // Still ours.
+    assert!(!back.is_shared());
+    drop(back);
+    assert!(ends(pid), "left running");
+}
+
+/// #350: the same from the Neovim `:restart` started, which the app also
+/// stops when it leaves.
+#[cfg(target_os = "linux")]
+#[test]
+fn plain_connect_keeps_a_restarted_neovim_with_unsaved_changes() {
+    let Some(server) = listen("own-unsaved", &[]) else {
+        return;
+    };
+    let home = server.1.to_str().unwrap().to_owned();
+    let (nvim, rx) = Neovim::connect(&home).expect("connect");
+    nvim.own_server().unwrap();
+    block_on(nvim.ui_attach(60, 15, &UiOptions::default())).expect("ui_attach");
+    nvim.send_input("iunsaved<Esc>").unwrap();
+    drain(&rx, &mut nvim_ui::ui::UiState::new(), &mut Vec::new(), 200);
+    let pid = pid_of(&nvim);
+    let (back, rx2, message) = connect_from_ours(&nvim, &rx, &home, "connect").expect("it stays");
+    assert!(message.contains("[No Name]"), "{message}");
+    back.take_over(&nvim);
+    drop(nvim);
+    let version = block_on(back.get_api_info()).unwrap().version;
+    block_on(back.ui_attach_shared(60, 15, &UiOptions::default(), version)).expect("attach");
+    drain(&rx2, &mut nvim_ui::ui::UiState::new(), &mut Vec::new(), 200);
+    assert_eq!(pid_of(&back), pid, "the same Neovim");
+    let line = block_on(back.exec_lua("return vim.api.nvim_get_current_line()", vec![])).unwrap();
+    assert_eq!(line.as_str(), Some("unsaved"));
+    drop(back);
+    assert!(ends(pid), "left running");
+}
+
+/// #350: `:connect!` stops the Neovim it leaves, unsaved changes or not, as
+/// Neovim's own `:connect!` does: the window doesn't stay.
+#[cfg(target_os = "linux")]
+#[test]
+fn connect_bang_leaves_a_neovim_with_unsaved_changes() {
+    let Some((nvim, rx)) = spawn() else { return };
+    block_on(nvim.ui_attach(60, 15, &UiOptions::default())).expect("ui_attach");
+    nvim.send_input("iunsaved<Esc>").unwrap();
+    drain(&rx, &mut nvim_ui::ui::UiState::new(), &mut Vec::new(), 200);
+    let home = block_on(nvim.server_address()).expect("its server");
+    let pid = pid_of(&nvim);
+    assert!(connect_from_ours(&nvim, &rx, &home, "connect!").is_none());
+    assert!(ends(pid), "`:connect!` stops it");
+}
+
+/// #350: with nothing unsaved (edits written), a plain `:connect` goes
+/// ahead as before, and the Neovim it leaves stops.
+#[cfg(target_os = "linux")]
+#[test]
+fn plain_connect_leaves_a_neovim_with_nothing_unsaved() {
+    let Some((nvim, rx)) = spawn() else { return };
+    block_on(nvim.ui_attach(60, 15, &UiOptions::default())).expect("ui_attach");
+    let dir = temp_dir().join(format!("nvim-gpui-saved-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("saved.txt");
+    nvim.send_input(&format!(
+        ":edit {}<CR>isaved<Esc>:write<CR>",
+        file.display()
+    ))
+    .unwrap();
+    drain(&rx, &mut nvim_ui::ui::UiState::new(), &mut Vec::new(), 300);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "saved\n");
+    let home = block_on(nvim.server_address()).expect("its server");
+    let pid = pid_of(&nvim);
+    assert!(connect_from_ours(&nvim, &rx, &home, "connect").is_none());
+    assert!(process_alive(pid), "plain `:connect` leaves it running");
+    // The app lets go of it, which stops it.
+    drop(nvim);
+    assert!(ends(pid), "left running");
+}
+
 /// #332: once the window detaches from a server, the config hook leaves it
 /// as it was: nothing more is sent to the closed channel (no "Invalid
 /// channel" errors in the UI still attached), vim.ui.select and
