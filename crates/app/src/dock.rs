@@ -1976,6 +1976,9 @@ impl DockView {
         cx: &mut Context<Self>,
     ) -> bool {
         match lhs {
+            // After Ctrl+O, as in Vim: back to Insert mode
+            // ([`Self::end_ctrl_o`]).
+            "<Esc>" | "<C-[>" if self.ctrl_o.is_some() => {}
             // Ctrl+[ is Esc, as in Vim.
             "<Esc>" | "<C-[>" => cx.emit(DockEvent::FocusEditor),
             "<C-w>" => self.pending = Pending::Wincmd,
