@@ -1697,6 +1697,62 @@ fn ctrl_bracket_closes_a_menu(cx: &mut TestAppContext) {
     assert_eq!(p.mode(), Some(PanelMode::Normal));
 }
 
+/// Ctrl+[ in a log with a selection lets go of it, as Esc does, and the
+/// panel keeps the keyboard (#284).
+#[gpui::test]
+fn ctrl_bracket_clears_a_log_selection(cx: &mut TestAppContext) {
+    let Some(mut p) = start(cx, "ctrl-bracket-log") else {
+        return;
+    };
+    p.lua(
+        r#"local gui = require('neovim_gpui')
+        local log = gui.log_model()
+        log:set('one\ntwo\nthree\n')
+        gui.widget({
+          id = 'test.log',
+          title = 'Output',
+          render = function()
+            return gui.col({ grow = true, gui.log({ model = log }) })
+          end,
+        })
+        gui.layout({ right = { 'search', 'test.log' } })"#,
+    );
+    p.focus_panel("test.log");
+    let dock = p.dock.clone();
+    let host = p.host.clone();
+    p.wait("the log", |p| {
+        p.cx.read(|cx| !dock.read(cx).state.borrow().logs_drawn.is_empty())
+    });
+    let (model, clears) = p.cx.read(|cx| {
+        let (id, log) = host.read(cx).models.logs.iter().next().unwrap();
+        (*id, log.clears)
+    });
+    let selected = |p: &mut Panels| {
+        p.cx.read(|cx| dock.read(cx).state.borrow().log_sel.contains_key(&model))
+    };
+    // The first two lines, as a drag over them leaves them.
+    dock.update(&mut p.cx, |d, _| {
+        d.state.borrow_mut().log_sel.insert(
+            model,
+            crate::elements::LogSelection {
+                anchor: (0, 0),
+                head: (1, 3),
+                dragging: false,
+                moved: true,
+                clears,
+            },
+        );
+    });
+    p.pump();
+    assert!(selected(&mut p), "the log has a selection");
+    p.keys("ctrl-[");
+    assert!(!selected(&mut p), "Ctrl+[ let go of the selection");
+    assert!(!p.in_editor(), "the panel keeps the keyboard");
+    assert_eq!(p.active(), "test.log");
+    p.keys("ctrl-[");
+    assert!(p.in_editor(), "then Ctrl+[ goes back to the editor");
+}
+
 /// Esc moves the cursor one left, as in Vim, so `cw` after it changes
 /// from the character it was after; Ctrl+O doesn't move it (#261).
 #[gpui::test]
