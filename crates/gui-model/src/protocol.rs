@@ -304,6 +304,9 @@ pub enum Element {
         hl: Option<String>,
         /// A toggle that's on.
         pressed: bool,
+        /// A toggle (`pressed` given, `true` or `false`), not a plain
+        /// button: a stop for the keyboard in a dock's Normal mode.
+        toggle: bool,
         /// A key (Neovim notation) that clicks it while the widget has
         /// focus, shown in its tooltip.
         key: Option<String>,
@@ -618,6 +621,7 @@ impl Element {
                 disabled: get_bool(v, "disabled"),
                 hl: get_str(v, "hl"),
                 pressed: get_bool(v, "pressed"),
+                toggle: matches!(get(v, "pressed"), Some(Value::Boolean(_))),
                 key: get_str(v, "key"),
                 show_key: get_bool(v, "show_key"),
             },
@@ -1352,6 +1356,32 @@ mod tests {
             }
         ));
         assert_eq!(col.children[2], Element::Unknown("fancy-new-thing".into()));
+    }
+
+    #[test]
+    fn a_button_given_pressed_is_a_toggle() {
+        let button = |pressed: Option<bool>| {
+            let mut props = vec![("t", "button".into())];
+            if let Some(p) = pressed {
+                props.push(("pressed", p.into()));
+            }
+            Element::decode(&map(props))
+        };
+        for (pressed, on, toggle) in [
+            (None, false, false),
+            (Some(false), false, true),
+            (Some(true), true, true),
+        ] {
+            let Element::Button {
+                pressed: p,
+                toggle: t,
+                ..
+            } = button(pressed)
+            else {
+                panic!("not a button");
+            };
+            assert_eq!((p, t), (on, toggle), "pressed = {pressed:?}");
+        }
     }
 
     #[test]

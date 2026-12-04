@@ -632,7 +632,8 @@ M.row = element("row")
 --- changes; defaults to the title).
 M.section = element("section")
 --- A clickable label or icon. Props: label, icon, on_click, tooltip, disabled,
---- hl, pressed (a toggle that's on), key (a key that clicks it while the
+--- hl, pressed (true or false makes it a toggle, on or off: a stop for
+--- j/k in the dock's Normal mode), key (a key that clicks it while the
 --- widget has focus; shown in the tooltip), show_key (also show the key
 --- after the label, for a key that works while typing in a prompt).
 M.button = element("button")

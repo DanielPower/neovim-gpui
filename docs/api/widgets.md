@@ -73,10 +73,28 @@ and updating several models in one function costs one message.
 A widget with the keyboard is in Normal mode or Insert mode, as a Neovim
 window is (`:help neovim-gpui-panel-modes`). In Insert mode a text field
 has the keyboard and keys type into it; in Normal mode the keyboard is on
-one of the widget's fields or on its rows, and keys are the widget's.
+one of the widget's stops, and keys are the widget's.
 Esc in a field goes to Normal mode on it; `i`, `a`, `I`, `A`, `cc`, `S` or
-Enter there go back to Insert mode; `j` and `k` move between the fields and
-lists, top to bottom; and Esc in Normal mode goes back to the editor.
+Enter there go back to Insert mode; `j` and `k` move between the stops, top
+to bottom; and Esc in Normal mode goes back to the editor.
+
+The stops, in the order of the tree:
+
+- text fields (`gui.input`);
+- toggles (a `gui.button` given `pressed`, `true` or `false`), checkboxes
+  and selects that aren't disabled. Enter or Space presses the toggle,
+  ticks the checkbox, picks the next choice of a segmented select, or
+  opens a dropdown's menu. The keyboard's toggle or select has the accent
+  edge, and its checkbox the selected row's look;
+- lists with rows (`j` and `k` go through the rows, and off the first or
+  last to the stop above or below);
+- each entry of a scrolling `gui.col` that has none of those in it, as the
+  Agent panel's messages are: drawn with the selected row's look and
+  scrolled into view. Ctrl+D/U and `gg`/`G` still scroll the column, and
+  Enter on an entry that's a `gui.section` opens or shuts it.
+
+Plain buttons, a section's actions, a tab bar's and a list's row actions
+aren't stops: they keep their `key`.
 
 The field with `autofocus` is the widget's main field: `/` types in it,
 and the keyboard starts on it the first time the widget gets it.
@@ -107,7 +125,7 @@ end
 
 ## Keys
 
-A widget's `keys` work while it has focus. Buttons, selects and row actions
+A widget's `keys` work while it has focus. Buttons, checkboxes, selects and row actions
 can also take a `key`, which shows in their tooltip. Prefer a button's `key`
 to a widget key that does the same, so the key is visible; give the rest a
 `desc`. To act on the selected row, a key can ask the list's model

@@ -6,7 +6,7 @@ use gpui::{AnyElement, App, Context, Entity, Window, div, prelude::*};
 use gui_model::model::Item;
 use gui_model::protocol::{Span, spans_text};
 
-use super::{DockView, ListInfo, select};
+use super::{DockView, ListInfo, Pending, select};
 use crate::textfield::{FieldEvent, TextField};
 
 /// A dock's find: the open field, if any, and what was last found.
@@ -110,7 +110,7 @@ impl DockView {
         let Some(list) = self.state.borrow().keyboard_list().cloned() else {
             return false;
         };
-        self.state.borrow_mut().pending_g = false;
+        self.pending = Pending::None;
         let host = self.host.read(cx);
         let origin = host.selection.get(&list.model).cloned();
         let (chrome, mono) = (host.chrome, host.mono.clone());
@@ -218,7 +218,7 @@ impl DockView {
         let Some(list) = self.state.borrow().keyboard_list().cloned() else {
             return false;
         };
-        self.state.borrow_mut().pending_g = false;
+        self.pending = Pending::None;
         self.repeat_find(&list, &text, forward, cx);
         true
     }
