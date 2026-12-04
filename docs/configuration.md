@@ -202,7 +202,10 @@ were, with any notification still waiting for an answer (a log, such
 as a task's output, shows only what comes next); `:qa`
 still quits it. If nothing answers at `{address}` (a typo, or a server
 that isn't up yet), the window stays with the Neovim it had and shows why
-as an error message. `:detach` closes the window.
+as an error message. `:detach` closes the window. Once the window has
+gone, the server is as it was before: `vim.g.neovim_gpui_running` is unset,
+and `vim.ui.select` and `vim.ui.input` are Neovim's own again, for a
+terminal UI still attached or the next one.
 
 A server you started yourself (`nvim --listen {address}`) ran your config
 before the app attached, while `vim.g.neovim_gpui_running` was still unset,

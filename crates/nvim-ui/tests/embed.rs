@@ -2022,6 +2022,122 @@ fn a_failed_connect_can_go_back_to_the_neovim_it_left() {
     assert!(!process_alive(pid), "left running");
 }
 
+/// #333: the same from a Neovim we own (the one `:restart` starts), which
+/// quits once no UI is attached: `:connect` detaches us, but it waits for us
+/// to come back, unsaved changes and all.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_failed_connect_can_go_back_to_a_restarted_neovim() {
+    let Some(server) = listen("own-connect", &[]) else {
+        return;
+    };
+    let home = server.1.to_str().unwrap().to_owned();
+    let (nvim, rx) = Neovim::connect(&home).expect("connect");
+    nvim.own_server().unwrap();
+    block_on(nvim.ui_attach(60, 15, &UiOptions::default())).expect("ui_attach");
+    nvim.send_input("iunsaved<Esc>").unwrap();
+    drain(&rx, &mut nvim_ui::ui::UiState::new(), &mut Vec::new(), 200);
+    let pid = pid_of(&nvim);
+    let dir = temp_dir().join(format!("nvim-gpui-own-connect-{}", std::process::id()));
+    let addr = dir.join("typo.sock");
+    let addr = addr.to_str().unwrap();
+    nvim.send_input(&format!(":connect {addr}<CR>")).unwrap();
+    redraw_until(&rx, |e| {
+        e.iter().any(|e| matches!(e, RedrawEvent::Connect { .. }))
+    });
+    assert!(Neovim::connect(addr).is_err(), "nothing listens there");
+    // Time for a quit scheduled on UILeave to have run.
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(process_alive(pid), "the Neovim we left quit");
+
+    let (back, rx2) = Neovim::connect(&home).expect("connect to the one we left");
+    back.take_over(&nvim);
+    drop(nvim);
+    let version = block_on(back.get_api_info()).unwrap().version;
+    block_on(back.ui_attach_shared(60, 15, &UiOptions::default(), version)).expect("attach");
+    drain(&rx2, &mut nvim_ui::ui::UiState::new(), &mut Vec::new(), 200);
+    let line = block_on(back.exec_lua("return vim.api.nvim_get_current_line()", vec![])).unwrap();
+    assert_eq!(line.as_str(), Some("unsaved"));
+    let modified = block_on(back.exec_lua("return vim.bo.modified", vec![])).unwrap();
+    assert_eq!(modified, rmpv::Value::from(true));
+    // Still ours: letting go of it stops it.
+    drop(back);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while process_alive(pid) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!process_alive(pid), "left running");
+}
+
+/// #332: once the window detaches from a server, the config hook leaves it
+/// as it was: nothing more is sent to the closed channel (no "Invalid
+/// channel" errors in the UI still attached), vim.ui.select and
+/// vim.ui.input are Neovim's own again, and g:neovim_gpui_running is unset.
+/// A window that attaches later sets it all up again.
+#[cfg(unix)]
+#[test]
+fn detaching_leaves_the_server_as_it_was() {
+    let Some(server) = listen("detach", &[]) else {
+        return;
+    };
+    let addr = server.1.to_str().unwrap();
+    // Standing in for the terminal UI that stays.
+    let (other, _other_rx) = Neovim::connect(addr).expect("connect");
+    let ui_fns = "return tostring(vim.ui.select) .. ' ' .. tostring(vim.ui.input)";
+    let builtin = lua(&other, ui_fns);
+    let attach = || {
+        let (nvim, rx) = Neovim::connect(addr).expect("connect");
+        let info = block_on(nvim.get_api_info()).unwrap();
+        block_on(nvim.install_config_hook(info.channel_id)).unwrap();
+        block_on(nvim.ui_attach_shared(60, 16, &UiOptions::default(), info.version)).unwrap();
+        assert_eq!(count_notes(&rx, &[nvim_ui::CONFIG_NOTIFICATION], 300), [1]);
+        (nvim, rx)
+    };
+    let running = || lua(&other, "return vim.g.neovim_gpui_running");
+
+    let (first, rx) = attach();
+    let first_chan = block_on(first.get_api_info()).unwrap().channel_id;
+    assert_eq!(running(), rmpv::Value::from(1));
+    assert_ne!(lua(&other, ui_fns), builtin, "the GUI's quick pick");
+    first.ui_detach().unwrap();
+    drop((first, rx));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while lua(&other, "return #vim.api.nvim_list_uis()") != rmpv::Value::from(0) {
+        assert!(Instant::now() < deadline, "the window never detached");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    // What sent to the window: a cursor move, a buffer switch, a panel. Its
+    // channel may still be open here (our client holds the socket), so
+    // count what is sent to it rather than wait for "Invalid channel".
+    lua(
+        &other,
+        &format!(
+            r#"_G.sent = {{}}
+            local rpcnotify = vim.rpcnotify
+            vim.rpcnotify = function(chan, method, ...)
+              if chan == {first_chan} then table.insert(_G.sent, method) end
+              return rpcnotify(chan, method, ...)
+            end
+            vim.cmd('enew')
+            vim.api.nvim_exec_autocmds('CursorMoved', {{}})
+            require('neovim_gpui').widget({{ id = 'panel', title = 'Panel' }}):set({{ t = 'text', text = 'hi' }})"#
+        ),
+    );
+    std::thread::sleep(Duration::from_millis(200));
+    let sent = lua(&other, "return vim.inspect(_G.sent)");
+    assert_eq!(sent.as_str(), Some("{}"), "sent to the window that left");
+    assert_eq!(lua(&other, ui_fns), builtin, "Neovim's own vim.ui.select");
+    assert_eq!(running(), rmpv::Value::Nil);
+
+    // The next window sets it all up again, and hears of a new buffer.
+    let (next, rx) = attach();
+    assert_eq!(running(), rmpv::Value::from(1));
+    assert_ne!(lua(&other, ui_fns), builtin, "the GUI's quick pick again");
+    lua(&next, "vim.cmd('enew')");
+    assert_eq!(count_notes(&rx, &[nvim_ui::STATE_NOTIFICATION], 300), [1]);
+}
+
 /// Wait up to `ms` for notifications, returning how many of each `methods`
 /// arrived (in that order).
 fn count_notes(

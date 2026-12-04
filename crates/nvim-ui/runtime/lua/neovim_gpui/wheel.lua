@@ -89,4 +89,9 @@ function M.setup(channel, notification, group)
   M.refresh()
 end
 
+-- Stop telling the GUI: its window has gone.
+function M.stop()
+  chan = nil
+end
+
 return M
