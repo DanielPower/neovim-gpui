@@ -85,6 +85,14 @@ eq(got, {
   { "main.rs", 6, 0, S.WARN, "short format" },
 }, "parsed problems, sorted")
 
+-- A charset select before the colours (tput sgr0 prints "\27(B\27[m") is
+-- stripped too, so the line still parses.
+local pe = parse.new(pdir)
+pe:feed("\27(B\27[ma.c:1:2: error: x")
+eq(vim.tbl_map(function(d)
+  return { d.path, d.lnum, d.col, d.message }
+end, pe:list()), { { vim.fs.normalize(pdir .. "/a.c"), 0, 1, "x" } }, "an escape before the path")
+
 -- The same output, its two streams interleaved every way: the same list.
 -- gcc's notes stay after their problem, wherever it sorts to, and two
 -- problems at one place keep the order their stream printed them in.

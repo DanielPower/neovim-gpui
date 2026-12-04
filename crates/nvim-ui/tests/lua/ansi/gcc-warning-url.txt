@@ -1,0 +1,4 @@
+[01m[Kb.c:[m[K In function ‘[01m[Kmain[m[K’:
+[01m[Kb.c:1:21:[m[K [01;35m[Kwarning: [m[Kunused variable ‘[01m[Kx[m[K’ [[01;35m[K]8;;https://gcc.gnu.org/onlinedocs/gcc-14.2.0/gcc/Warning-Options.html#index-Wno-unused-variable-Wunused-variable]8;;[m[K]
+    1 | int main(void){ int [01;35m[Kx[m[K; return 0; }
+      |                     [01;35m[K^[m[K
