@@ -149,7 +149,7 @@ The clipboard uses Neovim's own providers (`pbcopy` on macOS, `wl-copy` or
 | Command | |
 | --- | --- |
 | `:Gpui toggle\|open\|close left\|right\|bottom` | show or hide a dock (one with panels in it) |
-| `:Gpui focus {widget}` | show a panel and give it the keyboard |
+| `:Gpui focus {panel}` | show a panel and give it the keyboard |
 | `:Gpui focus left\|right\|bottom` | open a dock and give its panel the keyboard |
 | `:Gpui layout [{module}]` | open the layout module in use, or switch to another |
 | `:Gpui window` | open another window, with its own Neovim, in the same folder |

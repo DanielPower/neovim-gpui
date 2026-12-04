@@ -188,6 +188,13 @@ table.sort(panels)
 local bundled = vim.deepcopy(options.BUNDLED_WIDGETS)
 table.sort(bundled)
 eq(bundled, panels, "BUNDLED_WIDGETS is the README's panels")
+-- :Gpui focus names the module to set up for each of them.
+for _, id in ipairs(options.BUNDLED_WIDGETS) do
+  local module = options.bundled_module(id)
+  eq(vim.fn.isdirectory(root .. "/lua/gpui/" .. module), 1, id .. " is made by lua/gpui/" .. module)
+end
+eq(options.bundled_module("file-tree"), "file_tree")
+eq(options.bundled_module("debug.console"), "debug")
 -- The options table in docs/configuration.md.
 local documented = {}
 local in_options = false

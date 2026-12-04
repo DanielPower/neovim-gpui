@@ -97,7 +97,7 @@ require("neovim_gpui.pum")._setup(function(win)
   if scale then vim.rpcnotify(chan, hover_method, win, scale) end
 end)
 local sides = { left = true, right = true, bottom = true }
-local usage = "usage: :Gpui toggle|open|close left|right|bottom, :Gpui focus {widget}|left|right|bottom, "
+local usage = "usage: :Gpui toggle|open|close left|right|bottom, :Gpui focus {panel}|left|right|bottom, "
   .. ":Gpui layout [{module}], :Gpui window, :Gpui folder [{dir}], :Gpui recent"
 vim.api.nvim_create_user_command("Gpui", function(opts)
   local sub, a = opts.fargs[1], opts.fargs[2]
@@ -114,7 +114,15 @@ vim.api.nvim_create_user_command("Gpui", function(opts)
   elseif sub == "focus" and a then
     local w = gui.get_widget(a)
     if not w then
-      say("neovim-gpui", "no widget " .. a, vim.log.levels.ERROR)
+      local options = require("neovim_gpui.options")
+      if vim.tbl_contains(options.BUNDLED_WIDGETS, a) then
+        say("neovim-gpui", ('the "%s" panel isn\'t set up. Call require("gpui.%s").setup() and add it to your '
+          .. "layout (:help neovim-gpui-bundled)"):format(a, options.bundled_module(a)), vim.log.levels.WARN)
+      else
+        local near = options.closest(a, vim.list_extend(gui.widget_ids(), options.BUNDLED_WIDGETS))
+        say("neovim-gpui", ('no panel "%s".'):format(a) .. (near and (' Did you mean "%s"?'):format(near) or ""),
+          vim.log.levels.ERROR)
+      end
     else
       w:focus()
     end
