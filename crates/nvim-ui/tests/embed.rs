@@ -1869,3 +1869,52 @@ fn wheel_mappings_are_reported_and_run() {
     nvim.send_input("<Esc>").unwrap();
     wait_wheel_maps(&rx, &mut ui, "Normal mode", |m| m.contains("up", "C"));
 }
+
+/// What the editor's message line shows when the layout has no item for
+/// it (#222) is what Neovim sends: it leaves out the mode under
+/// 'noshowmode' (but still says "recording", as on its own message line),
+/// pending keys under 'noshowcmd' and the search count with 'shortmess' S.
+#[test]
+fn the_message_line_follows_showmode_showcmd_and_shortmess() {
+    let Some((nvim, rx)) = spawn() else { return };
+    block_on(nvim.ui_attach(60, 15, &UiOptions::default())).expect("ui_attach");
+    let mut ui = nvim_ui::ui::UiState::new();
+    let mut pending = Vec::new();
+    drain(&rx, &mut ui, &mut pending, 300);
+    lua(
+        &nvim,
+        "vim.api.nvim_buf_set_lines(0, 0, -1, false, {'ab', 'ab', 'ab'})",
+    );
+    let text = |t: &nvim_ui::redraw::StyledText| nvim_ui::redraw::styled_plain(t);
+    let mut step = |keys: &str, ui: &mut nvim_ui::ui::UiState| {
+        nvim.send_input(keys).unwrap();
+        drain(&rx, ui, &mut pending, 300);
+    };
+
+    step("qq", &mut ui);
+    assert!(
+        text(&ui.showmode).contains("recording @q"),
+        "{:?}",
+        ui.showmode
+    );
+    step("i", &mut ui);
+    assert!(text(&ui.showmode).contains("INSERT"), "{:?}", ui.showmode);
+    step("<Esc>q2", &mut ui);
+    assert_eq!(text(&ui.showcmd).trim(), "2");
+    step("<Esc>/ab<CR>", &mut ui);
+    assert!(ui.search_count().is_some(), "search count sent");
+
+    step(":set noshowmode noshowcmd shortmess+=S<CR>qq", &mut ui);
+    assert!(
+        text(&ui.showmode).contains("recording @q"),
+        "{:?}",
+        ui.showmode
+    );
+    step("i", &mut ui);
+    assert!(!text(&ui.showmode).contains("INSERT"), "{:?}", ui.showmode);
+    step("<Esc>q2", &mut ui);
+    assert_eq!(text(&ui.showcmd).trim(), "", "{:?}", ui.showcmd);
+    ui.messages.clear();
+    step("<Esc>n", &mut ui);
+    assert!(ui.search_count().is_none(), "{:?}", ui.messages);
+}

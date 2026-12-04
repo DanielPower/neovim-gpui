@@ -669,6 +669,16 @@ impl Builder<'_> {
         top: Pixels,
         height: Pixels,
     ) -> Pixels {
+        let (line, width) = self.mono_line(text, fg);
+        let y = top + (height - self.m.cell_height) / 2.;
+        self.frame
+            .items
+            .push(Item::Text(point(x, y), Box::new(line)));
+        width
+    }
+
+    /// Shape `text` in the editor's font. Returns the line and its width.
+    fn mono_line(&self, text: &str, fg: Hsla) -> (gpui::ShapedLine, Pixels) {
         let run = TextRun {
             len: text.len(),
             font: self.m.font.clone(),
@@ -684,11 +694,7 @@ impl Builder<'_> {
             None,
         );
         let width = line.width;
-        let y = top + (height - self.m.cell_height) / 2.;
-        self.frame
-            .items
-            .push(Item::Text(point(x, y), Box::new(line)));
-        width
+        (line, width)
     }
 
     /// A raised panel: palettes, menus, toasts.
@@ -1505,7 +1511,7 @@ impl Builder<'_> {
         let max_w = (self.area_right() * 0.6).clamp(px(240.), px(720.));
         let max_cols =
             ((max_w / self.m.cell_width).floor() as usize).min(self.cols.saturating_sub(8).max(10));
-        let mut y = self.area_bottom() - MARGIN - self.messages_inset;
+        let mut y = self.area_bottom() - MARGIN - self.messages_inset - self.message_line_room;
         let in_cmdline = ui.active_cmdline().is_some();
 
         let shown: Vec<_> = ui
@@ -1614,6 +1620,135 @@ impl Builder<'_> {
             }
             self.frame.message_hits.push((bounds, Some(message.serial)));
             y -= px(8.);
+        }
+    }
+
+    /// The mode, pending keys and search count that the layout has no
+    /// status item for, where Neovim's message line would show them. With
+    /// 'cmdheight' 1 or more that's Neovim's empty message row, flat on the
+    /// editor's background. With 'cmdheight' 0 it's a raised strip at the
+    /// bottom left, just above the bottom statusline (never over it), over
+    /// the windows rather than taking a row from them; when it would hide
+    /// the cursor it moves to the bottom right, and the toasts stack above
+    /// it ([`Builder::messages`]). The mode is a pill in its colour, as in
+    /// the status bar, and recording gets its red dot. Clicks go through to
+    /// the text under it.
+    pub(super) fn message_line(&mut self) {
+        let line = &self.message_line;
+        if line.is_empty() {
+            return;
+        }
+        let (mode, kind, rest) = (line.mode.clone(), line.kind, line.rest.clone());
+        let (showcmd, search) = (line.showcmd.clone(), line.search.clone());
+        let c = self.chrome;
+        let ch = self.m.cell_height;
+        let (small, text) = (self.uim.small, self.uim.text);
+        let gap = px(10.);
+        let pill_h = px(18.);
+        let pill_pad = px(7.);
+        let dot = px(7.);
+        let recording = rest.starts_with("recording");
+        // Shape first, for the strip's width.
+        let mode = (!mode.is_empty()).then(|| {
+            let bg = kind.map_or(c.accent, |k| crate::status::mode_color(k, &c));
+            let fg = crate::theme::on_color(bg, c);
+            let (shaped, w) = self.ui_line(&mode, fg, small, FontWeight::SEMIBOLD);
+            (shaped, w + pill_pad * 2., bg)
+        });
+        let rest = (!rest.is_empty()).then(|| {
+            let (shaped, w) = self.ui_line(&rest, c.panel_fg, text, FontWeight::NORMAL);
+            let lead = if recording { dot + px(5.) } else { px(0.) };
+            (shaped, lead + w)
+        });
+        let showcmd = (!showcmd.is_empty()).then(|| self.mono_line(&showcmd, c.panel_fg));
+        let search = (!search.is_empty()).then(|| self.mono_line(&search, c.muted));
+        let widths: Vec<Pixels> = [
+            mode.as_ref().map(|m| m.1),
+            rest.as_ref().map(|r| r.1),
+            showcmd.as_ref().map(|s| s.1),
+            search.as_ref().map(|s| s.1),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        let content = widths.iter().fold(px(0.), |a, w| a + *w) + gap * (widths.len() - 1) as f32;
+        let (below, message_rows) = self.ui.bottom_rows();
+        let (top, mut tx) = if message_rows > 0 {
+            // 'cmdheight' leaves Neovim's message area empty: the strip's
+            // text goes in its last row, on the editor's background as
+            // Neovim would draw it, a column in. It covers nothing there,
+            // the cursor included.
+            let top = self.area_bottom() - ch;
+            if top < self.offset.y || content + self.m.cell_width > self.area_right() {
+                return;
+            }
+            (top, self.m.cell_width)
+        } else {
+            let height = ch + PAD_Y;
+            let width = content + PAD_X * 2.;
+            // Just above the statusline when there's one under the windows
+            // (it's Neovim's, or a plugin's with its own mode), else off the
+            // bottom edge like the toasts.
+            let bottom = if below > 0 {
+                self.area_bottom() - ch * below as f32 - px(4.)
+            } else {
+                self.area_bottom() - MARGIN
+            };
+            let mut x = MARGIN;
+            let mut y = bottom - height;
+            let covers_cursor = |x: Pixels, y: Pixels| {
+                self.cursor_box().is_some_and(|(gb, at)| {
+                    Bounds::new(point(x, y), size(width, height))
+                        .intersects(&Bounds::new(at, size(gb.cell_width, gb.cell_height)))
+                })
+            };
+            if covers_cursor(x, y) {
+                // Above the plugins' notifications, like the toasts.
+                let ry = y.min(self.area_bottom() - MARGIN - self.messages_inset - height);
+                let rx = self.area_right() - MARGIN - width;
+                if !covers_cursor(rx, ry) {
+                    (x, y) = (rx, ry);
+                    self.message_line_room =
+                        self.area_bottom() - MARGIN - self.messages_inset - y + px(8.);
+                }
+            }
+            if y < self.offset.y || x < px(0.) || x + width > self.area_right() {
+                self.message_line_room = px(0.);
+                return;
+            }
+            self.raised(
+                Bounds::new(point(x, y), size(width, height)),
+                RADIUS_POPOVER,
+            );
+            (y + PAD_Y / 2., x + PAD_X)
+        };
+        let pill_h = pill_h.min(ch);
+        let baseline = top + (ch - self.m.cell_height) / 2.;
+        if let Some((shaped, w, bg)) = mode {
+            let pill = Bounds::new(point(tx, top + (ch - pill_h) / 2.), size(w, pill_h));
+            self.frame.items.push(Item::Rounded(pill, RADIUS_SM, bg));
+            self.frame
+                .items
+                .push(Item::Text(point(tx + pill_pad, baseline), Box::new(shaped)));
+            tx += w + gap;
+        }
+        if let Some((shaped, w)) = rest {
+            let mut rx = tx;
+            if recording {
+                let d = Bounds::new(point(rx, top + (ch - dot) / 2.), size(dot, dot));
+                self.frame.items.push(Item::Rounded(d, dot / 2., c.error));
+                rx += dot + px(5.);
+            }
+            self.frame
+                .items
+                .push(Item::Text(point(rx, baseline), Box::new(shaped)));
+            tx += w + gap;
+        }
+        for (shaped, w) in [showcmd, search].into_iter().flatten() {
+            self.frame
+                .items
+                .push(Item::Text(point(tx, baseline), Box::new(shaped)));
+            tx += w + gap;
         }
     }
 

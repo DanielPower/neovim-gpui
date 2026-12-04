@@ -6,7 +6,8 @@ use nvim_ui::redraw::{StyledChunk, styled_plain};
 use nvim_ui::ui::UiState;
 
 /// The built-in items' ids. Like any plugin's item, they show only where
-/// the user's layout puts them.
+/// the user's layout puts them, except that the mode, pending keys and
+/// search count fall back to the bottom of the editor ([`Unlisted`]).
 pub const BUILTIN: [&str; 7] = [
     "mode", // Neovim's tab pages, when there's more than one (see `Workspace`).
     "tabpages",
@@ -68,6 +69,17 @@ pub enum ModeKind {
     Command,
 }
 
+/// The mode pill's colour.
+pub fn mode_color(kind: ModeKind, chrome: &crate::theme::Chrome) -> gpui::Hsla {
+    match kind {
+        ModeKind::Insert => chrome.ok,
+        ModeKind::Visual => chrome.warn,
+        ModeKind::Replace => chrome.error,
+        ModeKind::Command => chrome.info,
+        ModeKind::Normal => chrome.accent,
+    }
+}
+
 pub fn mode_kind(ui: &UiState) -> ModeKind {
     let m = ui.mode.as_str();
     if m.starts_with("cmdline") {
@@ -92,17 +104,7 @@ pub fn mode_label(ui: &UiState) -> (String, String) {
     if ui.ext_messages_disabled {
         return (String::new(), String::new());
     }
-    let text = styled_plain(&ui.showmode);
-    let text = text.lines().next().unwrap_or("");
-    let (mut label, mut rest) = (String::new(), text.trim().to_string());
-    if let Some(start) = text.find("--")
-        && let Some(len) = text[start + 2..].find("--")
-    {
-        label = text[start + 2..start + 2 + len].trim().to_string();
-        rest = format!("{}{}", &text[..start], &text[start + 4 + len..])
-            .trim()
-            .to_string();
-    }
+    let (mut label, rest) = split_showmode(ui);
     // Neovim waits for a key ("Press any key to continue"): say so rather
     // than NORMAL, as its own mode() does ("r").
     let waiting = ui
@@ -125,6 +127,98 @@ pub fn mode_label(ui: &UiState) -> (String, String) {
         .to_string();
     }
     (label, rest)
+}
+
+/// 'showmode' split into the mode (`VISUAL LINE`, from "-- VISUAL LINE --")
+/// and the rest (`recording @q`), each empty when Neovim doesn't say it.
+fn split_showmode(ui: &UiState) -> (String, String) {
+    let text = styled_plain(&ui.showmode);
+    let text = text.lines().next().unwrap_or("");
+    if let Some(start) = text.find("--")
+        && let Some(len) = text[start + 2..].find("--")
+    {
+        let label = text[start + 2..start + 2 + len].trim().to_string();
+        let rest = format!("{}{}", &text[..start], &text[start + 4 + len..]);
+        return (label, rest.trim().to_string());
+    }
+    (String::new(), text.trim().to_string())
+}
+
+/// Which of Neovim's message line pieces the layout has no item for. Those
+/// show at the bottom of the editor instead ([`message_line`]), where
+/// Neovim's own message line would have them, so a window with no layout
+/// (or no status bar) still says "recording @q" (#222). A piece the layout
+/// lists shows only in its item.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Unlisted {
+    /// `mode`: 'showmode' and "recording @q".
+    pub mode: bool,
+    /// `showcmd`: pending keys.
+    pub showcmd: bool,
+    /// `search`: the search count.
+    pub search: bool,
+}
+
+impl Unlisted {
+    /// The pieces whose item `listed` says isn't in the layout (in either
+    /// bar).
+    pub fn of(listed: impl Fn(&str) -> bool) -> Self {
+        Unlisted {
+            mode: !listed("mode"),
+            showcmd: !listed("showcmd"),
+            search: !listed("search"),
+        }
+    }
+}
+
+/// What the editor shows at its bottom for the pieces the layout has no
+/// item for: Neovim's own words, so nothing a plain Neovim wouldn't show.
+/// Neovim leaves out what 'showmode', 'showcmd' and 'shortmess' S turn
+/// off; 'noshowmode' still says "recording @q", as its message line does.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MessageLine {
+    /// The mode, as the pill says it (`INSERT`), empty in Normal mode.
+    pub mode: String,
+    pub kind: Option<ModeKind>,
+    /// What else 'showmode' says (`recording @q`).
+    pub rest: String,
+    /// Pending keys.
+    pub showcmd: String,
+    /// The search count, `[3/12]`.
+    pub search: String,
+}
+
+impl MessageLine {
+    pub fn is_empty(&self) -> bool {
+        self.mode.is_empty()
+            && self.rest.is_empty()
+            && self.showcmd.is_empty()
+            && self.search.is_empty()
+    }
+}
+
+/// The message line for the pieces in `unlisted`; empty with `ext_messages`
+/// off, when Neovim draws them itself.
+pub fn message_line(ui: &UiState, unlisted: Unlisted) -> MessageLine {
+    let mut line = MessageLine::default();
+    if ui.ext_messages_disabled {
+        return line;
+    }
+    if unlisted.mode {
+        (line.mode, line.rest) = split_showmode(ui);
+        if !line.mode.is_empty() {
+            line.kind = Some(mode_kind(ui));
+        }
+    }
+    let plain = |id| styled_plain(&builtin(ui, id));
+    if unlisted.showcmd {
+        line.showcmd = plain("showcmd");
+    }
+    if unlisted.search {
+        // Neovim pads the count out to the right of the pattern.
+        line.search = styled_plain(&squeeze(builtin(ui, "search")));
+    }
+    line
 }
 
 /// The mode pill's label, its rest and its kind: a panel's own mode
@@ -234,6 +328,58 @@ mod tests {
             },
         );
         assert_eq!(mode_label(&ui), ("PROMPT".into(), "".into()));
+    }
+
+    #[test]
+    fn unlisted_pieces_go_to_the_message_line() {
+        let mut ui = ui_with("insert", "-- INSERT --recording @q");
+        ui.showcmd = vec![chunk("2d        ")];
+        ui.messages.push(nvim_ui::ui::Message {
+            kind: "search_count".into(),
+            content: nvim_ui::ui::MessageText::from_iter([chunk("/include      [2/89]")]),
+            id: None,
+            serial: 1,
+            count: 1,
+            typed: false,
+        });
+        fn line(ui: &UiState, listed: &[&str]) -> MessageLine {
+            message_line(ui, Unlisted::of(|id| listed.contains(&id)))
+        }
+
+        // No layout, or no status bar: all of it, as Neovim says it.
+        let all = line(&ui, &[]);
+        assert_eq!(
+            all,
+            MessageLine {
+                mode: "INSERT".into(),
+                kind: Some(ModeKind::Insert),
+                rest: "recording @q".into(),
+                showcmd: "2d".into(),
+                search: "/include  [2/89]".into(),
+            }
+        );
+        // A listed item has it, and the message line doesn't.
+        let some = line(&ui, &["mode", "search", "ruler"]);
+        assert_eq!((some.mode.as_str(), some.rest.as_str()), ("", ""));
+        assert_eq!((some.showcmd.as_str(), some.search.as_str()), ("2d", ""));
+        assert!(line(&ui, &["mode", "showcmd", "search"]).is_empty());
+
+        // Normal mode with nothing pending says nothing ('noshowmode' too),
+        // but recording still shows.
+        let mut quiet = ui_with("normal", "");
+        assert!(message_line(&quiet, Unlisted::of(|_| false)).is_empty());
+        quiet.showmode = vec![chunk("recording @q")];
+        let rec = message_line(&quiet, Unlisted::of(|_| false));
+        assert_eq!((rec.mode.as_str(), rec.rest.as_str()), ("", "recording @q"));
+        assert_eq!(rec.kind, None);
+
+        // Pending keys mean nothing while the command line is open.
+        ui.cmdlines.insert(1, Default::default());
+        assert_eq!(line(&ui, &[]).showcmd, "");
+
+        // With `ext_messages` off Neovim draws them itself.
+        ui.ext_messages_disabled = true;
+        assert!(line(&ui, &[]).is_empty());
     }
 
     #[test]

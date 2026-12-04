@@ -78,6 +78,19 @@ panel when there's an error) gets a one-time notice telling you to add it.
 | `tabpages` | Neovim's tab pages, when there are two or more |
 | `docks` | buttons that show and hide the docks that have panels |
 
+`mode`, `showcmd` and `search` are what Neovim prints on its message line.
+When your layout leaves one of them out (with no layout, all three), it
+shows where Neovim would show it, at the bottom left in Neovim's own words
+("-- INSERT --" as a pill, "recording @q", `2d`, `/include  [2/89]`). With
+'cmdheight' 1 or more it's in Neovim's message row, which is otherwise
+empty. With 'cmdheight' 0 (the default in the app) there's no such row, so
+it's a small strip floating just above the bottom statusline, never over
+it, and it moves to the bottom right while the cursor is under it. Nothing shows there in Normal mode with no
+keys pending. Neovim's options still decide what's said: `noshowmode`
+hides the mode (but not "recording @q", as in a terminal), `noshowcmd`
+the pending keys, and `shortmess+=S` the search count. List the item to
+have it in a bar instead; then it shows only there.
+
 The bundled plugins' panels and items are named after the plugin
 (`problems`, `tests`); see [plugins/README.md](../plugins/README.md).
 
