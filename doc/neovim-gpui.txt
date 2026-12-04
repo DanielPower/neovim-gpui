@@ -358,6 +358,17 @@ the menu opened.
   q                      The same.
   Any other key          Close the menu, and do what the key does there.
 
+In the Messages panel                             *neovim-gpui-messages-keys*
+
+|g<| and |:messages| open a panel at the end of the output. When it doesn't
+all fit, a note at its top says how many earlier lines are above, and
+these scroll it; when it all fits, every key closes it.
+
+  j, k                   Scroll a line down or up.
+  CTRL-D, CTRL-U         Scroll half a page down or up.
+  The wheel              Scroll it, wherever the pointer is.
+  Any other key          Close the panel, and do what the key does there.
+
 ==============================================================================
 6. Buffer tabs                                             *neovim-gpui-tabs*
 

@@ -11,6 +11,8 @@ use std::time::Duration;
 use gpui::{Bounds, Context, Pixels, Point, px};
 use nvim_ui::ui::{Message, UiState};
 
+use crate::renderer::HistoryRange;
+
 /// How long a one-line message stays up.
 const DELAY: Duration = Duration::from_millis(4000);
 /// How long a one-line error stays up.
@@ -174,6 +176,25 @@ impl Messages {
     /// which sets it as it lays them out.
     pub fn inset(&self) -> Rc<Cell<Pixels>> {
         self.inset.clone()
+    }
+}
+
+/// How many rows a key scrolls the `:messages` panel (down is positive),
+/// as it was last drawn: `j`/`k` a row, Ctrl+D/Ctrl+U half a page. Only a
+/// panel cut short scrolls; in one that fits, and for any other key, it
+/// isn't a scroll: the key goes to Neovim and closes the panel.
+pub fn history_scroll_key(k: &gpui::Keystroke, range: HistoryRange) -> Option<isize> {
+    let m = &k.modifiers;
+    if range.max_scroll == 0 || m.alt || m.platform || m.function || m.shift {
+        return None;
+    }
+    let half = (range.page / 2).max(1) as isize;
+    match (k.key.as_str(), m.control) {
+        ("j", false) => Some(1),
+        ("k", false) => Some(-1),
+        ("d", true) => Some(half),
+        ("u", true) => Some(-half),
+        _ => None,
     }
 }
 
@@ -398,5 +419,49 @@ mod tests {
         // The new Neovim's serials start over, and its prompt has the same
         // newest serial as the one answered before.
         assert!(messages.answer_error_prompt(&ui));
+    }
+
+    #[test]
+    fn history_panel_scroll_keys() {
+        let key = |k: &str, control, shift| gpui::Keystroke {
+            modifiers: gpui::Modifiers {
+                control,
+                shift,
+                ..Default::default()
+            },
+            key: k.into(),
+            key_char: None,
+        };
+        let cut = HistoryRange {
+            max_scroll: 46,
+            page: 20,
+        };
+        assert_eq!(history_scroll_key(&key("j", false, false), cut), Some(1));
+        assert_eq!(history_scroll_key(&key("k", false, false), cut), Some(-1));
+        assert_eq!(history_scroll_key(&key("d", true, false), cut), Some(10));
+        assert_eq!(history_scroll_key(&key("u", true, false), cut), Some(-10));
+        let one = HistoryRange {
+            max_scroll: 46,
+            page: 1,
+        };
+        assert_eq!(history_scroll_key(&key("d", true, false), one), Some(1));
+        // Anything else closes it: `J`, Ctrl+J, plain `d`, Escape.
+        assert_eq!(history_scroll_key(&key("j", false, true), cut), None);
+        assert_eq!(history_scroll_key(&key("j", true, false), cut), None);
+        assert_eq!(history_scroll_key(&key("d", false, false), cut), None);
+        assert_eq!(history_scroll_key(&key("escape", false, false), cut), None);
+        // A panel that fits doesn't scroll: `j` closes it and moves the
+        // cursor, as before. So does one not drawn yet.
+        let fits = HistoryRange {
+            max_scroll: 0,
+            page: 5,
+        };
+        for (k, control) in [("j", false), ("k", false), ("d", true), ("u", true)] {
+            assert_eq!(history_scroll_key(&key(k, control, false), fits), None);
+        }
+        assert_eq!(
+            history_scroll_key(&key("j", false, false), HistoryRange::default()),
+            None
+        );
     }
 }

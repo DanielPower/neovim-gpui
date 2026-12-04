@@ -34,7 +34,9 @@ mod chrome;
 mod floats;
 mod hover;
 mod strips;
-pub use chrome::{MessageRows, corner_bottom, notices_bottom, tab_names, tabline_height};
+pub use chrome::{
+    HistoryRange, MessageRows, corner_bottom, notices_bottom, tab_names, tabline_height,
+};
 pub use hover::{Fonts, GridBox, box_at, grid_boxes, hover_metrics};
 pub use strips::Strips;
 

@@ -2887,3 +2887,41 @@ fn reattaching_to_a_server_brings_its_panels_back() {
     let (_next, rx) = attach();
     assert_eq!(heard(&rx), (true, true), "the next window");
 }
+
+/// Neovim 0.12 gives every message an id (#339): a repeated error is still
+/// one toast with a count, a command's output lines still one toast, and a
+/// plugin's `nvim_echo` with the id of a shown message replaces it.
+#[test]
+fn messages_with_neovim_ids_still_merge() {
+    let Some((nvim, rx)) = spawn() else { return };
+    block_on(nvim.ui_attach(80, 24, &UiOptions::default())).expect("ui_attach");
+    let mut ui = nvim_ui::ui::UiState::new();
+    let mut pending = Vec::new();
+    drain(&rx, &mut ui, &mut pending, 300);
+    let mut step = |keys: &str, ui: &mut nvim_ui::ui::UiState| {
+        nvim.send_input(keys).unwrap();
+        drain(&rx, ui, &mut pending, 300);
+    };
+    step("/nomatch<CR>", &mut ui);
+    step("n", &mut ui);
+    step("n", &mut ui);
+    let errors: Vec<_> = ui.messages.iter().filter(|m| m.kind == "emsg").collect();
+    assert_eq!(errors.len(), 1, "{:?}", ui.messages);
+    assert!(errors[0].id.is_some(), "Neovim sent no id");
+    assert_eq!(errors[0].count, 3);
+
+    ui.messages.clear();
+    step(":lua for i=1,30 do print(i) end<CR>", &mut ui);
+    assert_eq!(ui.messages.len(), 1, "{:?}", ui.messages);
+    assert_eq!(ui.messages[0].content.lines(), 30);
+
+    step("<Esc>", &mut ui);
+    ui.messages.clear();
+    step(
+        ":lua local id = vim.api.nvim_echo({{'one'}}, false, {}); \
+         vim.api.nvim_echo({{'two'}}, false, {id = id})<CR>",
+        &mut ui,
+    );
+    assert_eq!(ui.messages.len(), 1, "{:?}", ui.messages);
+    assert!(ui.messages[0].content.plain_eq("two"));
+}

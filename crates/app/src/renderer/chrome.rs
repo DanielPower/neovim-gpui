@@ -547,6 +547,27 @@ struct Frames {
     last: Tails,
     /// Laid out in this frame.
     now: Tails,
+    /// How far the `:messages` panel could scroll in the last frame.
+    history: HistoryRange,
+}
+
+/// How far the `:messages` panel can scroll, for the editor to keep its
+/// scroll in range: the rows above its last page, and a page's rows.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct HistoryRange {
+    pub max_scroll: usize,
+    pub page: usize,
+}
+
+/// What the `:messages` panel shows: a page of rows, and how many rows of
+/// the entries are above and below it.
+#[derive(Debug)]
+struct HistoryView {
+    rows: Vec<Vec<Cell>>,
+    above: usize,
+    below: usize,
+    /// Whether it doesn't all fit, so a row is given to the note.
+    cut: bool,
 }
 
 /// Messages' last rows and row counts, by what they were laid out from.
@@ -592,6 +613,69 @@ impl MessageRows {
     pub(super) fn begin(&self) {
         let mut frames = self.0.borrow_mut();
         frames.last = std::mem::take(&mut frames.now);
+        frames.history = HistoryRange::default();
+    }
+
+    /// How far the `:messages` panel could scroll in the last frame (none
+    /// when it wasn't shown).
+    pub fn history_range(&self) -> HistoryRange {
+        self.0.borrow().history
+    }
+
+    /// The rows of `:messages` `entries` the panel shows, at most
+    /// `max_rows` of them, ending `scroll` rows up from the end (kept in
+    /// range). Only the entries in view are laid out, and only from the
+    /// lines those rows come from; the others are just counted, once per
+    /// time it's shown. Each entry is laid out for the whole panel, so
+    /// what's kept for it doesn't depend on its neighbours.
+    fn history_view(
+        &self,
+        show: u64,
+        entries: &[(String, MessageText)],
+        cols: usize,
+        max_rows: usize,
+        scroll: usize,
+    ) -> HistoryView {
+        let of = |entry| RowsOf::History { show, entry };
+        // Counted with no rows kept: a key no page's layout has.
+        let totals: Vec<usize> = entries
+            .iter()
+            .enumerate()
+            .map(|(i, (_, c))| self.layout(of(i), c, cols, 0, true).1.unwrap_or(0))
+            .collect();
+        let total: usize = totals.iter().sum();
+        // A row less for the note when it doesn't all fit.
+        let cut = total > max_rows;
+        let page = if cut { max_rows - 1 } else { max_rows };
+        let max_scroll = total.saturating_sub(page);
+        let scroll = scroll.min(max_scroll);
+        self.0.borrow_mut().history = HistoryRange { max_scroll, page };
+        let mut rows: Vec<Vec<Cell>> = Vec::new();
+        // Rows of the entries after this one.
+        let mut after = 0;
+        for (entry, (_, content)) in entries.iter().enumerate().rev() {
+            if after >= scroll + page {
+                break;
+            }
+            let t = totals[entry];
+            // This entry's rows in view, counted up from its end.
+            let lo = scroll.max(after) - after;
+            let hi = (scroll + page).min(after + t).saturating_sub(after);
+            after += t;
+            if lo >= hi {
+                continue;
+            }
+            let (mut part, _) = self.layout(of(entry), content, cols, hi, false);
+            part.truncate(part.len().saturating_sub(lo));
+            part.append(&mut rows);
+            rows = part;
+        }
+        HistoryView {
+            above: total.saturating_sub(scroll + rows.len()),
+            below: scroll,
+            rows,
+            cut,
+        }
     }
 
     /// [`layout_tail`], from the last frame when it was laid out then, and
@@ -1917,7 +2001,9 @@ impl Builder<'_> {
     }
 
     /// `:messages` output, in a large panel in the middle of the window,
-    /// under a title.
+    /// under a title. Output longer than the panel starts at its end and
+    /// scrolls (the editor moves `message_history_scroll`), with a note
+    /// over it saying how much is above or below.
     pub(super) fn message_history(&mut self) {
         let Some(entries) = &self.ui.message_history else {
             return;
@@ -1925,27 +2011,26 @@ impl Builder<'_> {
         let c = self.chrome;
         let cols = self.cols.saturating_sub(8).clamp(10, 120);
         let max_rows = (self.rows * 7 / 10).max(3);
-        // Only the newest rows show: lay out just those. Each entry is laid
-        // out for the whole panel rather than the rows the newer ones leave,
-        // so what's kept for it doesn't depend on them.
-        let show = self.ui.message_history_serial;
-        let mut rows: Vec<Vec<Cell>> = Vec::new();
-        for (entry, (_, content)) in entries.iter().enumerate().rev() {
-            if rows.len() >= max_rows {
-                break;
-            }
-            let of = RowsOf::History { show, entry };
-            let (mut tail, _) = self.message_rows.layout(of, content, cols, max_rows, false);
-            tail.drain(..tail.len().saturating_sub(max_rows - rows.len()));
-            tail.append(&mut rows);
-            rows = tail;
-        }
+        let view = self.message_rows.history_view(
+            self.ui.message_history_serial,
+            entries,
+            cols,
+            max_rows,
+            self.ui.message_history_scroll,
+        );
+        let mut rows = view.rows;
         if rows.is_empty() {
             rows.push(Vec::new());
         }
+        let note = view.cut.then(|| history_note(view.above, view.below));
+        let note_h = if note.is_some() {
+            self.uim.small + px(8.)
+        } else {
+            px(0.)
+        };
         let title_h = self.uim.popup_row + px(8.);
         let width = self.m.cell_width * cols as f32 + PAD_X * 2.;
-        let height = title_h + self.m.cell_height * rows.len() as f32 + PAD_Y * 2.;
+        let height = title_h + note_h + self.m.cell_height * rows.len() as f32 + PAD_Y * 2.;
         let x = ((self.area_right() - width) / 2.).max(px(0.));
         let y = self.offset.y + ((self.area_bottom() - self.offset.y - height) / 2.).max(px(0.));
         self.raised(
@@ -1965,7 +2050,30 @@ impl Builder<'_> {
             Bounds::new(point(x, y + title_h), size(width, px(1.))),
             mix(c.border_strong, c.raised_bg, 0.3),
         );
-        self.cells(&rows, point(x + PAD_X, y + title_h + PAD_Y));
+        let mut ty = y + title_h + PAD_Y;
+        if let Some(note) = &note {
+            self.ui_text(
+                note,
+                c.muted,
+                self.uim.small,
+                FontWeight::NORMAL,
+                x + PAD_X,
+                ty,
+                note_h,
+            );
+            ty += note_h;
+        }
+        self.cells(&rows, point(x + PAD_X, ty));
+    }
+}
+
+/// The note over the `:messages` panel when it doesn't all fit: how many
+/// lines are above the rows shown, or, at the top, below them (#338).
+fn history_note(above: usize, below: usize) -> String {
+    if above > 0 {
+        format!("\u{2026} {above} earlier lines: k, Ctrl+U or the wheel")
+    } else {
+        format!("\u{2026} {below} later lines: j, Ctrl+D or the wheel")
     }
 }
 
@@ -2666,6 +2774,68 @@ mod tests {
             truncation_note(101),
             "\u{2026} 101 more lines, press g< to see them"
         );
+    }
+
+    /// #338: the `:messages` panel starts at the end of long output, says
+    /// how much is above, and scrolls through all of it, across entries.
+    #[test]
+    fn the_history_panel_scrolls_through_all_of_its_rows() {
+        let cache = MessageRows::default();
+        let lines = |from: usize, to: usize| -> MessageText {
+            let text: Vec<String> = (from..=to).map(|i| i.to_string()).collect();
+            vec![chunk(&text.join("\n"))].into()
+        };
+        // An earlier message, then output of 60 lines.
+        let entries = vec![
+            ("echo".to_owned(), vec![chunk("first")].into()),
+            ("lua_print".to_owned(), lines(1, 60)),
+        ];
+        let view = |scroll| {
+            cache.begin();
+            cache.history_view(1, &entries, 40, 16, scroll)
+        };
+        let nums = |v: &HistoryView| text(&v.rows);
+        let range =
+            |a: usize, b: usize| -> Vec<String> { (a..=b).map(|i| i.to_string()).collect() };
+        // At the end: the last 15 rows (one goes to the note), and 46 above.
+        let end = view(0);
+        assert!(end.cut);
+        assert_eq!(nums(&end), range(46, 60));
+        assert_eq!((end.above, end.below), (46, 0));
+        assert_eq!(
+            history_note(end.above, end.below),
+            "\u{2026} 46 earlier lines: k, Ctrl+U or the wheel"
+        );
+        assert_eq!(
+            cache.history_range(),
+            HistoryRange {
+                max_scroll: 46,
+                page: 15
+            }
+        );
+        // Scrolled up 10.
+        let up = view(10);
+        assert_eq!(nums(&up), range(36, 50));
+        assert_eq!((up.above, up.below), (36, 10));
+        // At the top, across both entries: the first message, then 1-14.
+        let top = view(46);
+        let mut expected = vec!["first".to_owned()];
+        expected.extend(range(1, 14));
+        assert_eq!(nums(&top), expected);
+        assert_eq!((top.above, top.below), (0, 46));
+        assert_eq!(
+            history_note(top.above, top.below),
+            "\u{2026} 46 later lines: j, Ctrl+D or the wheel"
+        );
+        // Past the top: kept at it.
+        assert_eq!(nums(&view(1000)), expected);
+        // What fits shows whole, with no note and nothing to scroll.
+        let short = vec![("echo".to_owned(), lines(1, 5))];
+        cache.begin();
+        let all = cache.history_view(2, &short, 40, 16, 3);
+        assert!(!all.cut);
+        assert_eq!(nums(&all), range(1, 5));
+        assert_eq!(cache.history_range().max_scroll, 0);
     }
 
     /// #246: with 'cmdheight' 1 or more the message line's text sits in

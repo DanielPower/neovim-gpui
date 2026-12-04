@@ -1327,6 +1327,17 @@ impl Editor {
             cx.notify();
             return;
         }
+        // j/k and Ctrl+D/Ctrl+U scroll `:messages` when it's cut short; any
+        // other key closes it (below), as at a hit-enter prompt.
+        if self.session.ui.message_history.is_some() {
+            let range = self.message_rows.history_range();
+            if let Some(by) = crate::messages::history_scroll_key(k, range) {
+                self.scroll_history(by);
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
+        }
         if event.prefer_character_input && k.key_char.is_some() {
             return;
         }
@@ -1612,7 +1623,34 @@ impl Editor {
         Some(gb.cell_at(position))
     }
 
+    /// Scroll the `:messages` panel `by` rows (down is positive), within
+    /// what it showed in the last frame.
+    fn scroll_history(&mut self, by: isize) {
+        let max = self.message_rows.history_range().max_scroll;
+        let ui = &mut self.session.ui;
+        let scroll = ui.message_history_scroll.min(max) as isize;
+        // Scrolled up from the end, so down takes rows off.
+        ui.message_history_scroll = (scroll - by).clamp(0, max as isize) as usize;
+    }
+
     fn scroll(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+        // The wheel scrolls `:messages` while it shows cut short, wherever
+        // the pointer is; over one that fits, it scrolls as before.
+        if self.session.ui.message_history.is_some()
+            && self.message_rows.history_range().max_scroll > 0
+        {
+            let (down, _, _) = wheel_distance(
+                event.delta,
+                (self.metrics.cell_width, self.metrics.cell_height),
+            );
+            let (up, _) = self.scrolling.input.notches(down, 0.);
+            if up != 0 {
+                // Three rows a notch, as 'mousescroll' scrolls a window.
+                self.scroll_history(-3 * up as isize);
+                cx.notify();
+            }
+            return;
+        }
         if !self.session.ui.mouse_enabled {
             return;
         }
