@@ -916,6 +916,19 @@ do
   check_fresh(fr, "after a stopped run")
   opts.on_exit({ code = 0 })
   eq(fields(fr), { running = false, finished = true, stopped = false, code = 0, job = false, items = 0 }, "a run after a stop")
+
+  -- Run again while it's starting, and it couldn't start: the restart goes
+  -- with it (it would most likely fail too), and the next run, when it
+  -- finishes, doesn't run itself again (#215).
+  fr = start()
+  start()
+  eq(fr.restart, { args = nil }, "a restart asked for while it starts")
+  opts.on_exit({ error = "Couldn't start pieces: ENOENT: no such file" })
+  check(fr.error and not fr.running, "couldn't start, and not restarted")
+  eq(fr.restart, nil, "the restart dropped")
+  fr = start()
+  opts.on_exit({ code = 0 })
+  eq(fields(fr), { running = false, finished = true, stopped = false, code = 0, job = false, items = 0 }, "the next run ends, not run again")
 end
 
 -- Many problems: output only marks them changed, and they're sorted at
