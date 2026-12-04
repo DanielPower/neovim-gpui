@@ -23,7 +23,7 @@ local M = {}
 local S = vim.diagnostic.severity
 local uv = vim.uv
 
-local strip_escapes = require("neovim_gpui.process").strip_ansi
+local strip_escapes = require("neovim_gpui").strip_ansi
 
 -- A line without its terminal escapes (gui.strip_ansi's) and one trailing
 -- "\r" (a "\r\n" line ending, or a CR just before an escape at the end).
