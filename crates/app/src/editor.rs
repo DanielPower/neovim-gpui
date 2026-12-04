@@ -24,7 +24,7 @@ use nvim_ui::{
 use crate::animation;
 use crate::blink::Blink;
 use crate::input::{ALT_IS_META, escape_text, keystroke_to_nvim, mouse_modifiers};
-use crate::last_size::{self, LastSize};
+use crate::last_size::{self, FirstWindow};
 use crate::menu;
 use crate::messages::Messages;
 use crate::renderer::{
@@ -225,10 +225,9 @@ pub struct Prestart {
     size: (u64, u64),
     /// Where the editor sends the size to attach at, for a session.
     attach: Option<AttachSize>,
-    /// The window's content size when it opens, and what the first window
-    /// settled at last time.
-    opened: gpui::Size<Pixels>,
-    kept: Option<LastSize>,
+    /// What the first window settled at last time, and what it settles at
+    /// this time.
+    first_window: FirstWindow,
     task: gpui::Task<Result<Started, StartError>>,
 }
 
@@ -237,7 +236,7 @@ impl Prestart {
     /// `viewport`, of which `reserved` goes to the window's other parts
     /// (as [`Editor::new`] is told). Neovim attaches at the size the
     /// window settled at last time if it opens at the same size, otherwise
-    /// at an estimate (see [`last_size::start_grid`]); with `-S`, at the
+    /// at an estimate (see [`FirstWindow::start_grid`]); with `-S`, at the
     /// size the editor sends once the window shows, if it does in time.
     /// The editor resizes it once laid out if that was off.
     pub fn start(
@@ -248,18 +247,17 @@ impl Prestart {
     ) -> Self {
         let (installed_fonts, fonts_fresh) = crate::fonts::for_new_window(cx);
         let (default_font, metrics) = default_metrics(&installed_fonts, cx.text_system());
-        let kept = last_size::load();
-        let size = last_size::start_grid(
-            kept.as_ref(),
-            viewport,
-            grid_area(viewport, reserved),
-            metrics.cell_size(),
-        );
+        let first_window = FirstWindow::new(last_size::load(), viewport);
+        let size = first_window.start_grid(grid_area(viewport, reserved), metrics.cell_size());
         log::debug!(
             "starting Neovim at {}x{} ({})",
             size.0,
             size.1,
-            if kept.is_some() { "kept" } else { "estimated" }
+            if first_window.has_kept() {
+                "kept"
+            } else {
+                "estimated"
+            }
         );
         let (attach, attach_at) = session_hold(&config).unzip();
         let executor = cx.background_executor().clone();
@@ -271,8 +269,7 @@ impl Prestart {
             fonts_fresh,
             size,
             attach,
-            opened: viewport,
-            kept,
+            first_window,
             task,
         }
     }
@@ -380,16 +377,9 @@ pub struct Editor {
     bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// The grid area before the first layout.
     initial_area: gpui::Size<Pixels>,
-    /// What the first window settled at last time (see
-    /// [`crate::last_size`]), for the first window.
-    kept: Option<LastSize>,
-    /// The first window's content size when it opened, until what it
-    /// settled at is kept: see [`Editor::watch_settling`].
-    remember: Option<gpui::Size<Pixels>>,
-    /// The window manager is expected to resize the first window as it did
-    /// last time: see [`last_size::Placement`].
-    placement: Option<last_size::Placement>,
-    _settle_task: Option<gpui::Task<()>>,
+    /// The first window's launch size, until it has settled (see
+    /// [`crate::last_size`]).
+    first_window: Option<FirstWindow>,
     /// The room the window's other parts take from its content area (see
     /// [`Editor::new`]), for the grid size a new Neovim attaches at.
     reserved: gpui::Size<Pixels>,
@@ -431,24 +421,21 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (default_font, metrics, fonts_fresh, started, kept, remember) = match prestart {
+        let (default_font, metrics, fonts_fresh, started, first_window) = match prestart {
             Some(p) => (
                 p.default_font,
                 p.metrics,
                 p.fonts_fresh,
                 Some((p.size, p.attach, p.task)),
-                p.kept,
-                Some(p.opened),
+                Some(p.first_window),
             ),
             None => {
                 let (installed_fonts, fonts_fresh) = crate::fonts::for_new_window(cx);
                 let (default_font, metrics) =
                     default_metrics(&installed_fonts, window.text_system());
-                (default_font, metrics, fonts_fresh, None, None, None)
+                (default_font, metrics, fonts_fresh, None, None)
             }
         };
-        let placement =
-            remember.and_then(|opened| last_size::Placement::expected(kept.as_ref(), opened));
         let viewport = grid_area(window.viewport_size(), reserved);
         let initial_size = metrics.grid_size(viewport);
 
@@ -558,10 +545,7 @@ impl Editor {
             messages: Messages::default(),
             message_rows: MessageRows::default(),
             initial_area: viewport,
-            kept,
-            remember,
-            placement,
-            _settle_task: None,
+            first_window,
             reserved,
             _io_task: None,
             _subscriptions: subscriptions,
@@ -616,12 +600,12 @@ impl Editor {
     /// last time if it shows at the same size, since that allows for the
     /// font, docks and status bar the config sets up as it attaches.
     fn release_attach(&mut self, window: &Window) {
-        let size = last_size::shown_grid(
-            self.kept.as_ref(),
-            window.viewport_size(),
-            grid_area(window.viewport_size(), self.reserved),
-            self.metrics.cell_size(),
-        );
+        let shown = window.viewport_size();
+        let area = grid_area(shown, self.reserved);
+        let size = match &self.first_window {
+            Some(first) => first.shown_grid(shown, area, self.metrics.cell_size()),
+            None => self.metrics.grid_size(area),
+        };
         if self.sizing.release_attach(size) {
             log::debug!("the window shows a {}x{} grid", size.0, size.1);
         }
@@ -674,17 +658,18 @@ impl Editor {
     /// (see [`crate::last_size`]): when it has looked the same twice
     /// [`SETTLE_POLL`] apart, saved if it isn't what was kept already. A
     /// window that doesn't settle within [`SETTLE_POLLS`] keeps nothing.
-    /// Only the first settled state is kept: it's what the next launch,
-    /// which opens at the same size, will settle at.
+    /// Whether it has settled depends on the font resolving and the window's
+    /// layout as much as on Neovim's redraws, so it's looked at on a timer,
+    /// which stops once it has (usually a second after attaching).
     fn watch_settling(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let Some(opened) = self.remember else {
+        let Some(first) = self.first_window.as_mut().filter(|f| f.watching()) else {
             return;
         };
-        self._settle_task = Some(cx.spawn_in(window, async move |this, cx| {
+        first.watch = Some(cx.spawn_in(window, async move |this, cx| {
             let mut last = None;
             for _ in 0..SETTLE_POLLS {
                 cx.background_executor().timer(SETTLE_POLL).await;
-                let Ok(now) = this.update_in(cx, |e, window, _| e.settled(opened, window)) else {
+                let Ok(now) = this.update_in(cx, |e, window, _| e.settled(window)) else {
                     return;
                 };
                 if let Some(settled) = now.as_ref().filter(|_| now == last) {
@@ -698,55 +683,47 @@ impl Editor {
         }));
     }
 
-    /// What the window has settled at now, if it has: Neovim attached, its
-    /// grid the size asked for with no resize in flight, in the cell size
-    /// of the `guifont` and `linespace` it has now, and unzoomed (a launch
-    /// starts unzoomed). `opened` is the window's content size when it
-    /// opened.
-    fn settled(&self, opened: gpui::Size<Pixels>, window: &Window) -> Option<LastSize> {
-        if !self.session.attached || self.error.is_some() || self.zoom != 0 {
-            return None;
-        }
+    /// What the first window has settled at now, if it has.
+    fn settled(&self, window: &Window) -> Option<last_size::LastSize> {
+        let first = self.first_window.as_ref()?;
         let guifont = self.session.ui.option_str("guifont").unwrap_or("");
         let linespace = self.session.ui.option_i64("linespace").unwrap_or(0);
-        let resolved = self
-            .session
-            .metrics_key
-            .as_ref()
-            .is_some_and(|(font, zoom, space)| {
-                font == guifont && *zoom == 0 && *space == linespace
-            });
         let grid = self
             .session
             .ui
             .grids
             .get(&GLOBAL_GRID)
             .map(|g| (g.width as u64, g.height as u64));
-        if !resolved || !self.sizing.settled(grid) {
-            return None;
-        }
-        Some(LastSize {
-            opened,
+        let steady = self.session.attached
+            && self.error.is_none()
+            && self.zoom == 0
+            && !self.session.font_report_due(guifont, 0, linespace)
+            && self.sizing.settled(grid);
+        first.settled(last_size::Now {
+            steady,
+            grid,
             shown: window.viewport_size(),
-            grid: grid?,
             cell: self.metrics.cell_size(),
-            guifont: guifont.to_string(),
+            guifont,
             linespace,
         })
     }
 
-    /// The window settled at `settled`: save it for next time if it isn't
-    /// what was kept, off the UI thread.
-    fn keep(&mut self, settled: LastSize, cx: &mut Context<Self>) {
-        self.remember = None;
-        if self.kept.as_ref() == Some(&settled) {
+    /// The first window settled at `settled`: save it for next time if it
+    /// isn't what was kept, off the UI thread.
+    fn keep(&mut self, settled: last_size::LastSize, cx: &mut Context<Self>) {
+        let Some(first) = &mut self.first_window else {
             return;
+        };
+        if let Some(changed) = first.keep(settled) {
+            log::debug!("the window settled at {changed:?}");
+            cx.background_executor()
+                .spawn(async move { last_size::save(&changed) })
+                .detach();
         }
-        log::debug!("the window settled at {settled:?}");
-        self.kept = Some(settled.clone());
-        cx.background_executor()
-            .spawn(async move { last_size::save(&settled) })
-            .detach();
+        if first.done() {
+            self.first_window = None;
+        }
     }
 
     /// Forget the last Neovim, for one that hasn't attached yet: a new
@@ -2427,13 +2404,15 @@ impl Editor {
     /// manager is expected to resize the window (see
     /// [`last_size::Placement`]).
     fn awaiting_placement(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
-        let Some(placement) = &mut self.placement else {
+        let Some(first) = &mut self.first_window else {
             return false;
         };
         let ready = self.session.attached && self.session.ui.grids.contains_key(&GLOBAL_GRID);
-        match placement.wait(window.viewport_size(), ready, Instant::now()) {
+        match first.wait(window.viewport_size(), ready, Instant::now()) {
             last_size::Wait::No => {
-                self.placement = None;
+                if first.done() {
+                    self.first_window = None;
+                }
                 false
             }
             last_size::Wait::Yes => true,

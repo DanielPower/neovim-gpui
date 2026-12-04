@@ -32,6 +32,8 @@ use std::time::{Duration, Instant};
 use gpui::{Pixels, Size, px, size};
 use serde_json::{Value, json};
 
+use crate::renderer::cells_in;
+
 /// How long a window waits for the window manager to give it the size it
 /// gave it last time (see [`Placement`]), once Neovim has drawn.
 pub const PLACEMENT_WAIT: Duration = Duration::from_millis(250);
@@ -152,13 +154,6 @@ fn same(a: Size<Pixels>, b: Size<Pixels>) -> bool {
     close(a.width, b.width) && close(a.height, b.height)
 }
 
-/// How many cells of `cell` fit in `area` (as [`crate::renderer::Metrics::grid_size`]).
-pub fn cells_in(area: Size<Pixels>, cell: Size<Pixels>) -> (u64, u64) {
-    let cols = (area.width / cell.width).floor().max(1.0) as u64;
-    let rows = (area.height / cell.height).floor().max(1.0) as u64;
-    (cols, rows)
-}
-
 /// The grid size to start a window's Neovim at, before the window has
 /// opened: what it settled at last time if the window opens at the same
 /// size (`opened`), otherwise what fits in `area` (its grid area, as far
@@ -193,6 +188,122 @@ pub fn shown_grid(
         Some(last) if same(last.shown, shown) => last.grid,
         Some(last) => cells_in(area, last.cell),
         None => cells_in(area, cell),
+    }
+}
+
+/// The first window's launch size, from opening until it has settled:
+/// what it settled at last time, the wait for the window manager (see
+/// [`Placement`]), and watching for what it settles at this time. The
+/// editor drops it once [`FirstWindow::done`].
+pub struct FirstWindow {
+    kept: Option<LastSize>,
+    /// The window's content size when it opened.
+    opened: Size<Pixels>,
+    placement: Option<Placement>,
+    /// What it settles at hasn't been kept yet.
+    watching: bool,
+    /// Looks for it settling (see `Editor::watch_settling`).
+    pub watch: Option<gpui::Task<()>>,
+}
+
+/// What the editor knows now, for [`FirstWindow::settled`].
+pub struct Now<'a> {
+    /// Neovim is attached, unzoomed, its font is resolved for its
+    /// `guifont` and `linespace`, and its grid is the size asked for with
+    /// no resize in flight.
+    pub steady: bool,
+    /// Neovim's grid, none before its first screen.
+    pub grid: Option<(u64, u64)>,
+    /// The window's content size.
+    pub shown: Size<Pixels>,
+    pub cell: Size<Pixels>,
+    pub guifont: &'a str,
+    pub linespace: i64,
+}
+
+impl FirstWindow {
+    /// For a window opening with a content size of `opened`, with what the
+    /// first window settled at last time, if anything was kept.
+    pub fn new(kept: Option<LastSize>, opened: Size<Pixels>) -> Self {
+        FirstWindow {
+            placement: Placement::expected(kept.as_ref(), opened),
+            kept,
+            opened,
+            watching: true,
+            watch: None,
+        }
+    }
+
+    /// Whether anything was kept.
+    pub fn has_kept(&self) -> bool {
+        self.kept.is_some()
+    }
+
+    /// The grid to start Neovim at: see [`start_grid`].
+    pub fn start_grid(&self, area: Size<Pixels>, cell: Size<Pixels>) -> (u64, u64) {
+        start_grid(self.kept.as_ref(), self.opened, area, cell)
+    }
+
+    /// The grid for the window shown at `shown`: see [`shown_grid`].
+    pub fn shown_grid(
+        &self,
+        shown: Size<Pixels>,
+        area: Size<Pixels>,
+        cell: Size<Pixels>,
+    ) -> (u64, u64) {
+        shown_grid(self.kept.as_ref(), shown, area, cell)
+    }
+
+    /// Whether to leave Neovim's size alone for now: see
+    /// [`Placement::wait`]. Once it's [`Wait::No`], it stays so.
+    pub fn wait(&mut self, viewport: Size<Pixels>, ready: bool, now: Instant) -> Wait {
+        let Some(placement) = &mut self.placement else {
+            return Wait::No;
+        };
+        let wait = placement.wait(viewport, ready, now);
+        if wait == Wait::No {
+            self.placement = None;
+        }
+        wait
+    }
+
+    /// Whether it's still to be seen what the window settles at.
+    pub fn watching(&self) -> bool {
+        self.watching
+    }
+
+    /// What the window has settled at, if it has, from what the editor
+    /// knows `now`. Not while it waits for the window manager, whose size
+    /// is the one to keep.
+    pub fn settled(&self, now: Now) -> Option<LastSize> {
+        if !self.watching || self.placement.is_some() || !now.steady {
+            return None;
+        }
+        Some(LastSize {
+            opened: self.opened,
+            shown: now.shown,
+            grid: now.grid?,
+            cell: now.cell,
+            guifont: now.guifont.to_string(),
+            linespace: now.linespace,
+        })
+    }
+
+    /// The window settled at `settled`: what to save, if it isn't what was
+    /// kept. Nothing more is watched for.
+    pub fn keep(&mut self, settled: LastSize) -> Option<LastSize> {
+        self.watching = false;
+        if self.kept.as_ref() == Some(&settled) {
+            return None;
+        }
+        self.kept = Some(settled.clone());
+        Some(settled)
+    }
+
+    /// Whether there's nothing left to do: it settled, and no wait for the
+    /// window manager is pending.
+    pub fn done(&self) -> bool {
+        !self.watching && self.placement.is_none()
     }
 }
 
@@ -268,6 +379,53 @@ impl Placement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn now(steady: bool, shown: Size<Pixels>) -> Now<'static> {
+        Now {
+            steady,
+            grid: Some((320, 88)),
+            shown,
+            cell: size(px(8.), px(17.)),
+            guifont: "DejaVu Sans Mono:h10",
+            linespace: 1,
+        }
+    }
+
+    #[test]
+    fn the_first_settled_state_is_kept_once_if_it_changed() {
+        let opened = size(px(1100.), px(700.));
+        let maximized = size(px(2560.), px(1560.));
+        // Nothing kept: it settles maximized, and that's saved.
+        let mut first = FirstWindow::new(None, opened);
+        assert!(first.settled(now(false, maximized)).is_none());
+        let settled = first.settled(now(true, maximized)).unwrap();
+        assert_eq!(settled, kept());
+        assert_eq!(first.keep(settled), Some(kept()));
+        assert!(first.done());
+        // Watched no more: a later resize by hand isn't kept.
+        assert!(first.settled(now(true, opened)).is_none());
+
+        // The next launch settles the same: nothing is saved. Not while
+        // it waits for the window manager, nor before Neovim has a screen.
+        let mut next = FirstWindow::new(Some(kept()), opened);
+        assert!(first_wait_pending(&next));
+        assert!(next.settled(now(true, opened)).is_none());
+        let t = Instant::now();
+        assert_eq!(next.wait(maximized, true, t), Wait::Frame);
+        assert_eq!(next.wait(maximized, true, t), Wait::No);
+        let no_screen = Now {
+            grid: None,
+            ..now(true, maximized)
+        };
+        assert!(next.settled(no_screen).is_none());
+        let settled = next.settled(now(true, maximized)).unwrap();
+        assert_eq!(next.keep(settled), None);
+        assert!(next.done());
+    }
+
+    fn first_wait_pending(first: &FirstWindow) -> bool {
+        first.placement.is_some() && !first.done()
+    }
 
     #[test]
     fn a_resize_waits_for_the_window_manager_as_last_time() {
