@@ -151,6 +151,12 @@ pub struct Opacity {
 }
 
 impl ScrollbarFade {
+    /// The window moved to another Neovim: forget the last one's scroll
+    /// serials, so a grid id the new one reuses is seen afresh.
+    pub fn new_session(&mut self) {
+        self.seen.clear();
+    }
+
     /// The scrollbars showing in the last frame.
     pub fn shown(&self) -> &HashMap<GridId, f32> {
         &self.shown
@@ -295,6 +301,21 @@ mod tests {
         let o = bars.opacity(&windows(&[(2, 2)]), start + ms(1100));
         assert!(o.alpha.is_empty() && !o.fading);
         assert!(bars.shown().is_empty());
+    }
+
+    #[test]
+    fn a_new_session_sees_reused_grids_afresh() {
+        let start = Instant::now();
+        let mut bars = ScrollbarFade::default();
+        bars.opacity(&windows(&[(2, 1)]), start);
+        bars.new_session();
+        // The new Neovim's grid 2 is at another serial: its first sight
+        // doesn't show a bar, as for any window.
+        let o = bars.opacity(&windows(&[(2, 7)]), start + ms(10));
+        assert!(o.alpha.is_empty() && !o.fading && o.fade_at.is_none());
+        // Its first scroll does.
+        let o = bars.opacity(&windows(&[(2, 8)]), start + ms(20));
+        assert_eq!(o.alpha.get(&2), Some(&1.0));
     }
 
     #[test]

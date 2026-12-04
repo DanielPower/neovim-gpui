@@ -11,6 +11,11 @@ pub struct Session {
     pub ui: UiState,
     /// Set once `nvim_ui_attach` has succeeded; resizes before that are moot.
     pub attached: bool,
+    /// `g:neovim_gpui` has arrived, which Neovim sends once the user's
+    /// config has run: on `VimEnter`, or at once for a server that has
+    /// entered already (`:connect`). Until then a `guifont` may still be
+    /// the config's own, so the font list isn't refreshed for it early.
+    pub config_loaded: bool,
 }
 
 impl Session {
@@ -19,6 +24,7 @@ impl Session {
         Session {
             ui: UiState::new(),
             attached: false,
+            config_loaded: false,
         }
     }
 }
@@ -31,6 +37,7 @@ mod tests {
     fn a_new_session_is_unattached_and_empty() {
         let session = Session::new();
         assert!(!session.attached);
+        assert!(!session.config_loaded);
         assert!(session.ui.grids.is_empty());
         assert!(session.ui.messages.is_empty());
         assert!(session.ui.cursor.is_none());

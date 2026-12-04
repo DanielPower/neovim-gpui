@@ -303,6 +303,51 @@ fn ext_ui_events_arrive_and_fold_into_state() {
     pump(&|ui| ui.tabline.as_ref().is_some_and(|t| t.tabs.len() == 2));
 }
 
+/// A fresh Neovim sends its config on VimEnter, after all of startup
+/// (`-c` commands run last, after the user's config), so its `guifont` is
+/// set by then: the window waits for it, at a first start and after a
+/// `:restart` alike (#176).
+#[test]
+fn a_fresh_neovim_sends_its_config_after_vim_enter() {
+    let config = SpawnConfig {
+        args: [
+            "--clean",
+            "-n",
+            "--cmd",
+            "let g:neovim_gpui = {}",
+            "-c",
+            "let g:neovim_gpui.late = 1",
+        ]
+        .map(Into::into)
+        .to_vec(),
+        ..Default::default()
+    };
+    let Ok((nvim, rx)) = Neovim::spawn(&config) else {
+        eprintln!("skipping: no nvim");
+        return;
+    };
+    let info = block_on(nvim.get_api_info()).expect("api info");
+    block_on(nvim.install_config_hook(info.channel_id)).expect("hook");
+    block_on(nvim.ui_attach(40, 10, &UiOptions::default())).expect("ui_attach");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let params = loop {
+        assert!(Instant::now() < deadline, "no config notification");
+        match rx.try_recv() {
+            Ok(note) if note.method == nvim_ui::CONFIG_NOTIFICATION => break note.params,
+            Ok(_) => {}
+            Err(_) => std::thread::sleep(Duration::from_millis(10)),
+        }
+    };
+    let late = params.first().and_then(|config| {
+        config
+            .as_map()?
+            .iter()
+            .find(|(k, _)| k.as_str() == Some("late"))
+            .map(|(_, v)| v.clone())
+    });
+    assert_eq!(late, Some(rmpv::Value::from(1)), "{params:?}");
+}
+
 #[test]
 fn config_hook_reports_disabled_extensions() {
     // `--cmd` runs before VimEnter, like a user's init.lua would.
@@ -1001,6 +1046,12 @@ fn attaching_to_a_running_server_still_sends_the_config() {
     // Startup is long over: the hook can't wait for VimEnter.
     block_on(nvim.install_config_hook(info.channel_id)).unwrap();
     block_on(nvim.ui_attach(60, 15, &UiOptions::default())).unwrap();
+    // It has entered (v:vim_did_enter), so the config comes at once
+    // rather than on a VimEnter that already fired.
+    assert_eq!(
+        block_on(nvim.exec_lua("return vim.v.vim_did_enter", vec![])).unwrap(),
+        rmpv::Value::from(1)
+    );
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut got = (false, false);
     while Instant::now() < deadline && got != (true, true) {
