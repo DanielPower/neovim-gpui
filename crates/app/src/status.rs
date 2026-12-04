@@ -198,15 +198,20 @@ impl MessageLine {
 }
 
 /// The message line for the pieces in `unlisted`; empty with `ext_messages`
-/// off, when Neovim draws them itself.
-pub fn message_line(ui: &UiState, unlisted: Unlisted) -> MessageLine {
+/// off, when Neovim draws them itself. While a panel has the keyboard
+/// (`panel`), the mode is the panel's, as the mode item says it
+/// ([`mode_pill`]).
+pub fn message_line(ui: &UiState, unlisted: Unlisted, panel: Option<ModeKind>) -> MessageLine {
     let mut line = MessageLine::default();
     if ui.ext_messages_disabled {
         return line;
     }
     if unlisted.mode {
         (line.mode, line.rest) = split_showmode(ui);
-        if !line.mode.is_empty() {
+        if let Some(kind) = panel {
+            line.mode = panel_label(kind).to_string();
+            line.kind = Some(kind);
+        } else if !line.mode.is_empty() {
             line.kind = Some(mode_kind(ui));
         }
     }
@@ -227,17 +232,21 @@ pub fn message_line(ui: &UiState, unlisted: Unlisted) -> MessageLine {
 pub fn mode_pill(ui: &UiState, panel: Option<ModeKind>) -> (String, String, ModeKind) {
     match panel {
         Some(kind) if !ui.ext_messages_disabled => {
-            let label = if kind == ModeKind::Insert {
-                "INSERT"
-            } else {
-                "NORMAL"
-            };
-            (label.to_string(), String::new(), kind)
+            (panel_label(kind).to_string(), String::new(), kind)
         }
         _ => {
             let (label, rest) = mode_label(ui);
             (label, rest, mode_kind(ui))
         }
+    }
+}
+
+/// A panel's mode, in Neovim's words.
+fn panel_label(kind: ModeKind) -> &'static str {
+    if kind == ModeKind::Insert {
+        "INSERT"
+    } else {
+        "NORMAL"
     }
 }
 
@@ -343,7 +352,7 @@ mod tests {
             typed: false,
         });
         fn line(ui: &UiState, listed: &[&str]) -> MessageLine {
-            message_line(ui, Unlisted::of(|id| listed.contains(&id)))
+            message_line(ui, Unlisted::of(|id| listed.contains(&id)), None)
         }
 
         // No layout, or no status bar: all of it, as Neovim says it.
@@ -367,11 +376,27 @@ mod tests {
         // Normal mode with nothing pending says nothing ('noshowmode' too),
         // but recording still shows.
         let mut quiet = ui_with("normal", "");
-        assert!(message_line(&quiet, Unlisted::of(|_| false)).is_empty());
+        assert!(message_line(&quiet, Unlisted::of(|_| false), None).is_empty());
         quiet.showmode = vec![chunk("recording @q")];
-        let rec = message_line(&quiet, Unlisted::of(|_| false));
+        let rec = message_line(&quiet, Unlisted::of(|_| false), None);
         assert_eq!((rec.mode.as_str(), rec.rest.as_str()), ("", "recording @q"));
         assert_eq!(rec.kind, None);
+
+        // A panel with the keyboard: its mode, not Neovim's (#262), and
+        // recording still shows.
+        let panel = message_line(&ui, Unlisted::of(|_| false), Some(ModeKind::Normal));
+        assert_eq!(
+            (panel.mode.as_str(), panel.kind, panel.rest.as_str()),
+            ("NORMAL", Some(ModeKind::Normal), "recording @q")
+        );
+        let typing = message_line(&quiet, Unlisted::of(|_| false), Some(ModeKind::Insert));
+        assert_eq!(
+            (typing.mode.as_str(), typing.kind),
+            ("INSERT", Some(ModeKind::Insert))
+        );
+        // The mode item has it: the message line doesn't.
+        let listed = message_line(&ui, Unlisted::of(|id| id == "mode"), Some(ModeKind::Normal));
+        assert_eq!(listed.mode, "");
 
         // Pending keys mean nothing while the command line is open.
         ui.cmdlines.insert(1, Default::default());

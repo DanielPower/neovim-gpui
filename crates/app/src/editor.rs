@@ -302,6 +302,9 @@ pub struct Editor {
     /// status item for (set by the workspace as it lays out its bars):
     /// those show at the bottom of the editor.
     unlisted: Rc<Cell<crate::status::Unlisted>>,
+    /// The mode of the panel that has the keyboard, if one does (set by
+    /// the workspace): the message line says it instead of Neovim's.
+    panel_mode: Rc<Cell<Option<crate::status::ModeKind>>>,
     /// The toasts' layouts, kept from frame to frame.
     message_rows: MessageRows,
     /// The attached Neovim's state, which starts over with each Neovim
@@ -552,6 +555,7 @@ impl Editor {
             bounds: Rc::new(Cell::new(None)),
             messages: Messages::default(),
             unlisted: Rc::default(),
+            panel_mode: Rc::default(),
             message_rows: MessageRows::default(),
             initial_area: viewport,
             first_window,
@@ -1760,6 +1764,12 @@ impl Editor {
         self.unlisted.clone()
     }
 
+    /// The mode of the panel that has the keyboard, shared with the
+    /// workspace, which sets it as it draws.
+    pub fn panel_mode(&self) -> Rc<Cell<Option<crate::status::ModeKind>>> {
+        self.panel_mode.clone()
+    }
+
     /// The external window's grid, if Neovim has drawn it.
     pub fn external_grid(&self, win: Handle) -> Option<GridId> {
         self.session.ui.external_grid(win)
@@ -2401,7 +2411,11 @@ impl Render for Editor {
             messages_inset: self.messages.inset().get(),
             cmdline_below: self.cmdline_below,
             message_rows: self.message_rows.clone(),
-            message_line: crate::status::message_line(&self.session.ui, self.unlisted.get()),
+            message_line: crate::status::message_line(
+                &self.session.ui,
+                self.unlisted.get(),
+                self.panel_mode.get(),
+            ),
         };
         hover_metrics(
             &self.session.ui,

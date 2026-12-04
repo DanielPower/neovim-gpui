@@ -89,7 +89,9 @@ it, and it moves to the bottom right while the cursor is under it. Nothing shows
 keys pending. Neovim's options still decide what's said: `noshowmode`
 hides the mode (but not "recording @q", as in a terminal), `noshowcmd`
 the pending keys, and `shortmess+=S` the search count. List the item to
-have it in a bar instead; then it shows only there.
+have it in a bar instead; then it shows only there. While a panel has the
+keyboard, the mode there is the panel's (Normal or Insert), as the `mode`
+item shows it.
 
 The bundled plugins' panels and items are named after the plugin
 (`problems`, `tests`); see [plugins/README.md](../plugins/README.md).
