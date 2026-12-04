@@ -737,7 +737,7 @@ function M.setup(opts)
     title = "Markdown preview",
     widget = widget,
     subs = subs,
-    desc = "Markdown preview: focus it, or toggle, close, show, hide, pin, follow, link (under the cursor), links",
+    desc = "Markdown preview panel: focus it, or toggle, close, show, hide, pin, follow, link (under the cursor), links",
   })
 end
 

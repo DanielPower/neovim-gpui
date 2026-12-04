@@ -4,20 +4,20 @@
 CONTENTS                                        *neovim-gpui-plugins-contents*
 
   1. Using the panels ................ |neovim-gpui-bundled|
-  2. Explorer ........................ |neovim-gpui-file-tree|
-  3. Source control .................. |neovim-gpui-git-explorer|
+  2. File tree ....................... |neovim-gpui-file-tree|
+  3. Git explorer .................... |neovim-gpui-git-explorer|
   4. Agent ........................... |neovim-gpui-agent|
   5. Terminal ........................ |neovim-gpui-terminal|
   6. Branch picker ................... |neovim-gpui-branch-picker|
   7. Problems ........................ |neovim-gpui-problems|
-  8. Language servers ................ |neovim-gpui-lsp-status|
+  8. LSP status ...................... |neovim-gpui-lsp-status|
   9. Outline ......................... |neovim-gpui-outline|
  10. Search .......................... |neovim-gpui-search|
  11. Registers ....................... |neovim-gpui-registers|
  12. Undo history .................... |neovim-gpui-undo-history|
  13. Tests ........................... |neovim-gpui-tests|
  14. Tasks ........................... |neovim-gpui-tasks|
- 15. Run and debug ................... |neovim-gpui-debug|
+ 15. Debug ........................... |neovim-gpui-debug|
  16. Markdown preview ................ |neovim-gpui-markdown-preview|
 
 ==============================================================================
@@ -81,17 +81,17 @@ The pictures, and how each plugin works, are in plugins/README.md:
 https://github.com/DanielPower/neovim-gpui/tree/main/plugins
 
 ==============================================================================
-2. Explorer                                            *neovim-gpui-file-tree*
+2. File tree                                           *neovim-gpui-file-tree*
 
-Title: Explorer. Id: `file-tree`. Module: `gpui.file_tree`.
+Title: File tree. Id: `file-tree`. Module: `gpui.file_tree`.
 
 The current directory as a tree of files. Folders load when opened and
 update as files change on disk.
 
                                                                    *:FileTree*
-:FileTree               Show the Explorer and give it the keyboard.
-:FileTree reveal        Show the Explorer and select the current buffer's
-                        file. The keyboard stays where it is.
+:FileTree               Show the File tree panel and give it the keyboard.
+:FileTree reveal        Show the File tree panel and select the current
+                        buffer's file. The keyboard stays where it is.
 
 Keys ~
   a             New file (end the name with / for a folder)
@@ -112,9 +112,9 @@ Options ~
                                 a file from the keyboard.
 
 ==============================================================================
-3. Source control                                   *neovim-gpui-git-explorer*
+3. Git explorer                                     *neovim-gpui-git-explorer*
 
-Title: Source control. Id: `git-explorer`. Module: `gpui.git_explorer`.
+Title: Git explorer. Id: `git-explorer`. Module: `gpui.git_explorer`.
 
 Staged changes and changes, then the current file's history. <CR> on a
 change compares it side by side in diff mode; on a commit, it shows what
@@ -122,7 +122,7 @@ the commit changed in the file. <CR> gives the editor the keyboard; a
 click opens it too but leaves the keyboard in the panel.
 
                                                                 *:GitExplorer*
-:GitExplorer            Show the Source control panel and give it the
+:GitExplorer            Show the Git explorer panel and give it the
                         keyboard. It takes no arguments.
 
 Keys ~
@@ -331,9 +331,9 @@ Options ~
   status            true    The status item, or false for none.
 
 ==============================================================================
-8. Language servers                                   *neovim-gpui-lsp-status*
+8. LSP status                                         *neovim-gpui-lsp-status*
 
-Title: Language servers. Id: `lsp-status`, and a status item `lsp-status`.
+Title: LSP status. Id: `lsp-status`, and a status item `lsp-status`.
 Module: `gpui.lsp_status`.
 
 Servers under their root folders, and below them the LSP log, tailed as it
@@ -626,9 +626,9 @@ Options ~
                         SIGTERM; 0 never does.
 
 ==============================================================================
-15. Run and debug                                          *neovim-gpui-debug*
+15. Debug                                                  *neovim-gpui-debug*
 
-Title: Run and debug. Id: `debug`, and a status item `debug`. The console
+Title: Debug. Id: `debug`, and a status item `debug`. The console
 is a second panel, Debug console, id `debug.console`. Module: `gpui.debug`.
 
 A panel for nvim-dap: a toolbar, configurations and threads, variables,

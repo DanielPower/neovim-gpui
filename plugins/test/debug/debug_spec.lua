@@ -1,4 +1,4 @@
--- The Run and debug panel against a real debugpy session, without the GUI.
+-- The Debug panel against a real debugpy session, without the GUI.
 -- Needs nvim-dap and debugpy (python3 -m debugpy.adapter). Run from the
 -- repository's root:
 --   DAP=/path/to/nvim-dap nvim --headless --clean -l plugins/test/debug/debug_spec.lua

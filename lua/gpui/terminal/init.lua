@@ -462,7 +462,7 @@ function M.setup(opts)
         M.step(-1)
       end,
     },
-    desc = "The terminal panel: focus it, or new [cmd], toggle, close, kill (the selected terminal), next, prev",
+    desc = "Terminal panel: focus it, or new [cmd], toggle, close, kill (the selected terminal), next, prev",
   })
 end
 

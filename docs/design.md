@@ -44,7 +44,7 @@ radius and spacing constants). Use them instead of literal colours and sizes.
   with `ui_font_size`. Always get it from `editor.ui_font()` or
   `layout.ui_font`, which carries the icon and mono fallbacks; never name a
   family yourself.
-- Sentence case everywhere ("Source control", "Staged changes"). Capitals
+- Sentence case everywhere ("Git explorer", "Staged changes"). Capitals
   only for the mode pill, which mirrors Neovim's own words.
 - Don't use bold for emphasis in chrome. Use weight medium or semibold for
   headers, and colour (`gui.fg` against `gui.muted`) for hierarchy.

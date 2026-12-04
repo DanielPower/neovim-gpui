@@ -1,4 +1,4 @@
--- Language servers: what's running and what it's doing. A status bar item
+-- LSP status: what's running and what it's doing. A status bar item
 -- shows a server's progress while it works ("rust_analyzer: Indexing
 -- 412/1830") and the current file's servers when they're idle; click it for
 -- a panel with every server by root folder (restart, stop, details) and the
@@ -317,7 +317,7 @@ function actions.restart(key)
     end
     table.sort(bufs)
     if #bufs == 0 then
-      say("Language servers", s.name .. " had no open buffers to restart for", vim.log.levels.WARN)
+      say("LSP status", s.name .. " had no open buffers to restart for", vim.log.levels.WARN)
       return
     end
     s.state = "starting"
@@ -325,7 +325,7 @@ function actions.restart(key)
     for _, buf in ipairs(bufs) do
       local ok, id = pcall(vim.lsp.start, cfg, { bufnr = buf })
       if not ok then
-        say("Language servers", "Couldn't restart " .. s.name .. ": " .. tostring(id), vim.log.levels.ERROR)
+        say("LSP status", "Couldn't restart " .. s.name .. ": " .. tostring(id), vim.log.levels.ERROR)
         s.state = "exited"
         break
       end
@@ -680,7 +680,7 @@ local function status_content()
     tip[#tip + 1] = line
   end
   local shown = widget and widget.visible
-  tip[#tip + 1] = "Click to " .. (shown and "hide" or "show") .. " Language servers"
+  tip[#tip + 1] = "Click to " .. (shown and "hide" or "show") .. " LSP status"
   local content = { tooltip = table.concat(tip, "\n"), on_click = function()
     M.toggle()
   end }
@@ -970,7 +970,7 @@ function M.setup(opts)
   details = gui.text_model()
   widget = gui.widget({
     id = "lsp-status",
-    title = "Language servers",
+    title = "LSP status",
     icon = "server",
     on_show = function()
       refresh_now()
@@ -1041,12 +1041,12 @@ function M.setup(opts)
         end
       end
       if n == 0 then
-        say("Language servers", "No language server " .. (name and ("named " .. name) or "for this buffer") .. " to " .. what, vim.log.levels.WARN)
+        say("LSP status", "No language server " .. (name and ("named " .. name) or "for this buffer") .. " to " .. what, vim.log.levels.WARN)
       end
     end
   end
   require("gpui.panel_command")("LspStatus", {
-    title = "Language servers",
+    title = "LSP status",
     widget = widget,
     subs = {
       toggle = M.toggle,
@@ -1065,7 +1065,7 @@ function M.setup(opts)
         return s:find(lead, 1, true) == 1
       end, vim.tbl_keys(names))
     end,
-    desc = "Language servers: focus the panel, or toggle, close, log, details, restart or stop a server",
+    desc = "LSP status panel: focus it, or toggle, close, log, details, restart or stop a server",
   })
 end
 

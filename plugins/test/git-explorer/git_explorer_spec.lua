@@ -1,4 +1,4 @@
--- The Source Control panel against a real repository, without the GUI.
+-- The Git explorer panel against a real repository, without the GUI.
 -- Run from the repository's root:
 --   nvim --headless --clean -l plugins/test/git-explorer/git_explorer_spec.lua
 

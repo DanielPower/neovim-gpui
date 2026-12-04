@@ -1,4 +1,4 @@
--- A Run and debug panel for nvim-dap (mfussenegger/nvim-dap), in place of
+-- A Debug panel for nvim-dap (mfussenegger/nvim-dap), in place of
 -- nvim-dap-ui: the session's state and a toolbar, the configuration and
 -- thread, variables (loaded as you open them), watch expressions, the call
 -- stack and breakpoints. The debug console (dap's REPL) is a second panel,
@@ -73,7 +73,7 @@ local render, render_soon, refresh_breakpoints
 ---------------------------------------------------------------------------
 
 local function notify(msg, level)
-  say("Run and debug", msg, level or vim.log.levels.INFO)
+  say("Debug", msg, level or vim.log.levels.INFO)
 end
 
 local function is_split(win)
@@ -1560,7 +1560,7 @@ local function update_status()
       icon = info(s).reason == "exception" and "circle-x" or "circle-pause",
       icon_hl = info(s).reason == "exception" and "gui.error" or "gui.warn",
       text = where and ("Paused at " .. where) or "Paused",
-      tooltip = name .. ": " .. (stop_words[info(s).reason or ""] or "Paused") .. (where and (" at " .. where) or "") .. "\nClick to show Run and debug",
+      tooltip = name .. ": " .. (stop_words[info(s).reason or ""] or "Paused") .. (where and (" at " .. where) or "") .. "\nClick to show Debug",
       on_click = focus,
     })
   else
@@ -1568,7 +1568,7 @@ local function update_status()
       icon = "bug",
       busy = true,
       text = p == "starting" and ("Starting " .. name) or name,
-      tooltip = name .. (p == "starting" and ": starting" or ": running") .. "\nClick to show Run and debug",
+      tooltip = name .. (p == "starting" and ": starting" or ": running") .. "\nClick to show Debug",
       on_click = focus,
     })
   end
@@ -2000,7 +2000,7 @@ function M.setup(opts)
 
   widget = gui.widget({
     id = "debug",
-    title = "Run and debug",
+    title = "Debug",
     icon = "bug",
     on_show = function()
       if attach() then
@@ -2067,7 +2067,7 @@ function M.setup(opts)
     end,
   })
   require("gpui.panel_command")("DebugPanel", {
-    title = "Run and debug",
+    title = "Debug",
     widget = widget,
     focus = M.focus,
     subs = {
@@ -2090,7 +2090,7 @@ function M.setup(opts)
         M.start()
       end,
     },
-    desc = "The Run and debug panel: focus it, or toggle, close, repl, watch, start",
+    desc = "Debug panel: focus it, or toggle, close, repl, watch, start",
   })
 end
 

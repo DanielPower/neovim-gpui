@@ -23,7 +23,7 @@ end
 | [Terminal](#terminal) | `gpui.terminal` | `terminal` | |
 | [Branch picker](#branch-picker) | `gpui.branch_picker` | | `branch-picker` |
 | [Problems](#problems) | `gpui.problems` | `problems` | `problems` (error and warning counts) |
-| [Language servers](#language-servers) | `gpui.lsp_status` | `lsp-status` | `lsp-status` |
+| [LSP status](#lsp-status) | `gpui.lsp_status` | `lsp-status` | `lsp-status` |
 | [Outline](#outline) | `gpui.outline` | `outline` | |
 | [Search](#search) | `gpui.search` | `search` | |
 | [Registers](#registers) | `gpui.registers` | `registers` | |
@@ -55,7 +55,7 @@ argument is the text to search for, so `:Search toggle` searches for
 
 <img src="../docs/images/plugin-file-tree.png" alt="The file tree beside the editor" width="560">
 
-An Explorer panel like VS Code's. Folders load when opened and update as
+A File tree panel like VS Code's Explorer. Folders load when opened and update as
 files change on disk, and the current file is revealed as you switch
 buffers. Uses nvim-web-devicons for icons if you have it.
 
@@ -67,7 +67,7 @@ rest. `:FileTree` focuses it, `:FileTree reveal` shows the current file.
 
 <img src="../docs/images/plugin-git-explorer.png" alt="The git explorer with staged changes, changes and the file's history" width="300">
 
-A Source Control panel: staged changes and changes (untracked files
+A Git explorer panel, like VS Code's Source Control: staged changes and changes (untracked files
 included), then the current file's history. Click a change to compare it
 side by side in Neovim's diff mode (in one tab, which the next change you
 open reuses), or a commit to see what it changed in the file. It only runs
@@ -182,7 +182,7 @@ Keys: `f` cycles the severity filter, `c` shows only the current file, `W`
 collapses or expands everything, `a` asks for a quick fix, `y` copies the
 message. `:Problems` focuses it; `:Problems current|all|error|warn|info`.
 
-## Language servers
+## LSP status
 
 The `lsp-status` item shows a server's progress while it works
 ("rust_analyzer: Indexing 412/1830"), the current file's servers when
@@ -289,7 +289,7 @@ terminal panel, `C` clear the output, `R` refresh. `:Tasks` focuses it;
 
 ## Debug
 
-A Run and debug panel for [nvim-dap](https://github.com/mfussenegger/nvim-dap),
+A Debug panel for [nvim-dap](https://github.com/mfussenegger/nvim-dap),
 in place of nvim-dap-ui: a toolbar, configurations and threads, variables
 (`e` sets a value, `w` watches it), watches, the call stack and
 breakpoints. The debug console is a second panel, `debug.console`.

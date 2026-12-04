@@ -451,13 +451,13 @@ function actions.rename(path)
     -- change of case alone finds the same file on macOS and Windows.)
     local there, here = uv.fs_stat(target), uv.fs_stat(path)
     if there and not (here and there.ino == here.ino and there.dev == here.dev) then
-      say("Explorer", rel(target) .. " already exists", vim.log.levels.ERROR)
+      say("File tree", rel(target) .. " already exists", vim.log.levels.ERROR)
       return
     end
     vim.fn.mkdir(vim.fs.dirname(target), "p")
     local ok, err = uv.fs_rename(path, target)
     if not ok then
-      say("Explorer", "Rename failed: " .. tostring(err), vim.log.levels.ERROR)
+      say("File tree", "Rename failed: " .. tostring(err), vim.log.levels.ERROR)
       return
     end
     -- Buffers showing the file (or files under the folder) follow it. An
@@ -495,7 +495,7 @@ function actions.delete(path)
       return
     end
     if vim.fn.delete(path, "rf") ~= 0 then
-      say("Explorer", "Could not delete " .. path, vim.log.levels.ERROR)
+      say("File tree", "Could not delete " .. path, vim.log.levels.ERROR)
       return
     end
     for _, buf in ipairs(vim.api.nvim_list_bufs()) do
@@ -513,7 +513,7 @@ function actions.copy_path(path)
   if path then
     vim.fn.setreg("+", path)
     vim.fn.setreg('"', path)
-    say("Explorer", "Copied " .. path)
+    say("File tree", "Copied " .. path)
   end
 end
 
@@ -627,7 +627,7 @@ function M.setup(opts)
   gui = mod
   widget = gui.widget({
     id = "file-tree",
-    title = "Explorer",
+    title = "File tree",
     icon = "folder-tree",
     keys = {
       r = { function() actions.rename() end, desc = "Rename the selected file" },
@@ -651,7 +651,7 @@ function M.setup(opts)
   end
   vim.api.nvim_create_autocmd("VimLeavePre", { group = group, callback = unwatch_all })
   require("gpui.panel_command")("FileTree", {
-    title = "Explorer",
+    title = "File tree",
     widget = widget,
     subs = {
       reveal = function()
@@ -659,7 +659,7 @@ function M.setup(opts)
         M.reveal_current()
       end,
     },
-    desc = "Explorer panel: focus it, or reveal, toggle, close",
+    desc = "File tree panel: focus it, or reveal, toggle, close",
   })
 end
 
