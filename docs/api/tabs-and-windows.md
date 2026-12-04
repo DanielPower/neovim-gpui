@@ -109,6 +109,22 @@ such as diffview's file list), the first file in it. A tab page that sets
 `gt` moved between buffer tabs, map it to `tabs.next`. With
 `tabs = false`, the tabline shows the tab pages as before.
 
+## Normal windows
+
+A panel that opens a file or reads the cursor wants one of the editor's own
+Neovim windows, not a float (a picker's prompt, a hover) or an external
+window (a terminal or other buffer a widget shows in a dock).
+`gui.is_normal_win(win)` is true for a valid window that is neither.
+`gui.normal_win(tab)` is the one to act on in tab page `tab` (the current
+one when nil or 0): the current window if it's normal, else the normal
+window last entered in that tab, else the tab's first; nil if the tab has
+none.
+
+```lua
+local win = gui.normal_win() or vim.api.nvim_get_current_win()
+vim.api.nvim_win_call(win, function() vim.cmd.edit(path) end)
+```
+
 ## Other windows
 
 Every window of the app runs its own Neovim. `gui.new_window()` (or

@@ -1563,6 +1563,8 @@ fn the_config_hook_runs_again_without_doubling_up() {
             for _, au in ipairs(vim.api.nvim_get_autocmds({ group = "neovim_gpui_hook" })) do
               per_event[au.event] = (per_event[au.event] or 0) + 1
             end
+            -- neovim_gpui.win's WinLeave and TabClosed, for the title's window.
+            per_event.normal_win = #vim.api.nvim_get_autocmds({ group = "neovim_gpui.win" })
             local hook = package.loaded["neovim_gpui._hook"]
             per_event.loaders = #vim.tbl_filter(function(l)
               return l == hook.loader
@@ -1601,7 +1603,7 @@ fn the_config_hook_runs_again_without_doubling_up() {
     // hook's group, and its package loader once.
     let (first, now) = (first.unwrap(), hooked(&nvim));
     assert!(first.contains("CursorMoved = 1"), "{first}");
-    assert!(first.contains("WinLeave = 1"), "{first}");
+    assert!(first.contains("normal_win = 2"), "{first}");
     assert_eq!(now, first);
 
     // A new buffer: one state notification, not one per run of the hook,

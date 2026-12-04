@@ -77,11 +77,7 @@ local function notify(msg, level)
 end
 
 local function is_split(win)
-  if not win or not api.nvim_win_is_valid(win) then
-    return false
-  end
-  local cfg = api.nvim_win_get_config(win)
-  return cfg.relative == "" and not cfg.external
+  return require("neovim_gpui").is_normal_win(win)
 end
 
 -- The editor window to show things in: the current one if it's a split,

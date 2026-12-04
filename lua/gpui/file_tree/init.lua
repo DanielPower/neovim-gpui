@@ -329,7 +329,7 @@ end
 local function target_window()
   local function normal(win)
     local buf = vim.api.nvim_win_get_buf(win)
-    return vim.api.nvim_win_get_config(win).relative == "" and vim.bo[buf].buftype == ""
+    return gui.is_normal_win(win) and vim.bo[buf].buftype == ""
   end
   local cur = vim.api.nvim_get_current_win()
   if normal(cur) then

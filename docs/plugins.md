@@ -101,7 +101,7 @@ and use them where they fit.
 | [Logs](api/logs.md) | a process's output with ANSI colours and clickable locations |
 | [Running commands](api/processes.md) | `gui.run`: stream a command's output, stop it and everything it started |
 | [Status bar and notifications](api/status-bar.md) | status bar items, progress (`gui.task`), `gui.message`, `gui.notify` |
-| [Buffer tabs, windows and prompts](api/tabs-and-windows.md) | the `tabs` API, tab pages, `gui.new_window`, `gui.open_folder`, `gui.switch_folder`, recent folders, `vim.ui.select` |
+| [Buffer tabs, windows and prompts](api/tabs-and-windows.md) | the `tabs` API, tab pages, `gui.is_normal_win` and `gui.normal_win`, `gui.new_window`, `gui.open_folder`, `gui.switch_folder`, recent folders, `vim.ui.select` |
 | [Colours and icons](api/colours-and-icons.md) | `gui.*` colour tokens, bundled icons, `gui.symbol_icon` |
 | [Testing](api/testing.md) | `neovim_gpui.testing`: test a plugin in `nvim --headless` |
 

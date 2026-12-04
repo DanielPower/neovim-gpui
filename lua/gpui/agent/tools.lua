@@ -414,7 +414,7 @@ function impl.open_file(args)
     err("No such file: " .. path)
   end
   -- Into an editor window, not a float or a sidebar.
-  if vim.api.nvim_win_get_config(0).relative ~= "" or vim.bo.buftype ~= "" then
+  if not require("neovim_gpui").is_normal_win(vim.api.nvim_get_current_win()) or vim.bo.buftype ~= "" then
     vim.cmd("wincmd p")
   end
   local ok, e = pcall(vim.cmd.drop, vim.fn.fnameescape(path))

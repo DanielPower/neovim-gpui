@@ -32,13 +32,7 @@ function M.enabled()
 end
 
 -- Floats and external windows (a buffer shown in a dock) don't get tabs.
-local function is_split(win)
-  if not api.nvim_win_is_valid(win) then
-    return false
-  end
-  local c = api.nvim_win_get_config(win)
-  return c.relative == "" and not c.external
-end
+local is_split = require("neovim_gpui.win").is_normal_win
 
 -- A plugin's stand-in for "no file here" (diffview's `diffview://null` in
 -- a diff pane with nothing on one side, or an empty unnamed scratch buffer

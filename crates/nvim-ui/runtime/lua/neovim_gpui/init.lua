@@ -10,6 +10,7 @@
 local M = {}
 
 local say = require("neovim_gpui.message")
+local is_normal_win = require("neovim_gpui.win").is_normal_win
 
 local chan, ui_method
 -- Instead of a channel: a function that takes each batch of ops (see
@@ -1172,16 +1173,11 @@ end
 --- opts.focus = false, as for a click that should leave the keyboard in
 --- the panel).
 function M.open_location(path, line, col, opts)
-  local function is_split(win)
-    return vim.api.nvim_win_is_valid(win)
-      and vim.api.nvim_win_get_config(win).relative == ""
-      and not vim.api.nvim_win_get_config(win).external
-  end
   local win = vim.api.nvim_get_current_win()
-  if not is_split(win) then
+  if not is_normal_win(win) then
     win = nil
     for _, w in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
-      if is_split(w) then
+      if is_normal_win(w) then
         win = w
         break
       end
@@ -1277,6 +1273,19 @@ end
 ---@param msg any
 ---@param level? integer
 M.message = require("neovim_gpui.message")
+
+--- Whether `win` is a normal editor window: valid, not a float and not an
+--- external window (a buffer a widget shows in a dock).
+---@param win integer?
+---@return boolean
+M.is_normal_win = is_normal_win
+
+--- The normal window to act on in tab page `tab` (the current one by
+--- default): the current window if it's normal, else the last normal
+--- window entered in that tab, else its first. Nil if it has none.
+---@param tab integer?
+---@return integer?
+M.normal_win = require("neovim_gpui.win").normal_win
 
 --- The ids of all widgets, sorted.
 function M.widget_ids()
@@ -1385,7 +1394,7 @@ vim.api.nvim_create_autocmd("WinEnter", {
   group = vim.api.nvim_create_augroup("neovim_gpui.editor_win", { clear = true }),
   callback = function()
     local win = vim.api.nvim_get_current_win()
-    if not view_owner(win) and vim.api.nvim_win_get_config(win).relative == "" then
+    if not view_owner(win) and is_normal_win(win) then
       editor_win = win
     end
   end,
@@ -1416,7 +1425,7 @@ function M.wincmd(dir)
     M._send({ op = "wincmd", dir = dir, widget = owner.id })
     return
   end
-  if count == 1 and vim.api.nvim_win_get_config(win).relative == ""
+  if count == 1 and is_normal_win(win)
     and vim.fn.winnr(dir) == vim.fn.winnr() then
     M._send({ op = "wincmd", dir = dir })
     return
@@ -1439,7 +1448,7 @@ local function leave_view()
     -- tab page's windows.
     win = nil
     for _, w in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
-      if not view_owner(w) and vim.api.nvim_win_get_config(w).relative == "" then
+      if not view_owner(w) and is_normal_win(w) then
         win = w
         break
       end
@@ -2665,17 +2674,13 @@ local function leave_views(owner)
   for w, list in pairs(views) do
     for _, v in pairs(list) do
       if v.win == cur and w ~= owner and w._menu_owner ~= owner then
-        local function is_split(win)
-          return win ~= 0
-            and vim.api.nvim_win_is_valid(win)
-            and vim.api.nvim_win_get_config(win).relative == ""
-            and not vim.api.nvim_win_get_config(win).external
-        end
+        -- win_getid gives 0 for no previous window, which the API would
+        -- take as the current one.
         local target = vim.fn.win_getid(vim.fn.winnr("#"))
-        if not is_split(target) then
+        if target == 0 or not is_normal_win(target) then
           target = nil
           for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
-            if is_split(win) then
+            if is_normal_win(win) then
               target = win
               break
             end
