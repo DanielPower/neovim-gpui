@@ -2609,6 +2609,11 @@ fn a_new_window_gets_what_the_plugins_set_up() {
 }
 
 #[test]
+fn a_new_window_starts_with_no_panel_shown_and_gets_open_notifications() {
+    run_spec("crates/nvim-ui/tests/lua/reconnect_state_spec.lua");
+}
+
+#[test]
 fn the_agent_client_reads_messages_split_across_pieces() {
     run_spec("plugins/test/agent/acp_spec.lua");
 }
@@ -2666,6 +2671,11 @@ fn the_registers_panel_passes_its_own_tests() {
 #[test]
 fn the_search_panel_passes_its_own_tests() {
     run_spec("plugins/test/search/search_spec.lua");
+}
+
+#[test]
+fn a_search_browse_after_a_reconnect_adds_a_jump() {
+    run_spec("plugins/test/search/reconnect_jump_spec.lua");
 }
 
 #[test]

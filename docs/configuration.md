@@ -198,7 +198,8 @@ come back. `:connect {address}` moves the window to the Neovim server at
 `{address}` (macOS and Linux). That server isn't the window's: closing the
 window (or Cmd+Q) detaches from it and leaves it running, unsaved changes
 and all, so `:connect` can come back to it, its panels and layout as they
-were (a log, such as a task's output, shows only what comes next); `:qa`
+were, with any notification still waiting for an answer (a log, such
+as a task's output, shows only what comes next); `:qa`
 still quits it. If nothing answers at `{address}` (a typo, or a server
 that isn't up yet), the window stays with the Neovim it had and shows why
 as an error message. `:detach` closes the window.

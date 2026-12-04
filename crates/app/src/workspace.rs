@@ -517,6 +517,7 @@ impl Workspace {
                 self.host.update(cx, |h, cx| h.reset_session(cx));
             }
             EditorEvent::Attached => {
+                self.host.update(cx, |h, cx| h.attached(cx));
                 crate::recent::send_to(self.editor.read(cx), cx);
                 if let Some(data) = self.pending_import.take() {
                     self.editor

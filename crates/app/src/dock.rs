@@ -289,6 +289,9 @@ pub struct DockView {
     editor_seen: Option<u64>,
     /// The widget last told it has the keyboard (`on_focus`), if any.
     focus_reported: Option<String>,
+    /// [`Host::attaches`] when `focus_reported` was told: a Neovim that
+    /// attached since hasn't heard it.
+    focus_attach: u64,
     /// `/` and its field (`find.rs`).
     find: find::FindState,
 }
@@ -1521,6 +1524,7 @@ impl DockView {
             cmdline: None,
             editor_seen: None,
             focus_reported: None,
+            focus_attach: 0,
             find: Default::default(),
         }
     }
@@ -1538,6 +1542,11 @@ impl DockView {
                     .map(str::to_string)
             })
             .flatten();
+        let attaches = self.host.read(cx).attaches;
+        if attaches != self.focus_attach {
+            self.focus_attach = attaches;
+            self.focus_reported = None;
+        }
         if now == self.focus_reported {
             return;
         }
